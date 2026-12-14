@@ -25,7 +25,10 @@ impl Serialize for Bytes {
 impl<'de> Deserialize<'de> for Bytes {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
-        STANDARD.decode(text).map(Bytes).map_err(serde::de::Error::custom)
+        STANDARD
+            .decode(text)
+            .map(Bytes)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -84,11 +87,37 @@ pub enum FrameError {
     Eof,
 }
 
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrameError::Io(e) => write!(f, "frame I/O error: {e}"),
+            FrameError::TooLarge(n) => {
+                write!(f, "frame of {n} bytes exceeds the {MAX_FRAME} byte limit")
+            }
+            FrameError::Json(e) => write!(f, "frame is not valid JSON for this type: {e}"),
+            FrameError::Eof => write!(f, "end of stream"),
+        }
+    }
+}
+
+impl std::error::Error for FrameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            FrameError::Io(e) => Some(e),
+            FrameError::Json(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
 /// Writes a u32 big-endian length followed by the JSON body.
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
     let body = serde_json::to_vec(msg).map_err(io::Error::other)?;
     if body.len() > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame exceeds MAX_FRAME"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "frame exceeds MAX_FRAME",
+        ));
     }
     w.write_all(&(body.len() as u32).to_be_bytes())?;
     w.write_all(&body)?;
@@ -123,7 +152,10 @@ mod tests {
 
     #[test]
     fn a_request_round_trips_through_a_frame() {
-        let req = Request::Input { id: "s1".into(), data: Bytes(vec![0x00, 0xe2, 0x82, 0xff]) };
+        let req = Request::Input {
+            id: "s1".into(),
+            data: Bytes(vec![0x00, 0xe2, 0x82, 0xff]),
+        };
         let mut buf = Vec::new();
         write_frame(&mut buf, &req).unwrap();
         let back: Request = read_frame(&mut buf.as_slice()).unwrap();
@@ -133,7 +165,9 @@ mod tests {
     #[test]
     fn a_frame_over_the_limit_is_refused_without_reading_its_body() {
         let buf = ((MAX_FRAME + 1) as u32).to_be_bytes().to_vec();
-        assert!(matches!(read_frame::<_, Request>(&mut buf.as_slice()), Err(FrameError::TooLarge(n)) if n == MAX_FRAME + 1));
+        assert!(
+            matches!(read_frame::<_, Request>(&mut buf.as_slice()), Err(FrameError::TooLarge(n)) if n == MAX_FRAME + 1)
+        );
     }
 
     #[test]
@@ -141,11 +175,39 @@ mod tests {
         let mut buf = Vec::new();
         write_frame(&mut buf, &Request::List).unwrap();
         buf.truncate(buf.len() - 1);
-        assert!(read_frame::<_, Request>(&mut buf.as_slice()).is_err());
+        let err = read_frame::<_, Request>(&mut buf.as_slice()).unwrap_err();
+        assert!(matches!(err, FrameError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof));
+    }
+
+    #[test]
+    fn a_partial_length_prefix_is_unexpected_eof_not_eof() {
+        for n in 1..=3 {
+            let buf = vec![0u8; n];
+            let err = read_frame::<_, Request>(&mut buf.as_slice()).unwrap_err();
+            assert!(
+                matches!(err, FrameError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof),
+                "prefix of {n} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_over_the_limit_is_refused_on_write() {
+        let req = Request::Input {
+            id: "s1".into(),
+            data: Bytes(vec![0u8; MAX_FRAME]),
+        };
+        let mut buf = Vec::new();
+        let err = write_frame(&mut buf, &req).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(buf.is_empty(), "nothing is written for a refused frame");
     }
 
     #[test]
     fn an_empty_stream_is_eof() {
-        assert!(matches!(read_frame::<_, Request>(&mut [].as_slice()), Err(FrameError::Eof)));
+        assert!(matches!(
+            read_frame::<_, Request>(&mut [].as_slice()),
+            Err(FrameError::Eof)
+        ));
     }
 }
