@@ -1,0 +1,108 @@
+use kyra_protocol::{SessionStatus, SpawnSpec};
+use kyra_sessiond::sessions::Session;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+const DEADLINE: Duration = Duration::from_secs(5);
+
+fn spec(command: &[&str], cwd: &std::path::Path) -> SpawnSpec {
+    SpawnSpec {
+        command: command.iter().map(|s| s.to_string()).collect(),
+        cwd: cwd.to_path_buf(),
+        env: BTreeMap::new(),
+        cols: 80,
+        rows: 24,
+    }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < DEADLINE, "timed out waiting for {what}");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+struct Spawned {
+    session: Session,
+    output: Arc<Mutex<Vec<u8>>>,
+    exit: Arc<Mutex<Option<Option<i32>>>>,
+}
+
+fn spawn(id: &str, command: &[&str]) -> (Spawned, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let exit = Arc::new(Mutex::new(None));
+    let (out, ex) = (Arc::clone(&output), Arc::clone(&exit));
+    let session = Session::spawn(
+        id.to_string(),
+        spec(command, dir.path()),
+        Box::new(move |data| out.lock().unwrap().extend_from_slice(data)),
+        Box::new(move |code| *ex.lock().unwrap() = Some(code)),
+    )
+    .expect("spawn");
+    (
+        Spawned {
+            session,
+            output,
+            exit,
+        },
+        dir,
+    )
+}
+
+impl Spawned {
+    fn wait_for_output(&self, needle: &[u8]) {
+        wait_until(&format!("{needle:?}"), || {
+            contains(&self.output.lock().unwrap(), needle)
+        });
+    }
+}
+
+#[test]
+fn input_bytes_reach_the_child_and_come_back_unchanged() {
+    // Raw mode: the tty must not translate bytes, so only Kyra's own path is measured.
+    let (s, _dir) = spawn(
+        "s-input",
+        &["sh", "-c", "stty raw -echo; printf READY; cat"],
+    );
+    s.wait_for_output(b"READY");
+    let sent: &[u8] = b"hola \xe2\x82\xac\r\n\xff\x00end\n";
+    s.session.write_input(sent).expect("write");
+    wait_until("the echo", || contains(&s.output.lock().unwrap(), sent));
+    assert!(contains(&s.session.scrollback(), sent));
+    s.session.kill().expect("kill");
+}
+
+#[test]
+fn the_child_sees_its_kyra_session_id() {
+    let (s, _dir) = spawn("s-env-123", &["sh", "-c", "printf %s \"$KYRA_SESSION_ID\""]);
+    s.wait_for_output(b"s-env-123");
+}
+
+#[test]
+fn an_exit_is_reported_with_its_code() {
+    let (s, _dir) = spawn("s-exit", &["sh", "-c", "exit 7"]);
+    wait_until("on_exit", || s.exit.lock().unwrap().is_some());
+    assert_eq!(*s.exit.lock().unwrap(), Some(Some(7)));
+    assert_eq!(
+        s.session.info().status,
+        SessionStatus::Exited { code: Some(7) }
+    );
+}
+
+#[test]
+fn created_at_is_rfc3339_utc() {
+    let (s, _dir) = spawn("s-time", &["sh", "-c", "exit 0"]);
+    let created = s.session.info().created_at;
+    let parsed =
+        time::OffsetDateTime::parse(&created, &time::format_description::well_known::Rfc3339)
+            .expect("rfc3339");
+    assert!(created.ends_with('Z') && parsed.offset().is_utc());
+}

@@ -1,0 +1,7 @@
+//! What a terminal session is; knows nothing of sockets or disk.
+
+mod scrollback;
+mod session;
+
+pub use scrollback::{Scrollback, MAX_BYTES, MAX_LINES};
+pub use session::{OnExit, OnOutput, Session};
