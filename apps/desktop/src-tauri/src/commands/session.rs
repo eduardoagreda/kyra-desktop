@@ -1,18 +1,17 @@
 //! Session commands: one request to the daemon each, errors returned to the UI as text.
 
-use crate::daemon::{AttachEvent, AttachHandle, DaemonClient};
+use crate::daemon::{AttachEvent, Attachments, DaemonClient};
 use anyhow::{anyhow, Result};
 use kyra_protocol::{Bytes, Message, Request, SessionInfo, SpawnSpec};
 use serde::Serialize;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::State;
 
 /// Shared by every command: the daemon client and the live attach streams, one per session.
 pub struct AppState {
     pub client: Arc<DaemonClient>,
-    pub attachments: Mutex<HashMap<String, AttachHandle>>,
+    pub attachments: Arc<Attachments>,
 }
 
 /// An error crossing the IPC boundary: the full cause chain as one string.
@@ -43,13 +42,6 @@ fn reply(message: Message) -> Result<Message> {
     }
 }
 
-fn expect_ok(client: &DaemonClient, request: Request) -> Result<()> {
-    match reply(client.request(request)?)? {
-        Message::Ok => Ok(()),
-        other => Err(anyhow!("unexpected daemon reply: {other:?}")),
-    }
-}
-
 #[tauri::command]
 pub async fn session_create(
     state: State<'_, AppState>,
@@ -75,28 +67,31 @@ pub async fn session_list(state: State<'_, AppState>) -> Result<Vec<SessionInfo>
     .await
 }
 
-/// Streams `AttachEvent`s into `channel`; a second attach to the same session replaces the first.
+/// Streams `AttachEvent`s into `channel`; a second attach replaces the first, and a dead channel
+/// closes the stream.
 #[tauri::command]
 pub async fn session_attach(
     state: State<'_, AppState>,
     id: String,
     channel: Channel<AttachEvent>,
 ) -> Result<(), CommandError> {
-    let client = Arc::clone(&state.client);
-    let key = id.clone();
-    let handle = blocking(move || {
-        client.attach(id, move |event| {
-            if let Err(error) = channel.send(event) {
-                eprintln!("kyra: cannot deliver an attach event: {error}");
+    let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
+    blocking(move || {
+        attachments.attach(&client, id, move |event| match channel.send(event) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("kyra: attach channel is gone, closing the stream: {error}");
+                false
             }
         })
     })
-    .await?;
-    state
-        .attachments
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key, handle);
+    .await
+}
+
+/// Closes the stream for `id`; the session itself keeps running.
+#[tauri::command]
+pub async fn session_detach(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    state.attachments.detach(&id);
     Ok(())
 }
 
@@ -108,13 +103,10 @@ pub async fn session_input(
 ) -> Result<(), CommandError> {
     let client = Arc::clone(&state.client);
     blocking(move || {
-        expect_ok(
-            &client,
-            Request::Input {
-                id,
-                data: Bytes(data),
-            },
-        )
+        client.request_ok(Request::Input {
+            id,
+            data: Bytes(data),
+        })
     })
     .await
 }
@@ -127,11 +119,11 @@ pub async fn session_resize(
     rows: u16,
 ) -> Result<(), CommandError> {
     let client = Arc::clone(&state.client);
-    blocking(move || expect_ok(&client, Request::Resize { id, cols, rows })).await
+    blocking(move || client.request_ok(Request::Resize { id, cols, rows })).await
 }
 
 #[tauri::command]
 pub async fn session_kill(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
-    let client = Arc::clone(&state.client);
-    blocking(move || expect_ok(&client, Request::Kill { id })).await
+    let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
+    blocking(move || attachments.kill(&client, id)).await
 }

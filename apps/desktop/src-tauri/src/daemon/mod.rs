@@ -1,30 +1,97 @@
 //! Talking to `kyra-sessiond`: locating it, starting it, and its socket protocol. No Tauri imports.
 
+mod attachments;
 mod client;
 
+pub use attachments::Attachments;
 pub use client::{AttachEvent, AttachHandle, DaemonClient};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::env;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
-/// `$KYRA_HOME`, else `~/Library/Application Support/Kyra`; must match the daemon's own resolution.
-pub fn kyra_home() -> PathBuf {
-    if let Some(home) = env::var_os("KYRA_HOME") {
-        return PathBuf::from(home);
-    }
-    let user_home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    user_home.join("Library/Application Support/Kyra")
+/// `$KYRA_HOME`, else `~/Library/Application Support/Kyra`; always absolute, like the daemon's own.
+pub fn kyra_home() -> Result<PathBuf> {
+    home_from(env::var_os("KYRA_HOME"), env::var_os("HOME"))
 }
 
-/// `$KYRA_SESSIOND_BIN`, else the sidecar bundled next to the app executable.
+fn home_from(kyra_home: Option<OsString>, home: Option<OsString>) -> Result<PathBuf> {
+    let (path, source) = match kyra_home {
+        Some(path) => (PathBuf::from(path), "KYRA_HOME"),
+        None => {
+            let home = home.filter(|h| !h.is_empty()).context("HOME is not set")?;
+            (
+                PathBuf::from(home).join("Library/Application Support/Kyra"),
+                "HOME",
+            )
+        }
+    };
+    if !path.is_absolute() {
+        bail!(
+            "{source} must give an absolute path, got {}",
+            path.display()
+        );
+    }
+    Ok(path)
+}
+
+/// The bundled sidecar next to the app executable; debug builds also honor `$KYRA_SESSIOND_BIN`.
 pub fn sessiond_bin() -> Result<PathBuf> {
-    if let Some(bin) = env::var_os("KYRA_SESSIOND_BIN") {
+    let exe = env::current_exe().context("cannot locate the app executable")?;
+    let over = if cfg!(debug_assertions) {
+        env::var_os("KYRA_SESSIOND_BIN")
+    } else {
+        None
+    };
+    resolve_bin(over, cfg!(debug_assertions), &exe)
+}
+
+fn resolve_bin(over: Option<OsString>, allow_override: bool, exe: &Path) -> Result<PathBuf> {
+    if let (true, Some(bin)) = (allow_override, over) {
         return Ok(PathBuf::from(bin));
     }
-    let exe = env::current_exe().context("cannot locate the app executable")?;
     let dir = exe
         .parent()
         .context("app executable has no parent directory")?;
     Ok(dir.join("kyra-sessiond"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_override_is_used_only_when_allowed() {
+        let exe = Path::new("/app/Kyra");
+        let over = Some(OsString::from("/evil/bin"));
+        assert_eq!(
+            resolve_bin(over.clone(), true, exe).unwrap(),
+            Path::new("/evil/bin")
+        );
+        assert_eq!(
+            resolve_bin(over, false, exe).unwrap(),
+            Path::new("/app/kyra-sessiond")
+        );
+        assert_eq!(
+            resolve_bin(None, true, exe).unwrap(),
+            Path::new("/app/kyra-sessiond")
+        );
+    }
+
+    #[test]
+    fn a_missing_or_relative_home_is_an_error() {
+        assert!(home_from(None, None).is_err());
+        assert!(home_from(None, Some("".into())).is_err());
+        assert!(home_from(None, Some("rel".into())).is_err());
+        assert!(home_from(Some("rel/kyra".into()), Some("/Users/x".into())).is_err());
+        assert_eq!(
+            home_from(None, Some("/Users/x".into())).unwrap(),
+            Path::new("/Users/x/Library/Application Support/Kyra")
+        );
+        assert_eq!(
+            home_from(Some("/tmp/k".into()), None).unwrap(),
+            Path::new("/tmp/k")
+        );
+    }
 }

@@ -4,19 +4,18 @@ mod commands;
 pub mod daemon;
 
 use commands::session::{self, AppState};
-use daemon::{kyra_home, sessiond_bin, DaemonClient};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
+use std::sync::Arc;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let client = DaemonClient::connect_or_spawn(&kyra_home(), &sessiond_bin()?)?;
+            let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?;
             app.manage(AppState {
                 client: Arc::new(client),
-                attachments: Mutex::new(HashMap::new()),
+                attachments: Arc::new(Attachments::default()),
             });
             Ok(())
         })
@@ -24,6 +23,7 @@ pub fn run() {
             session::session_create,
             session::session_list,
             session::session_attach,
+            session::session_detach,
             session::session_input,
             session::session_resize,
             session::session_kill,
