@@ -2,6 +2,7 @@ use kyra_protocol::{SessionInfo, SessionStatus, SpawnSpec};
 use kyra_sessiond::sessions::Registry;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::Duration;
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -93,7 +94,7 @@ fn a_subscriber_that_never_reads_does_not_stall_the_session() {
             "sleep 0.3; head -c 3000000 /dev/zero | tr '\\0' x",
         ]))
         .expect("create");
-    let (_replay, attached) = registry.attach(&info.id).expect("attach");
+    let attached = registry.attach(&info.id).expect("attach").live;
     // Never read `attached`: the session must still reach Exited.
     loop {
         let list = next(&rx);
@@ -111,4 +112,18 @@ fn a_subscriber_that_never_reads_does_not_stall_the_session() {
 fn attach_to_an_unknown_id_is_a_typed_error() {
     let registry = Registry::new();
     assert!(registry.attach("nope").is_err());
+}
+
+#[test]
+fn a_listener_may_register_another_listener_without_deadlock() {
+    let registry = Registry::new();
+    let (tx, rx) = channel();
+    let inner = Arc::clone(&registry);
+    registry.on_change(Box::new(move |_| {
+        inner.on_change(Box::new(|_| {}));
+        let _ = tx.send(());
+    }));
+    let _info = registry.create(spec(&["sleep", "30"])).expect("create");
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("listener ran to completion");
 }

@@ -2,9 +2,12 @@
 
 use super::{Instance, IpcError};
 use crate::sessions::{Registry, RegistryError};
-use kyra_protocol::{read_frame, write_frame, Bytes, FrameError, Message, Request};
+use kyra_protocol::{
+    read_frame, write_frame, Bytes, FrameError, Message, Request, SessionId, REPLAY_CHUNK,
+};
 use std::fs;
 use std::io;
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::Receiver;
@@ -15,6 +18,8 @@ use std::time::Duration;
 /// macOS `sun_path` holds 104 bytes including the NUL.
 const MAX_SOCKET_PATH: usize = 103;
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+/// A client that accepts no bytes for this long is cut off instead of pinning a thread forever.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Binds the socket (owner-only) and serves connections until an accept-loop-fatal error.
 /// The instance lock proves no live owner, so a leftover socket file is removed first.
@@ -60,23 +65,38 @@ pub fn serve(instance: &Instance, registry: Arc<Registry>) -> Result<(), IpcErro
 #[derive(Clone)]
 struct Connection {
     writer: Arc<Mutex<UnixStream>>,
+    /// Closes the socket without taking the writer lock, which a stuck write may hold.
+    closer: Arc<UnixStream>,
+    attached: Arc<Mutex<Vec<(SessionId, u64)>>>,
 }
 
 impl Connection {
     fn run(stream: UnixStream, registry: &Arc<Registry>) {
-        let writer = match stream.try_clone() {
-            Ok(writer) => writer,
-            Err(error) => return eprintln!("kyra-sessiond: cannot clone connection: {error}"),
-        };
-        let conn = Connection {
-            writer: Arc::new(Mutex::new(writer)),
+        let conn = match Connection::new(&stream) {
+            Ok(conn) => conn,
+            Err(error) => return eprintln!("kyra-sessiond: cannot set up connection: {error}"),
         };
         let mut reader = stream;
+        conn.serve_requests(&mut reader, registry);
+        conn.detach_all(registry);
+    }
+
+    fn new(stream: &UnixStream) -> io::Result<Self> {
+        let writer = stream.try_clone()?;
+        writer.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        Ok(Connection {
+            writer: Arc::new(Mutex::new(writer)),
+            closer: Arc::new(stream.try_clone()?),
+            attached: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+
+    fn serve_requests(&self, reader: &mut UnixStream, registry: &Arc<Registry>) {
         loop {
-            let outcome = match read_frame::<_, Request>(&mut reader) {
-                Ok(request) => conn.handle(request, registry),
+            let outcome = match read_frame::<_, Request>(reader) {
+                Ok(request) => self.handle(request, registry),
                 Err(FrameError::Eof) => return,
-                Err(FrameError::Json(error)) => conn.send(&Message::Error {
+                Err(FrameError::Json(error)) => self.send(&Message::Error {
                     code: "bad_request".into(),
                     message: error.to_string(),
                 }),
@@ -85,6 +105,15 @@ impl Connection {
             if outcome.is_err() {
                 return;
             }
+        }
+    }
+
+    /// Unsubscribes every attachment so idle forwarders end with the connection.
+    fn detach_all(&self, registry: &Registry) {
+        let attached =
+            std::mem::take(&mut *self.attached.lock().unwrap_or_else(PoisonError::into_inner));
+        for (id, token) in attached {
+            registry.detach(&id, token);
         }
     }
 
@@ -110,30 +139,46 @@ impl Connection {
         self.send(&reply.unwrap_or_else(|error| error_message(&error)))
     }
 
-    /// Replays first, then forwards the live stream from its own thread so requests keep flowing.
+    /// Replays in `REPLAY_CHUNK` frames plus `ReplayEnd`, then forwards the live stream from its own
+    /// thread so requests keep flowing.
     fn attach(&self, id: &str, registry: &Arc<Registry>) -> io::Result<()> {
-        let (replay, live) = match registry.attach(id) {
-            Ok(attached) => attached,
+        let attachment = match registry.attach(id) {
+            Ok(attachment) => attachment,
             Err(error) => return self.send(&error_message(&error)),
         };
-        self.send(&Message::Replay {
-            id: id.to_string(),
-            data: Bytes(replay),
-        })?;
+        // Recorded before any send so a failed send still unsubscribes on close.
+        self.attached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id.to_string(), attachment.token));
+        for chunk in attachment.replay.chunks(REPLAY_CHUNK) {
+            self.send(&Message::Replay {
+                id: id.to_string(),
+                data: Bytes(chunk.to_vec()),
+            })?;
+        }
+        self.send(&Message::ReplayEnd { id: id.to_string() })?;
         let conn = self.clone();
-        let spawned = thread::Builder::new()
+        let live = attachment.live;
+        thread::Builder::new()
             .name("kyra-attach".into())
-            .spawn(move || conn.forward(&live));
-        spawned.map(drop)
+            .spawn(move || conn.forward(&live))
+            .map(drop)
     }
 
+    /// Ends with the client's `Exited`, or closes the socket when the stream was cut (a lagging
+    /// subscriber was dropped, or a write failed) so the client reconnects and re-replays.
     fn forward(&self, live: &Receiver<Message>) {
         for message in live {
             let last = matches!(message, Message::Exited { .. });
-            if self.send(&message).is_err() || last {
+            if self.send(&message).is_err() {
+                break;
+            }
+            if last {
                 return;
             }
         }
+        let _ = self.closer.shutdown(Shutdown::Both);
     }
 }
 

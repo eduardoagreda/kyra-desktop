@@ -158,7 +158,7 @@ fn a_stuck_reader_cannot_delay_exited_beyond_the_drain_bound() {
     )
     .expect("spawn");
     let start = Instant::now();
-    let (_, rx) = session.attach();
+    let rx = session.attach().live;
     let (_, code) = drain_until_exited(&rx);
     assert_eq!(code, Some(5));
     assert!(
@@ -172,7 +172,8 @@ fn a_stuck_reader_cannot_delay_exited_beyond_the_drain_bound() {
 fn attaching_after_exit_yields_the_scrollback_then_exited() {
     let (s, _dir) = spawn("late", &["sh", "-c", "printf done; exit 6"]);
     wait_until("exit", || s.exit.lock().unwrap().is_some());
-    let (replay, rx) = s.session.attach();
+    let attachment = s.session.attach();
+    let (replay, rx) = (attachment.replay, attachment.live);
     assert!(contains(&replay, b"done"));
     let (seen, code) = drain_until_exited(&rx);
     assert!(seen.is_empty());
