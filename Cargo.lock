@@ -109,6 +109,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "kyra-protocol",
+ "libc",
  "portable-pty",
  "tempfile",
  "time",
