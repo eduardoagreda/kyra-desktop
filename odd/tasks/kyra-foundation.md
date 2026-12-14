@@ -17,6 +17,8 @@ Diseño: `docs/specs/2026-12-14-kyra-design.md` · Detalle técnico por tarea: `
 - **S5 — Varios agentes como carriles.** "si tengo más de un agente ejecutando en paralelo, me gustaría poder ver en Kyra que es lo que está haciendo cada agente y poder mantener una sinergia en ello"
   Alcance en este feature: cada sesión es un carril visible con comando, carpeta y estado; cada PTY lleva `KYRA_SESSION_ID` (plan T2, T6). Los avisos de choque entre carriles van en otro plan.
 - **S6 — Stack.** "Vamos con Tauri 2, Svelte 5 y xterm.js"
+- **S8 — Buenas prácticas.** "no te olvides de buenas prácticas, principios de desarrollo de software, arquitectura limpia, etc."
+  Aceptación (cada tarea y cada revisión): las dependencias apuntan hacia adentro (`kyra-protocol` no depende de nada de Kyra; la lógica de sesiones no conoce el socket ni Tauri; la UI no conoce el formato del socket); una responsabilidad por archivo/módulo; SOLID y DRY sin abstracciones prematuras (YAGNI); errores tipados y propagados, nunca tragados ni `unwrap()` en código de producción; nombres que dicen qué hacen.
 - **S7 — Se le habla al agente escribiendo.** "que se escriba el texto que tengo que enviar como se hace actualmente con los agentes"
   Alcance en este feature: la entrada va solo por la terminal; sin botones.
 
@@ -26,7 +28,7 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 
 | ID | Specs | Plan | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| T1 | S2 | Task 1: workspace + `kyra-protocol` | pendiente de método de ejecución | pendiente | — |
+| T1 | S2, S8 | Task 1: workspace + `kyra-protocol` | delegada (subagente sonnet + revisor) | hecha, revisión aprobada | 19914df, edcc7e2, d523679 |
 | T2 | S2, S4, S5 | Task 2: `Scrollback` + `Session` | pendiente | pendiente | — |
 | T3 | S3 | Task 3: registry + socket server | pendiente | pendiente | — |
 | T4 | S3 | Task 4: snapshot `sessions.json` | pendiente | pendiente | — |
@@ -43,4 +45,5 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L2 (2026-12-14):** brainstorming completo; diseño aprobado por el autor ("Lo apruebo, pasemos al plan de implementación"). El diseño se divide en un plan por subsistema; este feature es el plan 1.
 - **L3 (2026-12-14, corrección del autor, verbatim):** "No te olvides de que también usamos odd, podríamos haber creado el plan con odd porque con odd mantenemos todo registrado tanto en el .md como en engram". Se crea este documento y su copia en Engram. El plan técnico se conserva como detalle por tarea, referenciado desde la tabla.
 - **L4 (2026-12-14, autor, verbatim):** "Por cierto, este repo es sólo local, así que todo lo que hagamos será en local, las ramas, merges, etc." La entrega cambia a merges locales; no hay push, PR ni cadena de PRs.
+- **L5 (2026-12-14, autor, verbatim):** "Por cierto, no te olvides de buenas prácticas, principios de desarrollo de software, arquitectura limpia, etc." Se agrega S8; aplica a todas las tareas desde T2 y se revisa también en T1.
 - **Siguiente paso:** el autor elige el método de ejecución (subagentes recomendado); después se crea el repo y empieza T1.
