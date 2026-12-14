@@ -263,6 +263,39 @@ fn an_exit_while_detached_is_listed_with_its_code() {
     assert_eq!(found.status, SessionStatus::Exited { code: Some(3) });
 }
 
+fn read_snapshot_file(home: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(home.join("sessions.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Polls `sessions.json` until `done` accepts it; never a fixed sleep.
+fn wait_for_snapshot(home: &Path, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = read_snapshot_file(home).filter(|v| done(v)) {
+            return value;
+        }
+        assert!(
+            start.elapsed() < DEADLINE,
+            "sessions.json never reached the expected state"
+        );
+        sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_snapshot_tracks_create_and_exit() {
+    let daemon = start_daemon();
+    let info = connect(&daemon.home).create(&["sh", "-c", "exit 3"]);
+    let snapshot = wait_for_snapshot(&daemon.home, |v| {
+        v["sessions"][0]["status"]["Exited"]["code"] == 3
+    });
+    assert_eq!(snapshot["version"], 1);
+    assert_eq!(snapshot["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(snapshot["sessions"][0]["id"], info.id.as_str());
+    assert_eq!(mode(&daemon.home.join("sessions.json")), 0o600);
+}
+
 #[test]
 fn an_unknown_session_is_an_error_message() {
     let daemon = start_daemon();
