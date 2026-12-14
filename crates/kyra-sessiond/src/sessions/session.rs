@@ -5,7 +5,7 @@ use crate::pty::{is_pty_closed, PtyProcess};
 use anyhow::{Context, Result};
 use kyra_protocol::{Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -15,6 +15,8 @@ use time::OffsetDateTime;
 const READ_CHUNK: usize = 8192;
 /// How long a child gets to honour SIGHUP before it is SIGKILLed.
 const KILL_GRACE: Duration = Duration::from_millis(500);
+/// Messages a subscriber may lag behind before it is dropped (about 8 MiB at the read size).
+const SUBSCRIBER_BUFFER: usize = 1024;
 /// How long an exit waits for the reader to drain; a grandchild holding the PTY open must not block it forever.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -34,7 +36,21 @@ pub struct Session {
 struct Shared {
     scrollback: Scrollback,
     status: SessionStatus,
-    subscribers: Vec<Sender<Message>>,
+    subscribers: Vec<Subscriber>,
+    next_token: u64,
+}
+
+struct Subscriber {
+    token: u64,
+    tx: SyncSender<Message>,
+}
+
+/// A consistent view for a new client: the scrollback so far and every later message.
+pub struct Attachment {
+    pub replay: Vec<u8>,
+    pub live: Receiver<Message>,
+    /// Identifies this subscription for `Session::detach`.
+    pub token: u64,
 }
 
 impl Session {
@@ -51,6 +67,7 @@ impl Session {
             scrollback: Scrollback::default(),
             status: SessionStatus::Running,
             subscribers: Vec::new(),
+            next_token: 0,
         }));
         let created_at = OffsetDateTime::now_utc()
             .format(&Rfc3339)
@@ -121,12 +138,15 @@ impl Session {
     }
 
     /// Scrollback so far plus a stream of every later `Output`, then `Exited`; no byte lost or repeated.
-    pub fn attach(&self) -> (Vec<u8>, Receiver<Message>) {
-        let (tx, rx) = channel();
+    /// A subscriber that lags more than `SUBSCRIBER_BUFFER` messages is dropped: its stream ends without `Exited`.
+    pub fn attach(&self) -> Attachment {
+        let (tx, live) = sync_channel(SUBSCRIBER_BUFFER);
         let mut shared = relock(&self.shared);
+        let token = shared.next_token;
+        shared.next_token += 1;
         let replay = shared.scrollback.snapshot();
         match shared.status {
-            SessionStatus::Running => shared.subscribers.push(tx),
+            SessionStatus::Running => shared.subscribers.push(Subscriber { token, tx }),
             SessionStatus::Exited { code } => {
                 let _ = tx.send(Message::Exited {
                     id: self.id.clone(),
@@ -134,7 +154,22 @@ impl Session {
                 });
             }
         }
-        (replay, rx)
+        Attachment {
+            replay,
+            live,
+            token,
+        }
+    }
+
+    /// Ends a subscription; its `live` stream then closes. Unknown tokens are ignored.
+    pub fn detach(&self, token: u64) {
+        relock(&self.shared)
+            .subscribers
+            .retain(|s| s.token != token);
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        relock(&self.shared).subscribers.len()
     }
 }
 
@@ -170,12 +205,21 @@ fn spawn_reader(
 fn publish(id: &SessionId, shared: &Mutex<Shared>, data: &[u8]) {
     let mut shared = relock(shared);
     shared.scrollback.push(data);
-    shared.subscribers.retain(|tx| {
-        tx.send(Message::Output {
+    shared.subscribers.retain(|sub| {
+        let message = Message::Output {
             id: id.clone(),
             data: Bytes(data.to_vec()),
-        })
-        .is_ok()
+        };
+        match sub.tx.try_send(message) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                eprintln!(
+                    "kyra-sessiond: session {id}: dropping a subscriber that stopped reading"
+                );
+                false
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        }
     });
 }
 
@@ -197,8 +241,8 @@ fn spawn_waiter(
         {
             let mut shared = relock(&shared);
             shared.status = SessionStatus::Exited { code };
-            for tx in shared.subscribers.drain(..) {
-                let _ = tx.send(Message::Exited {
+            for sub in shared.subscribers.drain(..) {
+                let _ = sub.tx.try_send(Message::Exited {
                     id: id.clone(),
                     code,
                 });

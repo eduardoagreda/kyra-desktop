@@ -2,7 +2,9 @@
 
 use kyra_protocol::{
     read_frame, write_frame, Bytes, Message, Request, SessionInfo, SessionStatus, SpawnSpec,
+    REPLAY_CHUNK,
 };
+use kyra_sessiond::sessions::MAX_BYTES;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -105,6 +107,19 @@ impl Client {
         }
     }
 
+    /// Sends `Attach` and returns the replay chunks received before `ReplayEnd`.
+    fn attach(&mut self, id: &str) -> Vec<Vec<u8>> {
+        self.send(&Request::Attach { id: id.to_string() });
+        let mut chunks = Vec::new();
+        loop {
+            match self.recv() {
+                Message::Replay { data, .. } => chunks.push(data.0),
+                Message::ReplayEnd { .. } => return chunks,
+                other => panic!("expected Replay or ReplayEnd, got {other:?}"),
+            }
+        }
+    }
+
     fn list(&mut self) -> Vec<SessionInfo> {
         match self.request(&Request::List) {
             Message::Sessions(list) => list,
@@ -145,13 +160,9 @@ fn a_session_outlives_its_client_and_replays_on_reattach() {
     let mut b = connect(&daemon.home);
     let start = Instant::now();
     loop {
-        b.send(&Request::Attach {
-            id: info.id.clone(),
-        });
-        match b.recv() {
-            Message::Replay { data, .. } if contains(&data.0, b"ready") => return,
-            Message::Replay { .. } => {}
-            other => panic!("expected Replay, got {other:?}"),
+        let replay = b.attach(&info.id).concat();
+        if contains(&replay, b"ready") {
+            return;
         }
         assert!(start.elapsed() < DEADLINE, "never replayed `ready`");
         // A second attach on the same connection would interleave streams: use a fresh one.
@@ -168,10 +179,7 @@ fn two_clients_attached_to_one_session_both_get_output() {
     let mut a = connect(&daemon.home);
     let mut b = connect(&daemon.home);
     for client in [&mut a, &mut b] {
-        let first = client.request(&Request::Attach {
-            id: info.id.clone(),
-        });
-        assert!(matches!(first, Message::Replay { .. }), "got {first:?}");
+        client.attach(&info.id);
     }
     let sent = owner.request(&Request::Input {
         id: info.id.clone(),
@@ -295,10 +303,7 @@ fn every_output_byte_arrives_before_exited() {
     let script = "sleep 0.3; head -c 300000 /dev/zero | tr '\\0' x; printf tail; exit 4";
     let info = owner.create(&["sh", "-c", script]);
     let mut client = connect(&daemon.home);
-    client.send(&Request::Attach {
-        id: info.id.clone(),
-    });
-    let mut seen = Vec::new();
+    let mut seen = client.attach(&info.id).concat();
     let code = client.recv_until(|m| match m {
         Message::Replay { data, .. } | Message::Output { data, .. } => {
             seen.extend_from_slice(&data.0);
@@ -326,13 +331,7 @@ fn attaching_mid_stream_loses_and_repeats_nothing() {
     drop(probe);
 
     let mut client = connect(&daemon.home);
-    client.send(&Request::Attach {
-        id: info.id.clone(),
-    });
-    let mut seen = match client.recv() {
-        Message::Replay { data, .. } => data.0,
-        other => panic!("expected Replay first, got {other:?}"),
-    };
+    let mut seen = client.attach(&info.id).concat();
     let mut live = 0;
     while live < 300 {
         match client.recv() {
@@ -442,4 +441,39 @@ fn a_socket_path_too_long_for_sun_path_is_a_clear_error() {
     let (code, stderr) = run_to_exit(home.as_os_str(), tmp.path());
     assert_eq!(code, Some(1));
     assert!(stderr.contains("too long"), "stderr was: {stderr}");
+}
+
+#[test]
+fn an_empty_scrollback_attach_is_just_replay_end() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = client.create(&["cat"]);
+    client.send(&Request::Attach {
+        id: info.id.clone(),
+    });
+    assert_eq!(client.recv(), Message::ReplayEnd { id: info.id });
+}
+
+#[test]
+fn a_full_scrollback_replays_in_bounded_chunks_and_reattaches_intact() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    // No newlines, so only the byte cap trims: 12 MB in, MAX_BYTES kept.
+    let script = "head -c 12000000 /dev/zero | tr '\\0' x; exit 0";
+    let info = client.create(&["sh", "-c", script]);
+    let start = Instant::now();
+    while !matches!(client.list()[0].status, SessionStatus::Exited { .. }) {
+        assert!(start.elapsed() < DEADLINE, "generator never finished");
+        sleep(Duration::from_millis(50));
+    }
+    let chunks = client.attach(&info.id);
+    assert!(
+        chunks.iter().all(|c| c.len() <= REPLAY_CHUNK),
+        "a chunk exceeds REPLAY_CHUNK"
+    );
+    assert!(chunks.len() > 1, "8 MiB must span several frames");
+    let total: usize = chunks.iter().map(Vec::len).sum();
+    assert_eq!(total, MAX_BYTES);
+    assert!(chunks.concat().iter().all(|&b| b == b'x'));
+    assert!(matches!(client.recv(), Message::Exited { .. }));
 }

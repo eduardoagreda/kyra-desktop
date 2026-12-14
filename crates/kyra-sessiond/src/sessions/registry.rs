@@ -1,14 +1,14 @@
 //! Live sessions by id, plus change notifications.
 
-use super::session::Session;
-use kyra_protocol::{Message, SessionId, SessionInfo, SpawnSpec};
+use super::session::{Attachment, Session};
+use kyra_protocol::{SessionId, SessionInfo, SpawnSpec};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub type ChangeListener = Box<dyn Fn(Vec<SessionInfo>) + Send + Sync>;
+type SharedListener = Arc<dyn Fn(Vec<SessionInfo>) + Send + Sync>;
 
 #[derive(Debug)]
 pub enum RegistryError {
@@ -35,7 +35,9 @@ impl std::error::Error for RegistryError {}
 
 pub struct Registry {
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
-    listeners: Mutex<Vec<ChangeListener>>,
+    listeners: Mutex<Vec<SharedListener>>,
+    /// Orders notifications so a listener never sees an older list after a newer one.
+    notify_gate: Mutex<()>,
 }
 
 impl Registry {
@@ -43,12 +45,13 @@ impl Registry {
         Arc::new(Self {
             sessions: Mutex::new(HashMap::new()),
             listeners: Mutex::new(Vec::new()),
+            notify_gate: Mutex::new(()),
         })
     }
 
     /// `f` receives the full session list after every create, exit and kill.
     pub fn on_change(&self, f: ChangeListener) {
-        relock(&self.listeners).push(f);
+        relock(&self.listeners).push(Arc::from(f));
     }
 
     pub fn create(self: &Arc<Self>, spec: SpawnSpec) -> Result<SessionInfo, RegistryError> {
@@ -80,8 +83,19 @@ impl Registry {
     }
 
     /// Scrollback so far and the live stream (`Output`, then `Exited`).
-    pub fn attach(&self, id: &str) -> Result<(Vec<u8>, Receiver<Message>), RegistryError> {
+    pub fn attach(&self, id: &str) -> Result<Attachment, RegistryError> {
         Ok(self.get(id)?.attach())
+    }
+
+    /// Ends a subscription made by `attach`; a vanished session is not an error.
+    pub fn detach(&self, id: &str, token: u64) {
+        if let Ok(session) = self.get(id) {
+            session.detach(token);
+        }
+    }
+
+    pub fn subscriber_count(&self, id: &str) -> Result<usize, RegistryError> {
+        Ok(self.get(id)?.subscriber_count())
     }
 
     pub fn write_input(&self, id: &str, data: &[u8]) -> Result<(), RegistryError> {
@@ -112,11 +126,12 @@ impl Registry {
         relock(&self.sessions).values().cloned().collect()
     }
 
-    /// Listeners run one at a time, each seeing the list as of its own call.
+    /// Listeners run outside the listeners lock, one notification at a time.
     fn notify(&self) {
-        let listeners = relock(&self.listeners);
+        let _gate = relock(&self.notify_gate);
+        let listeners: Vec<SharedListener> = relock(&self.listeners).clone();
         let list = self.list();
-        for listener in listeners.iter() {
+        for listener in listeners {
             listener(list.clone());
         }
     }

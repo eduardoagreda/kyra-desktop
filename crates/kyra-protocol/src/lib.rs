@@ -12,6 +12,9 @@ pub type SessionId = String;
 /// Largest accepted frame body, in bytes.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
+/// Largest raw payload of one `Replay` frame; base64 keeps it well under `MAX_FRAME`.
+pub const REPLAY_CHUNK: usize = 1024 * 1024;
+
 /// Raw bytes, serialized as standard-alphabet base64.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bytes(pub Vec<u8>);
@@ -71,11 +74,28 @@ pub enum Request {
 pub enum Message {
     Created(SessionInfo),
     Sessions(Vec<SessionInfo>),
-    Replay { id: SessionId, data: Bytes },
-    Output { id: SessionId, data: Bytes },
-    Exited { id: SessionId, code: Option<i32> },
+    /// One chunk (at most `REPLAY_CHUNK` raw bytes) of the scrollback; zero or more, in order.
+    Replay {
+        id: SessionId,
+        data: Bytes,
+    },
+    /// Closes the replay; live `Output`/`Exited` follow.
+    ReplayEnd {
+        id: SessionId,
+    },
+    Output {
+        id: SessionId,
+        data: Bytes,
+    },
+    Exited {
+        id: SessionId,
+        code: Option<i32>,
+    },
     Ok,
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 #[derive(Debug)]
@@ -160,6 +180,32 @@ mod tests {
         write_frame(&mut buf, &req).unwrap();
         let back: Request = read_frame(&mut buf.as_slice()).unwrap();
         assert_eq!(back, req);
+    }
+
+    #[test]
+    fn every_message_round_trips_and_a_full_replay_chunk_fits_a_frame() {
+        let messages = [
+            Message::Replay {
+                id: "s1".into(),
+                data: Bytes(vec![0xff; REPLAY_CHUNK]),
+            },
+            Message::ReplayEnd { id: "s1".into() },
+            Message::Output {
+                id: "s1".into(),
+                data: Bytes(vec![1, 2]),
+            },
+            Message::Exited {
+                id: "s1".into(),
+                code: Some(3),
+            },
+            Message::Ok,
+        ];
+        for message in messages {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &message).unwrap();
+            let back: Message = read_frame(&mut buf.as_slice()).unwrap();
+            assert_eq!(back, message);
+        }
     }
 
     #[test]
