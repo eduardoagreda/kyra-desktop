@@ -33,8 +33,8 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | T1 | S2, S8 | Task 1: workspace + `kyra-protocol` | delegada (subagente sonnet + revisor) | hecha, revisión aprobada | 19914df, edcc7e2, d523679 |
 | T2 | S2, S4, S5, S8, S9 | Task 2: `Scrollback` + `Session` + `pty/` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | 16d3bfa, a060cb9 |
 | T3 | S3, S4, S8, S9 | Task 3: registry + socket server | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | 659e9d5, 24da424, db2e470, e5f17f4 |
-| T4 | S3, S8, S9 | Task 4: snapshot `sessions.json` | delegada (subagente + revisor) | en curso | — |
-| T5 | S3, S6 | Task 5: Tauri + `DaemonClient` | pendiente | pendiente | — |
+| T4 | S3, S8, S9 | Task 4: snapshot `sessions.json` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | cf8e70d, 94dfc91 |
+| T5 | S3, S6, S8, S9 | Task 5: Tauri + `DaemonClient` | delegada (subagente + revisor) | en curso | — |
 | T6 | S1, S2, S5, S7 | Task 6: terminal, carriles, pestañas, split | pendiente | pendiente | — |
 | T7 | S3 | Task 7: salir sin matar + restaurar | pendiente | pendiente | — |
 | T8 | S4 | Task 8: línea base de RAM | pendiente | pendiente | — |
@@ -56,4 +56,5 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L11 (2026-12-14, autor, verbatim):** "Pero podemos evitar una ventana de contexto muy grande siempre y cuando podamos retomar desde engram y lo que se ha modificado en el archivo odd del repo, cierto?" Se agrega la bitácora de ejecución a Engram (`odd/kyra-foundation/ledger`) porque vive en `.superpowers/` (ignorada por git) y guarda decisiones, menores diferidos y avisos entre tareas.
 - **Cómo retomar:** `mem_search` "odd/kyra-foundation/tasks" y "odd/kyra-foundation/ledger" → leer este archivo y `.superpowers/sdd/2026-12-14-kyra-plan-1-foundation/progress.md` → `git log` de `FEATURE-Kyra_foundation` (git manda sobre la memoria) → seguir con superpowers:subagent-driven-development.
 - **L12 (2026-12-14):** T3 hecha: historial en pedazos de 1 MiB + `ReplayEnd` (plan T5–T7 actualizado, 677d79c), desuscripción al cerrar, suscripciones con tope, avisos fuera del bloqueo. Autor: "Hay que ir marcando en la bitácora coo en engram los avances, sino perdemos contexto de eso".
-- **Siguiente paso:** T4.
+- **L13 (2026-12-14):** T4 hecha. La revisión encontró que, si el daemon se reinicia, el primer cambio borraba el registro de las sesiones que murieron (justo lo que pide S3); ahora al arrancar se guarda como `sessions.prev.json` (0600), y un archivo vacío nunca pisa una copia con sesiones. El plan de retomar agentes debe leer ese archivo.
+- **Siguiente paso:** T5.
