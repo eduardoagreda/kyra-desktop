@@ -1,0 +1,46 @@
+# kyra-foundation
+
+Objetivo: base de Kyra: daemon de sesiones, app Tauri, terminal xterm.js, carriles y línea base de RAM (diseño §9 paso 1).
+Rama: `FEATURE-Kyra_foundation` (repo nuevo; `main` solo lleva el commit inicial de docs) · Entrega: **solo local** (ramas y merges locales, sin remoto, sin push ni PR) · Runner: `cargo test` + `pnpm vitest run`.
+Diseño: `docs/specs/2026-12-14-kyra-design.md` · Detalle técnico por tarea: `docs/superpowers/plans/2026-12-14-kyra-plan-1-foundation.md`.
+
+## Specs
+
+- **S1 — Terminal dentro de Kyra.** "pues estaría mejor si estuviera en un sólo lugar todo, es decir, que esté dentro de kyra la terminal"
+  Aceptación: PTY real con xterm.js; `vim`, `htop` y `claude` se comportan como en Terminal.app.
+- **S2 — Kyra no se mete en la terminal.** "su flujo agéntico y el hecho de tener que hacer todo con agentes me afectaba a mi flujo que ya tengo, no es que esté mal pero no va con mi visión de flujo de trabajo."
+  Aceptación: los bytes tecleados llegan al PTY sin cambios y la salida del PTY llega a xterm.js sin cambios (plan T1, T2, T6).
+- **S3 — Las sesiones sobreviven a Kyra.** "que sigan vivos y Kyra se reconecte al abrir, en dado caso que no se pueda reconectar, deberían de guardar lo aprendido y donde se quedaron para poder retomarlo"
+  Aceptación: cerrar Kyra no mata ninguna sesión; al reabrir aparecen todos los carriles con su salida reciente; el estado de cada carril se guarda en disco mientras corre (plan T3, T4, T5, T7). La reanudación del agente (`--resume`) va en el plan de eventos de agente.
+- **S4 — Ligera.** "me gustaría que sea lo más ligero posible, que no me consuma tanta ram como lo hace vscode"
+  Aceptación: tope de historial por terminal (10,000 líneas + 8 MiB); tabla de RAM medida contra VS Code en el mismo workspace (plan T2, T8).
+- **S5 — Varios agentes como carriles.** "si tengo más de un agente ejecutando en paralelo, me gustaría poder ver en Kyra que es lo que está haciendo cada agente y poder mantener una sinergia en ello"
+  Alcance en este feature: cada sesión es un carril visible con comando, carpeta y estado; cada PTY lleva `KYRA_SESSION_ID` (plan T2, T6). Los avisos de choque entre carriles van en otro plan.
+- **S6 — Stack.** "Vamos con Tauri 2, Svelte 5 y xterm.js"
+- **S7 — Se le habla al agente escribiendo.** "que se escriba el texto que tengo que enviar como se hace actualmente con los agentes"
+  Alcance en este feature: la entrada va solo por la terminal; sin botones.
+
+Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no** están en sandbox), diffs, eventos de agente, decisiones, GitHub, logs de contenedores, evidencias.
+
+## Tasks
+
+| ID | Specs | Plan | Ruta | Estado | Commit |
+|---|---|---|---|---|---|
+| T1 | S2 | Task 1: workspace + `kyra-protocol` | pendiente de método de ejecución | pendiente | — |
+| T2 | S2, S4, S5 | Task 2: `Scrollback` + `Session` | pendiente | pendiente | — |
+| T3 | S3 | Task 3: registry + socket server | pendiente | pendiente | — |
+| T4 | S3 | Task 4: snapshot `sessions.json` | pendiente | pendiente | — |
+| T5 | S3, S6 | Task 5: Tauri + `DaemonClient` | pendiente | pendiente | — |
+| T6 | S1, S2, S5, S7 | Task 6: terminal, carriles, pestañas, split | pendiente | pendiente | — |
+| T7 | S3 | Task 7: salir sin matar + restaurar | pendiente | pendiente | — |
+| T8 | S4 | Task 8: línea base de RAM | pendiente | pendiente | — |
+
+Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold generado). Los commits siguen siendo por unidad de trabajo, reviewables; la integración es un merge local a `main`.
+
+## Log
+
+- **L1 (2026-12-14, pedido original, verbatim):** "Con base en el conocimiento de mi stack que usa con agentes de IA, más el conocimiento de APU, me gustaría que analicemos una forma de poder crear un nuevo proyecto con el cual pueda visualizar la información de lo que estoy creando tanto en código con en los .md que se generan. Un IDE personalizado ya que últimamente no uso vscode y quiero adaptar lo nuevo aquí. Analicemos este contexto que generé con ChatGPT en mi celular:" (seguido del documento "Contexto del proyecto: Developer Environment & Agentic Ecosystem").
+- **L2 (2026-12-14):** brainstorming completo; diseño aprobado por el autor ("Lo apruebo, pasemos al plan de implementación"). El diseño se divide en un plan por subsistema; este feature es el plan 1.
+- **L3 (2026-12-14, corrección del autor, verbatim):** "No te olvides de que también usamos odd, podríamos haber creado el plan con odd porque con odd mantenemos todo registrado tanto en el .md como en engram". Se crea este documento y su copia en Engram. El plan técnico se conserva como detalle por tarea, referenciado desde la tabla.
+- **L4 (2026-12-14, autor, verbatim):** "Por cierto, este repo es sólo local, así que todo lo que hagamos será en local, las ramas, merges, etc." La entrega cambia a merges locales; no hay push, PR ni cadena de PRs.
+- **Siguiente paso:** el autor elige el método de ejecución (subagentes recomendado); después se crea el repo y empieza T1.
