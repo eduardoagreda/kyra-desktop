@@ -396,15 +396,42 @@ fn kill_ends_the_session() {
     }
 }
 
+/// Runs `kyra-sessiond serve` with `home` and returns its exit code and stderr; a daemon that keeps running fails.
+fn run_to_exit(home: &std::ffi::OsStr, cwd: &Path) -> (Option<i32>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kyra-sessiond"))
+        .arg("serve")
+        .env("KYRA_HOME", home)
+        .current_dir(cwd)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if start.elapsed() > DEADLINE {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the daemon kept running instead of refusing");
+        }
+        sleep(Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("read stderr");
+    (status.code(), stderr)
+}
+
 #[test]
 fn a_relative_kyra_home_is_refused() {
-    let output = Command::new(env!("CARGO_BIN_EXE_kyra-sessiond"))
-        .arg("serve")
-        .env("KYRA_HOME", "relative/dir")
-        .output()
-        .expect("run");
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let cwd = short_tmp();
+    let (code, stderr) = run_to_exit(std::ffi::OsStr::new("relative/dir"), cwd.path());
+    assert_eq!(code, Some(1));
     assert!(stderr.contains("absolute"), "stderr was: {stderr}");
 }
 
@@ -412,8 +439,7 @@ fn a_relative_kyra_home_is_refused() {
 fn a_socket_path_too_long_for_sun_path_is_a_clear_error() {
     let tmp = short_tmp();
     let home = tmp.path().join("h".repeat(120));
-    let output = daemon_command(&home).output().expect("run");
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (code, stderr) = run_to_exit(home.as_os_str(), tmp.path());
+    assert_eq!(code, Some(1));
     assert!(stderr.contains("too long"), "stderr was: {stderr}");
 }
