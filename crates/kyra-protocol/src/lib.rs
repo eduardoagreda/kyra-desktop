@@ -1,0 +1,151 @@
+//! Framed JSON messages exchanged between the session daemon and the app.
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+
+/// UUID v4 text.
+pub type SessionId = String;
+
+/// Largest accepted frame body, in bytes.
+pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+/// Raw bytes, serialized as standard-alphabet base64.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bytes(pub Vec<u8>);
+
+impl Serialize for Bytes {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        STANDARD.decode(text).map(Bytes).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SpawnSpec {
+    pub command: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum SessionStatus {
+    Running,
+    Exited { code: Option<i32> },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub command: Vec<String>,
+    pub cwd: PathBuf,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    pub status: SessionStatus,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum Request {
+    Create(SpawnSpec),
+    List,
+    Attach { id: SessionId },
+    Input { id: SessionId, data: Bytes },
+    Resize { id: SessionId, cols: u16, rows: u16 },
+    Kill { id: SessionId },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum Message {
+    Created(SessionInfo),
+    Sessions(Vec<SessionInfo>),
+    Replay { id: SessionId, data: Bytes },
+    Output { id: SessionId, data: Bytes },
+    Exited { id: SessionId, code: Option<i32> },
+    Ok,
+    Error { code: String, message: String },
+}
+
+#[derive(Debug)]
+pub enum FrameError {
+    Io(io::Error),
+    TooLarge(usize),
+    Json(serde_json::Error),
+    /// Clean end of stream before any byte of a new frame.
+    Eof,
+}
+
+/// Writes a u32 big-endian length followed by the JSON body.
+pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
+    let body = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    if body.len() > MAX_FRAME {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame exceeds MAX_FRAME"));
+    }
+    w.write_all(&(body.len() as u32).to_be_bytes())?;
+    w.write_all(&body)?;
+    w.flush()
+}
+
+/// Reads one frame; the length is checked before the body is read.
+pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<T, FrameError> {
+    let mut len = [0u8; 4];
+    let mut got = 0;
+    while got < len.len() {
+        match r.read(&mut len[got..]) {
+            Ok(0) if got == 0 => return Err(FrameError::Eof),
+            Ok(0) => return Err(FrameError::Io(io::ErrorKind::UnexpectedEof.into())),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(FrameError::Io(e)),
+        }
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(FrameError::TooLarge(len));
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body).map_err(FrameError::Io)?;
+    serde_json::from_slice(&body).map_err(FrameError::Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_round_trips_through_a_frame() {
+        let req = Request::Input { id: "s1".into(), data: Bytes(vec![0x00, 0xe2, 0x82, 0xff]) };
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &req).unwrap();
+        let back: Request = read_frame(&mut buf.as_slice()).unwrap();
+        assert_eq!(back, req);
+    }
+
+    #[test]
+    fn a_frame_over_the_limit_is_refused_without_reading_its_body() {
+        let buf = ((MAX_FRAME + 1) as u32).to_be_bytes().to_vec();
+        assert!(matches!(read_frame::<_, Request>(&mut buf.as_slice()), Err(FrameError::TooLarge(n)) if n == MAX_FRAME + 1));
+    }
+
+    #[test]
+    fn a_truncated_frame_is_an_error_not_a_hang() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &Request::List).unwrap();
+        buf.truncate(buf.len() - 1);
+        assert!(read_frame::<_, Request>(&mut buf.as_slice()).is_err());
+    }
+
+    #[test]
+    fn an_empty_stream_is_eof() {
+        assert!(matches!(read_frame::<_, Request>(&mut [].as_slice()), Err(FrameError::Eof)));
+    }
+}
