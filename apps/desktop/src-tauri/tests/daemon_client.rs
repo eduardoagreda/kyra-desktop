@@ -1,13 +1,14 @@
 //! The daemon client against the real `kyra-sessiond` binary on a throwaway `KYRA_HOME`.
 //! Build the daemon first (`cargo build -p kyra-sessiond`); `KYRA_SESSIOND_BIN` overrides its path.
 
-use kyra_desktop_lib::daemon::{AttachEvent, DaemonClient};
+use kyra_desktop_lib::daemon::{AttachEvent, Attachments, DaemonClient};
 use kyra_protocol::{read_frame, write_frame, Bytes, Message, Request, SessionStatus, SpawnSpec};
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -60,6 +61,7 @@ fn raw_request(home: &Path, request: &Request) -> Option<Message> {
 struct Cleanup {
     home: PathBuf,
     pids: Vec<u32>,
+    helper: Option<Child>,
     _tmp: TempDir,
 }
 
@@ -69,6 +71,7 @@ impl Cleanup {
         Cleanup {
             home: tmp.path().join("h"),
             pids: Vec::new(),
+            helper: None,
             _tmp: tmp,
         }
     }
@@ -80,6 +83,11 @@ impl Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
+        if let Some(mut helper) = self.helper.take() {
+            // SAFETY: SIGKILL to the helper's own process group.
+            unsafe { libc::kill(-(helper.id() as i32), libc::SIGKILL) };
+            let _ = helper.wait();
+        }
         if let Some(Message::Sessions(list)) = raw_request(&self.home, &Request::List) {
             for info in list {
                 raw_request(&self.home, &Request::Kill { id: info.id });
@@ -106,6 +114,12 @@ fn connect_or_spawn_starts_the_daemon_when_none_runs() {
     let client = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin()).expect("spawn");
     cleanup.pids.extend(client.spawned_pid());
     assert!(client.spawned());
+    let log = std::fs::metadata(cleanup.home.join("sessiond.log")).expect("log");
+    assert_eq!(
+        log.permissions().mode() & 0o777,
+        0o600,
+        "the log is owner-only"
+    );
     assert_eq!(
         client.request(Request::List).expect("list"),
         Message::Sessions(vec![])
@@ -150,7 +164,7 @@ fn helper_spawn_session_and_wait() {
 #[test]
 fn the_daemon_survives_the_client_process() {
     let mut cleanup = Cleanup::new();
-    let mut helper = Command::new(std::env::current_exe().expect("exe"))
+    let helper = Command::new(std::env::current_exe().expect("exe"))
         .args(["--ignored", "--exact", HELPER])
         .env("KYRA_TEST_HOME", &cleanup.home)
         .env("KYRA_SESSIOND_BIN", sessiond_bin())
@@ -160,6 +174,8 @@ fn the_daemon_survives_the_client_process() {
         .process_group(0)
         .spawn()
         .expect("helper");
+    let helper_pid = helper.id();
+    cleanup.helper = Some(helper);
     let marker = cleanup.marker();
     wait_for("the helper's marker", || marker.exists());
     let daemon_pid: u32 = std::fs::read_to_string(&marker)
@@ -169,8 +185,13 @@ fn the_daemon_survives_the_client_process() {
     cleanup.pids.push(daemon_pid);
 
     // SAFETY: SIGKILL to the helper's own process group, which the daemon would share without setsid.
-    unsafe { libc::kill(-(helper.id() as i32), libc::SIGKILL) };
-    helper.wait().expect("helper reaped");
+    unsafe { libc::kill(-(helper_pid as i32), libc::SIGKILL) };
+    cleanup
+        .helper
+        .take()
+        .expect("helper")
+        .wait()
+        .expect("helper reaped");
 
     let client = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin()).expect("reconnect");
     assert!(!client.spawned(), "the original daemon must still be there");
@@ -294,4 +315,109 @@ fn attaching_to_an_unknown_session_reports_the_error_then_ends() {
         AttachEvent::Message(Message::Error { .. })
     ));
     assert!(matches!(recv(&events), AttachEvent::Ended { .. }));
+}
+
+/// Spawns a daemon with one `cat` session and attaches to it; returns once the replay has ended.
+fn attached(
+    cleanup: &mut Cleanup,
+    attachments: &Attachments,
+    keep: impl Fn(AttachEvent) -> bool + Send + 'static,
+) -> (DaemonClient, String) {
+    let client = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin()).expect("spawn");
+    cleanup.pids.extend(client.spawned_pid());
+    let id = match client.request(Request::Create(cat_spec())).expect("create") {
+        Message::Created(info) => info.id,
+        other => panic!("expected Created, got {other:?}"),
+    };
+    attachments
+        .attach(&client, id.clone(), keep)
+        .expect("attach");
+    (client, id)
+}
+
+/// A callback that forwards every event and keeps the stream; returns the receiving end.
+fn forwarding() -> (
+    impl Fn(AttachEvent) -> bool + Send + 'static,
+    Receiver<AttachEvent>,
+) {
+    let (tx, rx) = mpsc::channel();
+    (move |event| tx.send(event).is_ok(), rx)
+}
+
+fn until_replay_end(events: &Receiver<AttachEvent>) {
+    while !matches!(
+        recv(events),
+        AttachEvent::Message(Message::ReplayEnd { .. })
+    ) {}
+}
+
+#[test]
+fn detach_drops_the_stream_without_an_ended_event() {
+    let mut cleanup = Cleanup::new();
+    let attachments = Attachments::default();
+    let (callback, events) = forwarding();
+    let (_client, id) = attached(&mut cleanup, &attachments, callback);
+    until_replay_end(&events);
+    assert!(attachments.contains(&id));
+    assert!(attachments.detach(&id));
+    assert!(!attachments.contains(&id));
+    assert!(!attachments.detach(&id), "a second detach finds nothing");
+    assert!(matches!(
+        events.recv_timeout(DEADLINE),
+        Err(RecvTimeoutError::Disconnected)
+    ));
+}
+
+#[test]
+fn killing_a_session_drops_its_stream() {
+    let mut cleanup = Cleanup::new();
+    let attachments = Attachments::default();
+    let (callback, events) = forwarding();
+    let (client, id) = attached(&mut cleanup, &attachments, callback);
+    until_replay_end(&events);
+    assert!(attachments.kill(&client, "no-such-session".into()).is_err());
+    assert!(
+        attachments.contains(&id),
+        "a kill of an unknown session leaves other streams alone"
+    );
+    attachments.kill(&client, id.clone()).expect("kill");
+    assert!(!attachments.contains(&id));
+}
+
+#[test]
+fn an_ended_stream_removes_its_entry() {
+    let mut cleanup = Cleanup::new();
+    let attachments = Attachments::default();
+    let (callback, events) = forwarding();
+    let (client, _) = attached(&mut cleanup, &attachments, callback);
+    let (callback2, events2) = forwarding();
+    attachments
+        .attach(&client, "no-such-session".into(), callback2)
+        .expect("attach");
+    assert!(matches!(
+        recv(&events2),
+        AttachEvent::Message(Message::Error { .. })
+    ));
+    assert!(matches!(recv(&events2), AttachEvent::Ended { .. }));
+    wait_for("the ended entry to go", || {
+        !attachments.contains("no-such-session")
+    });
+    drop(events);
+}
+
+#[test]
+fn a_callback_that_reports_a_dead_channel_closes_the_stream() {
+    let mut cleanup = Cleanup::new();
+    let attachments = Attachments::default();
+    let (tx, events) = mpsc::channel();
+    let (_client, id) = attached(&mut cleanup, &attachments, move |event| {
+        let _ = tx.send(event);
+        false
+    });
+    assert!(matches!(recv(&events), AttachEvent::Message(_)));
+    wait_for("the entry to go", || !attachments.contains(&id));
+    assert!(matches!(
+        events.recv_timeout(DEADLINE),
+        Err(RecvTimeoutError::Disconnected)
+    ));
 }

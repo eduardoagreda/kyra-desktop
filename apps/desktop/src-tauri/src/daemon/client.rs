@@ -5,7 +5,7 @@ use kyra_protocol::{read_frame, write_frame, FrameError, Message, Request, Sessi
 use serde::Serialize;
 use std::fs::{DirBuilder, OpenOptions};
 use std::net::Shutdown;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -88,6 +88,15 @@ impl DaemonClient {
         read_frame(&mut stream).context("cannot read the reply")
     }
 
+    /// Like `request`, for calls whose only good reply is `Ok`; a daemon `Error` becomes an error.
+    pub fn request_ok(&self, req: Request) -> Result<()> {
+        match self.request(req)? {
+            Message::Ok => Ok(()),
+            Message::Error { code, message } => bail!("daemon error {code}: {message}"),
+            other => bail!("unexpected daemon reply: {other:?}"),
+        }
+    }
+
     /// Attaches on its own connection; `on_event` runs on a reader thread until the stream ends.
     /// Dropping the handle closes the connection, after which no `Ended` event is delivered.
     pub fn attach(
@@ -163,6 +172,7 @@ fn spawn_daemon(home: &Path, bin: &Path) -> Result<u32> {
     let log = OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(&log_path)
         .with_context(|| format!("cannot open {}", log_path.display()))?;
     let log_err = log.try_clone().context("cannot clone the daemon log")?;
