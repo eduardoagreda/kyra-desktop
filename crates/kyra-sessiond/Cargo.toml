@@ -8,6 +8,8 @@ kyra-protocol = { path = "../kyra-protocol" }
 portable-pty.workspace = true
 anyhow.workspace = true
 libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 time.workspace = true
 uuid.workspace = true
 

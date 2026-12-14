@@ -152,6 +152,8 @@ dependencies = [
  "kyra-protocol",
  "libc",
  "portable-pty",
+ "serde",
+ "serde_json",
  "tempfile",
  "time",
  "uuid",
