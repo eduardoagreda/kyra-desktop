@@ -123,7 +123,9 @@ fn a_listener_may_register_another_listener_without_deadlock() {
         inner.on_change(Box::new(|_| {}));
         let _ = tx.send(());
     }));
-    let _info = registry.create(spec(&["sleep", "30"])).expect("create");
+    // Off-thread, so a deadlock fails the bounded wait below instead of hanging the test.
+    let creator = Arc::clone(&registry);
+    std::thread::spawn(move || creator.create(spec(&["sleep", "30"])));
     rx.recv_timeout(Duration::from_secs(2))
         .expect("listener ran to completion");
 }
