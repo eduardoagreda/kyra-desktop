@@ -106,3 +106,26 @@ fn created_at_is_rfc3339_utc() {
             .expect("rfc3339");
     assert!(created.ends_with('Z') && parsed.offset().is_utc());
 }
+
+#[test]
+fn kill_terminates_a_child_that_ignores_hup() {
+    let (s, _dir) = spawn(
+        "s-kill",
+        &["sh", "-c", "trap '' HUP; printf READY; exec sleep 100"],
+    );
+    s.wait_for_output(b"READY");
+    s.session.kill().expect("kill");
+    wait_until("on_exit", || s.exit.lock().unwrap().is_some());
+    assert!(matches!(
+        s.session.info().status,
+        SessionStatus::Exited { .. }
+    ));
+}
+
+#[test]
+fn kill_after_exit_is_an_error() {
+    let (s, _dir) = spawn("s-late-kill", &["sh", "-c", "exit 0"]);
+    wait_until("on_exit", || s.exit.lock().unwrap().is_some());
+    let error = s.session.kill().expect_err("kill after exit");
+    assert!(format!("{error:#}").contains("already exited"));
+}

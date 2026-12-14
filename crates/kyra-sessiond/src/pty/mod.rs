@@ -3,13 +3,16 @@
 use anyhow::{bail, Context, Result};
 use kyra_protocol::SpawnSpec;
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 pub struct PtyProcess {
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    pid: Option<u32>,
+    reaped: AtomicBool,
 }
 
 impl PtyProcess {
@@ -36,10 +39,13 @@ impl PtyProcess {
             .spawn_command(command)
             .with_context(|| format!("spawn {program}"))?;
         let killer = child.clone_killer();
+        let pid = child.process_id();
         Ok(Self {
             master: Mutex::new(pair.master),
             child: Mutex::new(child),
             killer: Mutex::new(killer),
+            pid,
+            reaped: AtomicBool::new(false),
         })
     }
 
@@ -56,18 +62,46 @@ impl PtyProcess {
         lock(&self.master).resize(size(cols, rows))
     }
 
+    /// Politely asks the child to hang up (SIGHUP); it may ignore this.
     pub fn kill(&self) -> Result<()> {
+        if self.has_exited() {
+            bail!("child already exited");
+        }
         lock(&self.killer).kill().context("kill child")
+    }
+
+    /// SIGKILL; a no-op once the child is reaped. The reap-vs-signal window is a few instructions wide.
+    pub fn kill_hard(&self) -> Result<()> {
+        let Some(pid) = self.pid.filter(|_| !self.has_exited()) else {
+            return Ok(());
+        };
+        let pid = libc::pid_t::try_from(pid).context("pid out of range")?;
+        // SAFETY: plain syscall on a pid this process spawned and has not reaped.
+        if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
+            return Err(io::Error::last_os_error()).context("SIGKILL child");
+        }
+        Ok(())
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.reaped.load(Ordering::SeqCst)
     }
 
     /// Blocks until the child exits; `None` when no code is available.
     pub fn wait(&self) -> Result<Option<i32>> {
-        let status = lock(&self.child).wait().context("wait for child")?;
+        let status = lock(&self.child).wait();
+        self.reaped.store(true, Ordering::SeqCst);
+        let status = status.context("wait for child")?;
         match i32::try_from(status.exit_code()) {
             Ok(code) => Ok(Some(code)),
             Err(_) => bail!("exit code out of range"),
         }
     }
+}
+
+/// True for the errors a PTY reader sees when the child side closes (EIO on macOS/Linux).
+pub fn is_pty_closed(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::EIO)
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
