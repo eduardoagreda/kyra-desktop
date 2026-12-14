@@ -2,4 +2,4 @@
 
 mod snapshot;
 
-pub use snapshot::{read_snapshot, write_snapshot};
+pub use snapshot::{preserve_previous, read_snapshot, snapshot_path, write_snapshot};

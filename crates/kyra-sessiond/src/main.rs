@@ -3,7 +3,7 @@
 use anyhow::{bail, Result};
 use kyra_sessiond::ipc::{serve, Instance};
 use kyra_sessiond::paths::kyra_home;
-use kyra_sessiond::persistence::write_snapshot;
+use kyra_sessiond::persistence::{preserve_previous, snapshot_path, write_snapshot};
 use kyra_sessiond::sessions::Registry;
 use std::env;
 use std::process::ExitCode;
@@ -27,13 +27,19 @@ fn run() -> Result<()> {
         bail!("Kyra home must be an absolute path, got {}", home.display());
     }
     let instance = Instance::acquire(&home)?;
+    if let Err(error) = preserve_previous(&home) {
+        eprintln!(
+            "kyra-sessiond: cannot preserve {}: {error}",
+            snapshot_path(&home).display()
+        );
+    }
     let registry = Registry::new();
     let snapshot_home = home.clone();
     registry.on_change(Box::new(move |sessions| {
         if let Err(error) = write_snapshot(&snapshot_home, &sessions) {
             eprintln!(
                 "kyra-sessiond: cannot write {}: {error}",
-                snapshot_home.join("sessions.json").display()
+                snapshot_path(&snapshot_home).display()
             );
         }
     }));

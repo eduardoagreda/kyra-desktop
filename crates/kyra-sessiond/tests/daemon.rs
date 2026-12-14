@@ -46,8 +46,16 @@ fn daemon_command(home: &Path) -> Command {
 }
 
 fn start_daemon() -> Daemon {
+    start_daemon_seeded(|_| {})
+}
+
+/// Like `start_daemon`, but `seed` can lay files into the (private) home before the daemon runs.
+fn start_daemon_seeded(seed: impl FnOnce(&Path)) -> Daemon {
     let tmp = short_tmp();
     let home = tmp.path().join("h");
+    std::fs::create_dir(&home).expect("home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    seed(&home);
     let child = daemon_command(&home).spawn().expect("spawn daemon");
     Daemon {
         child,
@@ -294,6 +302,22 @@ fn the_snapshot_tracks_create_and_exit() {
     assert_eq!(snapshot["sessions"].as_array().map(Vec::len), Some(1));
     assert_eq!(snapshot["sessions"][0]["id"], info.id.as_str());
     assert_eq!(mode(&daemon.home.join("sessions.json")), 0o600);
+}
+
+#[test]
+fn a_restart_keeps_the_previous_snapshot() {
+    let old = r#"{"version":1,"sessions":[{"id":"old-lane","command":["sh"],"cwd":"/tmp","created_at":"2026-12-14T09:00:00Z","status":"Running"}]}"#;
+    let daemon = start_daemon_seeded(|home| {
+        std::fs::write(home.join("sessions.json"), old).expect("seed");
+    });
+    let info = connect(&daemon.home).create(&["sh", "-c", "exit 0"]);
+    let current = wait_for_snapshot(&daemon.home, |v| v["sessions"][0]["id"] == info.id.as_str());
+    assert_eq!(current["sessions"].as_array().map(Vec::len), Some(1));
+    let text = std::fs::read_to_string(daemon.home.join("sessions.prev.json")).expect("prev kept");
+    let prev: serde_json::Value = serde_json::from_str(&text).expect("prev json");
+    assert_eq!(prev["sessions"][0]["id"], "old-lane");
+    assert_eq!(prev["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(mode(&daemon.home.join("sessions.prev.json")), 0o600);
 }
 
 #[test]
