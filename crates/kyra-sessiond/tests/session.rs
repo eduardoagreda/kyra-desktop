@@ -129,3 +129,52 @@ fn kill_after_exit_is_an_error() {
     let error = s.session.kill().expect_err("kill after exit");
     assert!(format!("{error:#}").contains("already exited"));
 }
+
+fn drain_until_exited(
+    rx: &std::sync::mpsc::Receiver<kyra_protocol::Message>,
+) -> (Vec<u8>, Option<i32>) {
+    let mut seen = Vec::new();
+    loop {
+        match rx
+            .recv_timeout(DEADLINE)
+            .expect("message before the deadline")
+        {
+            kyra_protocol::Message::Output { data, .. } => seen.extend_from_slice(&data.0),
+            kyra_protocol::Message::Exited { code, .. } => return (seen, code),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_stuck_reader_cannot_delay_exited_beyond_the_drain_bound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The first chunk parks the reader for 3 s; Exited must not wait for it past DRAIN_TIMEOUT (1 s).
+    let session = Session::spawn(
+        "stuck".into(),
+        spec(&["sh", "-c", "printf x; exit 5"], dir.path()),
+        Box::new(|_| sleep(Duration::from_secs(3))),
+        Box::new(|_| {}),
+    )
+    .expect("spawn");
+    let start = Instant::now();
+    let (_, rx) = session.attach();
+    let (_, code) = drain_until_exited(&rx);
+    assert_eq!(code, Some(5));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "waited {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn attaching_after_exit_yields_the_scrollback_then_exited() {
+    let (s, _dir) = spawn("late", &["sh", "-c", "printf done; exit 6"]);
+    wait_until("exit", || s.exit.lock().unwrap().is_some());
+    let (replay, rx) = s.session.attach();
+    assert!(contains(&replay, b"done"));
+    let (seen, code) = drain_until_exited(&rx);
+    assert!(seen.is_empty());
+    assert_eq!(code, Some(6));
+}

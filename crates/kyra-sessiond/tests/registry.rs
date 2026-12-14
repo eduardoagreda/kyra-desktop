@@ -54,6 +54,19 @@ fn on_change_reports_the_full_list_after_create_and_exit() {
 }
 
 #[test]
+fn on_change_fires_right_after_a_create() {
+    let registry = Registry::new();
+    let rx = subscribe(&registry);
+    let info = registry.create(spec(&["sleep", "30"])).expect("create");
+    let list = rx
+        .recv_timeout(Duration::from_millis(200))
+        .expect("notified by the create itself");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, info.id);
+    registry.kill(&info.id).expect("kill");
+}
+
+#[test]
 fn on_change_fires_right_after_a_kill_request() {
     let registry = Registry::new();
     // Ignores SIGHUP, so the exit only lands after the 500 ms SIGKILL escalation.
