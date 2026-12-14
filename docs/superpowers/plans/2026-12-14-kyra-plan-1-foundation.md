@@ -41,22 +41,34 @@ kyra/
   Cargo.toml                         workspace
   crates/kyra-protocol/src/lib.rs    messages + frame codec
   crates/kyra-sessiond/src/
-    main.rs                          binary entry: paths, lock, serve
+    main.rs                          composition root only: paths, lock, wiring, serve (no logic)
     paths.rs                         KYRA_HOME resolution
-    scrollback.rs                    capped ring of output bytes
-    session.rs                       one PTY + child + reader thread
-    registry.rs                      sessions by id, attach fan-out
-    server.rs                        Unix socket accept loop, request handling
-    snapshot.rs                      sessions.json, atomic writes
+    sessions/                        core: what a session is (knows nothing of socket or disk)
+      mod.rs
+      scrollback.rs                  capped ring of output bytes
+      session.rs                     one live session: PtyProcess + scrollback + callbacks
+      registry.rs                    sessions by id, attach fan-out, change notifications
+    pty/                             adapter: portable-pty
+      mod.rs                         PtyProcess: spawn, reader, writer, resize, kill, wait
+    ipc/                             adapter: Unix socket
+      mod.rs
+      server.rs                      accept loop, Request -> registry calls -> Message
+    persistence/                     adapter: disk
+      mod.rs
+      snapshot.rs                    sessions.json, atomic writes
   crates/kyra-sessiond/tests/        integration tests (real daemon in a temp KYRA_HOME)
   apps/desktop/                      Tauri 2 + Svelte 5 app
-    src-tauri/src/daemon_client.rs   connect-or-spawn, request/response, attach stream
-    src-tauri/src/commands.rs        Tauri commands
-    src/lib/terminal/Terminal.svelte xterm.js view of one session
-    src/lib/lanes/lanes.ts           lane store (pure reducer)
-    src/lib/lanes/LaneList.svelte
-    src/lib/layout/Workspace.svelte  tabs + split
-    src/lib/input.ts                 onData string -> UTF-8 bytes
+    src-tauri/src/daemon/client.rs   adapter: connect-or-spawn, request/response, attach stream
+    src-tauri/src/commands/session.rs adapter: Tauri commands the UI calls
+    src-tauri/src/lifecycle.rs       app exit (never kills) and restore on reopen
+    src/lib/platform/tauri.ts        the ONLY module that imports @tauri-apps/api
+    src/lib/features/terminal/Terminal.svelte  xterm.js view of one session
+    src/lib/features/terminal/input.ts         onData string -> UTF-8 bytes
+    src/lib/features/lanes/lanes.ts            lane store (pure reducer)
+    src/lib/features/lanes/LaneList.svelte
+    src/lib/features/workspace/Workspace.svelte  tabs + split
+
+Dependency rule (spec S8): `sessions/` imports only `kyra-protocol` types and `pty/`; it never imports `ipc/` or `persistence/`. `main.rs` wires them. Svelte components import `platform/tauri.ts`, never `@tauri-apps/api` directly. No trait "just in case": a trait appears only when a second implementation or a test needs it.
   scripts/measure-ram.sh
   docs/perf/ram-baseline.md
 ```
@@ -122,8 +134,8 @@ kyra/
 ### Task 2: `Scrollback` and `Session`
 
 **Files:**
-- Create: `crates/kyra-sessiond/Cargo.toml`, `src/scrollback.rs`, `src/session.rs`, `src/paths.rs`
-- Test: unit tests in `scrollback.rs`; `crates/kyra-sessiond/tests/session.rs`
+- Create: `crates/kyra-sessiond/Cargo.toml`, `src/sessions/mod.rs`, `src/sessions/scrollback.rs`, `src/sessions/session.rs`, `src/pty/mod.rs`, `src/paths.rs`, and `src/lib.rs` exposing the modules so integration tests can use them
+- Test: unit tests in `sessions/scrollback.rs`; `crates/kyra-sessiond/tests/session.rs`
 
 **Interfaces:**
 - Consumes: `SpawnSpec`, `SessionInfo`, `SessionStatus` (Task 1)
@@ -136,7 +148,7 @@ kyra/
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
-// scrollback.rs
+// sessions/scrollback.rs
 #[test] fn keeps_only_the_last_max_lines() {
     let mut sb = Scrollback::new(3, 1 << 20);
     for i in 0..10 { sb.push(format!("l{i}\n").as_bytes()); }
@@ -177,7 +189,7 @@ kyra/
 ### Task 3: Registry and socket server (single instance, stale socket, reattach)
 
 **Files:**
-- Create: `src/registry.rs`, `src/server.rs`, `src/main.rs`
+- Create: `src/sessions/registry.rs`, `src/ipc/mod.rs`, `src/ipc/server.rs`, `src/main.rs`
 - Test: `crates/kyra-sessiond/tests/daemon.rs`
 
 **Interfaces:**
@@ -187,6 +199,7 @@ kyra/
   - Files in `KYRA_HOME`: `sessiond.sock`, `sessiond.lock`
   - Protocol behavior: each connection sends `Request`s. `Attach` answers with one `Replay` (the scrollback) and then streams `Output`/`Exited` for that id on the same connection until it closes. Closing a connection never kills a session. Unknown id → `Error{code:"unknown_session"}`.
   - `fn serve(home: &Path) -> anyhow::Result<()>`
+  - `Registry::on_change(&self, f: Box<dyn Fn(Vec<SessionInfo>) + Send + Sync>)`: called with the full current list after every create, exit and kill. Task 4 subscribes to it from `main.rs`.
 
 - [ ] **Step 1: Write the failing tests** (each starts the real binary with `KYRA_HOME` set to a fresh tempdir; a helper `connect(home) -> UnixStream` retries for up to 3 s)
 
@@ -221,8 +234,8 @@ kyra/
 ### Task 4: Lane snapshot (`sessions.json`) for resume
 
 **Files:**
-- Create: `src/snapshot.rs`; Modify: `src/registry.rs` (call it on every create/exit/kill)
-- Test: unit tests in `snapshot.rs`; one case added to `tests/daemon.rs`
+- Create: `src/persistence/mod.rs`, `src/persistence/snapshot.rs`; Modify: `src/main.rs` (subscribe to the registry's change notification from Task 3 and call `write_snapshot` with the current list). The registry never imports `persistence/`.
+- Test: unit tests in `persistence/snapshot.rs`; one case added to `tests/daemon.rs`
 
 **Interfaces:**
 - Produces:
@@ -257,7 +270,7 @@ This is the "guardar mientras corre" part of spec §6.1.1. Agent session ids and
 ### Task 5: Tauri app scaffold and `DaemonClient`
 
 **Files:**
-- Create: `apps/desktop/` via `pnpm create tauri-app` (template: Svelte + TypeScript, Tauri 2), then `src-tauri/src/daemon_client.rs`, `src-tauri/src/commands.rs`
+- Create: `apps/desktop/` via `pnpm create tauri-app` (template: Svelte + TypeScript, Tauri 2), then `src-tauri/src/daemon/mod.rs`, `src-tauri/src/daemon/client.rs`, `src-tauri/src/commands/mod.rs`, `src-tauri/src/commands/session.rs`
 - Test: `apps/desktop/src-tauri/tests/daemon_client.rs`
 
 **Interfaces:**
@@ -291,8 +304,8 @@ This is the "guardar mientras corre" part of spec §6.1.1. Agent session ids and
 ### Task 6: Terminal view, input passthrough, lanes, tabs and split
 
 **Files:**
-- Create: `src/lib/input.ts`, `src/lib/lanes/lanes.ts`, `src/lib/lanes/LaneList.svelte`, `src/lib/terminal/Terminal.svelte`, `src/lib/layout/Workspace.svelte`; Modify: `src/App.svelte`
-- Test: `src/lib/input.test.ts`, `src/lib/lanes/lanes.test.ts` (vitest)
+- Create: `src/lib/platform/tauri.ts` (typed wrappers over the Task 5 commands; the only importer of `@tauri-apps/api`), `src/lib/features/terminal/input.ts`, `src/lib/features/terminal/Terminal.svelte`, `src/lib/features/lanes/lanes.ts`, `src/lib/features/lanes/LaneList.svelte`, `src/lib/features/workspace/Workspace.svelte`; Modify: `src/App.svelte`
+- Test: `src/lib/features/terminal/input.test.ts`, `src/lib/features/lanes/lanes.test.ts` (vitest)
 
 **Interfaces:**
 - Consumes: Tauri commands (Task 5)

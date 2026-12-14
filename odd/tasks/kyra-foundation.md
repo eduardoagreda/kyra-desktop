@@ -19,6 +19,8 @@ Diseño: `docs/specs/2026-12-14-kyra-design.md` · Detalle técnico por tarea: `
 - **S6 — Stack.** "Vamos con Tauri 2, Svelte 5 y xterm.js"
 - **S8 — Buenas prácticas.** "no te olvides de buenas prácticas, principios de desarrollo de software, arquitectura limpia, etc."
   Aceptación (cada tarea y cada revisión): las dependencias apuntan hacia adentro (`kyra-protocol` no depende de nada de Kyra; la lógica de sesiones no conoce el socket ni Tauri; la UI no conoce el formato del socket); una responsabilidad por archivo/módulo; SOLID y DRY sin abstracciones prematuras (YAGNI); errores tipados y propagados, nunca tragados ni `unwrap()` en código de producción; nombres que dicen qué hacen.
+- **S9 — Estructura de carpetas que no haya que rehacer.** "la estructura de carpetas, en Apu tuvimos que reorganizar todo"
+  Aceptación: el árbol del plan (sección File Structure) se respeta; `sessions/` no importa `ipc/` ni `persistence/`; `main.rs` sin lógica; ningún componente Svelte importa `@tauri-apps/api` fuera de `platform/tauri.ts`; ningún archivo concentra responsabilidades de otro módulo.
 - **S7 — Se le habla al agente escribiendo.** "que se escriba el texto que tengo que enviar como se hace actualmente con los agentes"
   Alcance en este feature: la entrada va solo por la terminal; sin botones.
 
@@ -29,7 +31,7 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | ID | Specs | Plan | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
 | T1 | S2, S8 | Task 1: workspace + `kyra-protocol` | delegada (subagente sonnet + revisor) | hecha, revisión aprobada | 19914df, edcc7e2, d523679 |
-| T2 | S2, S4, S5 | Task 2: `Scrollback` + `Session` | pendiente | pendiente | — |
+| T2 | S2, S4, S5, S8, S9 | Task 2: `Scrollback` + `Session` + `pty/` | delegada (subagente + revisor) | en curso | — |
 | T3 | S3 | Task 3: registry + socket server | pendiente | pendiente | — |
 | T4 | S3 | Task 4: snapshot `sessions.json` | pendiente | pendiente | — |
 | T5 | S3, S6 | Task 5: Tauri + `DaemonClient` | pendiente | pendiente | — |
@@ -47,5 +49,6 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L4 (2026-12-14, autor, verbatim):** "Por cierto, este repo es sólo local, así que todo lo que hagamos será en local, las ramas, merges, etc." La entrega cambia a merges locales; no hay push, PR ni cadena de PRs.
 - **L5 (2026-12-14, autor, verbatim):** "Por cierto, no te olvides de buenas prácticas, principios de desarrollo de software, arquitectura limpia, etc." Se agrega S8; aplica a todas las tareas desde T2 y se revisa también en T1.
 - **L6 (2026-12-14):** el autor elige ejecución con subagentes. Repo local creado (`main` 016ddaa) y rama `FEATURE-Kyra_foundation`. T1 hecha: la ronda de corrección encontró que la prueba de frame truncado no podía fallar (`is_err()` aceptaba un error JSON); ahora exige `Io(UnexpectedEof)`.
-- **L7 (2026-12-14, autor, verbatim):** "Claro, también un buen arbol de trabajo, no nos vaya a pasar como en Apu que tuvimos que rehacer todo". Pendiente aclarar si es el árbol de carpetas o el worktree de git; T2 espera esa respuesta.
-- **Siguiente paso:** aclarar L7; luego T2.
+- **L7 (2026-12-14, autor, verbatim):** "Claro, también un buen arbol de trabajo, no nos vaya a pasar como en Apu que tuvimos que rehacer todo".
+- **L8 (2026-12-14, autor, verbatim):** "la estructura de carpetas, en Apu tuvimos que reorganizar todo". Se propone estructura por capacidad (`sessions/` núcleo; `pty/`, `ipc/`, `persistence/` adaptadores; `main.rs` solo arma; en la app `daemon/`, `commands/`, `lifecycle.rs`, `features/*` y `platform/tauri.ts` como único punto de contacto con Tauri). El registro avisa cambios y `main.rs` los conecta al guardado. Aprobada: "Sí, la apruebo, arranca la tarea 2". Se agrega S9 y se ajustan las rutas del plan (T2–T7).
+- **Siguiente paso:** T2.
