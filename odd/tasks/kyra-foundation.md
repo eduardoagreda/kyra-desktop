@@ -46,4 +46,6 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L3 (2026-12-14, corrección del autor, verbatim):** "No te olvides de que también usamos odd, podríamos haber creado el plan con odd porque con odd mantenemos todo registrado tanto en el .md como en engram". Se crea este documento y su copia en Engram. El plan técnico se conserva como detalle por tarea, referenciado desde la tabla.
 - **L4 (2026-12-14, autor, verbatim):** "Por cierto, este repo es sólo local, así que todo lo que hagamos será en local, las ramas, merges, etc." La entrega cambia a merges locales; no hay push, PR ni cadena de PRs.
 - **L5 (2026-12-14, autor, verbatim):** "Por cierto, no te olvides de buenas prácticas, principios de desarrollo de software, arquitectura limpia, etc." Se agrega S8; aplica a todas las tareas desde T2 y se revisa también en T1.
-- **Siguiente paso:** el autor elige el método de ejecución (subagentes recomendado); después se crea el repo y empieza T1.
+- **L6 (2026-12-14):** el autor elige ejecución con subagentes. Repo local creado (`main` 016ddaa) y rama `FEATURE-Kyra_foundation`. T1 hecha: la ronda de corrección encontró que la prueba de frame truncado no podía fallar (`is_err()` aceptaba un error JSON); ahora exige `Io(UnexpectedEof)`.
+- **L7 (2026-12-14, autor, verbatim):** "Claro, también un buen arbol de trabajo, no nos vaya a pasar como en Apu que tuvimos que rehacer todo". Pendiente aclarar si es el árbol de carpetas o el worktree de git; T2 espera esa respuesta.
+- **Siguiente paso:** aclarar L7; luego T2.
