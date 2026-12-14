@@ -1,0 +1,419 @@
+//! End-to-end tests: the real `kyra-sessiond` binary on a throwaway `KYRA_HOME`.
+
+use kyra_protocol::{
+    read_frame, write_frame, Bytes, Message, Request, SessionInfo, SessionStatus, SpawnSpec,
+};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+const DEADLINE: Duration = Duration::from_secs(5);
+
+/// A daemon that is always killed when the test ends.
+struct Daemon {
+    child: Child,
+    home: PathBuf,
+    _tmp: TempDir,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Short path: macOS limits `sun_path` to about 104 bytes.
+fn short_tmp() -> TempDir {
+    tempfile::Builder::new()
+        .prefix("k")
+        .tempdir_in("/tmp")
+        .expect("tempdir")
+}
+
+fn daemon_command(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kyra-sessiond"));
+    command.arg("serve").env("KYRA_HOME", home);
+    command
+}
+
+fn start_daemon() -> Daemon {
+    let tmp = short_tmp();
+    let home = tmp.path().join("h");
+    let child = daemon_command(&home).spawn().expect("spawn daemon");
+    Daemon {
+        child,
+        home,
+        _tmp: tmp,
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+}
+
+fn connect(home: &Path) -> Client {
+    let start = Instant::now();
+    loop {
+        match UnixStream::connect(home.join("sessiond.sock")) {
+            Ok(stream) => {
+                stream.set_read_timeout(Some(DEADLINE)).expect("timeout");
+                return Client { stream };
+            }
+            Err(error) => {
+                assert!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "daemon never accepted: {error}"
+                );
+                sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+impl Client {
+    fn send(&mut self, request: &Request) {
+        write_frame(&mut self.stream, request).expect("send");
+    }
+
+    fn recv(&mut self) -> Message {
+        read_frame(&mut self.stream).expect("recv")
+    }
+
+    fn request(&mut self, request: &Request) -> Message {
+        self.send(request);
+        self.recv()
+    }
+
+    fn create(&mut self, command: &[&str]) -> SessionInfo {
+        let spec = SpawnSpec {
+            command: command.iter().map(|s| s.to_string()).collect(),
+            cwd: PathBuf::from("/tmp"),
+            env: BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        match self.request(&Request::Create(spec)) {
+            Message::Created(info) => info,
+            other => panic!("expected Created, got {other:?}"),
+        }
+    }
+
+    fn list(&mut self) -> Vec<SessionInfo> {
+        match self.request(&Request::List) {
+            Message::Sessions(list) => list,
+            other => panic!("expected Sessions, got {other:?}"),
+        }
+    }
+
+    /// Reads messages until `pick` returns a value.
+    fn recv_until<T>(&mut self, mut pick: impl FnMut(Message) -> Option<T>) -> T {
+        loop {
+            let message = self.recv();
+            if let Some(found) = pick(message) {
+                return found;
+            }
+        }
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[test]
+fn a_session_outlives_its_client_and_replays_on_reattach() {
+    let daemon = start_daemon();
+    let mut a = connect(&daemon.home);
+    let info = a.create(&["sh", "-c", "echo ready; sleep 30"]);
+    drop(a);
+
+    let mut b = connect(&daemon.home);
+    let start = Instant::now();
+    loop {
+        b.send(&Request::Attach {
+            id: info.id.clone(),
+        });
+        match b.recv() {
+            Message::Replay { data, .. } if contains(&data.0, b"ready") => return,
+            Message::Replay { .. } => {}
+            other => panic!("expected Replay, got {other:?}"),
+        }
+        assert!(start.elapsed() < DEADLINE, "never replayed `ready`");
+        // A second attach on the same connection would interleave streams: use a fresh one.
+        b = connect(&daemon.home);
+        sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn two_clients_attached_to_one_session_both_get_output() {
+    let daemon = start_daemon();
+    let mut owner = connect(&daemon.home);
+    let info = owner.create(&["cat"]);
+    let mut a = connect(&daemon.home);
+    let mut b = connect(&daemon.home);
+    for client in [&mut a, &mut b] {
+        let first = client.request(&Request::Attach {
+            id: info.id.clone(),
+        });
+        assert!(matches!(first, Message::Replay { .. }), "got {first:?}");
+    }
+    let sent = owner.request(&Request::Input {
+        id: info.id.clone(),
+        data: Bytes(b"x-marker\n".to_vec()),
+    });
+    assert_eq!(sent, Message::Ok);
+    for client in [&mut a, &mut b] {
+        let mut seen = Vec::new();
+        client.recv_until(|m| match m {
+            Message::Output { data, .. } => {
+                seen.extend_from_slice(&data.0);
+                contains(&seen, b"x-marker").then_some(())
+            }
+            _ => None,
+        });
+    }
+}
+
+#[test]
+fn a_second_daemon_exits_nonzero_and_leaves_the_first_serving() {
+    let first = start_daemon();
+    let mut client = connect(&first.home);
+    assert!(client.list().is_empty());
+
+    let mut second = daemon_command(&first.home)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run second daemon");
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = second.try_wait().expect("try_wait") {
+            break status;
+        }
+        if start.elapsed() > DEADLINE {
+            let _ = second.kill();
+            panic!("the second daemon kept running instead of refusing");
+        }
+        sleep(Duration::from_millis(20));
+    };
+    assert!(!status.success());
+    let mut stderr = String::new();
+    second
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("read stderr");
+    assert!(stderr.contains("already running"), "stderr was: {stderr}");
+
+    assert!(client.list().is_empty(), "first daemon stopped answering");
+    assert!(connect(&first.home).list().is_empty());
+}
+
+#[test]
+fn a_stale_socket_file_is_replaced() {
+    let tmp = short_tmp();
+    let home = tmp.path().join("h");
+    std::fs::create_dir(&home).expect("home");
+    std::fs::write(home.join("sessiond.sock"), b"stale").expect("stale file");
+    let child = daemon_command(&home).spawn().expect("spawn");
+    let daemon = Daemon {
+        child,
+        home,
+        _tmp: tmp,
+    };
+    assert!(connect(&daemon.home).list().is_empty());
+}
+
+#[test]
+fn an_exit_while_detached_is_listed_with_its_code() {
+    let daemon = start_daemon();
+    let mut a = connect(&daemon.home);
+    let info = a.create(&["sh", "-c", "exit 3"]);
+    drop(a);
+    sleep(Duration::from_secs(1));
+    let listed = connect(&daemon.home).list();
+    let found = listed
+        .iter()
+        .find(|s| s.id == info.id)
+        .expect("session kept");
+    assert_eq!(found.status, SessionStatus::Exited { code: Some(3) });
+}
+
+#[test]
+fn an_unknown_session_is_an_error_message() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    for request in [
+        Request::Attach { id: "nope".into() },
+        Request::Input {
+            id: "nope".into(),
+            data: Bytes(vec![]),
+        },
+        Request::Resize {
+            id: "nope".into(),
+            cols: 1,
+            rows: 1,
+        },
+        Request::Kill { id: "nope".into() },
+    ] {
+        match client.request(&request) {
+            Message::Error { code, .. } => assert_eq!(code, "unknown_session", "for {request:?}"),
+            other => panic!("expected Error for {request:?}, got {other:?}"),
+        }
+    }
+    assert!(client.list().is_empty(), "connection must stay usable");
+}
+
+#[test]
+fn the_home_is_private_and_the_socket_owner_only() {
+    let daemon = start_daemon();
+    connect(&daemon.home);
+    assert_eq!(mode(&daemon.home), 0o700);
+    assert_eq!(mode(&daemon.home.join("sessiond.sock")), 0o600);
+}
+
+#[test]
+fn every_output_byte_arrives_before_exited() {
+    let daemon = start_daemon();
+    let mut owner = connect(&daemon.home);
+    let script = "sleep 0.3; head -c 300000 /dev/zero | tr '\\0' x; printf tail; exit 4";
+    let info = owner.create(&["sh", "-c", script]);
+    let mut client = connect(&daemon.home);
+    client.send(&Request::Attach {
+        id: info.id.clone(),
+    });
+    let mut seen = Vec::new();
+    let code = client.recv_until(|m| match m {
+        Message::Replay { data, .. } | Message::Output { data, .. } => {
+            seen.extend_from_slice(&data.0);
+            None
+        }
+        Message::Exited { code, .. } => Some(code),
+        other => panic!("unexpected {other:?}"),
+    });
+    assert_eq!(code, Some(4));
+    assert_eq!(seen.iter().filter(|&&b| b == b'x').count(), 300_000);
+    assert!(seen.ends_with(b"tail"), "tail missing before Exited");
+}
+
+#[test]
+fn attaching_mid_stream_loses_and_repeats_nothing() {
+    let daemon = start_daemon();
+    let mut owner = connect(&daemon.home);
+    let info = owner.create(&["sh", "-c", "i=0; while :; do echo $i; i=$((i+1)); done"]);
+    // Wait until the session is demonstrably producing before attaching.
+    let mut probe = connect(&daemon.home);
+    probe.send(&Request::Attach {
+        id: info.id.clone(),
+    });
+    probe.recv_until(|m| matches!(m, Message::Output { .. }).then_some(()));
+    drop(probe);
+
+    let mut client = connect(&daemon.home);
+    client.send(&Request::Attach {
+        id: info.id.clone(),
+    });
+    let mut seen = match client.recv() {
+        Message::Replay { data, .. } => data.0,
+        other => panic!("expected Replay first, got {other:?}"),
+    };
+    let mut live = 0;
+    while live < 300 {
+        match client.recv() {
+            Message::Output { data, .. } => {
+                seen.extend_from_slice(&data.0);
+                live += 1;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let text = String::from_utf8(seen).expect("utf8");
+    let numbers: Vec<u64> = text
+        .split("\r\n")
+        .skip(1) // the replay may start mid-line
+        .filter(|l| !l.is_empty())
+        .map(|l| l.parse().expect("a number per line"))
+        .collect();
+    assert!(numbers.len() > 100, "too little data: {}", numbers.len());
+    // The last element may be a partial line, so check all but it.
+    for pair in numbers[..numbers.len() - 1].windows(2) {
+        assert_eq!(pair[1], pair[0] + 1, "gap or repeat near {}", pair[0]);
+    }
+    let _ = client.request(&Request::Kill { id: info.id });
+}
+
+#[test]
+fn a_blocked_input_write_does_not_block_other_clients() {
+    let daemon = start_daemon();
+    let mut a = connect(&daemon.home);
+    let info = a.create(&["sleep", "30"]);
+    // `sleep` never reads, so the PTY input queue fills and the write blocks.
+    let flood = Bytes(b"x\n".repeat(500_000));
+    a.send(&Request::Input {
+        id: info.id.clone(),
+        data: flood,
+    });
+    sleep(Duration::from_millis(300));
+    let mut b = connect(&daemon.home);
+    assert_eq!(b.list().len(), 1, "List must answer while a write is stuck");
+}
+
+#[test]
+fn kill_ends_the_session() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = client.create(&["sleep", "30"]);
+    assert_eq!(
+        client.request(&Request::Kill {
+            id: info.id.clone()
+        }),
+        Message::Ok
+    );
+    let start = Instant::now();
+    loop {
+        let listed = client.list();
+        if matches!(listed[0].status, SessionStatus::Exited { .. }) {
+            return;
+        }
+        assert!(start.elapsed() < DEADLINE, "session never exited");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_relative_kyra_home_is_refused() {
+    let output = Command::new(env!("CARGO_BIN_EXE_kyra-sessiond"))
+        .arg("serve")
+        .env("KYRA_HOME", "relative/dir")
+        .output()
+        .expect("run");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("absolute"), "stderr was: {stderr}");
+}
+
+#[test]
+fn a_socket_path_too_long_for_sun_path_is_a_clear_error() {
+    let tmp = short_tmp();
+    let home = tmp.path().join("h".repeat(120));
+    let output = daemon_command(&home).output().expect("run");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("too long"), "stderr was: {stderr}");
+}

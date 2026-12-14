@@ -1,0 +1,101 @@
+use kyra_protocol::{SessionInfo, SessionStatus, SpawnSpec};
+use kyra_sessiond::sessions::Registry;
+use std::collections::BTreeMap;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+const DEADLINE: Duration = Duration::from_secs(5);
+
+fn spec(command: &[&str]) -> SpawnSpec {
+    SpawnSpec {
+        command: command.iter().map(|s| s.to_string()).collect(),
+        cwd: "/tmp".into(),
+        env: BTreeMap::new(),
+        cols: 80,
+        rows: 24,
+    }
+}
+
+fn subscribe(registry: &Registry) -> Receiver<Vec<SessionInfo>> {
+    let (tx, rx) = channel();
+    registry.on_change(Box::new(move |list| {
+        let _ = tx.send(list);
+    }));
+    rx
+}
+
+fn next(rx: &Receiver<Vec<SessionInfo>>) -> Vec<SessionInfo> {
+    rx.recv_timeout(DEADLINE).expect("change notification")
+}
+
+#[test]
+fn on_change_reports_the_full_list_after_create_and_exit() {
+    let registry = Registry::new();
+    let rx = subscribe(&registry);
+    let first = registry
+        .create(spec(&["sh", "-c", "sleep 0.3; exit 2"]))
+        .expect("create");
+    let second = registry.create(spec(&["sleep", "30"])).expect("create");
+
+    // Drain until the first session's exit shows up in a full two-element list.
+    let latest = loop {
+        let list = next(&rx);
+        let exited = list
+            .iter()
+            .any(|s| s.id == first.id && s.status == SessionStatus::Exited { code: Some(2) });
+        if exited && list.len() == 2 {
+            break list;
+        }
+    };
+    assert!(latest
+        .iter()
+        .any(|s| s.id == second.id && s.status == SessionStatus::Running));
+    registry.kill(&second.id).expect("kill");
+}
+
+#[test]
+fn on_change_fires_right_after_a_kill_request() {
+    let registry = Registry::new();
+    // Ignores SIGHUP, so the exit only lands after the 500 ms SIGKILL escalation.
+    let info = registry
+        .create(spec(&["sh", "-c", "trap '' HUP; sleep 30"]))
+        .expect("create");
+    std::thread::sleep(Duration::from_millis(300));
+    let rx = subscribe(&registry);
+    registry.kill(&info.id).expect("kill");
+    let list = rx
+        .recv_timeout(Duration::from_millis(200))
+        .expect("notified by the kill itself");
+    assert_eq!(list.len(), 1);
+}
+
+#[test]
+fn a_subscriber_that_never_reads_does_not_stall_the_session() {
+    let registry = Registry::new();
+    let rx = subscribe(&registry);
+    let info = registry
+        .create(spec(&[
+            "sh",
+            "-c",
+            "sleep 0.3; head -c 3000000 /dev/zero | tr '\\0' x",
+        ]))
+        .expect("create");
+    let (_replay, attached) = registry.attach(&info.id).expect("attach");
+    // Never read `attached`: the session must still reach Exited.
+    loop {
+        let list = next(&rx);
+        if list
+            .iter()
+            .all(|s| matches!(s.status, SessionStatus::Exited { .. }))
+        {
+            break;
+        }
+    }
+    drop(attached);
+}
+
+#[test]
+fn attach_to_an_unknown_id_is_a_typed_error() {
+    let registry = Registry::new();
+    assert!(registry.attach("nope").is_err());
+}

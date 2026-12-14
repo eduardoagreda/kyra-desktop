@@ -9,6 +9,7 @@ portable-pty.workspace = true
 anyhow.workspace = true
 libc.workspace = true
 time.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
