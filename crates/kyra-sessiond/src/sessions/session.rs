@@ -3,8 +3,9 @@
 use super::scrollback::Scrollback;
 use crate::pty::{is_pty_closed, PtyProcess};
 use anyhow::{Context, Result};
-use kyra_protocol::{SessionId, SessionInfo, SessionStatus, SpawnSpec};
+use kyra_protocol::{Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::io::{self, Read, Write};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -14,6 +15,8 @@ use time::OffsetDateTime;
 const READ_CHUNK: usize = 8192;
 /// How long a child gets to honour SIGHUP before it is SIGKILLed.
 const KILL_GRACE: Duration = Duration::from_millis(500);
+/// How long an exit waits for the reader to drain; a grandchild holding the PTY open must not block it forever.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub type OnOutput = Box<dyn Fn(&[u8]) + Send>;
 pub type OnExit = Box<dyn Fn(Option<i32>) + Send>;
@@ -24,8 +27,14 @@ pub struct Session {
     created_at: String,
     process: Arc<PtyProcess>,
     writer: Mutex<Box<dyn Write + Send>>,
-    scrollback: Arc<Mutex<Scrollback>>,
-    status: Arc<Mutex<SessionStatus>>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+/// State touched by the reader, the waiter and `attach`; one lock keeps replay and live stream gap-free.
+struct Shared {
+    scrollback: Scrollback,
+    status: SessionStatus,
+    subscribers: Vec<Sender<Message>>,
 }
 
 impl Session {
@@ -38,17 +47,28 @@ impl Session {
         let process = Arc::new(PtyProcess::spawn(&spec, &[("KYRA_SESSION_ID", &id)])?);
         let reader = process.reader()?;
         let writer = process.writer()?;
-        let scrollback = Arc::new(Mutex::new(Scrollback::default()));
-        let status = Arc::new(Mutex::new(SessionStatus::Running));
+        let shared = Arc::new(Mutex::new(Shared {
+            scrollback: Scrollback::default(),
+            status: SessionStatus::Running,
+            subscribers: Vec::new(),
+        }));
         let created_at = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .context("format created_at")?;
 
-        spawn_reader(id.clone(), reader, Arc::clone(&scrollback), on_output);
+        let (drained_tx, drained_rx) = channel();
+        spawn_reader(
+            id.clone(),
+            reader,
+            Arc::clone(&shared),
+            on_output,
+            drained_tx,
+        );
         spawn_waiter(
             id.clone(),
             Arc::clone(&process),
-            Arc::clone(&status),
+            Arc::clone(&shared),
+            drained_rx,
             on_exit,
         );
 
@@ -58,8 +78,7 @@ impl Session {
             created_at,
             process,
             writer: Mutex::new(writer),
-            scrollback,
-            status,
+            shared,
         })
     }
 
@@ -93,20 +112,38 @@ impl Session {
             command: self.spec.command.clone(),
             cwd: self.spec.cwd.clone(),
             created_at: self.created_at.clone(),
-            status: relock(&self.status).clone(),
+            status: relock(&self.shared).status.clone(),
         }
     }
 
     pub fn scrollback(&self) -> Vec<u8> {
-        relock(&self.scrollback).snapshot()
+        relock(&self.shared).scrollback.snapshot()
+    }
+
+    /// Scrollback so far plus a stream of every later `Output`, then `Exited`; no byte lost or repeated.
+    pub fn attach(&self) -> (Vec<u8>, Receiver<Message>) {
+        let (tx, rx) = channel();
+        let mut shared = relock(&self.shared);
+        let replay = shared.scrollback.snapshot();
+        match shared.status {
+            SessionStatus::Running => shared.subscribers.push(tx),
+            SessionStatus::Exited { code } => {
+                let _ = tx.send(Message::Exited {
+                    id: self.id.clone(),
+                    code,
+                });
+            }
+        }
+        (replay, rx)
     }
 }
 
 fn spawn_reader(
     id: SessionId,
     mut reader: Box<dyn Read + Send>,
-    scrollback: Arc<Mutex<Scrollback>>,
+    shared: Arc<Mutex<Shared>>,
     on_output: OnOutput,
+    drained: Sender<()>,
 ) {
     thread::spawn(move || {
         let mut buf = [0u8; READ_CHUNK];
@@ -114,7 +151,7 @@ fn spawn_reader(
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    relock(&scrollback).push(&buf[..n]);
+                    publish(&id, &shared, &buf[..n]);
                     on_output(&buf[..n]);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -125,13 +162,29 @@ fn spawn_reader(
                 }
             }
         }
+        drop(drained);
     });
 }
 
+/// Appends to the scrollback and fans out under one lock; channel sends never block.
+fn publish(id: &SessionId, shared: &Mutex<Shared>, data: &[u8]) {
+    let mut shared = relock(shared);
+    shared.scrollback.push(data);
+    shared.subscribers.retain(|tx| {
+        tx.send(Message::Output {
+            id: id.clone(),
+            data: Bytes(data.to_vec()),
+        })
+        .is_ok()
+    });
+}
+
+/// Reports the exit only after the reader finished (or `DRAIN_TIMEOUT`), so `Exited` follows all output.
 fn spawn_waiter(
     id: SessionId,
     process: Arc<PtyProcess>,
-    status: Arc<Mutex<SessionStatus>>,
+    shared: Arc<Mutex<Shared>>,
+    drained: Receiver<()>,
     on_exit: OnExit,
 ) {
     thread::spawn(move || {
@@ -139,7 +192,18 @@ fn spawn_waiter(
             eprintln!("kyra-sessiond: session {id}: {error:#}");
             None
         });
-        *relock(&status) = SessionStatus::Exited { code };
+        // The reader never sends: it signals completion by dropping its sender.
+        let _ = drained.recv_timeout(DRAIN_TIMEOUT);
+        {
+            let mut shared = relock(&shared);
+            shared.status = SessionStatus::Exited { code };
+            for tx in shared.subscribers.drain(..) {
+                let _ = tx.send(Message::Exited {
+                    id: id.clone(),
+                    code,
+                });
+            }
+        }
         on_exit(code);
     });
 }
