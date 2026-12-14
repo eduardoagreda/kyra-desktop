@@ -31,8 +31,8 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | ID | Specs | Plan | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
 | T1 | S2, S8 | Task 1: workspace + `kyra-protocol` | delegada (subagente sonnet + revisor) | hecha, revisión aprobada | 19914df, edcc7e2, d523679 |
-| T2 | S2, S4, S5, S8, S9 | Task 2: `Scrollback` + `Session` + `pty/` | delegada (subagente + revisor) | en curso | — |
-| T3 | S3 | Task 3: registry + socket server | pendiente | pendiente | — |
+| T2 | S2, S4, S5, S8, S9 | Task 2: `Scrollback` + `Session` + `pty/` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | 16d3bfa, a060cb9 |
+| T3 | S3, S8, S9 | Task 3: registry + socket server | delegada (subagente + revisor) | en curso | — |
 | T4 | S3 | Task 4: snapshot `sessions.json` | pendiente | pendiente | — |
 | T5 | S3, S6 | Task 5: Tauri + `DaemonClient` | pendiente | pendiente | — |
 | T6 | S1, S2, S5, S7 | Task 6: terminal, carriles, pestañas, split | pendiente | pendiente | — |
@@ -51,4 +51,5 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L6 (2026-12-14):** el autor elige ejecución con subagentes. Repo local creado (`main` 016ddaa) y rama `FEATURE-Kyra_foundation`. T1 hecha: la ronda de corrección encontró que la prueba de frame truncado no podía fallar (`is_err()` aceptaba un error JSON); ahora exige `Io(UnexpectedEof)`.
 - **L7 (2026-12-14, autor, verbatim):** "Claro, también un buen arbol de trabajo, no nos vaya a pasar como en Apu que tuvimos que rehacer todo".
 - **L8 (2026-12-14, autor, verbatim):** "la estructura de carpetas, en Apu tuvimos que reorganizar todo". Se propone estructura por capacidad (`sessions/` núcleo; `pty/`, `ipc/`, `persistence/` adaptadores; `main.rs` solo arma; en la app `daemon/`, `commands/`, `lifecycle.rs`, `features/*` y `platform/tauri.ts` como único punto de contacto con Tauri). El registro avisa cambios y `main.rs` los conecta al guardado. Aprobada: "Sí, la apruebo, arranca la tarea 2". Se agrega S9 y se ajustan las rutas del plan (T2–T7).
-- **Siguiente paso:** T2.
+- **L9 (2026-12-14):** T2 hecha. La revisión encontró que terminar una sesión mandaba solo SIGHUP (un proceso que lo ignora sobrevivía) y podía señalar un pid reutilizado; corregido con escalada a SIGKILL y error tipado si ya terminó. Autor: "Va, sigue con la tarea 3".
+- **Siguiente paso:** T3.
