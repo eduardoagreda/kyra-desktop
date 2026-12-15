@@ -3,7 +3,7 @@
   import { Terminal } from "@xterm/xterm";
   import "@xterm/xterm/css/xterm.css";
   import { onMount } from "svelte";
-  import { terminalTheme } from "../../platform/theme";
+  import { terminalFont, terminalTheme } from "../../platform/theme";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
   import { encodeBinary, encodeInput } from "./input";
   import { createTerminalSession } from "./session";
@@ -20,7 +20,7 @@
   let restoring = $state(false);
 
   onMount(() => {
-    const term = new Terminal({ scrollback: 10000, theme: terminalTheme });
+    const term = new Terminal({ scrollback: 10000, theme: terminalTheme, ...terminalFont });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);

@@ -24,6 +24,11 @@ export const terminalTheme = {
   selectionBackground: palette.selection,
 };
 
+export const terminalFont = {
+  fontSize: 13,
+  fontFamily: '"SF Mono", Menlo, Monaco, monospace',
+};
+
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
 /** `:root` block exposing each palette color as `--k-<name>` for component styles. */
