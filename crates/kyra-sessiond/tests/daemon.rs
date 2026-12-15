@@ -730,3 +730,24 @@ fn a_missing_folder_replies_bad_cwd_and_creates_nothing() {
     );
     assert_eq!(client.list().len(), 0);
 }
+
+#[test]
+fn a_relative_folder_replies_bad_cwd_and_creates_nothing() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let spec = SpawnSpec {
+        command: vec!["sleep".into(), "30".into()],
+        cwd: PathBuf::from("src"),
+        env: BTreeMap::new(),
+        cols: 80,
+        rows: 24,
+    };
+    assert_eq!(
+        client.request(&Request::Create(spec)),
+        Message::Error {
+            code: "bad_cwd".into(),
+            message: "Folder must be a full path: src".into(),
+        }
+    );
+    assert_eq!(client.list().len(), 0);
+}

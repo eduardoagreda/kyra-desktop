@@ -21,6 +21,8 @@ pub enum RegistryError {
     StillRunning(SessionId),
     /// The spec's folder does not exist or is not a directory.
     BadCwd(PathBuf),
+    /// The spec's folder is relative: it would resolve against the daemon's own cwd.
+    RelativeCwd(PathBuf),
 }
 
 impl fmt::Display for RegistryError {
@@ -33,6 +35,7 @@ impl fmt::Display for RegistryError {
             Self::Resize(e) => write!(f, "cannot resize session: {e:#}"),
             Self::StillRunning(id) => write!(f, "session {id} is still running"),
             Self::BadCwd(path) => write!(f, "Folder not found: {}", path.display()),
+            Self::RelativeCwd(path) => write!(f, "Folder must be a full path: {}", path.display()),
         }
     }
 }
@@ -60,8 +63,11 @@ impl Registry {
         relock(&self.listeners).push(Arc::from(f));
     }
 
-    /// Refuses a missing or non-directory `cwd` before spawning: the PTY would fall back to `$HOME` silently.
+    /// Refuses a relative, missing or non-directory `cwd` before spawning: the PTY would open elsewhere silently.
     pub fn create(self: &Arc<Self>, spec: SpawnSpec) -> Result<SessionInfo, RegistryError> {
+        if spec.cwd.is_relative() {
+            return Err(RegistryError::RelativeCwd(spec.cwd));
+        }
         if !spec.cwd.is_dir() {
             return Err(RegistryError::BadCwd(spec.cwd));
         }
