@@ -146,8 +146,8 @@
     display: grid;
     grid-template-columns: 260px 1fr;
     height: 100vh;
-    background: #111;
-    color: #ddd;
+    background: var(--k-surface);
+    color: var(--k-text);
     font: 13px system-ui, sans-serif;
   }
   aside {
@@ -155,13 +155,39 @@
     flex-direction: column;
     min-height: 0;
     overflow-y: auto;
-    border-right: 1px solid #2a2a2a;
+    border-right: 1px solid var(--k-border);
   }
   aside form {
     display: flex;
     flex-direction: column;
     gap: 4px;
     padding: 8px;
+  }
+  aside form :global(input) {
+    padding: 6px 8px;
+    border: 1px solid var(--k-border);
+    border-radius: 6px;
+    background: var(--k-canvas);
+    color: var(--k-text);
+  }
+  aside form :global(input:focus) {
+    outline: none;
+    border-color: var(--k-accent);
+  }
+  aside form button {
+    padding: 6px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--k-accent-strong);
+    color: var(--k-text);
+    cursor: pointer;
+  }
+  aside form button:hover:not(:disabled) {
+    background: var(--k-accent);
+  }
+  aside form button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   section {
     display: flex;

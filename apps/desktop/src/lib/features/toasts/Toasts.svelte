@@ -36,13 +36,13 @@
     align-items: flex-start;
     gap: 8px;
     padding: 10px 12px;
-    border: 1px solid #2a2a2a;
-    border-left: 3px solid #d9534f;
+    border: 1px solid var(--k-border);
+    border-left: 3px solid var(--k-danger);
     border-radius: 6px;
-    background: #1b1f26;
-    color: #ddd;
+    background: var(--k-raised);
+    color: var(--k-text);
     font: 13px system-ui, sans-serif;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 6px 20px var(--k-shadow);
   }
   .message {
     flex: 1;
