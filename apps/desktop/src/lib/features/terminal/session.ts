@@ -42,7 +42,11 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
   let generations = 0;
 
   const report = (what: string) => (error: unknown) => view.problem(`${what}: ${describe(error)}`);
-  const gate = createInputGate(createInputQueue(backend.input, report("input")));
+  // A key typed while the process was dying fails once it is gone; a read-only terminal shows no error for it.
+  const reportInput = (error: unknown) => {
+    if (!gate.sealed()) report("input")(error);
+  };
+  const gate = createInputGate(createInputQueue(backend.input, reportInput));
   if (deps.alreadyExited) gate.seal();
   let exitShown = false;
 
@@ -82,6 +86,7 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
         }
         case "exited":
           gate.seal();
+          view.problem(null);
           if (exitShown) break;
           exitShown = true;
           terminal.write(exitLine(action.code));
