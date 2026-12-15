@@ -9,6 +9,7 @@
     onCloseView,
     onNewTerminal,
     onFocusFolder,
+    onDaemonRestarted,
     onQuitRequested,
     preferencesLoad,
     preferencesSave,
@@ -124,8 +125,13 @@
       toasts.push(`listening for Cmd+L: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
+    const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
+      toasts.push(`listening for session service restarts: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
     return () => {
       window.removeEventListener("focus", refresh);
+      stopRestartListening.then((stop) => stop());
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());
       stopAutoRefresh();

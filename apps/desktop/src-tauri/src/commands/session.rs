@@ -2,7 +2,7 @@
 //! as text, or as `{ code, message }` when the message is meant for the user as is.
 
 use super::folder::resolve_folder;
-use crate::daemon::{AttachEvent, Attachments, DaemonClient};
+use crate::daemon::{AttachEvent, Attachments, DaemonClient, DaemonUnreachable};
 use crate::lifecycle;
 use anyhow::{anyhow, Result};
 use kyra_protocol::{Message, Request, SessionInfo, SpawnSpec};
@@ -28,6 +28,12 @@ pub enum CommandError {
 
 impl From<anyhow::Error> for CommandError {
     fn from(error: anyhow::Error) -> Self {
+        if let Some(unreachable) = error.downcast_ref::<DaemonUnreachable>() {
+            return CommandError::Refused {
+                code: "daemon_unreachable".into(),
+                message: unreachable.to_string(),
+            };
+        }
         match error.downcast::<DaemonRefusal>() {
             Ok(DaemonRefusal { code, message }) => CommandError::Refused { code, message },
             Err(error) => CommandError::Failed(format!("{error:#}")),
@@ -184,6 +190,18 @@ mod tests {
         assert_eq!(
             json(CommandError::from(refusal)),
             serde_json::json!({ "code": "bad_cwd", "message": "Folder not found: /x" })
+        );
+    }
+
+    #[test]
+    fn an_unreachable_daemon_crosses_as_a_refusal_with_only_its_human_message() {
+        let error = anyhow::Error::from(DaemonUnreachable).context("listing sessions");
+        assert_eq!(
+            json(CommandError::from(error)),
+            serde_json::json!({
+                "code": "daemon_unreachable",
+                "message": "Kyra's session service stopped and could not be started again."
+            })
         );
     }
 

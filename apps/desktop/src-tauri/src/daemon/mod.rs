@@ -5,7 +5,7 @@ mod client;
 mod input;
 
 pub use attachments::Attachments;
-pub use client::{AttachEvent, AttachHandle, DaemonClient};
+pub use client::{AttachEvent, AttachHandle, DaemonClient, DaemonUnreachable};
 pub use input::{InputChannel, PendingInput, Unconfirmed};
 
 use anyhow::{bail, Context, Result};

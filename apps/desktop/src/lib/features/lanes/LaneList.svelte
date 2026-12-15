@@ -134,6 +134,9 @@
   .dot.exited {
     background: var(--k-idle);
   }
+  .dot.lost {
+    background: var(--k-danger);
+  }
   .empty {
     padding: 8px;
     opacity: 0.6;
