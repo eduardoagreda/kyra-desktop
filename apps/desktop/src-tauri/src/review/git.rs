@@ -46,7 +46,7 @@ const DIFFING: [&str; 6] = [
     "show",
 ];
 /// What git says on a line of its own when it fails, and how it is told. Its text stays here: it can hold content.
-const CAUSES: [(&str, &str); 7] = [
+const CAUSES: [(&str, &str); 9] = [
     (
         "not a git repository",
         "this folder is not in a git repository",
@@ -60,10 +60,15 @@ const CAUSES: [(&str, &str); 7] = [
     ("index file corrupt", "the index is damaged"),
     ("index file smaller than expected", "the index is damaged"),
     ("unable to map index file", "the index is damaged"),
+    (
+        "from promisor remote",
+        "part of the history is not on this computer",
+    ),
+    ("error: open(\"", "a file could not be read"),
 ];
 
 /// Placed before every subcommand.
-const GLOBAL_ARGS: [&str; 13] = [
+const GLOBAL_ARGS: [&str; 17] = [
     "--no-optional-locks",
     "--no-pager",
     // A path is only itself: no `*`, no `:(top)` magic.
@@ -81,6 +86,12 @@ const GLOBAL_ARGS: [&str; 13] = [
     // By name. A configured order would move a file's patch away from the start, and one that is missing fails.
     "-c",
     "diff.orderFile=/dev/null",
+    // Git's own defaults: how close two changes have to be to print as one, and where a block that fits in more than
+    // one place is drawn.
+    "-c",
+    "diff.interHunkContext=0",
+    "-c",
+    "diff.indentHeuristic=true",
 ];
 
 /// Goes before the subcommand when an argument is a name git printed. On a Mac git recomposes the accents of its
@@ -228,6 +239,8 @@ impl Git {
             .current_dir(dir)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
+            // A clone without its whole history would download what it lacks, and write it in the repo.
+            .env("GIT_NO_LAZY_FETCH", "1")
             .env("LC_ALL", "C")
             .env("PATH", self.path());
         for name in REDIRECTING {
