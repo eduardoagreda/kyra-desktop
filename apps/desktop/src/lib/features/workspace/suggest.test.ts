@@ -108,10 +108,12 @@ describe("folder suggestions", () => {
     expect(h.view().open).toBe(false);
   });
 
-  it("tab with several suggestions and none highlighted leaves the field", async () => {
+  it("tab with several suggestions and none highlighted does nothing: the list stays as it was", async () => {
     const h = await shown(THREE);
-    expect(h.suggest.key("Tab")).toEqual({ kind: "pass" });
-    expect(h.view().active).toBe(-1);
+    expect(h.suggest.key("Tab")).toEqual({ kind: "handled" });
+    expect(h.view()).toEqual({ items: THREE, active: -1, open: true });
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    expect(h.requests).toHaveLength(1);
   });
 
   it("keys pressed before the answer for new text never accept the old list", async () => {
