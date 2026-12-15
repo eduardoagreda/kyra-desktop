@@ -18,12 +18,19 @@ test("listing after reopen restores every lane exactly once", () => {
   expect(s.map((l) => l.id)).toEqual(["a", "b"]);
 });
 
-test("a listed lane carries command, folder and its daemon status", () => {
+test("a listed lane carries command, folder, start time and its daemon status", () => {
   const s = lanesReducer([], {
     kind: "listed",
     sessions: [info("a"), info("b", { Exited: { code: 7 } }), info("c", { Exited: { code: null } })],
   });
-  expect(s[0]).toEqual({ id: "a", command: ["/bin/zsh", "-l"], cwd: "/tmp", status: "running", exitCode: null });
+  expect(s[0]).toEqual({
+    id: "a",
+    command: ["/bin/zsh", "-l"],
+    cwd: "/tmp",
+    createdAt: "2026-12-14T00:00:00Z",
+    status: "running",
+    exitCode: null,
+  });
   expect(s[1]).toMatchObject({ status: "exited", exitCode: 7 });
   expect(s[2]).toMatchObject({ status: "exited", exitCode: null });
 });

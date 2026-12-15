@@ -6,6 +6,8 @@ export type Lane = {
   id: string;
   command: string[];
   cwd: string;
+  /** RFC 3339, UTC, from the daemon. */
+  createdAt: string;
   status: "running" | "exited";
   exitCode: number | null;
 };
@@ -21,6 +23,7 @@ function toLane(info: SessionInfo): Lane {
     id: info.id,
     command: info.command,
     cwd: info.cwd,
+    createdAt: info.created_at,
     status: exited ? "exited" : "running",
     exitCode: info.status === "Running" ? null : info.status.Exited.code,
   };
