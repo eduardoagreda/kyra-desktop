@@ -513,11 +513,18 @@ fn a_git_that_fails_while_counting_is_an_error_and_not_a_binary() {
     let failing = git_after(tmp.path(), &format!("{COMPARING} && exit 9"));
     let error = changes(&failing, repo.path()).expect_err("git failed");
     assert!(error.to_string().contains("git diff"), "{error}");
-    // The base's content is missing from the repo.
+    // The base's content is missing from the repo: the file is still listed, and not as a binary.
     let id = repo.git(&["rev-parse", "HEAD:lost.txt"]);
     let object = format!(".git/objects/{}/{}", &id[..2], &id[2..]);
     fs::remove_file(repo.path().join(object)).expect("rm");
-    assert!(changes(&git(), repo.path()).is_err());
+    let list = changes_of(&repo);
+    assert_uncounted(
+        &repo,
+        &list,
+        "lost.txt",
+        "part of the history is not on this",
+    );
+    assert_eq!(counts(&list, "other.txt"), (Some(1), Some(1)));
 }
 
 #[test]
@@ -996,40 +1003,204 @@ fn a_failure_tells_its_cause_in_plain_words_and_never_in_gits() {
 #[test]
 fn a_real_failure_is_told_by_its_cause() {
     let repo = branch_repo();
-    let error = |repo: &TestRepo| {
-        let result = changes(&git(), repo.path());
-        format!("{:#}", result.expect_err("fails"))
-    };
-    repo.write(".gitattributes", "*.ts filter=gone\n");
-    repo.git(&["config", "filter.gone.clean", "kyra-no-such-tool"]);
-    repo.git(&["config", "filter.gone.required", "true"]);
-    repo.write("b.ts", "two\n");
-    let text = error(&repo);
-    assert!(text.contains("a required filter failed"), "{text}");
     repo.write(".git/index", "DIRC");
-    let text = error(&repo);
+    let text = format!("{:#}", changes(&git(), repo.path()).expect_err("fails"));
     assert!(text.contains("the index is damaged"), "{text}");
 }
 
-#[test]
-fn a_tracked_file_that_cannot_be_read_fails_the_list_and_says_so() {
-    let repo = branch_repo();
-    repo.write("b.ts", "two\n");
-    let path = repo.path().join("b.ts");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
-    if fs::File::open(&path).is_ok() {
-        return; // Root reads everything.
-    }
-    let error = changes(&git(), repo.path()).expect_err("fails");
+fn counts(list: &Changes, path: &str) -> (Option<u32>, Option<u32>) {
+    let found = file(list, path);
+    (found.added, found.removed)
+}
+
+/// `path` is listed without counts, and opening it tells `cause`.
+fn assert_uncounted(repo: &TestRepo, list: &Changes, path: &str, cause: &str) {
+    let found = file(list, path);
+    assert_eq!((found.added, found.removed), (None, None), "{path}");
+    let (base, old) = (&list.base.commit, found.old_path.as_deref());
+    let error = file_view(&git(), repo.path(), base, path, old).expect_err(path);
     let text = format!("{error:#}");
-    assert!(text.contains("a file could not be read"), "{text}");
-    assert!(!text.contains("Permission denied"), "{text}");
+    assert!(text.contains(cause), "{path}: {text}");
+}
+
+/// Makes every `*.x` file go through a required filter whose program is missing.
+fn break_filter(repo: &TestRepo) {
+    repo.write(".git/info/attributes", "*.x filter=gone\n");
+    repo.git(&["config", "filter.gone.clean", "kyra-no-such-tool"]);
+    repo.git(&["config", "filter.gone.required", "true"]);
+}
+
+/// Beside whatever a test breaks: an edited rename, an edit not committed, a deletion, a touched file, and a binary
+/// changed in a commit and touched since.
+fn repo_with_good_changes(more: &[&str]) -> TestRepo {
+    let repo = TestRepo::new();
+    let long = |name: &str| {
+        (1..=20)
+            .map(|n| format!("{name} {n}\n"))
+            .collect::<String>()
+    };
+    for name in ["old", "edited", "deleted", "touched"].iter().chain(more) {
+        repo.write(name, long(name));
+    }
+    repo.write("image", "\0old");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.git(&["mv", "old", "new"]);
+    repo.write("new", long("old") + "more\n");
+    repo.write("image", "\0new");
+    repo.commit("rename");
+    repo.write("edited", long("edited") + "more\n");
+    repo.git(&["rm", "-q", "deleted"]);
+    touch_without_changing(&repo, "touched");
+    touch_without_changing(&repo, "image");
+    repo
+}
+
+fn assert_good_changes(list: &Changes) {
+    let new = file(list, "new");
+    assert_eq!((new.kind, new.uncommitted), (ChangeKind::Renamed, false));
+    assert_eq!(new.old_path.as_deref(), Some("old"));
+    assert_eq!(counts(list, "new"), (Some(1), Some(0)));
+    let edited = file(list, "edited");
+    assert_eq!(
+        (edited.kind, edited.uncommitted),
+        (ChangeKind::Modified, true)
+    );
+    assert_eq!(counts(list, "edited"), (Some(1), Some(0)));
+    assert_eq!(file(list, "deleted").kind, ChangeKind::Deleted);
+    assert_eq!(counts(list, "deleted"), (Some(0), Some(20)));
+    assert!(!paths(list).contains(&"touched"), "{list:?}");
+    assert_eq!(counts(list, "image"), (None, None));
+    assert!(!file(list, "image").uncommitted);
+}
+
+const FILTER: &str = "a required filter failed or is missing";
+
+#[test]
+fn a_failing_filter_costs_only_its_own_files_their_counts() {
+    let repo = repo_with_good_changes(&["tracked.x", "committed.x", "lost.x", "lost.txt"]);
+    repo.write("committed.x", "c\n");
+    let committed = fs::File::open(repo.path().join("committed.x")).expect("open");
+    let older = std::time::SystemTime::now() - Duration::from_secs(60);
+    committed.set_modified(older).expect("touch");
+    repo.git(&["commit", "-q", "-m", "c", "committed.x"]);
+    for name in ["lost.x", "lost.txt"] {
+        repo.git(&["rm", "-q", "--cached", name]);
+        repo.write(name, "l\n");
+    }
+    let before = fs::read(repo.path().join("tracked.x")).expect("read");
+    break_filter(&repo);
+    // Of another size, and of the same one in the second the index was written: git then runs the filter just to
+    // name what changed.
+    let same_size = vec![b'z'; before.len()];
+    for content in [b"t\n".to_vec(), same_size] {
+        touch_without_changing(&repo, "image");
+        let off = [
+            "-c",
+            "filter.gone.clean=",
+            "-c",
+            "filter.gone.required=false",
+        ];
+        repo.git(&[&off[..], &["update-index", "--force-write-index"]].concat());
+        repo.write("tracked.x", content);
+        let list = changes_of(&repo);
+        assert_good_changes(&list);
+        for name in ["tracked.x", "lost.x"] {
+            let found = file(&list, name);
+            assert_eq!(
+                (found.kind, found.uncommitted),
+                (ChangeKind::Modified, true)
+            );
+            assert_uncounted(&repo, &list, name, FILTER);
+        }
+        // Its new content is in the index, so git has nothing to filter.
+        assert_eq!(counts(&list, "committed.x"), (Some(1), Some(20)));
+        assert!(!file(&list, "committed.x").uncommitted);
+        assert_eq!(counts(&list, "lost.txt"), (Some(1), Some(20)));
+    }
+}
+
+#[test]
+fn a_tracked_file_that_cannot_be_read_costs_only_itself_its_counts() {
+    let repo = repo_with_good_changes(&["closed"]);
+    repo.write("closed", "c\n");
+    repo.write("closed-new", "n\n");
+    repo.git(&["add", "closed-new"]);
+    repo.write("closed-new", "n2\n");
+    for name in ["closed", "closed-new"] {
+        let path = repo.path().join(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
+        if fs::File::open(&path).is_ok() {
+            return; // Root reads everything.
+        }
+    }
+    let list = changes_of(&repo);
+    assert_good_changes(&list);
+    assert_eq!(file(&list, "closed").kind, ChangeKind::Modified);
+    assert_eq!(file(&list, "closed-new").kind, ChangeKind::Added);
+    for name in ["closed", "closed-new"] {
+        assert!(file(&list, name).uncommitted);
+        assert_uncounted(&repo, &list, name, "could not");
+    }
+}
+
+/// A git that writes a line in `<dir>/runs` each time it is started.
+fn counting_git(dir: &Path) -> (Git, PathBuf) {
+    let runs = dir.join("runs");
+    (
+        git_after(dir, &format!("echo >> '{}'", runs.display())),
+        runs,
+    )
+}
+
+#[test]
+fn the_runs_of_git_do_not_grow_with_the_files_it_cannot_compare() {
+    let names: Vec<String> = (0..300).map(|n| format!("{n:03}.x")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let repo = repo_with_good_changes(&names);
+    for name in &names {
+        repo.write(name, "x\n");
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (counting, log) = counting_git(tmp.path());
+    let runs = || {
+        let _ = fs::remove_file(&log);
+        let list = changes(&counting, repo.path()).expect("changes");
+        (list, fs::read_to_string(&log).expect("read").len())
+    };
+    let (list, normal) = runs();
+    assert_eq!(counts(&list, "000.x"), (Some(1), Some(20)));
+    // Nothing more than one diff, one status, one list of untracked files, and what finds the base.
+    assert!(normal <= 11, "{normal}");
+    break_filter(&repo);
+    let (list, broken) = runs();
+    assert!(broken <= 100, "{broken}");
+    assert_good_changes(&list);
+    for name in names {
+        assert_eq!(counts(&list, name), (None, None), "{name}");
+    }
+}
+
+#[test]
+fn a_timeout_while_counting_still_fails_the_list() {
+    let repo = repo_with_good_changes(&["tracked.x"]);
+    repo.write("tracked.x", "t\n");
+    break_filter(&repo);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // The whole diff fails, and the one of a few files never ends.
+    let body = "case \"$*\" in *--numstat*tracked.x*) exec sleep 300;; esac";
+    let bin = git_after(tmp.path(), body).bin().to_path_buf();
+    let slow = Git::new(bin, Duration::from_secs(2));
+    let error = changes(&slow, repo.path()).expect_err("times out");
+    assert!(error.to_string().contains("timed out"), "{error}");
 }
 
 #[test]
 fn a_clone_without_all_its_history_is_never_completed() {
-    let origin = branch_repo();
+    let origin = repo_with_good_changes(&["b.ts", "moved"]);
     origin.write("b.ts", "two\n");
+    origin.git(&["mv", "moved", "moved-too"]);
+    origin.write("added", "a\n");
     origin.commit("change");
     origin.git(&["config", "uploadpack.allowFilter", "true"]);
     origin.git(&["checkout", "-q", "main"]);
@@ -1052,13 +1223,41 @@ fn a_clone_without_all_its_history_is_never_completed() {
     let gits = [git()].into_iter().chain(others.into_iter().flatten());
     for git in gits {
         let bin = git.bin().display();
-        let base = base(&git, &root).expect("base").commit;
-        let list = changes(&git, &root).expect_err("the old content is missing");
-        let view = file_view(&git, &root, &base, "b.ts", None).expect_err("missing");
-        for error in [list, view] {
+        let list = changes(&git, &root).expect("changes");
+        // An edited rename cannot be told without the old content: it is a file less and a file more.
+        let listed: Vec<_> = list.files.iter().map(|f| (&f.path[..], f.kind)).collect();
+        let expected = [
+            ("added", ChangeKind::Added),
+            ("b.ts", ChangeKind::Modified),
+            ("deleted", ChangeKind::Deleted),
+            ("edited", ChangeKind::Modified),
+            ("image", ChangeKind::Modified),
+            ("moved-too", ChangeKind::Renamed),
+            ("new", ChangeKind::Added),
+            ("old", ChangeKind::Deleted),
+        ];
+        assert_eq!(listed, expected, "{bin}");
+        for found in &list.files {
+            let (base, old) = (&list.base.commit, found.old_path.as_deref());
+            let view = file_view(&git, &root, base, &found.path, old);
+            let known = match &found.path[..] {
+                "added" => Some((1, 0)),
+                "new" => Some((21, 0)),
+                "moved-too" => Some((0, 0)),
+                _ => None,
+            };
+            assert_eq!(
+                counts(&list, &found.path),
+                (known.map(|k| k.0), known.map(|k| k.1))
+            );
+            assert!(!found.uncommitted);
+            let Err(error) = view else {
+                assert!(known.is_some(), "{bin}: {}", found.path);
+                continue;
+            };
             let text = format!("{error:#}");
             let cause = "part of the history is not on this computer";
-            assert!(text.contains(cause), "{bin}: {text}");
+            assert!(known.is_none() && text.contains(cause), "{bin}: {text}");
             assert!(!text.contains("promisor"), "{bin}: {text}");
         }
         assert!(objects() == before, "{bin} fetched");

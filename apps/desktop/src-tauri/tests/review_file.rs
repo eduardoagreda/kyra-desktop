@@ -552,14 +552,27 @@ fn assert_view_agrees_with_list(repo: &TestRepo) {
     let list = changes(&git, repo.path()).expect("changes");
     assert!(!list.files.is_empty());
     for entry in &list.files {
-        let view = file_view(
+        let view = match file_view(
             &git,
             repo.path(),
             &list.base.commit,
             &entry.path,
             entry.old_path.as_deref(),
-        )
-        .unwrap_or_else(|error| panic!("{}: {error:#}", entry.path));
+        ) {
+            Ok(view) => view,
+            // Git could not compare it: no counts, and the view says why.
+            Err(error) => {
+                let text = format!("{error:#}");
+                let known = [
+                    "a required filter failed",
+                    "is not on this computer",
+                    "could not read",
+                ];
+                assert!(known.iter().any(|cause| text.contains(cause)), "{text}");
+                assert_eq!((entry.added, entry.removed), (None, None), "{text}");
+                continue;
+            }
+        };
         match (entry.added, entry.removed, &view) {
             (
                 Some(added),
@@ -1149,6 +1162,56 @@ fn text_that_grows_when_it_is_not_utf8_stays_within_the_limit() {
         assert!(bytes <= WHOLE_FILE_LIMIT + 1, "{name}: {bytes}");
     }
     assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn views_agree_with_a_list_that_git_could_not_count_whole() {
+    let repo = TestRepo::new();
+    let names = [
+        "a.txt", "b.x", "c.txt", "d.x", "e.txt", "f.x", "g.txt", "gone.txt",
+    ];
+    // No file is like another, or git could pair any two.
+    let content =
+        |name: &str, rows: u32| -> String { (1..=rows).map(|n| format!("{name} {n}\n")).collect() };
+    for name in names {
+        repo.write(name, content(name, 20));
+    }
+    repo.commit("base");
+    repo.git(&["mv", "e.txt", "moved.txt"]);
+    repo.git(&["mv", "f.x", "moved.x"]);
+    for (name, old) in [
+        ("b.x", "b.x"),
+        ("c.txt", "c.txt"),
+        ("moved.txt", "e.txt"),
+        ("moved.x", "f.x"),
+    ] {
+        repo.write(name, content(old, 21));
+    }
+    for name in ["d.x", "g.txt"] {
+        repo.git(&["rm", "-q", "--cached", name]);
+        repo.write(name, "again\n");
+    }
+    repo.git(&["rm", "-q", "gone.txt"]);
+    let gone = repo.git(&["rev-parse", "HEAD:gone.txt"]);
+    let object = format!(".git/objects/{}/{}", &gone[..2], &gone[2..]);
+    fs::remove_file(repo.path().join(object)).expect("rm");
+    repo.write(".git/info/attributes", "*.x filter=gone\n");
+    repo.git(&["config", "filter.gone.clean", "kyra-no-such-tool"]);
+    repo.git(&["config", "filter.gone.required", "true"]);
+    assert_view_agrees_with_list(&repo);
+    let counted = |path: &str| listed(&repo, path);
+    assert_eq!(counted("c.txt"), (None, Some(1), Some(0)));
+    assert_eq!(counted("g.txt"), (None, Some(1), Some(20)));
+    assert_eq!(
+        counted("moved.txt"),
+        (Some("e.txt".into()), Some(1), Some(0))
+    );
+    // Git cannot read its new content, so it cannot tell it is a rename.
+    assert_eq!(counted("moved.x"), (None, None, None));
+    assert_eq!(counted("f.x"), (None, Some(0), Some(20)));
+    for name in ["b.x", "d.x", "gone.txt"] {
+        assert_eq!(counted(name), (None, None, None), "{name}");
+    }
 }
 
 #[test]

@@ -3,10 +3,12 @@
 //! fixed list, never git's output.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -45,7 +47,7 @@ const DIFFING: [&str; 6] = [
     "show",
 ];
 /// What git says on a line of its own when it fails, and how it is told. Its text stays here: it can hold content.
-const CAUSES: [(&str, &str); 9] = [
+const CAUSES: [(&str, &str); 11] = [
     (
         "not a git repository",
         "this folder is not in a git repository",
@@ -64,6 +66,12 @@ const CAUSES: [(&str, &str); 9] = [
         "part of the history is not on this computer",
     ),
     ("error: open(\"", "a file could not be read"),
+    ("unable to read files to diff", "a file could not be read"),
+    // An object, by its id.
+    (
+        "fatal: unable to read ",
+        "part of the history is not on this computer",
+    ),
 ];
 
 /// Placed before every subcommand.
@@ -213,7 +221,23 @@ impl Git {
 
     /// `run` with stdin, accepting the listed exit codes as success.
     pub fn run_with(&self, dir: &Path, args: &[&str], stdin: &[u8], ok: &[i32]) -> Result<Vec<u8>> {
-        let head = self.read(dir, args, stdin, ok, OUTPUT_LIMIT)?;
+        self.read_all(dir, args, &[], stdin, ok)
+    }
+
+    /// `run` with `paths` after the arguments, as the exact bytes git printed.
+    pub(super) fn run_on(&self, dir: &Path, args: &[&str], paths: &[&[u8]]) -> Result<Vec<u8>> {
+        self.read_all(dir, args, paths, &[], &[0])
+    }
+
+    fn read_all(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        paths: &[&[u8]],
+        stdin: &[u8],
+        ok: &[i32],
+    ) -> Result<Vec<u8>> {
+        let head = self.read(dir, args, paths, stdin, ok, OUTPUT_LIMIT)?;
         if head.cut {
             bail!(
                 "the output of git {} is too large: more than {} MiB",
@@ -226,13 +250,14 @@ impl Git {
 
     /// `run` for a caller that only needs the beginning: past `limit` bytes git is stopped and the rest is left out.
     pub fn run_head(&self, dir: &Path, args: &[&str], limit: usize) -> Result<Head> {
-        self.read(dir, args, &[], &[0], limit)
+        self.read(dir, args, &[], &[], &[0], limit)
     }
 
     fn read(
         &self,
         dir: &Path,
         args: &[&str],
+        paths: &[&[u8]],
         stdin: &[u8],
         ok: &[i32],
         limit: usize,
@@ -246,6 +271,7 @@ impl Git {
         }
         command
             .args(after)
+            .args(paths.iter().map(|path| OsStr::from_bytes(path)))
             .current_dir(dir)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -280,12 +306,24 @@ impl Git {
             Some(code) if ok.contains(&code) => Ok(run.stdout),
             Some(code) => {
                 let cause = cause(run.stderr()).map_or(String::new(), |cause| format!(": {cause}"));
-                bail!("git {sub} exited with code {code}{cause}")
+                Err(Failed(format!("git {sub} exited with code {code}{cause}")).into())
             }
             None => bail!("git {sub} was killed by a signal"),
         }
     }
 }
+
+/// Git ran, and answered that it could not do what it was asked. Any other error is about running it.
+#[derive(Debug)]
+pub(super) struct Failed(String);
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Failed {}
 
 /// The subcommand in `args` and where it is, after any `-c <setting>`.
 fn subcommand<'a>(args: &[&'a str]) -> (usize, &'a str) {
