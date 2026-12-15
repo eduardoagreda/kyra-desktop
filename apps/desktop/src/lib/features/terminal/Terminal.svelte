@@ -95,9 +95,10 @@
     padding: 4px;
     box-sizing: border-box;
   }
+  /* Bottom-left: toasts own the window's bottom-right corner. */
   .banner {
     position: absolute;
-    right: 8px;
+    left: 8px;
     bottom: 8px;
     margin: 0;
     padding: 4px 8px;
