@@ -119,7 +119,6 @@ mod tests {
             live_cwd: None,
             foreground: None,
             git: None,
-            stopped_agent: None,
         }
     }
 

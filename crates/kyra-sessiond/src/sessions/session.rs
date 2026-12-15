@@ -42,8 +42,6 @@ pub struct Session {
     process: Arc<PtyProcess>,
     writer: Mutex<Box<dyn Write + Send>>,
     shared: Arc<Mutex<Shared>>,
-    /// Name of the agent `stop_agent` ended, until it is cleared or an agent is in front again.
-    stopped_agent: Mutex<Option<String>>,
 }
 
 /// State touched by the reader, the waiter and `attach`; one lock keeps replay and live stream gap-free.
@@ -118,7 +116,6 @@ impl Session {
             process,
             writer: Mutex::new(writer),
             shared,
-            stopped_agent: Mutex::new(None),
         })
     }
 
@@ -156,17 +153,15 @@ impl Session {
             live_cwd: None,
             foreground: None,
             git: None,
-            stopped_agent: relock(&self.stopped_agent).clone(),
         }
     }
 
     /// `info` plus where the session is now: live folder, foreground program and git place.
     /// Read fresh on every call; an exited session, or anything unreadable, leaves those fields `None`.
-    /// An agent back in front clears `stopped_agent`; the flag says whether this call cleared it.
-    pub fn located_info(&self) -> (SessionInfo, bool) {
+    pub fn located_info(&self) -> SessionInfo {
         let mut info = self.info();
         let Some((shell, front)) = self.live_front() else {
-            return (info, false);
+            return info;
         };
         info.live_cwd = front
             .and_then(place::process_cwd)
@@ -177,12 +172,7 @@ impl Session {
             .as_deref()
             .and_then(place::git_place)
             .map(Box::new);
-        let cleared =
-            info.foreground.as_deref().is_some_and(agent::is_agent) && self.clear_stopped_agent();
-        if cleared {
-            info.stopped_agent = None;
-        }
-        (info, cleared)
+        info
     }
 
     /// The shell's pid and the foreground leader when it is not the shell; `None` once the session ended.
@@ -223,19 +213,17 @@ impl Session {
     }
 
     /// Stops the agent in front and every process it started, never the shell; blocks up to
-    /// `agent::STOP_GRACE` plus a settle time. `None` when no agent is in front.
-    pub fn stop_agent(&self) -> Option<String> {
+    /// `agent::STOP_GRACE` plus a settle time. False when no agent is in front.
+    pub fn stop_agent(&self) -> bool {
         let table = place::process_table();
-        let (name, leader, shell) = self.front_agent(&table)?;
-        let plan = agent::plan_stop(&table, leader, shell)?;
+        let Some((_, leader, shell)) = self.front_agent(&table) else {
+            return false;
+        };
+        let Some(plan) = agent::plan_stop(&table, leader, shell) else {
+            return false;
+        };
         agent::execute(&plan);
-        *relock(&self.stopped_agent) = Some(name.clone());
-        Some(name)
-    }
-
-    /// True when there was a mark to clear.
-    pub fn clear_stopped_agent(&self) -> bool {
-        relock(&self.stopped_agent).take().is_some()
+        true
     }
 
     pub fn scrollback(&self) -> Vec<u8> {
