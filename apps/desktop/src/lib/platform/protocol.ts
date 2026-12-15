@@ -2,12 +2,26 @@
 
 export type SessionStatus = "Running" | { Exited: { code: number | null } };
 
+/** The git checkout a folder is in; absent fields come across as missing or null. */
+export type GitPlace = {
+  repo: string;
+  branch?: string | null;
+  /** Short commit id when HEAD is detached. */
+  detached?: string | null;
+  /** Linked worktree name; absent in the main checkout. */
+  worktree?: string | null;
+};
+
 export type SessionInfo = {
   id: string;
   command: string[];
   cwd: string;
   created_at: string;
   status: SessionStatus;
+  /** Where the terminal is now; only a listing carries these, and only for a running session. */
+  live_cwd?: string | null;
+  foreground?: string | null;
+  git?: GitPlace | null;
 };
 
 export type SpawnSpec = {

@@ -1,6 +1,6 @@
 // Lane state: one lane per daemon session, a pure reducer so it is testable without Svelte or Tauri.
 
-import type { SessionInfo } from "../../platform/protocol";
+import type { GitPlace, SessionInfo } from "../../platform/protocol";
 
 export type Lane = {
   id: string;
@@ -10,6 +10,11 @@ export type Lane = {
   createdAt: string;
   status: "running" | "exited";
   exitCode: number | null;
+  /** The folder the terminal is in now, from the latest listing; null until one says. */
+  liveCwd: string | null;
+  /** Plain name of the program in front of the shell, e.g. `claude`. */
+  foreground: string | null;
+  git: GitPlace | null;
 };
 
 export type LaneEvent =
@@ -30,6 +35,9 @@ function toLane(info: SessionInfo): Lane {
     createdAt: info.created_at,
     status: exited ? "exited" : "running",
     exitCode: info.status === "Running" ? null : info.status.Exited.code,
+    liveCwd: info.live_cwd ?? null,
+    foreground: info.foreground ?? null,
+    git: info.git ?? null,
   };
 }
 

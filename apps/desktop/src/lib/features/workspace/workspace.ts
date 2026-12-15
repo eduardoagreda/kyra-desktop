@@ -27,6 +27,7 @@ export function createWorkspace(
   notify: (message: string) => void,
 ) {
   let state: WorkspaceState = { lanes: initialLanes, view: initialView };
+  let pollFailed = false;
 
   function set(next: WorkspaceState) {
     if (next.lanes === state.lanes && next.view === state.view) return;
@@ -59,6 +60,17 @@ export function createWorkspace(
         lanes({ kind: "listed", sessions: await backend.list() });
       } catch (cause) {
         fail("listing sessions")(cause);
+      }
+    },
+
+    /** The periodic `refresh`: a failure is reported once, then again only after a listing succeeded. */
+    async poll() {
+      try {
+        lanes({ kind: "listed", sessions: await backend.list() });
+        pollFailed = false;
+      } catch (cause) {
+        if (!pollFailed) fail("listing sessions")(cause);
+        pollFailed = true;
       }
     },
 

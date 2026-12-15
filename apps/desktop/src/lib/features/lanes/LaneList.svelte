@@ -1,14 +1,18 @@
 <script lang="ts">
   import { canForget, type Lane } from "./lanes";
+  import { gitLine, laneHeading, lanePath, laneStatus } from "./place";
   import { formatStarted } from "./started";
 
   let {
     lanes,
+    home,
     shownId,
     onSelect,
     onForget,
   }: {
     lanes: Lane[];
+    /** The user's home folder, shown as `~`; empty while unknown. */
+    home: string;
     /** The lane whose terminal the pane shows; highlighted. */
     shownId: string | null;
     onSelect: (id: string) => void;
@@ -26,13 +30,19 @@
 <ul class="lanes" aria-label="Sessions">
   {#each lanes as lane (lane.id)}
     {@const started = formatStarted(lane.createdAt, now)}
+    {@const git = gitLine(lane)}
+    {@const path = lanePath(lane, home)}
     <li>
       <button class:active={lane.id === shownId}
-        aria-current={lane.id === shownId ? "true" : undefined} onclick={() => onSelect(lane.id)} title={lane.cwd}>
+        aria-current={lane.id === shownId ? "true" : undefined} onclick={() => onSelect(lane.id)}
+        title={lane.liveCwd ?? lane.cwd}>
         <span class="dot {lane.status}" aria-hidden="true"></span>
-        <span class="command">{lane.command.join(" ")}</span>
-        <span class="cwd">{lane.cwd}</span>
-        <span class="status">{lane.status === "running" ? "running" : `exited ${lane.exitCode ?? "?"}`}</span>
+        <span class="title">{laneHeading(lane, home)}</span>
+        {#if git}
+          <span class="git">{git}</span>
+        {/if}
+        <span class="status">{laneStatus(lane)}</span>
+        <span class="cwd">{path}</span>
         {#if started}
           <span class="started" title={lane.createdAt}>{started}</span>
         {/if}
@@ -83,7 +93,8 @@
   button.active {
     background: #26303d;
   }
-  .command,
+  .title,
+  .git,
   .cwd,
   .status,
   .started {
@@ -96,6 +107,9 @@
   .status,
   .started {
     opacity: 0.65;
+  }
+  .git {
+    color: #d2a8ff;
   }
   .dot {
     grid-row: 1;

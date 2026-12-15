@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import type { GitPlace } from "../../platform/protocol";
+import type { Lane } from "./lanes";
+import { gitLine, laneHeading, lanePath, laneStatus, laneTitle } from "./place";
+
+const HOME = "/Users/x";
+
+function lane(over: Partial<Lane> = {}): Lane {
+  return {
+    id: "a",
+    command: ["/bin/zsh", "-l"],
+    cwd: "/Users/x/Documents/kyra",
+    createdAt: "2026-12-14T00:00:00Z",
+    status: "running",
+    exitCode: null,
+    liveCwd: null,
+    foreground: null,
+    git: null,
+    ...over,
+  };
+}
+
+const git = (over: Partial<GitPlace> = {}): GitPlace => ({ repo: "kyra", branch: "main", ...over });
+
+describe("laneTitle", () => {
+  it("is the live folder's name, not the creation folder's", () => {
+    expect(laneTitle(lane({ liveCwd: "/Users/x/Documents/kyra/apps" }), HOME)).toBe("apps");
+  });
+
+  it("falls back to the creation folder while the live one is unknown", () => {
+    expect(laneTitle(lane(), HOME)).toBe("kyra");
+  });
+
+  it("is ~ for the home folder, even with a trailing slash", () => {
+    expect(laneTitle(lane({ liveCwd: "/Users/x/" }), HOME)).toBe("~");
+    expect(laneTitle(lane({ liveCwd: "/Users/x" }), "/Users/x/")).toBe("~");
+  });
+
+  it("is / for the root folder", () => {
+    expect(laneTitle(lane({ liveCwd: "/" }), HOME)).toBe("/");
+  });
+
+  it("ignores a trailing slash", () => {
+    expect(laneTitle(lane({ liveCwd: "/private/tmp/work/" }), HOME)).toBe("work");
+  });
+
+  it("is never the shell command", () => {
+    const titles = [lane(), lane({ liveCwd: "/" }), lane({ liveCwd: HOME })].map((l) => laneTitle(l, HOME));
+    expect(titles.filter((t) => t.includes("zsh"))).toHaveLength(0);
+  });
+});
+
+describe("lanePath", () => {
+  it("is the full live path with home shortened to ~", () => {
+    expect(lanePath(lane({ liveCwd: "/Users/x/Documents/kyra/apps" }), HOME)).toBe("~/Documents/kyra/apps");
+  });
+
+  it("does not shorten a sibling that only starts with the home path", () => {
+    expect(lanePath(lane({ liveCwd: "/Users/xavier/code" }), HOME)).toBe("/Users/xavier/code");
+  });
+
+  it("is the creation folder while the live one is unknown, and ~ for home itself", () => {
+    expect(lanePath(lane(), HOME)).toBe("~/Documents/kyra");
+    expect(lanePath(lane({ liveCwd: HOME }), HOME)).toBe("~");
+  });
+});
+
+describe("gitLine", () => {
+  it("is the branch", () => {
+    expect(gitLine(lane({ git: git() }))).toBe("main");
+  });
+
+  it("is detached and the short sha without a branch", () => {
+    expect(gitLine(lane({ git: git({ branch: null, detached: "0123456" }) }))).toBe("detached 0123456");
+  });
+
+  it("prefixes the linked worktree's name", () => {
+    expect(gitLine(lane({ git: git({ branch: "FEATURE-x", worktree: "t12" }) }))).toBe("t12 · FEATURE-x");
+  });
+
+  it("is nothing outside a repo", () => {
+    expect(gitLine(lane())).toBeNull();
+  });
+});
+
+describe("laneHeading", () => {
+  it("names the repo when the folder is not the repo's own", () => {
+    const l = lane({ liveCwd: "/Users/x/Documents/kyra/apps", git: git() });
+    expect(laneHeading(l, HOME)).toBe("kyra / apps");
+  });
+
+  it("is just the folder at the repo's root or outside a repo", () => {
+    expect(laneHeading(lane({ git: git() }), HOME)).toBe("kyra");
+    expect(laneHeading(lane({ liveCwd: "/tmp" }), HOME)).toBe("tmp");
+  });
+});
+
+describe("laneStatus", () => {
+  it("adds the foreground program's plain name to a running lane", () => {
+    expect(laneStatus(lane({ foreground: "claude" }))).toBe("running · claude");
+  });
+
+  it("is running alone while the shell is in front, and the exit code once exited", () => {
+    expect(laneStatus(lane())).toBe("running");
+    expect(laneStatus(lane({ status: "exited", exitCode: 2 }))).toBe("exited 2");
+    expect(laneStatus(lane({ status: "exited", exitCode: null }))).toBe("exited ?");
+  });
+});

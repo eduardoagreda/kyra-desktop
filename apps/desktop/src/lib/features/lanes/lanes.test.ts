@@ -30,6 +30,9 @@ test("a listed lane carries command, folder, start time and its daemon status", 
     createdAt: "2026-12-14T00:00:00Z",
     status: "running",
     exitCode: null,
+    liveCwd: null,
+    foreground: null,
+    git: null,
   });
   expect(s.lanes[1]).toMatchObject({ status: "exited", exitCode: 7 });
   expect(s.lanes[2]).toMatchObject({ status: "exited", exitCode: null });
@@ -101,4 +104,21 @@ test("a forgotten lane never comes back from a later listing, stale or fresh", (
   expect(s.lanes.map((l) => l.id)).toEqual(["a"]);
   s = lanesReducer(s, { kind: "listed", sessions: [info("a")] });
   expect(s.lanes).toHaveLength(1);
+});
+
+test("a later listing moves a lane to its new folder, program and branch", () => {
+  const at = (live_cwd: string, branch: string, foreground?: string): SessionInfo => ({
+    ...info("a"),
+    live_cwd,
+    foreground,
+    git: { repo: "kyra", branch },
+  });
+  let s = lanesReducer(initialLanes, { kind: "listed", sessions: [at("/r/kyra", "main")] });
+  s = lanesReducer(s, { kind: "listed", sessions: [at("/r/kyra/apps", "FEATURE-x", "claude")] });
+  expect(s.lanes).toHaveLength(1);
+  expect(s.lanes[0]).toMatchObject({
+    liveCwd: "/r/kyra/apps",
+    foreground: "claude",
+    git: { repo: "kyra", branch: "FEATURE-x" },
+  });
 });
