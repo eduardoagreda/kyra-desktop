@@ -22,6 +22,7 @@
 - Only `platform/tauri.ts` imports `@tauri-apps/api`. Rust commands run blocking work through the existing `blocking` helper in `commands/session.rs`.
 - Rust tests create repos in `tempfile` directories with `git init -b main` and a local `user.name`/`user.email`, never touching the author's global config.
 - Commits: conventional, no AI attribution. Work on `FEATURE-Kyra_review`, local only.
+- Each commit is a reviewable slice of at most about 400 changed lines, tests included, that compiles and passes its tests. A larger task is several commits.
 - Checks: `cargo test --workspace`; in `apps/desktop`: `pnpm vitest run` and `pnpm check`.
 
 ## Review Focus
