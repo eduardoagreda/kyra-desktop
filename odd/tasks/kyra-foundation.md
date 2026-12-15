@@ -57,8 +57,8 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | T8 | S4 | Task 8: línea base de RAM | delegada (script) + con el autor (mediciones) | script hecho, revisión aprobada (1 ronda); mediciones pendientes; script corregido a `footprint` (verificado contra `footprint -p`: 6960 KiB = 6960 KiB) | 40040aa, a2dcd1d, aa81774 |
 | T6-fix | S2, S3, S8 | Ronda de corrección: entrada ordenada por una conexión por sesión, "Restoring…", log con hora | delegada (subagente opus + revisor) | hecha, revisión aprobada (1 ronda); "Restoring…" se prueba a mano | 9d2e0bd, 897fa95, 2e2a3c9, f3a5e0d, 6263e43 |
 | T10 | S11, S12 | Sesión terminada: solo lectura, × para quitarla; entorno propio de Kyra | delegada (subagente + revisor), razón: respaldo de contexto | hecha, revisión aprobada (1 ronda); falta verla a mano | da0700b, cc45082, d022c4f, a4a7035, 67db868, 0bc8823 |
-| T11 | S13, S14, S15, S17 | Carriles como navegación (sin pestañas), Cmd+W cierra la vista; carpeta inexistente se rechaza | delegada (subagente + revisor), razón: respaldo de contexto | en curso | — |
-| T12 | S16 | Carril: carpeta actual, rama y worktree de git (+ programa en primer plano) | delegada (subagente + revisor), razón: respaldo de contexto | pendiente, después de T11 (mismos archivos) | — |
+| T11 | S13, S14, S15, S17 | Carriles como navegación (sin pestañas), Cmd+W cierra la vista; carpeta inexistente se rechaza | delegada (subagente + revisor), razón: respaldo de contexto | hecha, revisión aprobada (1 ronda); falta verla a mano | 488eb5b, a7d68e3, 8807a19, 504dc3e, 56c4cc2, 847d6f3, b432594, 29f927e, 3198f31 |
+| T12 | S16 | Carril: carpeta actual, rama y worktree de git (+ programa en primer plano) | delegada (subagente + revisor), razón: respaldo de contexto | en curso | — |
 | T13 | S18 | Autocompletar la carpeta (menú desplegable) | delegada (subagente + revisor), razón: respaldo de contexto | pendiente, después de T12 | — |
 | T9 | S10 | Inicio de la sesión en el carril | inline (cambio chico de UI) | hecha: RED observado, 6 mutaciones matadas; se ve a mano en la sentada | d9b592d |
 
