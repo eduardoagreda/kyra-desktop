@@ -297,6 +297,35 @@ describe("workspace", () => {
       expect(calls).toEqual(["agents"]);
     });
 
+    it("closing a lane again while its kill is pending sends no second kill and no notice", async () => {
+      const sessions = [info("a"), info("b")];
+      const { workspace, calls, notices } = await restored(sessions);
+      await workspace.close("a");
+      await workspace.close("a");
+      await workspace.close("a");
+      expect(calls.filter((c) => c === "kill a")).toHaveLength(1);
+      expect(notices).toEqual([]);
+      sessions[0] = info("a", false);
+      await workspace.refresh();
+      await Promise.resolve();
+      expect(workspace.state().lanes.lanes.map((l) => l.id)).toEqual(["b"]);
+    });
+
+    it("a kill refused because the shell already ended forgets the lane without a notice", async () => {
+      const sessions = [info("a"), info("b")];
+      const { workspace, calls, knobs, notices } = await restored(sessions);
+      sessions[0] = info("a", false);
+      knobs.killError = new CommandFailed(
+        "session_kill",
+        "daemon error kill_failed: cannot kill session: child already exited",
+      );
+      expect(await workspace.close("a")).toEqual({ kind: "closed" });
+      await Promise.resolve();
+      expect(notices).toEqual([]);
+      expect(calls.filter((c) => c.startsWith("forget"))).toEqual(["forget a"]);
+      expect(workspace.state().lanes.lanes.map((l) => l.id)).toEqual(["b"]);
+    });
+
     it("a refused kill is reported and the lane is not forgotten when it later exits", async () => {
       const sessions = [info("a")];
       const { workspace, calls, knobs, notices } = await restored(sessions);

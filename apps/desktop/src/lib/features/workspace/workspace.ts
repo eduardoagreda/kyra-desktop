@@ -77,11 +77,21 @@ export function createWorkspace(
     }
   }
 
+  /** A refused kill of a shell that already ended still closes its lane, silently. */
   async function kill(sessionId: string) {
     closing.add(sessionId);
     try {
       await backend.kill(sessionId);
     } catch (cause) {
+      let ended = false;
+      try {
+        const sessions = await listed(backend.list);
+        ended = sessions.find((info) => info.id === sessionId)?.status !== "Running";
+      } catch {
+        // Unknown: report the refused kill below.
+      }
+      // The listing already ended the lane, and `set` forgets it while it is closing.
+      if (ended) return;
       closing.delete(sessionId);
       fail("closing the terminal")(cause);
     }
@@ -162,6 +172,8 @@ export function createWorkspace(
         await forget(sessionId);
         return { kind: "closed" };
       }
+      // Already being closed: a repeated Cmd+W or × must not kill again.
+      if (closing.has(sessionId)) return { kind: "closed" };
       let agents: AgentInfo[];
       try {
         agents = await backend.agents();
