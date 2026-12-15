@@ -1,18 +1,30 @@
 <script lang="ts">
   import type { Lane } from "./lanes";
+  import { formatStarted } from "./started";
 
   let { lanes, activeId, onSelect }: { lanes: Lane[]; activeId: string | null; onSelect: (id: string) => void } =
     $props();
+
+  // Re-render once a minute so "Started N days ago" advances without a reload.
+  let now = $state(new Date());
+  $effect(() => {
+    const timer = setInterval(() => (now = new Date()), 60_000);
+    return () => clearInterval(timer);
+  });
 </script>
 
 <ul class="lanes" aria-label="Sessions">
   {#each lanes as lane (lane.id)}
+    {@const started = formatStarted(lane.createdAt, now)}
     <li>
       <button class:active={lane.id === activeId} onclick={() => onSelect(lane.id)} title={lane.cwd}>
         <span class="dot {lane.status}" aria-hidden="true"></span>
         <span class="command">{lane.command.join(" ")}</span>
         <span class="cwd">{lane.cwd}</span>
         <span class="status">{lane.status === "running" ? "running" : `exited ${lane.exitCode ?? "?"}`}</span>
+        {#if started}
+          <span class="started" title={lane.createdAt}>{started}</span>
+        {/if}
       </button>
     </li>
   {:else}
@@ -45,14 +57,16 @@
   }
   .command,
   .cwd,
-  .status {
+  .status,
+  .started {
     grid-column: 2;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .cwd,
-  .status {
+  .status,
+  .started {
     opacity: 0.65;
   }
   .dot {
