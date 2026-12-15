@@ -77,7 +77,7 @@ pub fn read_snapshot(home: &Path) -> Vec<SessionInfo> {
         Loaded::Sessions(sessions) => sessions,
         Loaded::Missing => vec![],
         Loaded::Unusable(why) => {
-            eprintln!("kyra-sessiond: ignoring {}: {why}", path.display());
+            crate::daemon_log!("ignoring {}: {why}", path.display());
             vec![]
         }
     }
@@ -92,10 +92,7 @@ pub fn preserve_previous(home: &Path) -> io::Result<()> {
         Loaded::Sessions(sessions) if sessions.is_empty() => return Ok(()),
         Loaded::Sessions(_) => {}
         Loaded::Unusable(why) => {
-            eprintln!(
-                "kyra-sessiond: keeping {} as previous: {why}",
-                path.display()
-            );
+            crate::daemon_log!("keeping {} as previous: {why}", path.display());
         }
     }
     let prev = home.join(PREV);

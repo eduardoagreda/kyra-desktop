@@ -534,3 +534,68 @@ fn a_full_scrollback_replays_in_bounded_chunks_and_reattaches_intact() {
     assert!(chunks.concat().iter().all(|&b| b == b'x'));
     assert!(matches!(client.recv(), Message::Exited { .. }));
 }
+
+/// Like `start_daemon`, but stderr goes to `<home>/../stderr.log` so a test can read the log lines.
+fn start_daemon_logged() -> (Daemon, PathBuf) {
+    let tmp = short_tmp();
+    let home = tmp.path().join("h");
+    let log_path = tmp.path().join("stderr.log");
+    std::fs::create_dir(&home).expect("home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let log = std::fs::File::create(&log_path).expect("log");
+    let child = daemon_command(&home)
+        .stderr(Stdio::from(log))
+        .spawn()
+        .expect("spawn daemon");
+    (
+        Daemon {
+            child,
+            home,
+            _tmp: tmp,
+        },
+        log_path,
+    )
+}
+
+#[test]
+fn a_client_that_hangs_up_before_setup_leaves_no_log_line() {
+    let (daemon, log_path) = start_daemon_logged();
+    let mut client = connect(&daemon.home);
+    assert!(client.list().is_empty());
+    for _ in 0..20 {
+        drop(UnixStream::connect(daemon.home.join("sessiond.sock")).expect("connect"));
+    }
+    // Each hang-up is handled on its own thread; give them time to run (and to log, if they would).
+    sleep(Duration::from_millis(300));
+    assert!(
+        connect(&daemon.home).list().is_empty(),
+        "the daemon still serves"
+    );
+    let log = std::fs::read_to_string(&log_path).expect("read log");
+    assert_eq!(
+        log.matches("cannot set up connection").count(),
+        0,
+        "log was: {log}"
+    );
+}
+
+#[test]
+fn every_daemon_log_line_starts_with_a_utc_timestamp() {
+    let tmp = short_tmp();
+    let (code, stderr) = run_to_exit(std::ffi::OsStr::new("relative/dir"), tmp.path());
+    assert_eq!(code, Some(1));
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "stderr was: {stderr}");
+    for line in lines {
+        let (stamp, rest) = line.split_once(' ').expect("a space after the timestamp");
+        assert_eq!(
+            stamp.len(),
+            "2026-12-14T22:45:14Z".len(),
+            "line was: {line}"
+        );
+        assert!(stamp.ends_with('Z'), "UTC, line was: {line}");
+        time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|error| panic!("not RFC 3339 ({error}): {line}"));
+        assert!(rest.starts_with("kyra-sessiond: "), "line was: {line}");
+    }
+}
