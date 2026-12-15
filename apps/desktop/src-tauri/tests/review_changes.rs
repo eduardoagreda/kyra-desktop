@@ -31,7 +31,7 @@ fn paths(list: &Changes) -> Vec<&str> {
     list.files.iter().map(|f| f.path.as_str()).collect()
 }
 
-/// `main` with `a.ts`/`b.ts` committed, then a branch `feature` checked out.
+/// `main` with `b.ts` committed, then a branch `feature` checked out.
 fn branch_repo() -> TestRepo {
     let repo = TestRepo::new();
     repo.write("b.ts", "one\n");
@@ -419,6 +419,9 @@ fn a_recreated_file_that_cannot_be_read_is_listed_without_counts() {
     repo.git(&["rm", "-q", "--cached", "locked.txt"]);
     let locked = repo.path().join("locked.txt");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    if fs::File::open(&locked).is_ok() {
+        return; // Root reads it all the same.
+    }
     repo.write("other.txt", "O\n");
     let list = changes_of(&repo);
     assert_eq!(paths(&list), ["locked.txt", "other.txt"]);
@@ -646,6 +649,32 @@ fn past_the_budget_untracked_files_are_listed_in_order_without_counts() {
 }
 
 #[test]
+fn a_branch_that_shares_no_commit_with_main_shows_only_loose_changes() {
+    let repo = branch_repo();
+    repo.git(&["checkout", "-q", "--orphan", "apart"]);
+    repo.commit("another root");
+    repo.write("b.ts", "one\ntwo\n");
+    let list = changes_of(&repo);
+    let only_loose = Base {
+        commit: "HEAD".to_owned(),
+        label: None,
+    };
+    assert_eq!(list.base, only_loose);
+    assert_eq!(paths(&list), ["b.ts"]);
+}
+
+#[test]
+fn a_git_that_fails_while_finding_the_base_is_an_error_and_not_another_base() {
+    let repo = branch_repo();
+    for step in ["rev-parse", "symbolic-ref", "merge-base"] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let first = format!("case \"$*\" in *' {step} '*) exit 128;; esac");
+        let error = base(&git_after(tmp.path(), &first), repo.path()).expect_err(step);
+        assert!(error.to_string().contains(step), "{error}");
+    }
+}
+
+#[test]
 fn names_that_are_not_utf8_stay_apart_even_when_they_look_the_same() {
     let repo = TestRepo::new();
     // A Mac's disk cannot hold them, but a commit made elsewhere can.
@@ -718,11 +747,7 @@ fn a_nested_repo_is_not_listed_as_a_file() {
     git_in(&nested, &["init", "-q", "-b", "main"]);
     fs::write(nested.join("f.txt"), "f\n").expect("write");
     let list = changes_of(&repo);
-    assert!(
-        list.files.iter().all(|f| !f.path.ends_with('/')),
-        "{:?}",
-        list.files
-    );
+    assert!(list.files.is_empty(), "{:?}", list.files);
 }
 
 #[test]
