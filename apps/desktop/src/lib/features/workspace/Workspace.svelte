@@ -69,6 +69,12 @@
     const outcome = await workspace.close(id);
     if (outcome.kind === "confirm") closeDialog = { id, agent: outcome.agent };
   }
+  // Reads the id before clearing the dialog: the dialog's markup derives from `closeDialog`.
+  function confirmCloseDialog() {
+    const id = closeDialog?.id;
+    closeDialog = null;
+    if (id !== undefined) void workspace.confirmClose(id);
+  }
 
   let quitDialog = $state<QuitDialogState | null>(null);
   const quit = createQuitFlow({
@@ -146,10 +152,7 @@
   <CloseDialog
     title={titleOf(pending.id)}
     agent={pending.agent}
-    onConfirm={() => {
-      closeDialog = null;
-      void workspace.confirmClose(pending.id);
-    }}
+    onConfirm={confirmCloseDialog}
     onCancel={() => (closeDialog = null)}
   />
 {/if}
