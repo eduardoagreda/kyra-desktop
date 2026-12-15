@@ -1,9 +1,18 @@
 <script lang="ts">
-  import type { Lane } from "./lanes";
+  import { canForget, type Lane } from "./lanes";
   import { formatStarted } from "./started";
 
-  let { lanes, activeId, onSelect }: { lanes: Lane[]; activeId: string | null; onSelect: (id: string) => void } =
-    $props();
+  let {
+    lanes,
+    activeId,
+    onSelect,
+    onForget,
+  }: {
+    lanes: Lane[];
+    activeId: string | null;
+    onSelect: (id: string) => void;
+    onForget: (id: string) => void;
+  } = $props();
 
   // Re-render once a minute so "Started N days ago" advances without a reload.
   let now = $state(new Date());
@@ -26,6 +35,11 @@
           <span class="started" title={lane.createdAt}>{started}</span>
         {/if}
       </button>
+      {#if canForget(lane)}
+        <button class="forget" aria-label="Remove session" title="Remove session" onclick={() => onForget(lane.id)}
+          >×</button
+        >
+      {/if}
     </li>
   {:else}
     <li class="empty">No sessions yet</li>
@@ -39,6 +53,10 @@
     padding: 0;
     font: 12px ui-monospace, monospace;
   }
+  li {
+    display: flex;
+    border-bottom: 1px solid #2a2a2a;
+  }
   button {
     display: grid;
     grid-template-columns: auto 1fr;
@@ -46,11 +64,19 @@
     width: 100%;
     padding: 6px 8px;
     border: 0;
-    border-bottom: 1px solid #2a2a2a;
     background: transparent;
     color: inherit;
     text-align: left;
     cursor: pointer;
+  }
+  button.forget {
+    display: block;
+    width: auto;
+    padding: 6px 10px;
+    opacity: 0.65;
+  }
+  button.forget:hover {
+    opacity: 1;
   }
   button.active {
     background: #26303d;

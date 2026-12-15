@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { appDefaults, sessionCreate, sessionList, sessionRestore } from "../../platform/tauri";
+  import { appDefaults, sessionCreate, sessionForget, sessionList, sessionRestore } from "../../platform/tauri";
   import LaneList from "../lanes/LaneList.svelte";
   import { lanesReducer, type Lane, type LaneEvent } from "../lanes/lanes";
   import Terminal from "../terminal/Terminal.svelte";
@@ -91,6 +91,18 @@
     else dispatchTab({ kind: "open", panes: [sessionId] });
   }
 
+  // The × of an exited lane: the daemon forgets it first, so a refusal leaves the lane and its tab alone.
+  async function forget(sessionId: string) {
+    try {
+      await sessionForget(sessionId);
+      dispatchTab({ kind: "forgotten", sessionId });
+      dispatch({ kind: "forgotten", id: sessionId });
+      error = null;
+    } catch (cause) {
+      fail("removing the session")(cause);
+    }
+  }
+
   function exited(id: string, code: number | null) {
     dispatch({ kind: "exited", id, code });
   }
@@ -119,7 +131,7 @@
       <input bind:value={folder} aria-label="Folder for the new terminal" spellcheck="false" />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
-    <LaneList {lanes} activeId={active?.panes[0] ?? null} onSelect={select} />
+    <LaneList {lanes} activeId={active?.panes[0] ?? null} onSelect={select} onForget={forget} />
   </aside>
 
   <section>
@@ -146,7 +158,11 @@
         <div class="tabbody" hidden={tab.id !== activeTab}>
           {#if tabState.mounted.includes(tab.id)}
             {#each tab.panes as sessionId (sessionId)}
-              <Terminal {sessionId} onExited={(code) => exited(sessionId, code)} />
+              <Terminal
+                {sessionId}
+                exited={lanes.find((l) => l.id === sessionId)?.status === "exited"}
+                onExited={(code) => exited(sessionId, code)}
+              />
             {/each}
           {/if}
         </div>

@@ -101,6 +101,13 @@ impl Attachments {
         Ok(())
     }
 
+    /// Has the daemon drop an exited session, then drops its stream; a refused forget keeps the stream.
+    pub fn forget(&self, client: &DaemonClient, id: SessionId) -> Result<()> {
+        client.request_ok(Request::Forget { id: id.clone() })?;
+        self.detach(&id);
+        Ok(())
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         lock(&self.entries).contains_key(id)
     }

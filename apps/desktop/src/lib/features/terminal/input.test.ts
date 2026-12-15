@@ -26,6 +26,19 @@ test("the input gate drops xterm's replies to a replay and forwards input once o
   expect(sent).toEqual(["ls\r", "\x03"]);
 });
 
+test("a sealed gate forwards nothing, even when opened again", () => {
+  const sent: string[] = [];
+  const gate = createInputGate((data: string) => sent.push(data));
+  gate.open();
+  gate.forward("a");
+  gate.seal();
+  gate.forward("b");
+  gate.open();
+  gate.forward("c");
+  expect(sent).toHaveLength(1);
+  expect(gate.sealed()).toBe(true);
+});
+
 test("the input queue sends one input at a time, in the order typed", async () => {
   const sent: string[] = [];
   const pending: (() => void)[] = [];

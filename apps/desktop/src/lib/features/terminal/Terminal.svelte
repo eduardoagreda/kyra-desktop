@@ -7,7 +7,11 @@
   import { encodeBinary, encodeInput } from "./input";
   import { createTerminalSession } from "./session";
 
-  let { sessionId, onExited }: { sessionId: string; onExited: (code: number | null) => void } = $props();
+  let {
+    sessionId,
+    exited,
+    onExited,
+  }: { sessionId: string; exited: boolean; onExited: (code: number | null) => void } = $props();
 
   let host: HTMLDivElement;
   let problem = $state<string | null>(null);
@@ -41,6 +45,7 @@
       },
       setTimer: (fn, ms) => setTimeout(fn, ms),
       clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      alreadyExited: exited,
     });
 
     const input = term.onData((data) => session.type(encodeInput(data)));

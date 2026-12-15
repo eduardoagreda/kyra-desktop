@@ -16,7 +16,8 @@ export type TabsEvent =
   | { kind: "open"; panes: string[] }
   | { kind: "activate"; id: number }
   | { kind: "addPane"; id: number; sessionId: string }
-  | { kind: "close"; id: number };
+  | { kind: "close"; id: number }
+  | { kind: "forgotten"; sessionId: string };
 
 export const initialTabs: TabsState = { tabs: [], active: null, mounted: [], nextId: 1 };
 
@@ -54,6 +55,14 @@ export function tabsReducer(state: TabsState, ev: TabsEvent): TabsState {
       const tabs = state.tabs.filter((t) => t.id !== ev.id);
       const closed = { ...state, tabs, mounted: state.mounted.filter((id) => id !== ev.id) };
       return state.active === ev.id ? withActive(closed, tabs[Math.max(0, index - 1)]?.id ?? null) : closed;
+    }
+    case "forgotten": {
+      // The pane leaves its tab; a tab left with no pane closes like the × on the tab would.
+      const tab = state.tabs.find((t) => t.panes.includes(ev.sessionId));
+      if (!tab) return state;
+      if (tab.panes.length === 1) return tabsReducer(state, { kind: "close", id: tab.id });
+      const panes = tab.panes.filter((id) => id !== ev.sessionId);
+      return { ...state, tabs: state.tabs.map((t) => (t.id === tab.id ? { ...t, panes } : t)) };
     }
   }
 }

@@ -317,6 +317,34 @@ fn killing_a_session_drops_its_stream() {
 }
 
 #[test]
+fn forgetting_an_exited_session_drops_its_stream_and_its_lane() {
+    let mut cleanup = Cleanup::new();
+    let attachments = Attachments::default();
+    let (callback, events) = forwarding();
+    let (client, id) = attached(&mut cleanup, &attachments, callback);
+    until_replay_end(&events);
+    assert!(attachments.forget(&client, id.clone()).is_err());
+    assert!(
+        attachments.contains(&id),
+        "a refused forget keeps the stream"
+    );
+    client
+        .request_ok(Request::Kill { id: id.clone() })
+        .expect("kill");
+    while !matches!(recv(&events), AttachEvent::Message(Message::Exited { .. })) {}
+    assert!(
+        attachments.contains(&id),
+        "an exited stream stays until forgotten"
+    );
+    attachments.forget(&client, id.clone()).expect("forget");
+    assert!(!attachments.contains(&id));
+    match client.request(Request::List).expect("list") {
+        Message::Sessions(list) => assert_eq!(list.iter().filter(|s| s.id == id).count(), 0),
+        other => panic!("expected Sessions, got {other:?}"),
+    }
+}
+
+#[test]
 fn an_ended_stream_removes_its_entry() {
     let mut cleanup = Cleanup::new();
     let attachments = Attachments::default();

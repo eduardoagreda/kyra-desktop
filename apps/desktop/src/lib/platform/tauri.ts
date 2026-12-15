@@ -31,6 +31,8 @@ export const sessionList = () => call<SessionInfo[]>("session_list");
 export const sessionRestore = () => call<SessionInfo[]>("session_restore");
 export const sessionDetach = (id: string) => call<void>("session_detach", { id });
 export const sessionKill = (id: string) => call<void>("session_kill", { id });
+/** Drops an exited session from the daemon for good; the daemon refuses a running one. */
+export const sessionForget = (id: string) => call<void>("session_forget", { id });
 export const sessionResize = (id: string, cols: number, rows: number) =>
   call<void>("session_resize", { id, cols, rows });
 
