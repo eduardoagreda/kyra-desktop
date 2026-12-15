@@ -47,6 +47,13 @@ export const CLOSE_VIEW_EVENT = "close-view";
 /** Calls `handler` on every Cmd+W; resolves to the function that stops listening. */
 export const onCloseView = (handler: () => void): Promise<UnlistenFn> => listen(CLOSE_VIEW_EVENT, () => handler());
 
+/** The app menu's New Terminal item (Cmd+T) emits this. */
+export const NEW_TERMINAL_EVENT = "new-terminal";
+
+/** Calls `handler` on every Cmd+T; resolves to the function that stops listening. */
+export const onNewTerminal = (handler: () => void): Promise<UnlistenFn> =>
+  listen(NEW_TERMINAL_EVENT, () => handler());
+
 /** Running sessions with an agent (`claude`, `codex`) in front, and what each weighs. */
 export const agentSummary = () => call<AgentInfo[]>("agent_summary");
 /** Stops the agent in front of `id` and its processes; the lane's shell keeps running. */
