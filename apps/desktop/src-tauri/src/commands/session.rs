@@ -1,5 +1,6 @@
 //! Session commands: one request to the daemon each (input on its session's channel), errors returned to the UI as text.
 
+use super::folder::expand_home;
 use crate::daemon::{AttachEvent, Attachments, DaemonClient};
 use crate::lifecycle;
 use anyhow::{anyhow, Result};
@@ -43,11 +44,15 @@ fn reply(message: Message) -> Result<Message> {
     }
 }
 
+/// `~` in the folder means home; with `HOME` unset it passes as typed and the daemon refuses it.
 #[tauri::command]
 pub async fn session_create(
     state: State<'_, AppState>,
-    spec: SpawnSpec,
+    mut spec: SpawnSpec,
 ) -> Result<SessionInfo, CommandError> {
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        spec.cwd = expand_home(&spec.cwd, std::path::Path::new(&home));
+    }
     let client = Arc::clone(&state.client);
     blocking(
         move || match reply(client.request(Request::Create(spec))?)? {
