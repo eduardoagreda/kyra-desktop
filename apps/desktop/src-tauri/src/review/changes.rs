@@ -16,6 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// Keeps a diff to what the list reads: no color, whole paths, a submodule as its two commit ids whatever
 /// uncommitted work it holds, and one algorithm. Naming it matters even though it is git's default: a configured one
@@ -172,13 +173,17 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
         .filter(|entry| entry.kind == ChangeKind::Deleted && untracked.contains(&entry.path))
         .collect();
     let mut recreated = recreated(git, root, &lost)?;
+    let touched = touched_binaries(git, root, &entries, &recreated)?;
     let known: HashSet<Vec<u8>> = entries.iter().map(|entry| entry.path.clone()).collect();
     let mut files = Vec::new();
     for mut entry in entries {
+        if touched.contains(&entry.path) {
+            continue;
+        }
         let mut uncommitted = loose.contains(&entry.path);
         match recreated.remove(&entry.path) {
             Some(Recreated::Same) => continue,
-            Some(Recreated::Changed(counts)) => {
+            Some(Recreated::Changed { counts, .. }) => {
                 (entry.kind, entry.counts, uncommitted) = (ChangeKind::Modified, counts, true);
             }
             None => {}
@@ -388,7 +393,12 @@ impl<'a> Comparison<'a> {
         let paths: Vec<&[u8]> = paths.filter(|path| !unknown.contains(path)).collect();
         let mut groups = self.groups(&paths)?;
         let mut counts = HashMap::new();
+        // Half of what one run may take: a filter can be slow to fail.
+        let deadline = Instant::now() + self.git.timeout() / 2;
         for _ in 0..PARTS {
+            if Instant::now() >= deadline {
+                break;
+            }
             let Some(mut group) = groups.pop_front() else {
                 break;
             };
@@ -455,24 +465,26 @@ impl<'a> Comparison<'a> {
         Ok(found.into_iter().map(|entry| &entry.path[..]).collect())
     }
 
-    /// `paths` to count together: those with a filter, which may fail, apart from the rest.
+    /// `paths` to count together: first those without a filter, then those of each filter, as one that fails says
+    /// nothing of another.
     fn groups<'e>(&self, paths: &[&'e [u8]]) -> Result<VecDeque<Vec<&'e [u8]>>> {
         let names = lines(paths.iter().copied(), 0);
         let filters = ["check-attr", "-z", "--stdin", "filter"];
         let filters = self.git.run_with(self.root, &filters, &names, &[0])?;
         // `<path>`, `filter`, `<value>`.
         let fields: Vec<&[u8]> = filters.split(|b| *b == 0).collect();
-        let filtered: HashSet<&[u8]> = fields
+        let filter_of: HashMap<&[u8], &[u8]> = fields
             .chunks(3)
             .filter(|f| f.len() == 3 && !matches!(f[2], b"unspecified" | b"unset"))
-            .map(|f| f[0])
+            .map(|f| (f[0], f[2]))
             .collect();
-        let (last, first): (Vec<_>, Vec<_>) = paths
-            .iter()
-            .copied()
-            .partition(|path| filtered.contains(path));
+        let mut by_filter: BTreeMap<Option<&[u8]>, Vec<&[u8]>> = BTreeMap::new();
+        for path in paths {
+            let filter = filter_of.get(path).copied();
+            by_filter.entry(filter).or_default().push(path);
+        }
         let mut groups = VecDeque::new();
-        for paths in [first, last] {
+        for paths in by_filter.into_values() {
             let mut size = NAMES_LIMIT;
             for path in paths {
                 size += path.len() + 1;
@@ -519,13 +531,10 @@ impl<'a> Comparison<'a> {
 }
 
 /// Does the list see `path` as deleted? Not when git paired it with the new name of a rename: then whatever is at
-/// `path` now is a file of its own. Only the whole diff knows.
+/// `path` now is a file of its own. Only the whole diff knows, made
+/// as the list makes it.
 pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &[u8]) -> Result<bool> {
-    let whole = Comparison::with(git, root, commit);
-    let entries = match unless_failed(whole.diff(&[], &RENAMES, &[]))? {
-        Some(out) => raw_entries(&out).0,
-        None => whole.in_parts()?,
-    };
+    let entries = Comparison::with(git, root, commit).entries()?;
     Ok(entries
         .iter()
         .any(|entry| entry.kind == ChangeKind::Deleted && entry.path == path))
@@ -534,7 +543,11 @@ pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &[u8]) -> R
 /// What a file the index lost is next to the base.
 enum Recreated {
     Same,
-    Changed(Counts),
+    /// `compared` as in `Entry`.
+    Changed {
+        counts: Counts,
+        compared: bool,
+    },
 }
 
 /// The `lost` entries that are on disk, compared with the base all together. One that went away since has no
@@ -548,16 +561,57 @@ fn recreated(git: &Git, root: &Path, lost: &[&Entry]) -> Result<HashMap<Vec<u8>,
     }
     // A file that cannot be read has no counts; the rest of the list does not depend on it.
     for entry in closed {
-        found.insert(entry.path.clone(), Recreated::Changed((None, None)));
+        let unknown = Recreated::Changed {
+            counts: (None, None),
+            compared: false,
+        };
+        found.insert(entry.path.clone(), unknown);
     }
     for entry in compared {
         if entry.kind == ChangeKind::Deleted {
             found.remove(&entry.path);
         } else {
-            found.insert(entry.path, Recreated::Changed(entry.counts));
+            let changed = Recreated::Changed {
+                counts: entry.counts,
+                compared: entry.compared,
+            };
+            found.insert(entry.path, changed);
         }
     }
     Ok(found)
+}
+
+/// The binaries on disk that are as the base has them. A diff lists one like a changed one when only its timestamp is
+/// another; asked through an index that holds the base's, git looks at the content and the mode.
+fn touched_binaries(
+    git: &Git,
+    root: &Path,
+    entries: &[Entry],
+    recreated: &HashMap<Vec<u8>, Recreated>,
+) -> Result<HashSet<Vec<u8>>> {
+    let is_binary = |entry: &&Entry| match recreated.get(&entry.path) {
+        Some(Recreated::Changed { counts, compared }) => *compared && counts.0.is_none(),
+        Some(Recreated::Same) => false,
+        None => {
+            let is_candidate = entry.kind == ChangeKind::Modified && entry.on_disk;
+            is_candidate && entry.compared && entry.counts.0.is_none()
+        }
+    };
+    let binaries: Vec<&Entry> = entries.iter().filter(is_binary).collect();
+    if binaries.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let index = BaseIndex::new(git, &binaries)?;
+    // When git cannot tell, or not in time (it reads them whole), they stay in the list.
+    let Ok(out) = index.git.run(root, &["ls-files", "-m", "-z"]) else {
+        return Ok(HashSet::new());
+    };
+    let changed: HashSet<&[u8]> = out.split(|b| *b == 0).collect();
+    let paths = binaries.iter().map(|entry| &entry.path);
+    Ok(paths
+        .filter(|path| !changed.contains(&path[..]))
+        .cloned()
+        .collect())
 }
 
 fn compare(git: &Git, root: &Path, files: &[&Entry]) -> Result<Vec<Entry>> {

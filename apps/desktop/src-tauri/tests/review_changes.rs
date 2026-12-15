@@ -1181,6 +1181,158 @@ fn the_runs_of_git_do_not_grow_with_the_files_it_cannot_compare() {
     }
 }
 
+/// Gives `path` another time than the one the index recorded, and nothing else.
+fn age(repo: &TestRepo, path: &str) {
+    let file = fs::File::open(repo.path().join(path)).expect("open");
+    let older = std::time::SystemTime::now() - Duration::from_secs(3600);
+    file.set_modified(older).expect("touch");
+}
+
+#[test]
+fn a_binary_that_was_only_touched_is_not_a_change() {
+    let repo = TestRepo::new();
+    repo.write(".git/info/attributes", "*.y filter=fine\n");
+    repo.git(&["config", "filter.fine.clean", "tr q Q"]);
+    repo.git(&["config", "filter.fine.required", "true"]);
+    let touched = ["touched", "touched.y", "lost", "odd\n\"name"];
+    let changed = [
+        "changed",
+        "changed.y",
+        "staged",
+        "committed",
+        "mode",
+        "lost-changed",
+    ];
+    for name in touched.iter().chain(&changed) {
+        repo.write(name, "\0q old");
+    }
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("committed", "\0q new");
+    repo.commit("change");
+    for name in ["changed", "changed.y", "staged", "lost-changed"] {
+        repo.write(name, "\0q new");
+    }
+    repo.git(&["add", "staged"]);
+    repo.git(&["rm", "-q", "--cached", "-f", "lost", "lost-changed"]);
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(repo.path().join("mode"), mode).expect("chmod");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (counting, log) = counting_git(tmp.path());
+    let runs = || {
+        let _ = fs::remove_file(&log);
+        let list = changes(&counting, repo.path()).expect("changes");
+        (list, fs::read_to_string(&log).expect("read").len())
+    };
+    for name in touched.iter().chain(&changed) {
+        age(&repo, name);
+    }
+    let (list, with_binaries) = runs();
+    let mut expected = changed.to_vec();
+    expected.sort();
+    assert_eq!(paths(&list), expected);
+    for name in changed {
+        assert_eq!(counts(&list, name), (None, None), "{name}");
+        assert_eq!(file(&list, name).kind, ChangeKind::Modified);
+        assert_eq!(file(&list, name).uncommitted, name != "committed", "{name}");
+    }
+    // One more run, and only while there are such files. Losing files costs one more too.
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "all"]);
+    let (list, without) = runs();
+    assert_eq!(paths(&list), expected);
+    assert_eq!(with_binaries, without + 2);
+}
+
+#[test]
+fn a_binary_too_slow_to_compare_stays_in_the_list() {
+    let repo = TestRepo::new();
+    repo.write("image", "\0old");
+    repo.commit("base");
+    age(&repo, "image");
+    assert!(changes_of(&repo).files.is_empty());
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let body = "case \"$*\" in *'ls-files -m'*) exec sleep 300;; esac";
+    let bin = git_after(tmp.path(), body).bin().to_path_buf();
+    let list = changes(&Git::new(bin, Duration::from_secs(2)), repo.path()).expect("changes");
+    assert_eq!(paths(&list), ["image"]);
+}
+
+#[test]
+fn a_filter_that_works_is_not_held_back_by_one_that_fails() {
+    let mut names: Vec<String> = (0..60).map(|n| format!("{n:02}.y")).collect();
+    names.extend((0..12).map(|n| format!("{:02}.x", n * 5)));
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let repo = repo_with_good_changes(&names);
+    break_filter(&repo);
+    repo.write(".git/info/attributes", "*.x filter=gone\n*.y filter=fine\n");
+    repo.git(&["config", "filter.fine.clean", "cat"]);
+    for name in &names {
+        match name.ends_with(".x") {
+            true => repo.write(name, "x\n"),
+            false => age(&repo, name),
+        }
+    }
+    let list = changes_of(&repo);
+    assert_good_changes(&list);
+    let filtered = list.files.iter().filter(|f| f.path.contains('.'));
+    let listed: Vec<&str> = filtered.map(|f| f.path.as_str()).collect();
+    let mut broken: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| n.ends_with(".x"))
+        .collect();
+    broken.sort();
+    assert_eq!(listed, broken);
+}
+
+#[test]
+fn the_time_spent_on_files_git_cannot_compare_is_limited() {
+    let names: Vec<String> = (0..40).map(|n| format!("{n:02}.x")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let repo = repo_with_good_changes(&names);
+    for name in &names {
+        repo.write(name, "x\n");
+    }
+    break_filter(&repo);
+    repo.git(&["config", "filter.gone.clean", "sleep 0.4; exit 1"]);
+    let bin = git().bin().to_path_buf();
+    let started = Instant::now();
+    // Half of a run's limit is spent on them.
+    let list = changes(&Git::new(bin, Duration::from_secs(3)), repo.path()).expect("changes");
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert_good_changes(&list);
+    for name in names {
+        assert_eq!(counts(&list, name), (None, None), "{name}");
+    }
+}
+
+#[test]
+fn a_git_that_dies_is_run_once_more_and_one_that_was_stopped_is_not() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let log = tmp.path().join("runs");
+    let run = |then: &str, limit: usize| {
+        let _ = fs::remove_file(&log);
+        let body = format!(
+            "echo >> '{0}'\nruns=$(wc -l < '{0}')\n{then}",
+            log.display()
+        );
+        let git = Git::new(script(tmp.path(), "git", &body), Duration::from_secs(2));
+        let out = git.run_head(tmp.path(), &["diff"], limit);
+        let runs = fs::read_to_string(&log).expect("read").len();
+        (out.map(|head| head.bytes).map_err(|e| e.to_string()), runs)
+    };
+    let once = "echo part; [ $runs -eq 1 ] && kill -9 $$; echo whole";
+    assert_eq!(run(once, 100), (Ok(b"part\nwhole\n".to_vec()), 2));
+    let dead = Err("git diff was killed by a signal".to_owned());
+    assert_eq!(run("kill -9 $$", 100), (dead, 2));
+    assert_eq!(run("exec cat /dev/zero", 1), (Ok(vec![0]), 1));
+    let (stopped, runs) = run("exec sleep 300", 100);
+    assert!(stopped.expect_err("stopped").contains("timed out"));
+    assert_eq!(runs, 1);
+}
+
 #[test]
 fn a_timeout_while_counting_still_fails_the_list() {
     let repo = repo_with_good_changes(&["tracked.x"]);
