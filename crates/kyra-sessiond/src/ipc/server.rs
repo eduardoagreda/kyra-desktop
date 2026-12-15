@@ -200,6 +200,7 @@ fn error_message(error: &RegistryError) -> Message {
         RegistryError::Kill(_) => "kill_failed",
         RegistryError::Resize(_) => "resize_failed",
         RegistryError::StillRunning(_) => "still_running",
+        RegistryError::BadCwd(_) => "bad_cwd",
     };
     Message::Error {
         code: code.into(),

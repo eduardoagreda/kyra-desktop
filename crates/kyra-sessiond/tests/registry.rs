@@ -180,3 +180,88 @@ fn forgetting_an_unknown_session_is_unknown_session() {
     let error = registry.forget("nope").expect_err("nothing to forget");
     assert!(matches!(error, RegistryError::UnknownSession(ref id) if id == "nope"));
 }
+
+fn spec_in(cwd: &std::path::Path, command: &[&str]) -> SpawnSpec {
+    SpawnSpec {
+        cwd: cwd.to_path_buf(),
+        ..spec(command)
+    }
+}
+
+/// Counts change notifications that arrive within a short window.
+fn notifications_within(rx: &Receiver<Vec<SessionInfo>>, window: Duration) -> usize {
+    let mut count = 0;
+    while rx.recv_timeout(window).is_ok() {
+        count += 1;
+    }
+    count
+}
+
+fn assert_bad_cwd(error: RegistryError, cwd: &std::path::Path) {
+    assert!(matches!(error, RegistryError::BadCwd(ref path) if path == cwd));
+    assert_eq!(error.to_string(), format!("Folder not found: {}", cwd.display()));
+}
+
+#[test]
+fn a_missing_folder_is_refused_with_no_session_and_no_notification() {
+    let registry = Registry::new();
+    let rx = subscribe(&registry);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing = tmp.path().join("aj");
+
+    let error = registry
+        .create(spec_in(&missing, &["sleep", "30"]))
+        .expect_err("a missing folder is refused");
+    assert_bad_cwd(error, &missing);
+    assert_eq!(registry.list().len(), 0);
+    assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 0);
+
+    let live = registry.create(spec(&["sleep", "30"])).expect("create");
+    assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 1);
+    let error = registry
+        .create(spec_in(&missing, &["sleep", "30"]))
+        .expect_err("a missing folder is refused");
+    assert_bad_cwd(error, &missing);
+    assert_eq!(registry.list().len(), 1);
+    assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 0);
+    registry.kill(&live.id).expect("kill");
+}
+
+#[test]
+fn a_regular_file_as_folder_is_refused_the_same_way() {
+    let registry = Registry::new();
+    let rx = subscribe(&registry);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("notes.txt");
+    std::fs::write(&file, "x").expect("file");
+
+    let error = registry
+        .create(spec_in(&file, &["sleep", "30"]))
+        .expect_err("a file is not a folder");
+    assert_bad_cwd(error, &file);
+    assert_eq!(registry.list().len(), 0);
+    assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 0);
+}
+
+#[test]
+fn an_existing_folder_is_where_the_shell_starts() {
+    let registry = Registry::new();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let folder = tmp.path().canonicalize().expect("canonical");
+    let info = registry
+        .create(spec_in(&folder, &["sh", "-c", "pwd -P; sleep 0.2"]))
+        .expect("an existing folder is accepted");
+    assert_eq!(registry.list().len(), 1);
+    assert_eq!(info.cwd, folder);
+    let attachment = registry.attach(&info.id).expect("attach");
+    let mut output = attachment.replay.clone();
+    while let Ok(message) = attachment.live.recv_timeout(DEADLINE) {
+        match message {
+            kyra_protocol::Message::Output { data, .. } => output.extend(data.0),
+            _ => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&output);
+    let wanted = folder.to_string_lossy();
+    assert_eq!(text.lines().filter(|l| l.trim() == wanted).count(), 1);
+}

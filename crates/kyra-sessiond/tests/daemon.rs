@@ -708,3 +708,25 @@ fn forgetting_a_running_session_replies_still_running() {
     assert_eq!(client.list().iter().filter(|s| s.id == live.id).count(), 1);
     let _ = client.request(&Request::Kill { id: live.id });
 }
+
+#[test]
+fn a_missing_folder_replies_bad_cwd_and_creates_nothing() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let missing = daemon.home.join("aj");
+    let spec = SpawnSpec {
+        command: vec!["sleep".into(), "30".into()],
+        cwd: missing.clone(),
+        env: BTreeMap::new(),
+        cols: 80,
+        rows: 24,
+    };
+    assert_eq!(
+        client.request(&Request::Create(spec)),
+        Message::Error {
+            code: "bad_cwd".into(),
+            message: format!("Folder not found: {}", missing.display()),
+        }
+    );
+    assert_eq!(client.list().len(), 0);
+}
