@@ -7,6 +7,7 @@ use crate::lifecycle;
 use anyhow::{anyhow, Result};
 use kyra_protocol::{Message, Request, SessionInfo, SpawnSpec};
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -67,27 +68,23 @@ fn reply(message: Message) -> Result<Message> {
     }
 }
 
-/// The folder is trimmed and `~` expanded; anything still relative is refused before it reaches the daemon.
+/// Creates a session in the resolved folder (see `resolve_folder`), so the lane shows an absolute path.
+pub fn create_session(client: &DaemonClient, mut spec: SpawnSpec, home: Option<&Path>) -> Result<SessionInfo> {
+    spec.cwd = resolve_folder(&spec.cwd, home);
+    match reply(client.request(Request::Create(spec))?)? {
+        Message::Created(info) => Ok(info),
+        other => Err(anyhow!("unexpected daemon reply: {other:?}")),
+    }
+}
+
 #[tauri::command]
 pub async fn session_create(
     state: State<'_, AppState>,
-    mut spec: SpawnSpec,
+    spec: SpawnSpec,
 ) -> Result<SessionInfo, CommandError> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
-    spec.cwd = resolve_folder(&spec.cwd, home.as_deref().map(std::path::Path::new)).map_err(|message| {
-        CommandError::Refused {
-            code: "bad_cwd".into(),
-            message,
-        }
-    })?;
     let client = Arc::clone(&state.client);
-    blocking(
-        move || match reply(client.request(Request::Create(spec))?)? {
-            Message::Created(info) => Ok(info),
-            other => Err(anyhow!("unexpected daemon reply: {other:?}")),
-        },
-    )
-    .await
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    blocking(move || create_session(&client, spec, home.as_deref())).await
 }
 
 #[tauri::command]

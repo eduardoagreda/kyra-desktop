@@ -1,6 +1,6 @@
 //! Wiring only: connect to the daemon, install the app menu, register the session commands, hook app exit.
 
-mod commands;
+pub mod commands;
 pub mod daemon;
 pub mod lifecycle;
 pub mod menu;

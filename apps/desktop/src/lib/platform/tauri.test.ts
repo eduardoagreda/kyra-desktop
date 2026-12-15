@@ -37,10 +37,10 @@ describe("onCloseView", () => {
 
 describe("call", () => {
   it("a refusal from the backend rejects with only its human message", async () => {
-    invoke.mockRejectedValueOnce({ code: "bad_cwd", message: "Folder must be a full path: tmp" });
+    invoke.mockRejectedValueOnce({ code: "bad_cwd", message: "Folder not found: /Users/x/tmp" });
     const spec = { command: ["/bin/zsh"], cwd: "tmp", env: {}, cols: 80, rows: 24 };
     const error = await sessionCreate(spec).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CommandRefused);
-    expect((error as Error).message).toBe("Folder must be a full path: tmp");
+    expect((error as Error).message).toBe("Folder not found: /Users/x/tmp");
   });
 });
