@@ -746,7 +746,7 @@ fn a_relative_folder_replies_bad_cwd_and_creates_nothing() {
         client.request(&Request::Create(spec)),
         Message::Error {
             code: "bad_cwd".into(),
-            message: "Folder must be a full path: src".into(),
+            message: "Folder not found: src".into(),
         }
     );
     assert_eq!(client.list().len(), 0);
