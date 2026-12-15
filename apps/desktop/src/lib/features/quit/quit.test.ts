@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, Preferences } from "../../platform/protocol";
-import { agentLine, createQuitFlow, dialogKey, formatFootprint, stopLabel, type QuitDialogState } from "./quit";
+import { agentLine, createQuitFlow, formatFootprint, stopLabel, type QuitDialogState } from "./quit";
 
 const agent = (id: string, kib = 512 * 1024): AgentInfo => ({ session_id: id, name: "claude", footprint_kib: kib });
 
@@ -126,21 +126,5 @@ describe("quit dialog text", () => {
 
   it("each lane line is its title, the agent and its memory", () => {
     expect(agentLine(agent("a", 450 * 1024), "kyra")).toBe("kyra · claude · 450 MB");
-  });
-});
-
-describe("dialogKey", () => {
-  it("Enter on a focused button lets that button act, so Cancel cancels", () => {
-    expect(dialogKey("Enter", "BUTTON")).toBe("pass");
-  });
-
-  it("Enter anywhere else in the dialog quits", () => {
-    expect(dialogKey("Enter", "DIV")).toBe("confirm");
-    expect(dialogKey("Enter", "INPUT")).toBe("confirm");
-  });
-
-  it("Escape cancels even from a button; other keys pass", () => {
-    expect(dialogKey("Escape", "BUTTON")).toBe("cancel");
-    expect(dialogKey("a", "DIV")).toBe("pass");
   });
 });

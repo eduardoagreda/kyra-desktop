@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { AgentInfo } from "../../platform/protocol";
-  import { agentLine, dialogKey, stopLabel, type QuitChoice } from "./quit";
+  import { dialogKeydown } from "../dialog/keys";
+  import { agentLine, stopLabel, type QuitChoice } from "./quit";
 
   let {
     agents,
@@ -22,17 +23,12 @@
 
   const confirm = () => onConfirm({ stopAgents, dontAsk });
 
-  // The terminal behind never sees Esc or Enter; a focused button keeps its own Enter.
-  function onkeydown(event: KeyboardEvent) {
-    const action = dialogKey(event.key, (event.target as HTMLElement).tagName);
-    if (action === "pass") return;
-    event.preventDefault();
-    if (action === "cancel") onCancel();
-    else confirm();
-  }
+  const onkeydown = dialogKeydown(() => dialog, confirm, () => onCancel());
 
   onMount(() => dialog.focus());
 </script>
+
+<svelte:window onkeydowncapture={onkeydown} />
 
 <div class="backdrop">
   <div
@@ -43,7 +39,6 @@
     aria-describedby="quit-text"
     tabindex="-1"
     bind:this={dialog}
-    {onkeydown}
   >
     <h2 id="quit-title">Quit Kyra?</h2>
     <p id="quit-text">

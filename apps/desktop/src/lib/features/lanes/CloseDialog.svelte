@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { dialogKey } from "../quit/quit";
+  import { dialogKeydown } from "../dialog/keys";
 
   let {
     title,
@@ -18,17 +18,7 @@
 
   let dialog: HTMLDivElement;
 
-  // Listens on the window before anything else, so Enter works wherever focus was left (the ×, the terminal):
-  // only a button inside the dialog keeps its own Enter.
-  function onkeydown(event: KeyboardEvent) {
-    const target = event.target as HTMLElement;
-    const action = dialogKey(event.key, dialog.contains(target) ? target.tagName : "DIV");
-    if (action === "pass") return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (action === "cancel") onCancel();
-    else onConfirm();
-  }
+  const onkeydown = dialogKeydown(() => dialog, () => onConfirm(), () => onCancel());
 
   onMount(() => dialog.focus());
 </script>

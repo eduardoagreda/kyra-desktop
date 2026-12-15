@@ -94,10 +94,3 @@ export function createQuitFlow(deps: QuitDeps) {
 }
 
 export type QuitFlow = ReturnType<typeof createQuitFlow>;
-
-/** What a key does in the quit dialog: Esc cancels; Enter quits unless a button has focus, which then acts. */
-export function dialogKey(key: string, focusedTag: string): "confirm" | "cancel" | "pass" {
-  if (key === "Escape") return "cancel";
-  if (key === "Enter" && focusedTag !== "BUTTON") return "confirm";
-  return "pass";
-}
