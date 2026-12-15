@@ -1,11 +1,13 @@
 //! The git runner and the list of a branch's changes, against real repositories and fake `git` binaries.
 
 use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
+use kyra_desktop_lib::review::file::file_view;
 use kyra_desktop_lib::review::{Base, ChangeKind, ChangedFile, Changes, Git};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 mod common;
@@ -964,6 +966,59 @@ fn a_real_failure_is_told_by_its_cause() {
     repo.write(".git/index", "DIRC");
     let text = error(&repo);
     assert!(text.contains("the index is damaged"), "{text}");
+}
+
+#[test]
+fn a_tracked_file_that_cannot_be_read_fails_the_list_and_says_so() {
+    let repo = branch_repo();
+    repo.write("b.ts", "two\n");
+    let path = repo.path().join("b.ts");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
+    if fs::File::open(&path).is_ok() {
+        return; // Root reads everything.
+    }
+    let error = changes(&git(), repo.path()).expect_err("fails");
+    let text = format!("{error:#}");
+    assert!(text.contains("a file could not be read"), "{text}");
+    assert!(!text.contains("Permission denied"), "{text}");
+}
+
+#[test]
+fn a_clone_without_all_its_history_is_never_completed() {
+    let origin = branch_repo();
+    origin.write("b.ts", "two\n");
+    origin.commit("change");
+    origin.git(&["config", "uploadpack.allowFilter", "true"]);
+    origin.git(&["checkout", "-q", "main"]);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let url = format!("file://{}", origin.path().display());
+    let filter = "--filter=blob:none";
+    git_in(
+        tmp.path(),
+        &["clone", "-q", filter, "-b", "feature", &url, "clone"],
+    );
+    let root = tmp.path().join("clone");
+    let objects = || tree(&root.join(".git/objects"));
+    let before = objects();
+    // Whatever git this Mac has: each has to obey. Without the developer tools, Apple's only asks to install them.
+    let tools = Command::new("/usr/bin/xcode-select").arg("-p").output();
+    let has_tools = tools.is_ok_and(|out| out.status.success());
+    for (bin, usable) in [("/opt/homebrew/bin/git", true), ("/usr/bin/git", has_tools)] {
+        if !usable || !Path::new(bin).exists() {
+            continue;
+        }
+        let git = Git::new(PathBuf::from(bin), Duration::from_secs(10));
+        let base = base(&git, &root).expect("base").commit;
+        let list = changes(&git, &root).expect_err("the old content is missing");
+        let view = file_view(&git, &root, &base, "b.ts", None).expect_err("missing");
+        for error in [list, view] {
+            let text = format!("{error:#}");
+            let cause = "part of the history is not on this computer";
+            assert!(text.contains(cause), "{bin}: {text}");
+            assert!(!text.contains("promisor"), "{bin}: {text}");
+        }
+        assert!(objects() == before, "{bin} fetched");
+    }
 }
 
 /// A fake git that prints its arguments, one per line.

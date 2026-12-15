@@ -1151,6 +1151,43 @@ fn text_that_grows_when_it_is_not_utf8_stays_within_the_limit() {
     assert_view_agrees_with_list(&repo);
 }
 
+#[test]
+fn a_hostile_git_config_changes_no_view_whole_or_partial() {
+    let repo = TestRepo::new();
+    let block = |name: &str| format!("def\n  {name}\nend\n\n");
+    let far = numbered(250_000);
+    let code = |names: &[&str]| names.iter().map(|name| block(name)).collect::<String>();
+    // The added block can be drawn starting at more than one line, and two changes are close but apart.
+    let before = code(&["a", "c"]) + &numbered(20);
+    let after = code(&["a", "b", "c"]) + &numbered(20).replace("row 5\n", "FIVE\n");
+    let after = after.replace("row 15\n", "FIFTEEN\n");
+    repo.write("small.rb", &before);
+    repo.write("big.rb", before.clone() + &far);
+    repo.commit("base");
+    repo.write("small.rb", &after);
+    repo.write("big.rb", after + &far);
+    let views = || ["small.rb", "big.rb"].map(|name| view_of(&repo, name, None));
+    let plain = views();
+    assert_eq!(plain.each_ref().map(partial), [false, true]);
+    let mut changed = Vec::new();
+    for (key, value) in [
+        ("diff.interHunkContext", "50"),
+        ("diff.indentHeuristic", "false"),
+        ("diff.context", "0"),
+        ("diff.algorithm", "patience"),
+        ("diff.suppressBlankEmpty", "true"),
+        ("diff.noprefix", "true"),
+        ("color.ui", "always"),
+    ] {
+        repo.git(&["config", key, value]);
+        if views() != plain {
+            changed.push(key);
+        }
+        repo.git(&["config", "--unset", key]);
+    }
+    assert_eq!(changed, [""; 0]);
+}
+
 /// The kind and numbers of each line, without its text.
 fn outline(view: &FileView) -> Vec<String> {
     let first_three = |line: String| line.splitn(4, ' ').take(3).collect::<Vec<_>>().join(" ");
