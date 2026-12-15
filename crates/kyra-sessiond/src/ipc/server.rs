@@ -49,11 +49,11 @@ pub fn serve(instance: &Instance, registry: Arc<Registry>) -> Result<(), IpcErro
                     .name("kyra-conn".into())
                     .spawn(move || Connection::run(stream, &registry));
                 if let Err(error) = spawned {
-                    eprintln!("kyra-sessiond: cannot start connection thread: {error}");
+                    crate::daemon_log!("cannot start connection thread: {error}");
                 }
             }
             Err(error) => {
-                eprintln!("kyra-sessiond: accept failed: {error}");
+                crate::daemon_log!("accept failed: {error}");
                 thread::sleep(ACCEPT_RETRY);
             }
         }
@@ -74,7 +74,8 @@ impl Connection {
     fn run(stream: UnixStream, registry: &Arc<Registry>) {
         let conn = match Connection::new(&stream) {
             Ok(conn) => conn,
-            Err(error) => return eprintln!("kyra-sessiond: cannot set up connection: {error}"),
+            Err(error) if peer_gone(&error) => return,
+            Err(error) => return crate::daemon_log!("cannot set up connection: {error}"),
         };
         let mut reader = stream;
         conn.serve_requests(&mut reader, registry);
@@ -100,7 +101,7 @@ impl Connection {
                     code: "bad_request".into(),
                     message: error.to_string(),
                 }),
-                Err(error) => return eprintln!("kyra-sessiond: closing connection: {error}"),
+                Err(error) => return crate::daemon_log!("closing connection: {error}"),
             };
             if outcome.is_err() {
                 return;
@@ -182,6 +183,14 @@ impl Connection {
     }
 }
 
+/// Setup on a socket whose client already hung up fails this way (macOS gives EINVAL): nothing to report.
+fn peer_gone(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOTCONN | libc::EPIPE)
+    )
+}
+
 fn error_message(error: &RegistryError) -> Message {
     let code = match error {
         RegistryError::UnknownSession(_) => "unknown_session",
@@ -193,5 +202,25 @@ fn error_message(error: &RegistryError) -> Message {
     Message::Error {
         code: code.into(),
         message: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_hung_up_peer_counts_as_gone() {
+        let gone = [libc::EINVAL, libc::ENOTCONN, libc::EPIPE];
+        let kept = [libc::EMFILE, libc::ENOBUFS, libc::EBADF];
+        let classify = |codes: &[i32]| {
+            codes
+                .iter()
+                .filter(|&&code| peer_gone(&io::Error::from_raw_os_error(code)))
+                .count()
+        };
+        assert_eq!(classify(&gone), 3);
+        assert_eq!(classify(&kept), 0);
+        assert!(!peer_gone(&io::Error::other("no errno")));
     }
 }

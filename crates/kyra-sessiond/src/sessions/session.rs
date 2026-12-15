@@ -117,7 +117,7 @@ impl Session {
         thread::spawn(move || {
             thread::sleep(KILL_GRACE);
             if let Err(error) = process.kill_hard() {
-                eprintln!("kyra-sessiond: session {id}: {error:#}");
+                crate::daemon_log!("session {id}: {error:#}");
             }
         });
         Ok(())
@@ -192,7 +192,7 @@ fn spawn_reader(
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if is_pty_closed(&error) => break,
                 Err(error) => {
-                    eprintln!("kyra-sessiond: session {id}: pty read failed: {error}");
+                    crate::daemon_log!("session {id}: pty read failed: {error}");
                     break;
                 }
             }
@@ -213,9 +213,7 @@ fn publish(id: &SessionId, shared: &Mutex<Shared>, data: &[u8]) {
         match sub.tx.try_send(message) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
-                eprintln!(
-                    "kyra-sessiond: session {id}: dropping a subscriber that stopped reading"
-                );
+                crate::daemon_log!("session {id}: dropping a subscriber that stopped reading");
                 false
             }
             Err(TrySendError::Disconnected(_)) => false,
@@ -233,7 +231,7 @@ fn spawn_waiter(
 ) {
     thread::spawn(move || {
         let code = process.wait().unwrap_or_else(|error| {
-            eprintln!("kyra-sessiond: session {id}: {error:#}");
+            crate::daemon_log!("session {id}: {error:#}");
             None
         });
         // The reader never sends: it signals completion by dropping its sender.

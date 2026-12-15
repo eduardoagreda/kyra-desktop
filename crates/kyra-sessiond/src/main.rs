@@ -12,7 +12,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("kyra-sessiond: {error:#}");
+            kyra_sessiond::daemon_log!("{error:#}");
             ExitCode::from(1)
         }
     }
@@ -28,8 +28,8 @@ fn run() -> Result<()> {
     }
     let instance = Instance::acquire(&home)?;
     if let Err(error) = preserve_previous(&home) {
-        eprintln!(
-            "kyra-sessiond: cannot preserve {}: {error}",
+        kyra_sessiond::daemon_log!(
+            "cannot preserve {}: {error}",
             snapshot_path(&home).display()
         );
     }
@@ -37,8 +37,8 @@ fn run() -> Result<()> {
     let snapshot_home = home.clone();
     registry.on_change(Box::new(move |sessions| {
         if let Err(error) = write_snapshot(&snapshot_home, &sessions) {
-            eprintln!(
-                "kyra-sessiond: cannot write {}: {error}",
+            kyra_sessiond::daemon_log!(
+                "cannot write {}: {error}",
                 snapshot_path(&snapshot_home).display()
             );
         }
