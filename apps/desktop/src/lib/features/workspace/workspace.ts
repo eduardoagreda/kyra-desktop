@@ -30,7 +30,7 @@ const describe = (cause: unknown) => (cause instanceof Error ? cause.message : S
 export function createWorkspace(
   backend: WorkspaceBackend,
   onChange: (state: WorkspaceState) => void,
-  notify: (message: string) => void,
+  notify: (message: string, options?: { sticky?: boolean }) => void,
 ) {
   let state: WorkspaceState = { lanes: initialLanes, view: initialView };
   let pollFailed = false;
@@ -176,6 +176,8 @@ export function createWorkspace(
 
     /** The session service was restarted: running lanes the new one does not list are lost, said once. */
     async daemonRestarted() {
+      // Only lanes from before the restart: one opened while listing lives on the new service.
+      const before = state.lanes.lanes.filter((l) => l.status === "running").map((l) => l.id);
       let sessions: SessionInfo[];
       try {
         sessions = await listed(backend.list);
@@ -184,11 +186,12 @@ export function createWorkspace(
         return;
       }
       const live = new Set(sessions.map((info) => info.id));
-      const ids = state.lanes.lanes.filter((l) => l.status === "running" && !live.has(l.id)).map((l) => l.id);
+      const running = new Set(state.lanes.lanes.filter((l) => l.status === "running").map((l) => l.id));
+      const ids = before.filter((id) => running.has(id) && !live.has(id));
       if (ids.length === 0) return;
       lanes({ kind: "lost", ids });
       const lost = ids.length === 1 ? "1 terminal from before was lost" : `${ids.length} terminals from before were lost`;
-      notify(`Kyra's session service restarted. ${lost}.`);
+      notify(`Kyra's session service restarted. ${lost}.`, { sticky: true });
     },
 
     /** The confirmed close of a running lane. */

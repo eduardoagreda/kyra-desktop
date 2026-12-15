@@ -159,7 +159,7 @@
     {#each mountedSessions(current.view) as sessionId (sessionId)}
       <Terminal
         {sessionId}
-        exited={lanes.find((l) => l.id === sessionId)?.status === "exited"}
+        exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
         onExited={(code) => workspace.exited(sessionId, code)}
       />
     {:else}

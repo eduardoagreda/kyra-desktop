@@ -30,6 +30,18 @@ describe("toasts", () => {
     expect(changes.filter((list) => list.length === 0)).toHaveLength(1);
   });
 
+  it("a sticky toast stays until it is dismissed, hover or not", () => {
+    const toasts = make();
+    const id = toasts.push("Kyra's session service restarted.", { sticky: true });
+    vi.advanceTimersByTime(TOAST_MS * 10);
+    toasts.hover(id, true);
+    toasts.hover(id, false);
+    vi.advanceTimersByTime(TOAST_MS * 10);
+    expect(toasts.list()).toHaveLength(1);
+    toasts.dismiss(id);
+    expect(toasts.list()).toHaveLength(0);
+  });
+
   it("hovering pauses the expiry; leaving gives it the full 6 s again", () => {
     const toasts = make();
     const id = toasts.push("a");

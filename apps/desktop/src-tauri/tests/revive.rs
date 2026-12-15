@@ -89,3 +89,46 @@ fn a_daemon_that_cannot_be_started_again_is_reported_as_unreachable() {
     );
     assert_eq!(revived.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn a_request_that_was_sent_and_then_failed_is_never_sent_again() {
+    use kyra_protocol::{read_frame, write_frame};
+    use std::os::unix::net::UnixListener;
+    let tmp = common::short_tmp();
+    let home = tmp.path().join("h");
+    std::fs::create_dir(&home).expect("home");
+    let listener = UnixListener::bind(home.join("sessiond.sock")).expect("bind");
+    let kills = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&kills);
+    // Answers a List (the liveness probe); hangs up on a Kill after reading it, as a daemon dying mid-reply.
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            match read_frame::<_, Request>(&mut stream) {
+                Ok(Request::List) => {
+                    let _ = write_frame(&mut stream, &Message::Sessions(vec![]));
+                }
+                Ok(Request::Kill { .. }) => {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+        }
+    });
+    let revived = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&revived);
+    let client =
+        DaemonClient::connect_or_spawn(&home, std::path::Path::new("/nonexistent/kyra-sessiond"))
+            .expect("connect to the fake")
+            .with_on_respawn(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+    let error = client
+        .request(Request::Kill { id: "s1".into() })
+        .expect_err("no reply");
+    assert!(
+        error.downcast_ref::<DaemonUnreachable>().is_none(),
+        "{error:#}"
+    );
+    assert_eq!(kills.load(Ordering::SeqCst), 1);
+    assert_eq!(revived.load(Ordering::SeqCst), 0);
+}
