@@ -1,7 +1,8 @@
-// The workspace's behaviour: lanes, what the pane shows and the last error. Tauri is injected, so
-// every action is testable; the Svelte component only renders `state()` and forwards clicks.
+// The workspace's behaviour: lanes and what the pane shows; failures go to `notify` (the toasts). Tauri is
+// injected, so every action is testable; the Svelte component only renders `state()` and forwards clicks.
 
-import type { SessionInfo, SpawnSpec } from "../../platform/protocol";
+import { CommandRefused } from "../../platform/errors";
+import type { Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
 import { initialLanes, lanesReducer, type LaneEvent, type LanesState } from "../lanes/lanes";
 import { initialView, viewReducer, type ViewEvent, type ViewState } from "./view";
 
@@ -10,23 +11,33 @@ export type WorkspaceBackend = {
   list: () => Promise<SessionInfo[]>;
   create: (spec: SpawnSpec) => Promise<SessionInfo>;
   forget: (id: string) => Promise<void>;
+  defaults: () => Promise<Defaults>;
 };
 
-export type WorkspaceState = { lanes: LanesState; view: ViewState; error: string | null };
+export type WorkspaceState = { lanes: LanesState; view: ViewState };
+
+/** Registers the Cmd+W handler; resolves to the function that unregisters it. */
+export type CloseListener = (handler: () => void) => Promise<() => void>;
 
 const describe = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
-export function createWorkspace(backend: WorkspaceBackend, onChange: (state: WorkspaceState) => void) {
-  let state: WorkspaceState = { lanes: initialLanes, view: initialView, error: null };
+export function createWorkspace(
+  backend: WorkspaceBackend,
+  onChange: (state: WorkspaceState) => void,
+  notify: (message: string) => void,
+) {
+  let state: WorkspaceState = { lanes: initialLanes, view: initialView };
 
   function set(next: WorkspaceState) {
-    if (next.lanes === state.lanes && next.view === state.view && next.error === state.error) return;
+    if (next.lanes === state.lanes && next.view === state.view) return;
     state = next;
     onChange(state);
   }
   const lanes = (ev: LaneEvent) => set({ ...state, lanes: lanesReducer(state.lanes, ev) });
   const view = (ev: ViewEvent) => set({ ...state, view: viewReducer(state.view, ev) });
-  const fail = (what: string) => (cause: unknown) => set({ ...state, error: `${what}: ${describe(cause)}` });
+  // A refusal is already worded for the user; anything else says what was being done.
+  const fail = (what: string) => (cause: unknown) =>
+    notify(cause instanceof CommandRefused ? cause.message : `${what}: ${describe(cause)}`);
 
   return {
     state: () => state,
@@ -61,7 +72,7 @@ export function createWorkspace(backend: WorkspaceBackend, onChange: (state: Wor
           rows: 24,
         });
         lanes({ kind: "created", info });
-        set({ ...state, view: viewReducer(state.view, { kind: "show", sessionId: info.id }), error: null });
+        view({ kind: "show", sessionId: info.id });
       } catch (cause) {
         fail("creating the terminal")(cause);
       }
@@ -79,7 +90,6 @@ export function createWorkspace(backend: WorkspaceBackend, onChange: (state: Wor
         set({
           lanes: lanesReducer(state.lanes, { kind: "forgotten", id: sessionId }),
           view: viewReducer(state.view, { kind: "forgotten", sessionId }),
-          error: null,
         });
       } catch (cause) {
         fail("removing the session")(cause);
@@ -87,6 +97,26 @@ export function createWorkspace(backend: WorkspaceBackend, onChange: (state: Wor
     },
 
     exited: (id: string, code: number | null) => lanes({ kind: "exited", id, code }),
+
+    /** The login shell and home folder for "New terminal"; null (and a toast) when they cannot be read. */
+    async defaults(): Promise<Defaults | null> {
+      try {
+        return await backend.defaults();
+      } catch (cause) {
+        fail("reading the shell and home folder")(cause);
+        return null;
+      }
+    },
+
+    /** Wires Cmd+W to `closeView`; a failed registration is reported instead of leaving Cmd+W dead. */
+    async listenForClose(listen: CloseListener): Promise<() => void> {
+      try {
+        return await listen(() => view({ kind: "close" }));
+      } catch (cause) {
+        fail("listening for Cmd+W")(cause);
+        return () => {};
+      }
+    },
   };
 }
 
