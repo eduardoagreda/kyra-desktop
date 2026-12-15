@@ -4,15 +4,15 @@
   import "@xterm/xterm/css/xterm.css";
   import { onMount } from "svelte";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
-  import { createInputGate, encodeBinary, encodeInput } from "./input";
-  import { createReattacher } from "./reattach";
-  import { createAttachStream, toTerminalWrite, type StreamAction } from "./stream";
+  import { encodeBinary, encodeInput } from "./input";
+  import { createTerminalSession } from "./session";
 
   let { sessionId, onExited }: { sessionId: string; onExited: (code: number | null) => void } = $props();
 
   let host: HTMLDivElement;
   let problem = $state<string | null>(null);
   let finished = $state<string | null>(null);
+  let restoring = $state(false);
 
   onMount(() => {
     const term = new Terminal({ scrollback: 10000 });
@@ -21,99 +21,53 @@
     term.open(host);
     fit.fit();
 
-    let disposed = false;
+    const session = createTerminalSession({
+      terminal: {
+        write: (data, parsed) => term.write(data, parsed),
+        size: () => ({ cols: term.cols, rows: term.rows }),
+      },
+      backend: {
+        attach: (onEvent) => sessionAttach(sessionId, onEvent),
+        detach: () => sessionDetach(sessionId),
+        input: (bytes) => sessionInput(sessionId, bytes),
+        resize: (cols, rows) => sessionResize(sessionId, cols, rows),
+        exists: async () => (await sessionList()).some((s) => s.id === sessionId),
+      },
+      view: {
+        problem: (text) => (problem = text),
+        finished: (text) => (finished = text),
+        restoring: (on) => (restoring = on),
+        exited: onExited,
+      },
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    });
 
-    const report = (what: string) => (error: unknown) => {
-      problem = `${what}: ${error instanceof Error ? error.message : String(error)}`;
-    };
-
-    const gate = createInputGate((bytes: Uint8Array) => sessionInput(sessionId, bytes).catch(report("input")));
-    const input = term.onData((data) => gate.forward(encodeInput(data)));
-    const binary = term.onBinary((data) => gate.forward(encodeBinary(data)));
-    const resize = term.onResize(({ cols, rows }) => sessionResize(sessionId, cols, rows).catch(report("resize")));
+    const input = term.onData((data) => session.type(encodeInput(data)));
+    const binary = term.onBinary((data) => session.type(encodeBinary(data)));
+    const resize = term.onResize(({ cols, rows }) => session.resize(cols, rows));
     const observer = new ResizeObserver(() => fit.fit());
     observer.observe(host);
 
-    // Counts attach calls: events of a superseded stream are dropped instead of written twice.
-    let generations = 0;
-
-    function apply(actions: StreamAction[], generation: number) {
-      for (const action of actions) {
-        if (disposed || generation !== generations) return;
-        switch (action.kind) {
-          case "reset":
-          case "write":
-            term.write(toTerminalWrite(action)!);
-            break;
-          case "attached":
-            // xterm parses writes later; this callback runs once the whole replay has been parsed.
-            term.write("", () => {
-              if (generation === generations) gate.open();
-            });
-            reattacher.attached();
-            problem = null;
-            sessionResize(sessionId, term.cols, term.rows).catch(report("resize"));
-            break;
-          case "exited":
-            onExited(action.code);
-            break;
-          case "error":
-            problem = action.message;
-            break;
-          case "ended":
-            void reattacher.schedule(action.reason);
-            break;
-        }
-      }
-    }
-
-    function attach(resetOnFirst: boolean) {
-      if (disposed) return;
-      const generation = ++generations;
-      gate.close();
-      const stream = createAttachStream({ resetOnFirst });
-      sessionAttach(sessionId, (event) => apply(stream.handle(event), generation))
-        .then(() => {
-          // An attach that landed after unmount would otherwise outlive the view.
-          if (disposed) sessionDetach(sessionId).catch((error) => console.error("session_detach failed", error));
-        })
-        .catch((error) => {
-          if (!disposed && generation === generations) void reattacher.schedule(String(error));
-        });
-    }
-
-    const reattacher = createReattacher({
-      sessionExists: async () => (await sessionList()).some((s) => s.id === sessionId),
-      attach: () => attach(true),
-      setTimer: (fn, ms) => setTimeout(fn, ms),
-      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      notify: (note) => {
-        if (note.kind === "gone") finished = "This session no longer exists.";
-        else if (note.kind === "gave-up") finished = `Lost the connection to this session (${note.reason}).`;
-        else if (note.kind === "list-failed") report("session list")(note.error);
-        else problem = `Reconnecting (${note.reason})`;
-      },
-    });
-
-    attach(false);
+    session.start();
     term.focus();
 
     return () => {
-      disposed = true;
-      reattacher.dispose();
+      session.dispose();
       observer.disconnect();
       input.dispose();
       binary.dispose();
       resize.dispose();
       term.dispose();
-      // The session keeps running; only this view's stream is closed.
-      sessionDetach(sessionId).catch((error) => console.error("session_detach failed", error));
     };
   });
 </script>
 
 <div class="terminal">
   <div class="screen" bind:this={host}></div>
+  {#if restoring && !finished}
+    <p class="status" role="status">Restoring…</p>
+  {/if}
   {#if finished}
     <p class="banner error" role="alert">{finished}</p>
   {:else if problem}
@@ -141,6 +95,18 @@
     padding: 4px 8px;
     border-radius: 4px;
     font: 12px ui-monospace, monospace;
+  }
+  .status {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    margin: 0;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font: 12px ui-monospace, monospace;
+    background: #333;
+    color: #ddd;
+    pointer-events: none;
   }
   .error {
     background: #7a1f1f;

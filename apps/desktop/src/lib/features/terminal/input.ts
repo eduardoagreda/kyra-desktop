@@ -13,7 +13,8 @@ export function encodeBinary(data: string): Uint8Array {
 /**
  * Holds input back while a replay is being drawn. Replayed scrollback can carry terminal queries
  * (cursor position, device attributes) that xterm answers through `onData`; those answers are stale
- * and must not reach the PTY. Keystrokes typed before the gate opens are dropped too.
+ * and must not reach the PTY. xterm cannot tell them from keystrokes, so keystrokes typed while the
+ * gate is closed are dropped too; the view shows "Restoring…" for that whole window.
  */
 export function createInputGate<T>(send: (data: T) => void) {
   let open = false;
@@ -23,5 +24,13 @@ export function createInputGate<T>(send: (data: T) => void) {
     forward: (data: T) => {
       if (open) send(data);
     },
+  };
+}
+
+/** Sends inputs strictly one after another, in call order; a failure is reported and the queue goes on. */
+export function createInputQueue<T>(send: (data: T) => Promise<void>, onError: (error: unknown) => void) {
+  let tail: Promise<void> = Promise.resolve();
+  return (data: T) => {
+    tail = tail.then(() => send(data)).catch(onError);
   };
 }
