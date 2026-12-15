@@ -11,6 +11,7 @@
   import LaneList from "../lanes/LaneList.svelte";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
+  import { startAutoRefresh, type Visibility } from "./autorefresh";
   import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
   import { createWorkspace } from "./workspace";
@@ -35,6 +36,15 @@
   let current = $state(workspace.state());
   let folder = $state("");
   let shell = $state("");
+  let home = $state("");
+
+  const pageVisibility: Visibility = {
+    isVisible: () => document.visibilityState === "visible",
+    onChange: (handler) => {
+      document.addEventListener("visibilitychange", handler);
+      return () => document.removeEventListener("visibilitychange", handler);
+    },
+  };
 
   const lanes = $derived(current.lanes.lanes);
   const shown = $derived(current.view.shown);
@@ -44,13 +54,19 @@
       if (!defaults) return;
       shell = defaults.shell;
       folder = defaults.home;
+      home = defaults.home;
     });
     workspace.restore();
     const refresh = () => workspace.refresh();
     window.addEventListener("focus", refresh);
+    const stopAutoRefresh = startAutoRefresh(workspace.poll, pageVisibility, {
+      every: (fn, ms) => setInterval(fn, ms),
+      stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+    });
     const stopListening = workspace.listenForClose(onCloseView);
     return () => {
       window.removeEventListener("focus", refresh);
+      stopAutoRefresh();
       stopListening.then((stop) => stop());
     };
   });
@@ -67,7 +83,7 @@
       <input bind:value={folder} aria-label="Folder for the new terminal" spellcheck="false" />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
-    <LaneList {lanes} shownId={shown} onSelect={workspace.select} onForget={workspace.forget} />
+    <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onForget={workspace.forget} />
   </aside>
 
   <section>
