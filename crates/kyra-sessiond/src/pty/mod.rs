@@ -141,3 +141,37 @@ fn size(cols: u16, rows: u16) -> PtySize {
 fn lock<T: ?Sized>(mutex: &Mutex<Box<T>>) -> std::sync::MutexGuard<'_, Box<T>> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn spawn(command: &[&str]) -> PtyProcess {
+        let spec = SpawnSpec {
+            command: command.iter().map(|s| s.to_string()).collect(),
+            cwd: std::env::temp_dir(),
+            env: BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let env = ChildEnv { unset: &[], defaults: &[], forced: &[] };
+        PtyProcess::spawn(&spec, &env).expect("spawn")
+    }
+
+    #[test]
+    fn kill_hard_after_the_child_was_reaped_sends_nothing() {
+        let process = spawn(&["true"]);
+        process.wait().expect("wait");
+        assert!(process.has_exited());
+        // Without the reap guard this signals a pid that no longer exists: ESRCH.
+        process.kill_hard().expect("a reaped child is left alone");
+    }
+
+    #[test]
+    fn kill_hard_stops_a_child_that_is_still_running() {
+        let process = spawn(&["sleep", "30"]);
+        process.kill_hard().expect("SIGKILL");
+        assert_eq!(process.wait().expect("wait"), Some(1));
+    }
+}
