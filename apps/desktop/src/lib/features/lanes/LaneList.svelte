@@ -47,9 +47,11 @@
           <span class="started" title={lane.createdAt}>{started}</span>
         {/if}
       </button>
-      <button class="forget" aria-label="Close session" title="Close session" onclick={() => onClose(lane.id)}
-        >×</button
-      >
+      <button class="forget" aria-label="Close session" title="Close session" onclick={() => onClose(lane.id)}>
+        <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
+          <path d="M2 2 8 8M8 2 2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+      </button>
     </li>
   {:else}
     <li class="empty">No sessions yet</li>
@@ -85,14 +87,13 @@
     position: absolute;
     top: 4px;
     right: 4px;
-    display: grid;
+    grid-template-columns: 1fr;
     place-items: center;
     width: 18px;
     height: 18px;
     padding: 0;
     border-radius: 4px;
     color: var(--k-muted);
-    font: 14px/1 system-ui, sans-serif;
   }
   button.forget:hover,
   button.forget:focus-visible {
