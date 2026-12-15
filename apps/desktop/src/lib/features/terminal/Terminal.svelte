@@ -7,6 +7,7 @@
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
   import { encodeBinary, encodeInput } from "./input";
   import { createTerminalSession } from "./session";
+  import { useShellWidths, WIDTH_OPTIONS } from "./widths";
 
   let {
     sessionId,
@@ -20,7 +21,8 @@
   let restoring = $state(false);
 
   onMount(() => {
-    const term = new Terminal({ scrollback: 10000, theme: terminalTheme, ...terminalFont });
+    const term = new Terminal({ scrollback: 10000, theme: terminalTheme, ...terminalFont, ...WIDTH_OPTIONS });
+    useShellWidths(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
