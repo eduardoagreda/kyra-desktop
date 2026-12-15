@@ -34,6 +34,9 @@
     ],
     "externalBin": [
       "binaries/kyra-sessiond"
-    ]
+    ],
+    "macOS": {
+      "signingIdentity": "Apple Development"
+    }
   }
 }
