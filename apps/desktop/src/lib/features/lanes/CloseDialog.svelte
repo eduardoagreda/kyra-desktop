@@ -18,17 +18,22 @@
 
   let dialog: HTMLDivElement;
 
-  // Same keys as the quit dialog: Esc cancels, Enter closes unless a button has focus.
+  // Listens on the window before anything else, so Enter works wherever focus was left (the ×, the terminal):
+  // only a button inside the dialog keeps its own Enter.
   function onkeydown(event: KeyboardEvent) {
-    const action = dialogKey(event.key, (event.target as HTMLElement).tagName);
+    const target = event.target as HTMLElement;
+    const action = dialogKey(event.key, dialog.contains(target) ? target.tagName : "DIV");
     if (action === "pass") return;
     event.preventDefault();
+    event.stopPropagation();
     if (action === "cancel") onCancel();
     else onConfirm();
   }
 
   onMount(() => dialog.focus());
 </script>
+
+<svelte:window onkeydowncapture={onkeydown} />
 
 <div class="backdrop">
   <div
@@ -39,7 +44,6 @@
     aria-describedby="close-text"
     tabindex="-1"
     bind:this={dialog}
-    {onkeydown}
   >
     <h2 id="close-title">Close {title}?</h2>
     <p id="close-text">
@@ -51,7 +55,7 @@
     </p>
     <div class="buttons">
       <button type="button" onclick={onCancel}>Cancel</button>
-      <button type="button" class="danger" onclick={onConfirm}>Close terminal</button>
+      <button type="button" class="danger" onclick={onConfirm}>Close</button>
     </div>
   </div>
 </div>
