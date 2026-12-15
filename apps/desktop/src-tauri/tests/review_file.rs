@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 mod common;
-use common::repo::{git_in, TestRepo};
+use common::repo::{command, git_in, TestRepo};
 
 fn git() -> Git {
     Git::locate().expect("git is installed")
@@ -1289,10 +1289,10 @@ fn a_folder_and_a_submodule_swapped_show_only_their_own_entry() {
     );
     assert_eq!(lines(&view_of(&repo, "vendor/a", None)), ["del 1 - va"]);
 
-    // A submodule replaced by a folder, staged and then not.
+    // A submodule replaced by a folder, not staged and then staged.
     repo.git(&["rm", "-qf", "mod"]);
     repo.write("mod/f", "folder\n");
-    for staged in [true, false] {
+    for staged in [false, true] {
         if staged {
             repo.git(&["add", "mod"]);
         }
@@ -1320,6 +1320,45 @@ fn a_renamed_submodule_shows_its_commit() {
 }
 
 #[test]
+fn a_repo_with_sha_256_ids_agrees_with_the_list() {
+    let repo = TestRepo::with_format("sha256");
+    for name in ["f.txt", "lost.txt", "old.txt"] {
+        repo.write(name, rows(name, 1..=9));
+    }
+    repo.commit("base");
+    repo.git(&["rm", "-q", "--cached", "lost.txt"]);
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    for (name, old) in [
+        ("f.txt", "f.txt"),
+        ("lost.txt", "lost.txt"),
+        ("new.txt", "old.txt"),
+    ] {
+        repo.write(name, rows(old, 1..=10));
+        let (_, added, removed) = listed(&repo, name);
+        assert_eq!((added, removed), (Some(1), Some(0)), "{name}");
+    }
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn a_lost_file_that_vanishes_while_it_is_read_shows_the_base_as_removed() {
+    let repo = committed("a\n");
+    repo.git(&["rm", "-q", "--cached", "f.txt"]);
+    repo.write("f.txt", "a\nb\n");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = tmp.path().join("git");
+    let body = format!(
+        "#!/bin/sh\n[ -n \"$GIT_INDEX_FILE\" ] && rm -f f.txt\nexec '{}' \"$@\"\n",
+        git().bin().display()
+    );
+    fs::write(&bin, body).expect("write");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let vanishing = Git::new(bin, std::time::Duration::from_secs(10));
+    let view = file_view(&vanishing, repo.path(), "HEAD", "f.txt", None).expect("file_view");
+    assert_eq!(lines(&view), ["del 1 - a"]);
+}
+
+#[test]
 fn a_file_in_conflict_during_a_merge_agrees_with_the_list() {
     let repo = TestRepo::new();
     repo.write("u.txt", "k\n");
@@ -1331,13 +1370,25 @@ fn a_file_in_conflict_during_a_merge_agrees_with_the_list() {
     repo.git(&["checkout", "-q", "main"]);
     repo.write("u.txt", "ours\n");
     repo.commit("ours");
-    let merge = std::process::Command::new("git")
-        .current_dir(repo.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    let merge = command(repo.path())
         .args(["merge", "-q", "theirs"])
         .output()
         .expect("git");
     assert!(!merge.status.success());
+    let unmerged = repo.git(&["diff", "--name-only", "--diff-filter=U"]);
+    assert_eq!(unmerged, "u.txt");
+    // Three markers and their line, around the one that was there.
+    assert_eq!(listed(&repo, "u.txt"), (None, Some(4), Some(0)));
+    assert_eq!(
+        lines(&view_of(&repo, "u.txt", None)),
+        [
+            "add - 1 <<<<<<< HEAD",
+            "same 1 2 ours",
+            "add - 3 =======",
+            "add - 4 theirs",
+            "add - 5 >>>>>>> theirs"
+        ]
+    );
     assert_view_agrees_with_list(&repo);
 }
 
