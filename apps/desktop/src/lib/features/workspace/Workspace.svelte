@@ -2,11 +2,12 @@
   import { onMount } from "svelte";
   import { appDefaults, sessionCreate, sessionForget, sessionList, sessionRestore } from "../../platform/tauri";
   import LaneList from "../lanes/LaneList.svelte";
-  import { lanesReducer, type Lane, type LaneEvent } from "../lanes/lanes";
+  import { initialLanes, lanesReducer, type LaneEvent } from "../lanes/lanes";
   import Terminal from "../terminal/Terminal.svelte";
   import { initialTabs, tabsReducer, type TabsEvent } from "./tabs";
 
-  let lanes = $state<Lane[]>([]);
+  let laneState = $state(initialLanes);
+  const lanes = $derived(laneState.lanes);
   let tabState = $state(initialTabs);
   let folder = $state("");
   let shell = $state("");
@@ -21,7 +22,7 @@
   };
 
   function dispatch(ev: LaneEvent) {
-    lanes = lanesReducer(lanes, ev);
+    laneState = lanesReducer(laneState, ev);
   }
 
   function dispatchTab(ev: TabsEvent) {

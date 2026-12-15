@@ -2,11 +2,14 @@
 //! An entry also owns the session's input channel, so every path that drops the stream closes it too.
 
 use super::{AttachEvent, AttachHandle, DaemonClient, InputChannel};
-use anyhow::{Context, Result};
-use kyra_protocol::{Request, SessionId};
+use anyhow::{bail, Context, Result};
+use kyra_protocol::{Message, Request, SessionId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// The daemon's error code for an id it does not hold.
+const UNKNOWN_SESSION: &str = "unknown_session";
 
 struct Entry {
     token: u64,
@@ -102,8 +105,14 @@ impl Attachments {
     }
 
     /// Has the daemon drop an exited session, then drops its stream; a refused forget keeps the stream.
+    /// An id the daemon no longer has is already forgotten, so that counts as done.
     pub fn forget(&self, client: &DaemonClient, id: SessionId) -> Result<()> {
-        client.request_ok(Request::Forget { id: id.clone() })?;
+        match client.request(Request::Forget { id: id.clone() })? {
+            Message::Ok => {}
+            Message::Error { code, .. } if code == UNKNOWN_SESSION => {}
+            Message::Error { code, message } => bail!("daemon error {code}: {message}"),
+            other => bail!("unexpected daemon reply: {other:?}"),
+        }
         self.detach(&id);
         Ok(())
     }

@@ -33,7 +33,27 @@ function toLane(info: SessionInfo): Lane {
   };
 }
 
-export function lanesReducer(state: Lane[], ev: LaneEvent): Lane[] {
+export type LanesState = {
+  lanes: Lane[];
+  /** Ids the daemon forgot; a list that was in flight when the × was clicked must not revive them. */
+  forgotten: string[];
+};
+
+export const initialLanes: LanesState = { lanes: [], forgotten: [] };
+
+export function lanesReducer(state: LanesState, ev: LaneEvent): LanesState {
+  if (ev.kind === "forgotten") {
+    const forgotten = state.forgotten.includes(ev.id) ? state.forgotten : [...state.forgotten, ev.id];
+    return { lanes: lanesOf(state.lanes, ev), forgotten };
+  }
+  if (ev.kind === "listed") {
+    const sessions = ev.sessions.filter((info) => !state.forgotten.includes(info.id));
+    return { ...state, lanes: lanesOf(state.lanes, { ...ev, sessions }) };
+  }
+  return { ...state, lanes: lanesOf(state.lanes, ev) };
+}
+
+function lanesOf(state: Lane[], ev: LaneEvent): Lane[] {
   switch (ev.kind) {
     case "listed": {
       // Merge by id: a lane created or exited after the request began must not be undone by it.
