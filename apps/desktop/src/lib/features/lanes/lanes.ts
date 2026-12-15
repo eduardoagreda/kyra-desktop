@@ -23,9 +23,6 @@ export type LaneEvent =
   | { kind: "exited"; id: string; code: number | null }
   | { kind: "forgotten"; id: string };
 
-/** Only an exited lane gets a ×: a running one would need a kill, which is out of scope. */
-export const canForget = (lane: Lane) => lane.status === "exited";
-
 function toLane(info: SessionInfo): Lane {
   const exited = info.status !== "Running";
   return {

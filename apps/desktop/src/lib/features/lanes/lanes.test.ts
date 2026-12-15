@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { SessionInfo } from "../../platform/protocol";
-import { canForget, initialLanes, lanesReducer } from "./lanes";
+import { initialLanes, lanesReducer } from "./lanes";
 
 function info(id: string, status: SessionInfo["status"] = "Running"): SessionInfo {
   return { id, command: ["/bin/zsh", "-l"], cwd: "/tmp", created_at: "2026-12-14T00:00:00Z", status };
@@ -82,14 +82,6 @@ test("forgotten removes exactly that lane and keeps the others in order", () => 
   expect(s1.lanes).toHaveLength(2);
   expect(s1.lanes.map((l) => l.id)).toEqual(["a", "c"]);
   expect(lanesReducer(s1, { kind: "forgotten", id: "nope" }).lanes).toHaveLength(2);
-});
-
-test("only an exited lane can be forgotten", () => {
-  const s = lanesReducer(initialLanes, {
-    kind: "listed",
-    sessions: [info("a"), info("b", { Exited: { code: 0 } }), info("c", { Exited: { code: null } })],
-  });
-  expect(s.lanes.filter(canForget).map((l) => l.id)).toEqual(["b", "c"]);
 });
 
 test("a forgotten lane never comes back from a later listing, stale or fresh", () => {

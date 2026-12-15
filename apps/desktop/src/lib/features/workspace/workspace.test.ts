@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CommandFailed, CommandRefused } from "../../platform/errors";
-import type { Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
+import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
 import { mountedSessions } from "./view";
 import { createWorkspace, type WorkspaceBackend, type WorkspaceState } from "./workspace";
 
@@ -12,9 +12,11 @@ const info = (id: string, running = true): SessionInfo => ({
   status: running ? "Running" : { Exited: { code: 0 } },
 });
 
-/** Records every backend call; `create` fails with `createError` when set, like the daemon's refusal. */
+/** Records every backend call; `create` fails with `createError` when set, like the daemon's refusal.
+ * `forget` refuses a running session (`still_running`) as the daemon does; `agents` and `kill` are settable. */
 function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError?: Error) {
   const calls: string[] = [];
+  const knobs: { agents: AgentInfo[] | Error; killError?: Error } = { agents: [] };
   const backend: WorkspaceBackend = {
     restore: async () => (calls.push("restore"), sessions),
     list: async () => (calls.push("list"), sessions),
@@ -23,23 +25,37 @@ function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError
       if (createError) throw createError;
       return info("new");
     },
-    forget: async (id) => void calls.push(`forget ${id}`),
+    forget: async (id) => {
+      calls.push(`forget ${id}`);
+      if (sessions.find((s) => s.id === id)?.status === "Running") {
+        throw new CommandRefused("session_forget", "still_running", `session ${id} is still running`);
+      }
+    },
+    kill: async (id) => {
+      calls.push(`kill ${id}`);
+      if (knobs.killError) throw knobs.killError;
+    },
+    agents: async () => {
+      calls.push("agents");
+      if (knobs.agents instanceof Error) throw knobs.agents;
+      return knobs.agents;
+    },
     defaults: async (): Promise<Defaults> => {
       if (defaultsError) throw defaultsError;
       return { shell: "/bin/zsh", home: "/Users/x" };
     },
   };
-  return { backend, calls };
+  return { backend, calls, knobs };
 }
 
 async function restored(sessions: SessionInfo[], createError?: Error, defaultsError?: Error) {
-  const { backend, calls } = fakeBackend(sessions, createError, defaultsError);
+  const { backend, calls, knobs } = fakeBackend(sessions, createError, defaultsError);
   let last: WorkspaceState | null = null;
   const notices: string[] = [];
   const workspace = createWorkspace(backend, (state) => (last = state), (message) => notices.push(message));
   await workspace.restore();
   calls.length = 0;
-  return { workspace, calls, notices, latest: () => last! };
+  return { workspace, calls, notices, knobs, latest: () => last! };
 }
 
 const nine = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => info(id)).concat(info("x", false));
@@ -56,32 +72,6 @@ describe("workspace", () => {
     workspace.select("x");
     expect(mountedSessions(workspace.state().view)).toEqual(["x"]);
     expect(calls).toHaveLength(0);
-  });
-
-  it("closing the view of a running lane keeps the lane, its status and the session: no request at all", async () => {
-    const { workspace, calls } = await restored(nine);
-    const lanesBefore = workspace.state().lanes;
-    workspace.closeView();
-    expect(mountedSessions(workspace.state().view)).toHaveLength(0);
-    expect(workspace.state().lanes).toBe(lanesBefore);
-    expect(workspace.state().lanes.lanes.filter((l) => l.id === "h" && l.status === "running")).toHaveLength(1);
-    expect(calls).toHaveLength(0);
-  });
-
-  it("closing the view of an exited lane keeps the lane too", async () => {
-    const { workspace, calls } = await restored(nine);
-    workspace.select("x");
-    workspace.closeView();
-    expect(mountedSessions(workspace.state().view)).toHaveLength(0);
-    expect(workspace.state().lanes.lanes.filter((l) => l.id === "x" && l.status === "exited")).toHaveLength(1);
-    expect(calls).toHaveLength(0);
-  });
-
-  it("closing with nothing shown changes nothing and notifies nobody", async () => {
-    const { workspace, latest } = await restored([]);
-    const before = latest();
-    workspace.closeView();
-    expect(latest()).toBe(before);
   });
 
   it("a new terminal is shown in place of the shown one", async () => {
@@ -113,21 +103,27 @@ describe("workspace", () => {
     const { workspace, notices } = await restored(nine);
     const stop = await workspace.listenForClose(async () => {
       throw new Error("event.listen not allowed");
-    });
+    }, () => {});
     expect(notices).toEqual(["listening for Cmd+W: event.listen not allowed"]);
     expect(() => stop()).not.toThrow();
   });
 
-  it("a registered Cmd+W closes the shown view", async () => {
+  it("a registered Cmd+W closes the shown lane the way its × does", async () => {
     const { workspace, notices } = await restored(nine);
     let fire: () => void = () => {};
     let stopped = 0;
-    const stop = await workspace.listenForClose(async (handler) => {
-      fire = handler;
-      return () => void stopped++;
-    });
+    const closed: string[] = [];
+    const stop = await workspace.listenForClose(
+      async (handler) => {
+        fire = handler;
+        return () => void stopped++;
+      },
+      (id) => closed.push(id),
+    );
     fire();
-    expect(mountedSessions(workspace.state().view)).toHaveLength(0);
+    workspace.select("x");
+    fire();
+    expect(closed).toEqual(["h", "x"]);
     stop();
     expect(stopped).toBe(1);
     expect(notices).toHaveLength(0);
@@ -146,5 +142,67 @@ describe("workspace", () => {
     expect(calls).toEqual(["forget x"]);
     expect(mountedSessions(workspace.state().view)).toHaveLength(0);
     expect(workspace.state().lanes.lanes).toHaveLength(8);
+  });
+
+  it("Cmd+W with nothing shown closes nothing", async () => {
+    const { workspace } = await restored([]);
+    let fire: () => void = () => {};
+    const closed: string[] = [];
+    await workspace.listenForClose(
+      async (handler) => ((fire = handler), () => {}),
+      (id) => closed.push(id),
+    );
+    fire();
+    expect(closed).toHaveLength(0);
+  });
+
+  describe("closing a lane with its ×", () => {
+    const claude = (id: string): AgentInfo => ({ session_id: id, name: "claude", footprint_kib: 1024 });
+
+    it("an exited lane is forgotten without a kill or an agent lookup", async () => {
+      const { workspace, calls } = await restored([info("a"), info("x", false)]);
+      expect(await workspace.close("x")).toEqual({ kind: "closed" });
+      expect(calls).toEqual(["forget x"]);
+    });
+
+    it("a running shell is killed, then forgotten once the daemon reports it exited", async () => {
+      const sessions = [info("a"), info("b"), info("x", false)];
+      const { workspace, calls } = await restored(sessions);
+      expect(await workspace.close("a")).toEqual({ kind: "closed" });
+      expect(calls).toEqual(["agents", "kill a"]);
+      sessions[0] = info("a", false);
+      await workspace.refresh();
+      await Promise.resolve();
+      expect(calls.filter((c) => c.startsWith("forget"))).toEqual(["forget a"]);
+      expect(workspace.state().lanes.lanes.map((l) => l.id)).toEqual(["b", "x"]);
+    });
+
+    it("a running lane with an agent in front asks first and kills only when confirmed", async () => {
+      const { workspace, calls, knobs } = await restored([info("a"), info("b")]);
+      knobs.agents = [claude("b"), claude("a")];
+      expect(await workspace.close("a")).toEqual({ kind: "confirm", agent: "claude" });
+      expect(calls).toEqual(["agents"]);
+      await workspace.confirmClose("a");
+      expect(calls).toEqual(["agents", "kill a"]);
+    });
+
+    it("when the agents cannot be read it asks first and kills nothing", async () => {
+      const { workspace, calls, knobs } = await restored([info("a")]);
+      knobs.agents = new CommandFailed("agent_summary", "socket closed");
+      expect(await workspace.close("a")).toEqual({ kind: "confirm", agent: null });
+      expect(calls).toEqual(["agents"]);
+    });
+
+    it("a refused kill is reported and the lane is not forgotten when it later exits", async () => {
+      const sessions = [info("a")];
+      const { workspace, calls, knobs, notices } = await restored(sessions);
+      knobs.killError = new CommandFailed("session_kill", "daemon gone");
+      await workspace.close("a");
+      expect(notices).toHaveLength(1);
+      sessions[0] = info("a", false);
+      await workspace.refresh();
+      await Promise.resolve();
+      expect(calls.filter((c) => c.startsWith("forget"))).toHaveLength(0);
+    });
   });
 });

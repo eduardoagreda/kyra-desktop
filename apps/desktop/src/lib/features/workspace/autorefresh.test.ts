@@ -40,6 +40,8 @@ function setup(sessions: SessionInfo[], fail = false) {
       return sessions;
     },
     create: async () => info("new"),
+    kill: async () => Promise.reject(new Error("kill is not part of these tests")),
+    agents: async () => Promise.reject(new Error("agents is not part of these tests")),
     forget: async (id) => void calls.push(`forget ${id}`),
     defaults: async () => ({ shell: "/bin/zsh", home: "/Users/x" }),
   };
@@ -142,6 +144,8 @@ describe("out-of-order listings", () => {
       restore: async () => [],
       list: () => new Promise((resolve) => pending.push(resolve)),
       create: async () => info("new"),
+    kill: async () => Promise.reject(new Error("kill is not part of these tests")),
+    agents: async () => Promise.reject(new Error("agents is not part of these tests")),
       forget: async () => {},
       defaults: async () => ({ shell: "/bin/zsh", home: "/Users/x" }),
     };

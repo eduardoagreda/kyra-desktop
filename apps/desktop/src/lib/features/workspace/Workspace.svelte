@@ -12,9 +12,11 @@
     preferencesSave,
     sessionCreate,
     sessionForget,
+    sessionKill,
     sessionList,
     sessionRestore,
   } from "../../platform/tauri";
+  import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
@@ -39,6 +41,8 @@
       list: sessionList,
       create: sessionCreate,
       forget: sessionForget,
+      kill: sessionKill,
+      agents: agentSummary,
       defaults: appDefaults,
     },
     (next) => (current = next),
@@ -58,6 +62,13 @@
   };
 
   const lanes = $derived(current.lanes.lanes);
+
+  // A running lane whose × needs a confirmation first.
+  let closeDialog = $state<{ id: string; agent: string | null } | null>(null);
+  async function closeLane(id: string) {
+    const outcome = await workspace.close(id);
+    if (outcome.kind === "confirm") closeDialog = { id, agent: outcome.agent };
+  }
 
   let quitDialog = $state<QuitDialogState | null>(null);
   const quit = createQuitFlow({
@@ -89,7 +100,7 @@
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
-    const stopListening = workspace.listenForClose(onCloseView);
+    const stopListening = workspace.listenForClose(onCloseView, (id) => void closeLane(id));
     const stopQuitListening = onQuitRequested(() => void quit.requested()).catch((cause) => {
       toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
@@ -114,7 +125,7 @@
       <FolderInput bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" {home} />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
-    <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onForget={workspace.forget} />
+    <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onClose={closeLane} />
   </aside>
 
   <section>
@@ -129,6 +140,19 @@
     {/each}
   </section>
 </div>
+
+{#if closeDialog}
+  {@const pending = closeDialog}
+  <CloseDialog
+    title={titleOf(pending.id)}
+    agent={pending.agent}
+    onConfirm={() => {
+      closeDialog = null;
+      void workspace.confirmClose(pending.id);
+    }}
+    onCancel={() => (closeDialog = null)}
+  />
+{/if}
 
 {#if quitDialog}
   <QuitDialog

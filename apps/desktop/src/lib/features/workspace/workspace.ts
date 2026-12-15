@@ -2,7 +2,7 @@
 // injected, so every action is testable; the Svelte component only renders `state()` and forwards clicks.
 
 import { CommandRefused } from "../../platform/errors";
-import type { Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
+import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
 import { initialLanes, lanesReducer, type LaneEvent, type LanesState } from "../lanes/lanes";
 import { initialView, viewReducer, type ViewEvent, type ViewState } from "./view";
 
@@ -11,8 +11,14 @@ export type WorkspaceBackend = {
   list: () => Promise<SessionInfo[]>;
   create: (spec: SpawnSpec) => Promise<SessionInfo>;
   forget: (id: string) => Promise<void>;
+  kill: (id: string) => Promise<void>;
+  /** Agents in front of running sessions, as the daemon detects them. */
+  agents: () => Promise<AgentInfo[]>;
   defaults: () => Promise<Defaults>;
 };
+
+/** What a lane's × did: closed it, or needs a confirmation first (`agent` is null when it could not be told). */
+export type CloseOutcome = { kind: "closed" } | { kind: "confirm"; agent: string | null };
 
 export type WorkspaceState = { lanes: LanesState; view: ViewState };
 
@@ -31,11 +37,16 @@ export function createWorkspace(
   // Listings are numbered when issued; one that resolves after a newer one was applied is dropped.
   let issued = 0;
   let applied = 0;
+  // Lanes killed from their ×: forgotten as soon as a listing or an exit shows them ended.
+  const closing = new Set<string>();
 
   function set(next: WorkspaceState) {
     if (next.lanes === state.lanes && next.view === state.view) return;
     state = next;
     onChange(state);
+    for (const lane of state.lanes.lanes) {
+      if (lane.status === "exited" && closing.delete(lane.id)) void forget(lane.id);
+    }
   }
   const lanes = (ev: LaneEvent) => set({ ...state, lanes: lanesReducer(state.lanes, ev) });
   /** Issues a listing and applies it only if no newer one was applied meanwhile. */
@@ -52,6 +63,29 @@ export function createWorkspace(
   // A refusal is already worded for the user; anything else says what was being done.
   const fail = (what: string) => (cause: unknown) =>
     notify(cause instanceof CommandRefused ? cause.message : `${what}: ${describe(cause)}`);
+
+  /** The daemon forgets it first, so a refusal leaves the lane and the view alone. */
+  async function forget(sessionId: string) {
+    try {
+      await backend.forget(sessionId);
+      set({
+        lanes: lanesReducer(state.lanes, { kind: "forgotten", id: sessionId }),
+        view: viewReducer(state.view, { kind: "forgotten", sessionId }),
+      });
+    } catch (cause) {
+      fail("removing the session")(cause);
+    }
+  }
+
+  async function kill(sessionId: string) {
+    closing.add(sessionId);
+    try {
+      await backend.kill(sessionId);
+    } catch (cause) {
+      closing.delete(sessionId);
+      fail("closing the terminal")(cause);
+    }
+  }
 
   return {
     state: () => state,
@@ -104,21 +138,30 @@ export function createWorkspace(
 
     select: (sessionId: string) => view({ kind: "show", sessionId }),
 
-    /** Cmd+W: unmounting the Terminal detaches it; the session keeps running and its lane stays. */
-    closeView: () => view({ kind: "close" }),
+    forget,
 
-    /** The × of an exited lane: the daemon forgets it first, so a refusal leaves the lane and the view alone. */
-    async forget(sessionId: string) {
-      try {
-        await backend.forget(sessionId);
-        set({
-          lanes: lanesReducer(state.lanes, { kind: "forgotten", id: sessionId }),
-          view: viewReducer(state.view, { kind: "forgotten", sessionId }),
-        });
-      } catch (cause) {
-        fail("removing the session")(cause);
+    /** A lane's ×: an exited lane is forgotten, a running shell is killed and forgotten once it ends,
+     * and one with an agent in front (or whose agents cannot be read) asks first. */
+    async close(sessionId: string): Promise<CloseOutcome> {
+      const lane = state.lanes.lanes.find((l) => l.id === sessionId);
+      if (!lane || lane.status === "exited") {
+        await forget(sessionId);
+        return { kind: "closed" };
       }
+      let agents: AgentInfo[];
+      try {
+        agents = await backend.agents();
+      } catch {
+        return { kind: "confirm", agent: null };
+      }
+      const agent = agents.find((a) => a.session_id === sessionId);
+      if (agent) return { kind: "confirm", agent: agent.name };
+      await kill(sessionId);
+      return { kind: "closed" };
     },
+
+    /** The confirmed close of a running lane. */
+    confirmClose: (sessionId: string) => kill(sessionId),
 
     exited: (id: string, code: number | null) => lanes({ kind: "exited", id, code }),
 
@@ -132,10 +175,12 @@ export function createWorkspace(
       }
     },
 
-    /** Wires Cmd+W to `closeView`; a failed registration is reported instead of leaving Cmd+W dead. */
-    async listenForClose(listen: CloseListener): Promise<() => void> {
+    /** Wires Cmd+W to `onClose` with the shown lane, as its × would; a failed registration is reported. */
+    async listenForClose(listen: CloseListener, onClose: (sessionId: string) => void): Promise<() => void> {
       try {
-        return await listen(() => view({ kind: "close" }));
+        return await listen(() => {
+          if (state.view.shown !== null) onClose(state.view.shown);
+        });
       } catch (cause) {
         fail("listening for Cmd+W")(cause);
         return () => {};
