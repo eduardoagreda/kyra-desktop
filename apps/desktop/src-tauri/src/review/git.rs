@@ -17,15 +17,20 @@ const CANDIDATES: [&str; 3] = [
     "/usr/bin/git",
 ];
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Where git's helpers (git-lfs, credential tools) live when the app was not started from a shell.
+const TOOL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 /// Placed before every subcommand.
-const GLOBAL_ARGS: [&str; 6] = [
+const GLOBAL_ARGS: [&str; 8] = [
     "--no-optional-locks",
     "--no-pager",
     "-c",
     "core.fsmonitor=false",
     "-c",
     "color.ui=false",
+    // `diff` rewrites a stale index on its own, even with optional locks off; the agent owns that file.
+    "-c",
+    "diff.autoRefreshIndex=false",
 ];
 
 /// Variables that would send git to another repository or change what a diff prints.
@@ -74,6 +79,23 @@ impl Git {
         &self.bin
     }
 
+    /// The `PATH` for git: its own folder first, then the usual tool folders, then the inherited one.
+    fn path(&self) -> std::ffi::OsString {
+        let own = self.bin.parent().map(Path::to_path_buf);
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in own
+            .into_iter()
+            .chain(TOOL_DIRS.iter().map(PathBuf::from))
+            .chain(std::env::split_paths(&inherited))
+        {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        std::env::join_paths(dirs).unwrap_or(inherited)
+    }
+
     /// stdout of a successful run in `dir`; the error names the subcommand and exit code, never output.
     pub fn run(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
         self.run_with(dir, args, &[], &[0])
@@ -90,6 +112,7 @@ impl Git {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
+            .env("PATH", self.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Output never leaves this module, so there is nothing to keep from stderr.

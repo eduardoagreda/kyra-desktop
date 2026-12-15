@@ -135,10 +135,24 @@ pub fn base(git: &Git, root: &Path) -> Result<Base> {
 pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
     let base = base(git, root)?;
     let loose = uncommitted_paths(git, root)?;
+    let untracked = untracked_paths(git, root)?;
     let mut files = BTreeMap::new();
-    for entry in diff_entries(git, root, &base.commit)? {
+    // Untracked paths the diff already accounts for, as a deletion that is really a new version.
+    let mut recreated = HashSet::new();
+    for mut entry in diff_entries(git, root, &base.commit)? {
+        let mut uncommitted = loose.contains(&entry.path);
+        if entry.kind == ChangeKind::Deleted && untracked.contains(&entry.path) {
+            // Deleted from the index but present on disk: a modification, or nothing if the content is the base's.
+            recreated.insert(entry.path.clone());
+            match recreated_counts(git, root, &base.commit, &entry.path)? {
+                Some((added, removed)) => {
+                    (entry.kind, entry.added, entry.removed, uncommitted) =
+                        (ChangeKind::Modified, added, removed, true)
+                }
+                None => continue,
+            }
+        }
         let stamp = stamp(&root.join(&entry.path));
-        let uncommitted = loose.contains(&entry.path);
         files.insert(
             entry.path.clone(),
             ChangedFile {
@@ -152,8 +166,8 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
             },
         );
     }
-    for path in untracked_paths(git, root)? {
-        if files.contains_key(&path) {
+    for path in untracked {
+        if files.contains_key(&path) || recreated.contains(&path) {
             continue;
         }
         let abs = root.join(&path);
@@ -210,7 +224,7 @@ fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
     let out = git.run(root, &args)?;
     let mut tokens = out.split(|b| *b == 0).filter(|t| !t.is_empty());
     let mut next = tokens.next();
-    let mut entries = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     // A path never starts a record: each raw record consumes its own path tokens before the next one is read.
     while let Some(record) = next.filter(|t| t.starts_with(b":")) {
         let status = record
@@ -252,12 +266,45 @@ fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
         counts.insert(path, (count(added), count(removed)));
         next = tokens.next();
     }
-    for entry in &mut entries {
-        if let Some((added, removed)) = counts.get(&entry.path) {
+    // Without a numstat record the content is the base's and only the timestamp differs (`diff` still lists it
+    // when it may not refresh the index): not a change.
+    entries.retain_mut(|entry| match counts.get(&entry.path) {
+        Some((added, removed)) => {
             (entry.added, entry.removed) = (*added, *removed);
+            true
         }
-    }
+        None => false,
+    });
     Ok(entries)
+}
+
+/// Counts of the file on disk against its content at `commit`; `None` when they are the same.
+fn recreated_counts(
+    git: &Git,
+    root: &Path,
+    commit: &str,
+    path: &str,
+) -> Result<Option<(Option<u32>, Option<u32>)>> {
+    let blob = git.run(root, &["cat-file", "blob", &format!("{commit}:{path}")])?;
+    // `-` reads one side from stdin: the base content never touches the disk.
+    let args = [
+        "diff",
+        "--no-index",
+        "--numstat",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--",
+        "-",
+        path,
+    ];
+    let out = git.run_with(root, &args, &blob, &[0, 1])?;
+    let Some(record) = out.split(|b| *b == 0).find(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let mut fields = record.split(|b| *b == b'\t');
+    Ok(Some((count(fields.next()), count(fields.next()))))
 }
 
 /// `-` is git's "binary".
@@ -298,7 +345,7 @@ fn uncommitted_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
 }
 
 /// Untracked files that are not ignored; a folder (a nested repo) is not a file.
-fn untracked_paths(git: &Git, root: &Path) -> Result<Vec<String>> {
+fn untracked_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
     let out = git.run(root, &["ls-files", "-o", "--exclude-standard", "-z"])?;
     Ok(out
         .split(|b| *b == 0)
