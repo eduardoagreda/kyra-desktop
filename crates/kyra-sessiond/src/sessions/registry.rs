@@ -1,7 +1,8 @@
 //! Live sessions by id, plus change notifications.
 
 use super::session::{Attachment, Session};
-use kyra_protocol::{SessionId, SessionInfo, SessionStatus, SpawnSpec};
+use crate::place;
+use kyra_protocol::{AgentInfo, SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
@@ -21,6 +22,8 @@ pub enum RegistryError {
     StillRunning(SessionId),
     /// The spec's folder is relative (clients send absolute paths), missing, or not a directory.
     BadCwd(PathBuf),
+    /// No agent is in front of the session's shell, so there is nothing to stop.
+    NoAgent(SessionId),
 }
 
 impl fmt::Display for RegistryError {
@@ -33,6 +36,7 @@ impl fmt::Display for RegistryError {
             Self::Resize(e) => write!(f, "cannot resize session: {e:#}"),
             Self::StillRunning(id) => write!(f, "session {id} is still running"),
             Self::BadCwd(path) => write!(f, "Folder not found: {}", path.display()),
+            Self::NoAgent(id) => write!(f, "no agent is running in session {id}"),
         }
     }
 }
@@ -88,8 +92,53 @@ impl Registry {
     }
 
     /// `list` plus each running session's live folder, foreground program and git place, read now.
+    /// A session whose agent is back in front loses its `stopped_agent` mark, and listeners hear of it.
     pub fn list_located(&self) -> Vec<SessionInfo> {
-        sorted(self.snapshot().iter().map(|s| s.located_info()).collect())
+        let mut cleared = false;
+        let list = self
+            .snapshot()
+            .iter()
+            .map(|s| {
+                let (info, was_cleared) = s.located_info();
+                cleared |= was_cleared;
+                info
+            })
+            .collect();
+        if cleared {
+            self.notify();
+        }
+        sorted(list)
+    }
+
+    /// Every running session with an agent in front, oldest first; the process table is read once.
+    pub fn agents(&self) -> Vec<AgentInfo> {
+        let table = place::process_table();
+        let mut found: Vec<(String, AgentInfo)> = self
+            .snapshot()
+            .iter()
+            .filter_map(|s| Some((s.info().created_at, s.agent_info(&table)?)))
+            .collect();
+        found.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.session_id.cmp(&b.1.session_id))
+        });
+        found.into_iter().map(|(_, agent)| agent).collect()
+    }
+
+    /// Stops the agent in front of `id` and its processes (never the shell), then records it as stopped.
+    pub fn stop_agent(&self, id: &str) -> Result<(), RegistryError> {
+        self.get(id)?
+            .stop_agent()
+            .ok_or_else(|| RegistryError::NoAgent(id.to_string()))?;
+        self.notify();
+        Ok(())
+    }
+
+    pub fn clear_stopped_agent(&self, id: &str) -> Result<(), RegistryError> {
+        if self.get(id)?.clear_stopped_agent() {
+            self.notify();
+        }
+        Ok(())
     }
 
     /// Scrollback so far and the live stream (`Output`, then `Exited`).

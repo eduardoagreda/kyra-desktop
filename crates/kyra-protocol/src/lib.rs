@@ -67,6 +67,18 @@ pub struct SessionInfo {
     /// The git checkout `live_cwd` is in, read from the `.git` files; boxed to keep `Message` small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<Box<GitPlace>>,
+    /// The agent Kyra stopped in this session (e.g. `claude`), so the lane can offer to resume it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_agent: Option<String>,
+}
+
+/// An agent (`claude`, `codex`) in front of a running session, and the memory it and its processes use.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AgentInfo {
+    pub session_id: SessionId,
+    pub name: String,
+    /// Summed physical footprint of the agent and every process it started, in KiB.
+    pub footprint_kib: u64,
 }
 
 /// Where a folder sits in git: the repository, its branch or detached commit, and the linked worktree.
@@ -107,6 +119,16 @@ pub enum Request {
     Forget {
         id: SessionId,
     },
+    /// Every running session with an agent in front; answered with `Agents`.
+    AgentSummary,
+    /// Stops the agent in front of a session and every process it started; the shell is never signalled.
+    StopAgent {
+        id: SessionId,
+    },
+    /// Drops the session's `stopped_agent` mark.
+    ClearStoppedAgent {
+        id: SessionId,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -130,6 +152,7 @@ pub enum Message {
         id: SessionId,
         code: Option<i32>,
     },
+    Agents(Vec<AgentInfo>),
     Ok,
     Error {
         code: String,
@@ -298,6 +321,7 @@ mod tests {
             live_cwd: None,
             foreground: None,
             git: None,
+            stopped_agent: None,
         }
     }
 
@@ -344,6 +368,56 @@ mod tests {
             "created_at":"2026-12-14T10:00:00Z","status":"Running"}"#;
         let info: SessionInfo = serde_json::from_str(old).unwrap();
         assert_eq!(info, plain_info());
+    }
+
+    #[test]
+    fn the_agent_requests_round_trip() {
+        let requests = [
+            Request::AgentSummary,
+            Request::StopAgent { id: "s1".into() },
+            Request::ClearStoppedAgent { id: "s1".into() },
+        ];
+        let mut back = Vec::new();
+        for request in &requests {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, request).unwrap();
+            back.push(read_frame::<_, Request>(&mut buf.as_slice()).unwrap());
+        }
+        assert_eq!(back, requests);
+    }
+
+    #[test]
+    fn the_agent_list_round_trips() {
+        let message = Message::Agents(vec![
+            AgentInfo {
+                session_id: "s1".into(),
+                name: "claude".into(),
+                footprint_kib: 512_000,
+            },
+            AgentInfo {
+                session_id: "s2".into(),
+                name: "codex".into(),
+                footprint_kib: 1,
+            },
+        ]);
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &message).unwrap();
+        assert_eq!(
+            read_frame::<_, Message>(&mut buf.as_slice()).unwrap(),
+            message
+        );
+    }
+
+    #[test]
+    fn a_stopped_agent_round_trips_and_is_omitted_when_none() {
+        let info = SessionInfo {
+            stopped_agent: Some("claude".into()),
+            ..plain_info()
+        };
+        assert_eq!(round_trip(&info), info);
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["stopped_agent"], "claude");
+        assert_eq!(json.as_object().unwrap().len(), 6, "{json}");
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! One live session: a PTY process, its scrollback and its callbacks.
 
+use super::agent;
 use super::scrollback::Scrollback;
-use crate::place;
+use crate::place::{self, ProcessEntry};
 use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
 use anyhow::{Context, Result};
-use kyra_protocol::{Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
+use kyra_protocol::{AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -41,6 +42,8 @@ pub struct Session {
     process: Arc<PtyProcess>,
     writer: Mutex<Box<dyn Write + Send>>,
     shared: Arc<Mutex<Shared>>,
+    /// Name of the agent `stop_agent` ended, until it is cleared or an agent is in front again.
+    stopped_agent: Mutex<Option<String>>,
 }
 
 /// State touched by the reader, the waiter and `attach`; one lock keeps replay and live stream gap-free.
@@ -115,6 +118,7 @@ impl Session {
             process,
             writer: Mutex::new(writer),
             shared,
+            stopped_agent: Mutex::new(None),
         })
     }
 
@@ -152,21 +156,18 @@ impl Session {
             live_cwd: None,
             foreground: None,
             git: None,
+            stopped_agent: relock(&self.stopped_agent).clone(),
         }
     }
 
     /// `info` plus where the session is now: live folder, foreground program and git place.
     /// Read fresh on every call; an exited session, or anything unreadable, leaves those fields `None`.
-    pub fn located_info(&self) -> SessionInfo {
+    /// An agent back in front clears `stopped_agent`; the flag says whether this call cleared it.
+    pub fn located_info(&self) -> (SessionInfo, bool) {
         let mut info = self.info();
-        // `has_exited` is set at reap, before `status` changes: the pid may already be someone else's.
-        if info.status != SessionStatus::Running || self.process.has_exited() {
-            return info;
-        }
-        let Some(shell) = self.process.pid() else {
-            return info;
+        let Some((shell, front)) = self.live_front() else {
+            return (info, false);
         };
-        let front = self.process.foreground_pid().filter(|&pid| pid != shell);
         info.live_cwd = front
             .and_then(place::process_cwd)
             .or_else(|| place::process_cwd(shell));
@@ -176,7 +177,65 @@ impl Session {
             .as_deref()
             .and_then(place::git_place)
             .map(Box::new);
-        info
+        let cleared =
+            info.foreground.as_deref().is_some_and(agent::is_agent) && self.clear_stopped_agent();
+        if cleared {
+            info.stopped_agent = None;
+        }
+        (info, cleared)
+    }
+
+    /// The shell's pid and the foreground leader when it is not the shell; `None` once the session ended.
+    fn live_front(&self) -> Option<(libc::pid_t, Option<libc::pid_t>)> {
+        // `has_exited` is set at reap, before `status` changes: the pid may already be someone else's.
+        if relock(&self.shared).status != SessionStatus::Running || self.process.has_exited() {
+            return None;
+        }
+        let shell = self.process.pid()?;
+        Some((
+            shell,
+            self.process.foreground_pid().filter(|&pid| pid != shell),
+        ))
+    }
+
+    /// The agent in front of the shell, as its name and table entry.
+    fn front_agent(&self, table: &[ProcessEntry]) -> Option<(String, ProcessEntry, ProcessEntry)> {
+        let (shell, front) = self.live_front()?;
+        let front = front?;
+        let name = place::process_name(front).filter(|name| agent::is_agent(name))?;
+        let find = |pid| table.iter().copied().find(|e| e.pid == pid);
+        let shell = find(shell).unwrap_or(ProcessEntry {
+            pid: shell,
+            ppid: 0,
+            pgid: shell,
+        });
+        Some((name, find(front)?, shell))
+    }
+
+    /// The agent in front with the memory its whole process tree uses, read from `table`.
+    pub fn agent_info(&self, table: &[ProcessEntry]) -> Option<AgentInfo> {
+        let (name, leader, _) = self.front_agent(table)?;
+        Some(AgentInfo {
+            session_id: self.id.clone(),
+            name,
+            footprint_kib: agent::footprint_kib(table, leader.pid),
+        })
+    }
+
+    /// Stops the agent in front and every process it started, never the shell; blocks up to
+    /// `agent::STOP_GRACE` plus a settle time. `None` when no agent is in front.
+    pub fn stop_agent(&self) -> Option<String> {
+        let table = place::process_table();
+        let (name, leader, shell) = self.front_agent(&table)?;
+        let plan = agent::plan_stop(&table, leader, shell)?;
+        agent::execute(&plan);
+        *relock(&self.stopped_agent) = Some(name.clone());
+        Some(name)
+    }
+
+    /// True when there was a mark to clear.
+    pub fn clear_stopped_agent(&self) -> bool {
+        relock(&self.stopped_agent).take().is_some()
     }
 
     pub fn scrollback(&self) -> Vec<u8> {

@@ -117,6 +117,101 @@ fn basename(path: &[u8]) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// One row of the kernel's process table: enough to walk a process tree and its groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessEntry {
+    pub pid: libc::pid_t,
+    pub ppid: libc::pid_t,
+    pub pgid: libc::pid_t,
+}
+
+/// Every process the kernel lists, read once; a process that vanishes mid-read is left out.
+#[cfg(target_os = "macos")]
+pub fn process_table() -> Vec<ProcessEntry> {
+    // SAFETY: a null buffer asks only for the number of pids.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let Ok(count) = usize::try_from(count) else {
+        return vec![];
+    };
+    // Headroom for processes started between the two calls.
+    let mut pids = vec![0 as libc::pid_t; count + 64];
+    let Ok(bytes) = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()) else {
+        return vec![];
+    };
+    // SAFETY: `pids` holds `bytes` writable bytes; the kernel returns how many pids it wrote.
+    let written = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    let Ok(written) = usize::try_from(written) else {
+        return vec![];
+    };
+    pids.truncate(written.min(pids.len()));
+    pids.into_iter()
+        .filter(|&pid| pid > 0)
+        .filter_map(process_entry)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn process_entry(pid: libc::pid_t) -> Option<ProcessEntry> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: the buffer is a zeroed `proc_bsdinfo` of exactly `size` bytes.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the kernel filled all `size` bytes.
+    let info = unsafe { info.assume_init() };
+    Some(ProcessEntry {
+        pid,
+        ppid: libc::pid_t::try_from(info.pbi_ppid).ok()?,
+        pgid: libc::pid_t::try_from(info.pbi_pgid).ok()?,
+    })
+}
+
+/// Physical memory footprint of `pid` in bytes, as Activity Monitor's "Memory" column counts it.
+#[cfg(target_os = "macos")]
+pub fn phys_footprint(pid: libc::pid_t) -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: the buffer is a zeroed `rusage_info_v2`, the struct `RUSAGE_INFO_V2` fills.
+    let read =
+        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
+    // SAFETY: on success the kernel filled the struct.
+    (read == 0).then(|| unsafe { usage.assume_init() }.ri_phys_footprint)
+}
+
+/// Every process below `root` in `table`, children before grandchildren; `root` itself is not included.
+pub fn descendants(table: &[ProcessEntry], root: libc::pid_t) -> Vec<ProcessEntry> {
+    let mut found: Vec<ProcessEntry> = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for entry in table.iter().filter(|e| e.ppid == parent && e.pid != root) {
+            if !found.iter().any(|f| f.pid == entry.pid) {
+                found.push(*entry);
+                parents.push(entry.pid);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_table() -> Vec<ProcessEntry> {
+    vec![]
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn phys_footprint(_pid: libc::pid_t) -> Option<u64> {
+    None
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn process_cwd(_pid: libc::pid_t) -> Option<PathBuf> {
     None
@@ -171,6 +266,59 @@ mod tests {
                 .count(),
             4
         );
+    }
+
+    fn entry(pid: libc::pid_t, ppid: libc::pid_t) -> ProcessEntry {
+        ProcessEntry {
+            pid,
+            ppid,
+            pgid: pid,
+        }
+    }
+
+    #[test]
+    fn descendants_are_the_whole_subtree_and_nothing_beside_it() {
+        // 1 -> 10 (shell) -> 20 (agent) -> 30, 31 -> 40; 11 is the shell's sibling, 21 the agent's.
+        let table = [
+            entry(10, 1),
+            entry(11, 1),
+            entry(20, 10),
+            entry(21, 10),
+            entry(30, 20),
+            entry(31, 20),
+            entry(40, 31),
+        ];
+        let mut pids: Vec<_> = descendants(&table, 20).iter().map(|e| e.pid).collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![30, 31, 40]);
+        assert_eq!(descendants(&table, 40).len(), 0);
+    }
+
+    #[test]
+    fn a_ppid_cycle_does_not_loop_or_repeat() {
+        let table = [entry(20, 30), entry(30, 20), entry(31, 30)];
+        let mut pids: Vec<_> = descendants(&table, 20).iter().map(|e| e.pid).collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![30, 31]);
+    }
+
+    #[test]
+    fn this_process_is_in_the_table_with_a_footprint() {
+        let me = libc::pid_t::try_from(std::process::id()).unwrap();
+        let table = process_table();
+        // SAFETY: plain syscalls without arguments.
+        let (ppid, pgid) = unsafe { (libc::getppid(), libc::getpgrp()) };
+        let mine: Vec<_> = table.iter().filter(|e| e.pid == me).collect();
+        assert_eq!(
+            mine,
+            vec![&ProcessEntry {
+                pid: me,
+                ppid,
+                pgid
+            }]
+        );
+        assert!(table.len() > 1, "more than this process runs");
+        assert!(phys_footprint(me).unwrap_or(0) > 0);
     }
 
     #[test]

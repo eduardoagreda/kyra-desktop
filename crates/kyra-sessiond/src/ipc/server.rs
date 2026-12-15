@@ -137,6 +137,11 @@ impl Connection {
             }
             Request::Kill { id } => registry.kill(&id).map(|()| Message::Ok),
             Request::Forget { id } => registry.forget(&id).map(|()| Message::Ok),
+            Request::AgentSummary => Ok(Message::Agents(registry.agents())),
+            Request::StopAgent { id } => registry.stop_agent(&id).map(|()| Message::Ok),
+            Request::ClearStoppedAgent { id } => {
+                registry.clear_stopped_agent(&id).map(|()| Message::Ok)
+            }
         };
         self.send(&reply.unwrap_or_else(|error| error_message(&error)))
     }
@@ -201,6 +206,7 @@ fn error_message(error: &RegistryError) -> Message {
         RegistryError::Resize(_) => "resize_failed",
         RegistryError::StillRunning(_) => "still_running",
         RegistryError::BadCwd(_) => "bad_cwd",
+        RegistryError::NoAgent(_) => "no_agent",
     };
     Message::Error {
         code: code.into(),
