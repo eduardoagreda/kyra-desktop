@@ -2,9 +2,11 @@
 
 mod attachments;
 mod client;
+mod input;
 
 pub use attachments::Attachments;
 pub use client::{AttachEvent, AttachHandle, DaemonClient};
+pub use input::{InputChannel, PendingInput};
 
 use anyhow::{bail, Context, Result};
 use std::env;

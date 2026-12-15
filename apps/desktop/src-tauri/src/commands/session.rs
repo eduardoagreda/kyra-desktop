@@ -1,9 +1,9 @@
-//! Session commands: one request to the daemon each, errors returned to the UI as text.
+//! Session commands: one request to the daemon each (input on its session's channel), errors returned to the UI as text.
 
 use crate::daemon::{AttachEvent, Attachments, DaemonClient};
 use crate::lifecycle;
 use anyhow::{anyhow, Result};
-use kyra_protocol::{Bytes, Message, Request, SessionInfo, SpawnSpec};
+use kyra_protocol::{Message, Request, SessionInfo, SpawnSpec};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::ipc::Channel;
@@ -109,14 +109,8 @@ pub async fn session_input(
     id: String,
     data: Vec<u8>,
 ) -> Result<(), CommandError> {
-    let client = Arc::clone(&state.client);
-    blocking(move || {
-        client.request_ok(Request::Input {
-            id,
-            data: Bytes(data),
-        })
-    })
-    .await
+    let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
+    blocking(move || attachments.input(&client, &id, data)).await
 }
 
 #[tauri::command]
