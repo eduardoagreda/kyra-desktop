@@ -2,6 +2,7 @@
 #![allow(dead_code)] // each test crate uses a subset
 
 pub mod fake_daemon;
+pub mod repo;
 
 use kyra_protocol::{read_frame, write_frame, Message, Request, SpawnSpec};
 use std::collections::BTreeMap;
