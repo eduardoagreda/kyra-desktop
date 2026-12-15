@@ -250,8 +250,19 @@ fn a_hostile_git_config_changes_nothing() {
     let repo = TestRepo::new();
     repo.write("b.ts", "one\n");
     repo.write("t.ts", "t\n");
+    // Two blocks that trade places around a line of their own: the diff algorithms count them differently.
+    let (before, after) = (
+        "a\n".repeat(5) + "mid\n" + &"b\n".repeat(8),
+        "b\n".repeat(8) + "mid\n" + &"a\n".repeat(5),
+    );
+    for name in ["swap.md", "swap.ts"] {
+        repo.write(name, &before);
+    }
     repo.commit("base");
     repo.git(&["checkout", "-q", "-b", "feature"]);
+    for name in ["swap.md", "swap.ts"] {
+        repo.write(name, &after);
+    }
     repo.write(".gitattributes", "*.ts diff=ts\n");
     repo.write("a.ts", "x\n");
     repo.commit("add a");
@@ -265,6 +276,8 @@ fn a_hostile_git_config_changes_nothing() {
         ("diff.external", "/usr/bin/false"),
         ("diff.ts.textconv", "/usr/bin/false"),
         ("diff.renames", "false"),
+        ("diff.algorithm", "patience"),
+        ("diff.ts.algorithm", "patience"),
         ("diff.suppressBlankEmpty", "true"),
         ("diff.mnemonicPrefix", "true"),
         ("status.showUntrackedFiles", "no"),
@@ -280,7 +293,10 @@ fn a_hostile_git_config_changes_nothing() {
         list
     };
     assert_eq!(unstamped(hostile.clone()), unstamped(plain));
-    assert_eq!(paths(&hostile), [".gitattributes", "a.ts", "b.ts"]);
+    assert_eq!(
+        paths(&hostile),
+        [".gitattributes", "a.ts", "b.ts", "swap.md", "swap.ts"]
+    );
 }
 
 /// Rewrites the same bytes later, so only the timestamp differs from what the index recorded.
@@ -344,6 +360,43 @@ fn a_file_deleted_and_recreated_is_modified_with_counts_against_the_base() {
         assert_eq!((f.added, f.removed), (Some(added), Some(0)), "{name}");
         assert_ne!(f.stamp, "gone");
     }
+}
+
+#[test]
+fn a_file_with_the_name_of_a_submodule_the_index_lost_does_not_take_the_list_down() {
+    let repo = TestRepo::new();
+    repo.write("other.txt", "o\n");
+    repo.commit("base");
+    // A submodule is a commit id in the tree; its repository does not have to be there.
+    let id = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["update-index", "--add", "--cacheinfo", "160000", &id, "mod"]);
+    repo.git(&["commit", "-q", "-m", "submodule"]);
+    repo.git(&["rm", "-q", "--cached", "mod"]);
+    repo.write("mod", "one\ntwo\n");
+    repo.write("other.txt", "O\n");
+    let list = changes_of(&repo);
+    assert_eq!(paths(&list), ["mod", "other.txt"]);
+    let entry = file(&list, "mod");
+    assert_eq!(entry.kind, ChangeKind::Modified);
+    assert_eq!((entry.added, entry.removed), (Some(2), Some(1)));
+    assert!(entry.uncommitted);
+}
+
+#[test]
+fn a_recreated_file_that_cannot_be_read_is_listed_without_counts() {
+    let repo = TestRepo::new();
+    repo.write("locked.txt", "one\n");
+    repo.write("other.txt", "o\n");
+    repo.commit("base");
+    repo.git(&["rm", "-q", "--cached", "locked.txt"]);
+    let locked = repo.path().join("locked.txt");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    repo.write("other.txt", "O\n");
+    let list = changes_of(&repo);
+    assert_eq!(paths(&list), ["locked.txt", "other.txt"]);
+    let entry = file(&list, "locked.txt");
+    assert_eq!(entry.kind, ChangeKind::Modified);
+    assert_eq!((entry.added, entry.removed), (None, None));
 }
 
 #[test]

@@ -13,14 +13,17 @@ use std::path::Path;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
 /// Keeps a diff to what the list reads: no user-configured external tool, no filter, no color, whole paths,
-/// and a submodule as its two commit ids, whatever uncommitted work it holds.
-pub(super) const DIFF_FLAGS: [&str; 6] = [
+/// a submodule as its two commit ids whatever uncommitted work it holds, and one algorithm. Naming it matters even
+/// though it is git's default: a configured one changes the counts, and git keeps the one of a file's driver for
+/// every file after it.
+pub(super) const DIFF_FLAGS: [&str; 7] = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
     "--no-relative",
     "--submodule=short",
     IGNORE_DIRTY,
+    "--diff-algorithm=myers",
 ];
 /// Uncommitted work inside a submodule is not a change of this repo; a new commit checked out in it is.
 const IGNORE_DIRTY: &str = "--ignore-submodules=dirty";
@@ -155,12 +158,17 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
         if entry.kind == ChangeKind::Deleted && untracked.contains(&entry.path) {
             // Deleted from the index but present on disk: a modification, or nothing if the content is the base's.
             recreated.insert(entry.path.clone());
-            match recreated_counts(git, root, &base.commit, &entry.path)? {
-                Some((added, removed)) => {
-                    (entry.kind, entry.added, entry.removed, uncommitted) =
-                        (ChangeKind::Modified, added, removed, true)
-                }
-                None => continue,
+            let counts = match recreated_counts(git, root, &base.commit, &entry.path) {
+                Ok(Some(counts)) => Some(counts),
+                Ok(None) => continue,
+                // Gone since git listed it: deleted after all.
+                Err(_) if fs::symlink_metadata(root.join(&entry.path)).is_err() => None,
+                // A file that cannot be read has no counts; the rest of the list does not depend on it.
+                Err(_) => Some((None, None)),
+            };
+            if let Some((added, removed)) = counts {
+                (entry.kind, entry.added, entry.removed, uncommitted) =
+                    (ChangeKind::Modified, added, removed, true);
             }
         }
         let stamp = stamp(&root.join(&entry.path));
@@ -335,7 +343,8 @@ fn recreated_counts(
 
 /// `path` at `commit` against the file on disk, printed as `format` says. A path the index no longer knows
 /// (deleted in a commit, then recreated) is read this way by the list and by the file view alike. Empty
-/// when the content is the same. `-` reads one side from stdin: the base content never touches the disk.
+/// when the content is the same. A submodule's content is the line git prints for it. `-` reads one side from
+/// stdin: the base content never touches the disk.
 pub(super) fn base_against_disk(
     git: &Git,
     root: &Path,
@@ -343,7 +352,13 @@ pub(super) fn base_against_disk(
     path: &str,
     format: &[&str],
 ) -> Result<Vec<u8>> {
-    let blob = git.run(root, &["cat-file", "blob", &format!("{commit}:{path}")])?;
+    // `<mode> commit <id>\t<name>`: the commit itself is not in this repo.
+    let entry = git.run(root, &["ls-tree", "-z", commit, "--", path])?;
+    let mut fields = entry.split(|b| b" \t".contains(b)).skip(1);
+    let base = match (fields.next(), fields.next()) {
+        (Some(b"commit"), Some(id)) => [b"Subproject commit ", id, b"\n"].concat(),
+        _ => git.run(root, &["cat-file", "blob", &format!("{commit}:{path}")])?,
+    };
     // A lone `-` would read as stdin.
     let disk = if path == "-" { "./-" } else { path };
     let mut args = vec!["diff", "--no-index"];
@@ -351,7 +366,7 @@ pub(super) fn base_against_disk(
     args.extend(DIFF_FLAGS);
     args.extend(["--", "-", disk]);
     // Exit 1 means "there are differences".
-    git.run_with(root, &args, &blob, &[0, 1])
+    git.run_with(root, &args, &base, &[0, 1])
 }
 
 /// `-` is git's "binary".
