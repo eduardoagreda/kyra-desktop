@@ -35,7 +35,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 
 | ID | Specs | Plan | Riesgo | Ruta | Estado | Commit |
 |---|---|---|---|---|---|---|
-| T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | delegada | pendiente | |
+| T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | delegada | hecha | `bc7af35` |
 | T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | pendiente | |
 | T3 | S2 | Task 3: un archivo completo | none | delegada | pendiente | |
 | T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | pendiente | |
@@ -61,4 +61,5 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L6 (2026-12-15):** plan escrito (`8e3cb5f`). Hallazgos al leer el código: Kyra abierta desde Finder no ve el git de Homebrew; una terminal oculta recibiría tamaño 0; `quit.ts` guarda solo sus dos campos y borraría preferencias nuevas. Los tres tienen prueba en el plan.
 - **L7 (2026-12-15, autor, verbatim):** "Digo, nos falta que avancemos con el ODD, el paln como tal debería de convivir ahí". Se crea este documento y el plan pasa de `docs/superpowers/plans/` a `odd/tasks/kyra-review/plan.md`.
 - **L8 (2026-12-15, autor, verbatim):** "subagentes". Cada tarea la implementa un subagente y otro la revisa antes de la siguiente; revisión de toda la rama al final. Base antes de empezar: 179 pruebas de Rust y 177 del front en verde.
-- **Siguiente paso:** T1.
+- **L9 (2026-12-15):** T1 hecha y aprobada por su revisor, sin hallazgos bloqueantes. Revisión nativa: riesgo medio, no corresponde. Detalles menores anotados para la revisión final.
+- **Siguiente paso:** T2.
