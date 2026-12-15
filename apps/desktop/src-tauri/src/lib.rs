@@ -30,6 +30,7 @@ pub fn run() {
             session::session_input,
             session::session_resize,
             session::session_kill,
+            session::session_forget,
             defaults::app_defaults,
         ])
         .build(tauri::generate_context!())

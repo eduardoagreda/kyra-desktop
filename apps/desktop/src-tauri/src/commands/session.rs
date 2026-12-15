@@ -129,3 +129,10 @@ pub async fn session_kill(state: State<'_, AppState>, id: String) -> Result<(), 
     let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
     blocking(move || attachments.kill(&client, id)).await
 }
+
+/// Drops an exited session from the daemon and closes its stream; a running session is refused.
+#[tauri::command]
+pub async fn session_forget(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
+    let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
+    blocking(move || attachments.forget(&client, id)).await
+}

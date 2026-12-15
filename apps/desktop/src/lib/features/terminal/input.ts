@@ -15,12 +15,16 @@ export function encodeBinary(data: string): Uint8Array {
  * (cursor position, device attributes) that xterm answers through `onData`; those answers are stale
  * and must not reach the PTY. xterm cannot tell them from keystrokes, so keystrokes typed while the
  * gate is closed are dropped too; the view shows "Restoring…" for that whole window.
+ * `seal` closes it for good once the session has exited: nothing typed reaches the daemon again.
  */
 export function createInputGate<T>(send: (data: T) => void) {
   let open = false;
+  let sealed = false;
   return {
-    open: () => void (open = true),
+    open: () => void (open = !sealed),
     close: () => void (open = false),
+    seal: () => void (sealed = true, open = false),
+    sealed: () => sealed,
     forward: (data: T) => {
       if (open) send(data);
     },

@@ -9,32 +9,39 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const base64 = (text: string) => btoa(text);
 
 /** A terminal that parses writes only when told to, answering queries the way xterm does: as input. */
-function harness() {
+function harness(options: { alreadyExited?: boolean } = {}) {
   const writes: { data: Uint8Array | string; parsed?: () => void }[] = [];
+  const written: string[] = [];
   const inputs: string[] = [];
+  const resizes: string[] = [];
+  const problems: (string | null)[] = [];
   const restoring: boolean[] = [];
   const timers: (() => void)[] = [];
   const streams: ((event: AttachEvent) => void)[] = [];
   const session = createTerminalSession({
     terminal: {
-      write: (data, parsed) => void writes.push({ data, parsed }),
+      write: (data, parsed) => {
+        writes.push({ data, parsed });
+        written.push(typeof data === "string" ? data : new TextDecoder().decode(data));
+      },
       size: () => ({ cols: 80, rows: 24 }),
     },
     backend: {
       attach: async (onEvent) => void streams.push(onEvent),
       detach: async () => {},
       input: async (bytes) => void inputs.push(new TextDecoder().decode(bytes)),
-      resize: async () => {},
+      resize: async (cols, rows) => void resizes.push(`${cols}x${rows}`),
       exists: async () => true,
     },
     view: {
-      problem: () => {},
+      problem: (text) => void problems.push(text),
       finished: () => {},
       restoring: (on) => void restoring.push(on),
       exited: () => {},
     },
     setTimer: (fn) => timers.push(fn),
     clearTimer: () => {},
+    alreadyExited: options.alreadyExited ?? false,
   });
   const type = (text: string) => session.type(encodeInput(text));
   /** Parses every queued write in order, the way xterm drains its write buffer. */
@@ -52,7 +59,11 @@ function harness() {
     emit({ event: "Message", data: { Replay: { id: "s", data: base64(`$ ${QUERY}`) } } });
     emit({ event: "Message", data: { ReplayEnd: { id: "s" } } });
   }
-  return { session, type, parse, replay, inputs, restoring, timers, streams };
+  /** Sends `Exited` on the newest stream. */
+  function exit(code: number | null) {
+    streams[streams.length - 1]({ event: "Message", data: { Exited: { id: "s", code } } });
+  }
+  return { session, type, parse, replay, exit, inputs, resizes, problems, written, restoring, timers, streams };
 }
 
 test("answers to a replayed query never reach the PTY; typing works once the replay is parsed", async () => {
@@ -88,4 +99,49 @@ test("a reattach holds input from the drop until its own replay is parsed", asyn
   await tick();
   expect(h.inputs).toEqual(["after\r"]);
   expect(h.restoring).toEqual([true, false, true, false]);
+});
+
+test("after Exited, keys, a multi-char paste and a resize send nothing to the daemon", async () => {
+  const h = harness();
+  h.session.start();
+  await tick();
+  h.replay();
+  h.parse();
+  expect(h.resizes).toHaveLength(1); // the attach-time resize of a live session
+  h.exit(0);
+  h.parse();
+  h.type("\r");
+  h.type("pasted text with several chars");
+  h.session.resize(100, 30);
+  await tick();
+  expect(h.inputs).toHaveLength(0);
+  expect(h.resizes).toHaveLength(1);
+  expect(h.problems.filter((p) => p !== null)).toHaveLength(0);
+});
+
+test("the exit line is written exactly once even when Exited arrives twice", async () => {
+  const h = harness();
+  h.session.start();
+  await tick();
+  h.replay();
+  h.parse();
+  h.exit(3);
+  h.exit(3);
+  expect(h.written.filter((w) => w.includes("[Process exited 3]"))).toHaveLength(1);
+});
+
+test("a session already listed as exited replays, shows its exit, and never sends input or a resize", async () => {
+  const h = harness({ alreadyExited: true });
+  h.session.start();
+  await tick();
+  h.replay();
+  h.exit(null);
+  h.parse();
+  h.type("ls\r");
+  h.session.resize(120, 40);
+  await tick();
+  expect(h.inputs).toHaveLength(0);
+  expect(h.resizes).toHaveLength(0);
+  expect(h.written.filter((w) => w.includes("[Process exited ?]"))).toHaveLength(1);
+  expect(h.restoring).toEqual([true, false]);
 });

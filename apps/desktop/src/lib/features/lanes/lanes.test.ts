@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { SessionInfo } from "../../platform/protocol";
-import { lanesReducer } from "./lanes";
+import { canForget, lanesReducer } from "./lanes";
 
 function info(id: string, status: SessionInfo["status"] = "Running"): SessionInfo {
   return { id, command: ["/bin/zsh", "-l"], cwd: "/tmp", created_at: "2026-12-14T00:00:00Z", status };
@@ -68,4 +68,23 @@ test("a listing still refreshes the daemon's view of a lane it knows", () => {
   let s = lanesReducer([], { kind: "listed", sessions: [info("a")] });
   s = lanesReducer(s, { kind: "listed", sessions: [info("a", { Exited: { code: 5 } })] });
   expect(s[0]).toMatchObject({ status: "exited", exitCode: 5 });
+});
+
+test("forgotten removes exactly that lane and keeps the others in order", () => {
+  const s0 = lanesReducer([], {
+    kind: "listed",
+    sessions: [info("a"), info("b", { Exited: { code: 0 } }), info("c")],
+  });
+  const s1 = lanesReducer(s0, { kind: "forgotten", id: "b" });
+  expect(s1).toHaveLength(2);
+  expect(s1.map((l) => l.id)).toEqual(["a", "c"]);
+  expect(lanesReducer(s1, { kind: "forgotten", id: "nope" })).toHaveLength(2);
+});
+
+test("only an exited lane can be forgotten", () => {
+  const s = lanesReducer([], {
+    kind: "listed",
+    sessions: [info("a"), info("b", { Exited: { code: 0 } }), info("c", { Exited: { code: null } })],
+  });
+  expect(s.filter(canForget).map((l) => l.id)).toEqual(["b", "c"]);
 });

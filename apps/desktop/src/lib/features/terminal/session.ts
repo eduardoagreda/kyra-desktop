@@ -4,7 +4,7 @@
 import type { AttachEvent } from "../../platform/protocol";
 import { createInputGate, createInputQueue } from "./input";
 import { createReattacher } from "./reattach";
-import { createAttachStream, toTerminalWrite, type StreamAction } from "./stream";
+import { createAttachStream, exitLine, toTerminalWrite, type StreamAction } from "./stream";
 
 export type TerminalSessionDeps = {
   terminal: {
@@ -28,6 +28,8 @@ export type TerminalSessionDeps = {
   };
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (handle: unknown) => void;
+  /** The lane was already exited when this view opened: the terminal is read-only from the start. */
+  alreadyExited: boolean;
 };
 
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -41,6 +43,8 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
 
   const report = (what: string) => (error: unknown) => view.problem(`${what}: ${describe(error)}`);
   const gate = createInputGate(createInputQueue(backend.input, report("input")));
+  if (deps.alreadyExited) gate.seal();
+  let exitShown = false;
 
   function hold() {
     gate.close();
@@ -53,7 +57,9 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
     if (held) view.restoring((held = false));
   }
 
+  // An exited session is read-only: its PTY is gone, so a resize has nothing to reach.
   function resize(cols: number, rows: number) {
+    if (gate.sealed()) return;
     backend.resize(cols, rows).catch(report("resize"));
   }
 
@@ -75,6 +81,10 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
           break;
         }
         case "exited":
+          gate.seal();
+          if (exitShown) break;
+          exitShown = true;
+          terminal.write(exitLine(action.code));
           view.exited(action.code);
           break;
         case "error":

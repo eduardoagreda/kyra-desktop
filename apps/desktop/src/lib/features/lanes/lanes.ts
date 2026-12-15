@@ -15,7 +15,11 @@ export type Lane = {
 export type LaneEvent =
   | { kind: "listed"; sessions: SessionInfo[] }
   | { kind: "created"; info: SessionInfo }
-  | { kind: "exited"; id: string; code: number | null };
+  | { kind: "exited"; id: string; code: number | null }
+  | { kind: "forgotten"; id: string };
+
+/** Only an exited lane gets a ×: a running one would need a kill, which is out of scope. */
+export const canForget = (lane: Lane) => lane.status === "exited";
 
 function toLane(info: SessionInfo): Lane {
   const exited = info.status !== "Running";
@@ -50,5 +54,7 @@ export function lanesReducer(state: Lane[], ev: LaneEvent): Lane[] {
       return state.map((lane) =>
         lane.id === ev.id ? { ...lane, status: "exited", exitCode: ev.code } : lane,
       );
+    case "forgotten":
+      return state.filter((lane) => lane.id !== ev.id);
   }
 }

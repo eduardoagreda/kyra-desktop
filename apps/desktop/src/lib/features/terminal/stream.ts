@@ -20,6 +20,11 @@ export function toTerminalWrite(action: StreamAction): Uint8Array | null {
   return null;
 }
 
+/** The line a terminal ends with once its process exited; `?` when the daemon has no code. */
+export function exitLine(code: number | null): string {
+  return `\r\n[Process exited ${code ?? "?"}]\r\n`;
+}
+
 export const MAX_REATTACH_ATTEMPTS = 8;
 
 /** Delay before reattach attempt `attempt` (0-based): 250 ms doubling, capped at 5 s. */
