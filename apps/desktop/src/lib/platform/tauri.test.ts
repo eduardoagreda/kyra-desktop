@@ -12,11 +12,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 const {
   CLOSE_VIEW_EVENT,
+  NEW_TERMINAL_EVENT,
   CommandRefused,
   QUIT_REQUESTED_EVENT,
   agentStop,
   folderSuggestions,
   onCloseView,
+  onNewTerminal,
   onQuitRequested,
   preferencesSave,
   sessionCreate,
@@ -66,6 +68,24 @@ describe("onCloseView", () => {
 
   it("stops listening when the returned function runs", async () => {
     const stop = await onCloseView(() => {});
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe("onNewTerminal", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+  });
+
+  it("listens to the menu's new-terminal event and sends no command of its own", async () => {
+    let asks = 0;
+    const stop = await onNewTerminal(() => asks++);
+    listeners.get(NEW_TERMINAL_EVENT)!();
+    expect(NEW_TERMINAL_EVENT).toBe("new-terminal");
+    expect(asks).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(0);
     stop();
     expect(listeners.size).toBe(0);
   });

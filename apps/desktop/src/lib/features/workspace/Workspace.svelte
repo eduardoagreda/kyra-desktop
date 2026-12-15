@@ -7,6 +7,7 @@
     appQuit,
     folderSuggestions,
     onCloseView,
+    onNewTerminal,
     onQuitRequested,
     preferencesLoad,
     preferencesSave,
@@ -52,6 +53,7 @@
   let folder = $state("");
   let shell = $state("");
   let home = $state("");
+  let folderInput: FolderInput;
 
   const pageVisibility: Visibility = {
     isVisible: () => document.visibilityState === "visible",
@@ -111,8 +113,13 @@
       toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
+    const stopNewTerminalListening = onNewTerminal(() => folderInput.focusField()).catch((cause) => {
+      toasts.push(`listening for Cmd+T: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
     return () => {
       window.removeEventListener("focus", refresh);
+      stopNewTerminalListening.then((stop) => stop());
       stopAutoRefresh();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
@@ -128,7 +135,7 @@
         workspace.newTerminal(shell, folder);
       }}
     >
-      <FolderInput bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" {home} />
+      <FolderInput bind:this={folderInput} bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" {home} />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
     <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onClose={closeLane} />
