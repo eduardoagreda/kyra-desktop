@@ -35,18 +35,18 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 
 | ID | Specs | Plan | Riesgo | Ruta | Estado | Commit |
 |---|---|---|---|---|---|---|
-| T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | por elegir | pendiente | |
-| T2 | S2, S8 | Task 2: git y lista de cambios | none | por elegir | pendiente | |
-| T3 | S2 | Task 3: un archivo completo | none | por elegir | pendiente | |
-| T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | por elegir | pendiente | |
-| T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | por elegir | pendiente | |
-| T6 | S1, S2 | Task 6: revisión en pantalla | none | por elegir | pendiente | |
-| T7 | S6 | Task 7: documentos de ambos checkouts | none | por elegir | pendiente | |
-| T8 | S1, S6 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | por elegir | pendiente | |
-| T9 | S5 | Task 9: seguir el worktree | none | por elegir | pendiente | |
-| T10 | S3, S4 | Task 10: Settings y "One at a time" | item 1 (formato de preferencias guardadas) | por elegir | pendiente | |
-| T11 | S9 | Task 11: sesiones perdidas | none | por elegir | pendiente | |
-| T12 | S11 | Task 12: pendientes del Plan 1 | item 4 (matar y revivir procesos) | por elegir | pendiente | |
+| T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | delegada | pendiente | |
+| T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | pendiente | |
+| T3 | S2 | Task 3: un archivo completo | none | delegada | pendiente | |
+| T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | pendiente | |
+| T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | pendiente | |
+| T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | pendiente | |
+| T7 | S6 | Task 7: documentos de ambos checkouts | none | delegada | pendiente | |
+| T8 | S1, S6 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
+| T9 | S5 | Task 9: seguir el worktree | none | delegada | pendiente | |
+| T10 | S3, S4 | Task 10: Settings y "One at a time" | item 1 (formato de preferencias guardadas) | delegada | pendiente | |
+| T11 | S9 | Task 11: sesiones perdidas | none | delegada | pendiente | |
+| T12 | S11 | Task 12: pendientes del Plan 1 | item 4 (matar y revivir procesos) | delegada | pendiente | |
 | T13 | S10 | Task 13: RAM y prueba a mano | none | con el autor | pendiente | |
 
 Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un merge local a `main`.
@@ -60,4 +60,5 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L5 (2026-12-15, autor, verbatim):** "Si, vamos con eso" (aprueba el diseño). Commit `ec6d573`.
 - **L6 (2026-12-15):** plan escrito (`8e3cb5f`). Hallazgos al leer el código: Kyra abierta desde Finder no ve el git de Homebrew; una terminal oculta recibiría tamaño 0; `quit.ts` guarda solo sus dos campos y borraría preferencias nuevas. Los tres tienen prueba en el plan.
 - **L7 (2026-12-15, autor, verbatim):** "Digo, nos falta que avancemos con el ODD, el paln como tal debería de convivir ahí". Se crea este documento y el plan pasa de `docs/superpowers/plans/` a `odd/tasks/kyra-review/plan.md`.
-- **Siguiente paso:** el autor elige cómo se ejecuta (subagentes o directo) y empieza T1.
+- **L8 (2026-12-15, autor, verbatim):** "subagentes". Cada tarea la implementa un subagente y otro la revisa antes de la siguiente; revisión de toda la rama al final. Base antes de empezar: 179 pruebas de Rust y 177 del front en verde.
+- **Siguiente paso:** T1.
