@@ -2,17 +2,33 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Once;
 use tempfile::TempDir;
 
-/// Variables that would redirect git away from the repository under test.
-const REDIRECTING: [&str; 6] = [
+/// Variables that would redirect git away from the repository under test, or change its config.
+const REDIRECTING: [&str; 10] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
     "GIT_COMMON_DIR",
     "GIT_NAMESPACE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
 ];
+
+/// Keeps the runner under test, which inherits this process's environment, away from the author's git config and
+/// global ignore list.
+fn isolate() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+        std::env::set_var("GIT_CONFIG_SYSTEM", "/dev/null");
+        std::env::set_var("XDG_CONFIG_HOME", "/dev/null");
+    });
+}
 
 /// `<tmp>/repo` on `main`; its remote (`<tmp>/origin.git`) and worktrees (`<tmp>/wt/<name>`) live beside it.
 pub struct TestRepo {
@@ -22,6 +38,7 @@ pub struct TestRepo {
 
 impl TestRepo {
     pub fn new() -> Self {
+        isolate();
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().join("repo");
         std::fs::create_dir(&root).expect("mkdir");
