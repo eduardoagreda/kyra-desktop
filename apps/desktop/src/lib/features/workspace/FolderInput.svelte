@@ -26,7 +26,7 @@
 
   const optionId = (index: number) => `${listId}-${index}`;
 
-  /** Cmd+T: focus the field with its text selected, so typing replaces it and Enter opens it as is. */
+  /** Cmd+L: focus the field with its text selected, so typing replaces it and Enter opens it as is. */
   export function focusField() {
     input.focus();
     input.select();

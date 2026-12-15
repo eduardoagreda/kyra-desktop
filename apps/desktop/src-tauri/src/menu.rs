@@ -9,10 +9,15 @@ pub const CLOSE_VIEW_ID: &str = "close-view";
 pub const CLOSE_VIEW_EVENT: &str = "close-view";
 pub const CLOSE_VIEW_ACCELERATOR: &str = "CmdOrCtrl+W";
 
-/// Menu id of New Terminal; the frontend focuses the folder field on `NEW_TERMINAL_EVENT`.
+/// Menu id of New Terminal; the frontend opens one where the shown terminal is on `NEW_TERMINAL_EVENT`.
 pub const NEW_TERMINAL_ID: &str = "new-terminal";
 pub const NEW_TERMINAL_EVENT: &str = "new-terminal";
 pub const NEW_TERMINAL_ACCELERATOR: &str = "CmdOrCtrl+T";
+
+/// Menu id of Go to Folder; the frontend focuses the folder field on `FOCUS_FOLDER_EVENT`.
+pub const FOCUS_FOLDER_ID: &str = "focus-folder";
+pub const FOCUS_FOLDER_EVENT: &str = "focus-folder";
+pub const FOCUS_FOLDER_ACCELERATOR: &str = "CmdOrCtrl+L";
 
 /// Menu id of Quit; the frontend listens for `QUIT_REQUESTED_EVENT`, confirms, then exits the app itself.
 pub const QUIT_REQUESTED_ID: &str = "quit-requested";
@@ -39,6 +44,8 @@ pub enum Entry {
     Separator,
     /// Emits `NEW_TERMINAL_EVENT` on `NEW_TERMINAL_ACCELERATOR`.
     NewTerminal,
+    /// Emits `FOCUS_FOLDER_EVENT` on `FOCUS_FOLDER_ACCELERATOR`.
+    FocusFolder,
     /// Emits `CLOSE_VIEW_EVENT` on `CLOSE_VIEW_ACCELERATOR`.
     CloseView,
 }
@@ -51,7 +58,7 @@ pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
             app_name.to_string(),
             vec![About, Separator, Hide, HideOthers, ShowAll, Separator, Quit],
         ),
-        ("File".into(), vec![NewTerminal, CloseView]),
+        ("File".into(), vec![NewTerminal, FocusFolder, CloseView]),
         (
             "Edit".into(),
             vec![Undo, Redo, Separator, Cut, Copy, Paste, SelectAll],
@@ -91,6 +98,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                         .accelerator(NEW_TERMINAL_ACCELERATOR)
                         .build(app)?,
                 ),
+                Entry::FocusFolder => submenu.item(
+                    &MenuItemBuilder::with_id(FOCUS_FOLDER_ID, "Go to Folder")
+                        .accelerator(FOCUS_FOLDER_ACCELERATOR)
+                        .build(app)?,
+                ),
                 Entry::CloseView => submenu.item(
                     &MenuItemBuilder::with_id(CLOSE_VIEW_ID, "Close")
                         .accelerator(CLOSE_VIEW_ACCELERATOR)
@@ -107,13 +119,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 pub fn forwarded_event(id: &str) -> Option<&'static str> {
     match id {
         NEW_TERMINAL_ID => Some(NEW_TERMINAL_EVENT),
+        FOCUS_FOLDER_ID => Some(FOCUS_FOLDER_EVENT),
         CLOSE_VIEW_ID => Some(CLOSE_VIEW_EVENT),
         QUIT_REQUESTED_ID => Some(QUIT_REQUESTED_EVENT),
         _ => None,
     }
 }
 
-/// Forwards New Terminal, Close and Quit to the frontend; every other item is handled natively.
+/// Forwards New Terminal, Go to Folder, Close and Quit to the frontend; every other item is handled natively.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if let Some(event) = forwarded_event(id) {
         if let Err(error) = app.emit(event, ()) {
@@ -144,7 +157,14 @@ mod tests {
         assert_eq!(NEW_TERMINAL_ACCELERATOR, "CmdOrCtrl+T");
         assert_eq!(forwarded_event(NEW_TERMINAL_ID), Some("new-terminal"));
         let file = layout("Kyra").into_iter().find(|(title, _)| title == "File").unwrap().1;
-        assert_eq!(file, vec![Entry::NewTerminal, Entry::CloseView]);
+        assert_eq!(file, vec![Entry::NewTerminal, Entry::FocusFolder, Entry::CloseView]);
+    }
+
+    #[test]
+    fn exactly_one_focus_folder_item_is_bound_to_cmd_l_and_asks_the_frontend() {
+        assert_eq!(entries().iter().filter(|e| **e == Entry::FocusFolder).count(), 1);
+        assert_eq!(FOCUS_FOLDER_ACCELERATOR, "CmdOrCtrl+L");
+        assert_eq!(forwarded_event(FOCUS_FOLDER_ID), Some("focus-folder"));
     }
 
     #[test]
