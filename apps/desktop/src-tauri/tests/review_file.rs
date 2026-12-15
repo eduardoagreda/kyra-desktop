@@ -1,13 +1,13 @@
 //! One changed file as whole-file diff lines, against real repositories.
 
-use kyra_desktop_lib::review::changes::base;
+use kyra_desktop_lib::review::changes::{base, changes};
 use kyra_desktop_lib::review::file::{file_view, inside, FileView, LineKind, WHOLE_FILE_LIMIT};
 use kyra_desktop_lib::review::Git;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 mod common;
-use common::repo::TestRepo;
+use common::repo::{git_in, TestRepo};
 
 fn git() -> Git {
     Git::locate().expect("git is installed")
@@ -248,11 +248,8 @@ fn text_that_is_not_utf8_is_shown_lossily() {
 #[test]
 fn a_path_outside_the_checkout_is_refused() {
     let repo = committed("a\n");
-    let outside = tempfile::tempdir().expect("tempdir");
-    fs::write(outside.path().join("secret.txt"), "s\n").expect("write");
-    symlink(outside.path(), repo.path().join("out")).expect("symlink");
     let base = base_of(&repo);
-    for path in ["../x", "/etc/hosts", "", "a/../b", "out/secret.txt"] {
+    for path in ["../x", "/etc/hosts", "", "a/../b"] {
         let result = file_view(&git(), repo.path(), &base, path, None);
         assert!(result.is_err(), "{path:?} was accepted: {result:?}");
         assert!(inside(repo.path(), path).is_err(), "{path:?}");
@@ -298,12 +295,35 @@ fn a_base_or_path_git_could_read_as_an_option_is_refused() {
             "{base:?}"
         );
     }
-    let base = base_of(&repo);
-    for path in ["--output=x", "-x", "-"] {
-        assert!(file_view(&git(), repo.path(), &base, path, None).is_err());
-        assert!(file_view(&git(), repo.path(), &base, "f.txt", Some(path)).is_err());
-    }
     assert!(!target.exists());
+}
+
+#[test]
+fn names_that_start_with_a_dash_open() {
+    let repo = committed("a\n");
+    for name in ["-x", "--output=x", "-"] {
+        repo.write(name, "one\n");
+    }
+    repo.commit("dashes");
+    for name in ["-x", "--output=x", "-"] {
+        repo.write(name, "two\n");
+        assert_eq!(
+            lines(&view_of(&repo, name, None)),
+            ["del 1 - one", "add - 1 two"],
+            "{name}"
+        );
+    }
+    // Renamed, and recreated untracked.
+    repo.git(&["mv", "--", "-x", "-y"]);
+    assert_eq!(
+        lines(&view_of(&repo, "-y", Some("-x"))),
+        ["del 1 - one", "add - 1 two"]
+    );
+    repo.git(&["rm", "-q", "--cached", "--", "-"]);
+    assert_eq!(
+        lines(&view_of(&repo, "-", None)),
+        ["del 1 - one", "add - 1 two"]
+    );
 }
 
 #[test]
@@ -342,4 +362,248 @@ fn a_view_serializes_the_way_the_ui_reads_it() {
     );
     let gone = serde_json::to_value(FileView::Gone).expect("json");
     assert_eq!(gone, serde_json::json!({"kind": "gone"}));
+}
+
+#[test]
+fn blank_lines_keep_their_place_and_numbers_even_when_git_is_set_to_hide_them() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "diff.suppressBlankEmpty", "true"]);
+    repo.write("f.txt", "a\n\nb\n\nc\n");
+    repo.commit("base");
+    repo.write("f.txt", "a\n\nB\n\nc\n");
+    assert_eq!(
+        lines(&view_of(&repo, "f.txt", None)),
+        [
+            "same 1 1 a",
+            "same 2 2 ",
+            "del 3 - b",
+            "add - 3 B",
+            "same 4 4 ",
+            "same 5 5 c"
+        ]
+    );
+}
+
+#[test]
+fn a_deleted_file_whose_folder_was_replaced_shows_the_base_as_removed() {
+    let repo = TestRepo::new();
+    repo.write("d/f", "x\n");
+    repo.commit("base");
+    fs::remove_dir_all(repo.path().join("d")).expect("rm");
+    repo.write("d", "now a file\n");
+    assert_eq!(lines(&view_of(&repo, "d/f", None)), ["del 1 - x"]);
+
+    // A link to another folder that has its own `f`: nothing is read through it.
+    fs::remove_file(repo.path().join("d")).expect("rm");
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    fs::write(elsewhere.path().join("f"), "other\n").expect("write");
+    symlink(elsewhere.path(), repo.path().join("d")).expect("symlink");
+    assert_eq!(lines(&view_of(&repo, "d/f", None)), ["del 1 - x"]);
+    // And a path that is not in the base is just not there.
+    assert_eq!(view_of(&repo, "d/other", None), FileView::Gone);
+}
+
+#[test]
+fn a_base_that_does_not_exist_is_an_error() {
+    let repo = committed("a\n");
+    for base in ["0123456789abcdef0123456789abcdef01234567", "abc1234"] {
+        let result = file_view(&git(), repo.path(), base, "f.txt", None);
+        assert!(result.is_err(), "{base}: {result:?}");
+        let untracked = file_view(&git(), repo.path(), base, "nope.txt", None);
+        assert!(untracked.is_err(), "{base}: {untracked:?}");
+    }
+}
+
+fn encode_utf16(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xfe, 0xff];
+    for unit in text.encode_utf16() {
+        bytes.extend(unit.to_be_bytes());
+    }
+    bytes
+}
+
+/// Adds a submodule `sub` to `outer` and commits it; returns the submodule's own repository.
+fn add_submodule(outer: &TestRepo) -> std::path::PathBuf {
+    let inner = tempfile::tempdir().expect("tempdir").keep();
+    git_in(&inner, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "Kyra Test"),
+        ("user.email", "kyra@example.invalid"),
+    ] {
+        git_in(&inner, &["config", key, value]);
+    }
+    fs::write(inner.join("s.txt"), "1\n").expect("write");
+    git_in(&inner, &["add", "-A"]);
+    git_in(&inner, &["commit", "-q", "-m", "one"]);
+    let url = inner.to_str().expect("utf-8").to_owned();
+    outer.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &url,
+        "sub",
+    ]);
+    outer.commit("add submodule");
+    inner
+}
+
+/// Every listed file, read both ways: the view has the list's counts, or is binary where the list has none.
+fn assert_view_agrees_with_list(repo: &TestRepo) {
+    let git = git();
+    let list = changes(&git, repo.path()).expect("changes");
+    assert!(!list.files.is_empty());
+    for entry in &list.files {
+        let view = file_view(
+            &git,
+            repo.path(),
+            &list.base.commit,
+            &entry.path,
+            entry.old_path.as_deref(),
+        )
+        .unwrap_or_else(|error| panic!("{}: {error:#}", entry.path));
+        match (entry.added, entry.removed, &view) {
+            (
+                Some(added),
+                Some(removed),
+                FileView::Text {
+                    lines,
+                    partial: false,
+                },
+            ) => {
+                let count = |kind| lines.iter().filter(|l| l.kind == kind).count() as u32;
+                assert_eq!(
+                    (count(LineKind::Add), count(LineKind::Del)),
+                    (added, removed),
+                    "{}: {lines:?}",
+                    entry.path
+                );
+            }
+            (None, None, FileView::Binary) => {}
+            other => panic!("{}: list and view disagree: {other:?}", entry.path),
+        }
+    }
+}
+
+#[test]
+fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
+    let repo = TestRepo::new();
+    for (key, value) in [
+        ("filter.drop.clean", "sed /drop/d"),
+        ("filter.size.clean", "wc -c"),
+        ("core.autocrlf", "true"),
+    ] {
+        repo.git(&["config", key, value]);
+    }
+    repo.write(
+        ".gitattributes",
+        "*.drop filter=drop\n*.size filter=size\n*.u16 text working-tree-encoding=UTF-16\n*.dat diff\n*.nod -diff\n",
+    );
+    repo.write("m.txt", "a\nb\nc\n");
+    repo.write("old.txt", "one\ntwo\nthree\nfour\n");
+    repo.write("gone.txt", "g\n");
+    repo.write("rec.txt", "r1\nr2\n");
+    repo.write("f2l.txt", "plain\n");
+    repo.write("w.txt", "a\nb\n");
+    repo.write("c.drop", "keep\ndrop1\nkeep2\n");
+    repo.write("b.size", b"\x00\x01");
+    repo.write("u.u16", encode_utf16("a\nb\n"));
+    repo.write("d.dat", b"a\x00\nb\n");
+    repo.write("gone.nod", b"x\n");
+    repo.write("-dash.txt", "one\n");
+    repo.write("*.ts", "one\n");
+    repo.write(":(top)x", "one\n");
+    repo.write("new\nline.txt", "one\n");
+    symlink("m.txt", repo.path().join("link")).expect("symlink");
+    repo.commit("base");
+    let inner = add_submodule(&repo);
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+
+    // Committed on the branch.
+    repo.git(&["rm", "-q", "rec.txt"]);
+    repo.commit("drop rec");
+    // Loose changes.
+    repo.write("m.txt", "a\nB\nc\n");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    repo.write("new.txt", "one\nTWO\nthree\nfour\n");
+    fs::remove_file(repo.path().join("gone.txt")).expect("rm");
+    fs::remove_file(repo.path().join("gone.nod")).expect("rm");
+    repo.write("rec.txt", "r1\nR2\nr3\n");
+    fs::remove_file(repo.path().join("link")).expect("rm");
+    symlink("elsewhere", repo.path().join("link")).expect("symlink");
+    fs::remove_file(repo.path().join("f2l.txt")).expect("rm");
+    symlink("m.txt", repo.path().join("f2l.txt")).expect("symlink");
+    repo.write("w.txt", "a\r\nB\r\n");
+    repo.write("c.drop", "keep\ndrop1\nkeep2\nkeep3\ndrop4\n");
+    repo.write("b.size", b"\x00\x01\x02");
+    repo.write("u.u16", encode_utf16("a\nB\n"));
+    repo.write("d.dat", b"a\x00\nB\n");
+    repo.write("-dash.txt", "two\n");
+    repo.write("*.ts", "two\n");
+    repo.write(":(top)x", "two\n");
+    repo.write("new\nline.txt", "two\n");
+    // Staged, new.
+    repo.write("s.drop", "keep\ndrop\nkeep2\ndrop2\n");
+    repo.write("n.size", b"\x00\x01\x02\x03");
+    repo.write("added.nod", b"x\ny\n");
+    repo.git(&["add", "s.drop", "n.size", "added.nod"]);
+    // Untracked.
+    repo.write("untracked.txt", "u1\nu2\n");
+    symlink("m.txt", repo.path().join("untracked-link")).expect("symlink");
+    // A submodule moved on.
+    fs::write(inner.join("s.txt"), "2\n").expect("write");
+    git_in(&inner, &["commit", "-q", "-a", "-m", "two"]);
+    repo.git(&["-C", "sub", "fetch", "-q"]);
+    repo.git(&["-C", "sub", "checkout", "-q", "origin/main"]);
+    let listed = changes(&git(), repo.path()).expect("changes");
+    for path in [
+        "sub",
+        "b.size",
+        "n.size",
+        "added.nod",
+        "u.u16",
+        "d.dat",
+        "rec.txt",
+    ] {
+        assert!(
+            listed.files.iter().any(|f| f.path == path),
+            "{path} not listed: {:?}",
+            listed
+                .files
+                .iter()
+                .map(|f| (&f.path, f.added, f.removed))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn a_change_three_lines_from_the_end_of_a_big_file_has_no_gap_after_it_and_four_has() {
+    let content = numbered(120_000);
+    let repo = committed(&content);
+    repo.write("f.txt", content.replace("row 119997\n", "ROW\n"));
+    let shown = lines(&view_of(&repo, "f.txt", None));
+    assert_eq!(shown.last().expect("last"), "same 120000 120000 row 120000");
+    repo.write("f.txt", content.replace("row 119996\n", "ROW\n"));
+    let shown = lines(&view_of(&repo, "f.txt", None));
+    assert_eq!(shown.last().expect("last"), "gap - - ");
+}
+
+#[test]
+fn a_file_under_the_limit_with_more_than_a_million_lines_is_whole() {
+    let blanks = "\n".repeat(1_000_100);
+    assert!((blanks.len() as u64) < WHOLE_FILE_LIMIT);
+    let repo = committed(&blanks);
+    repo.write("f.txt", format!("{}x\n", "\n".repeat(1_000_099)));
+    let view = view_of(&repo, "f.txt", None);
+    assert!(!partial(&view));
+    let FileView::Text { lines, .. } = view else {
+        panic!("not text");
+    };
+    assert_eq!(lines.len(), 1_000_101);
+    assert_eq!(lines[0].kind, LineKind::Same);
+    assert_eq!(lines[1_000_100].text, "x");
+    assert!(lines.iter().all(|l| l.kind != LineKind::Gap));
 }

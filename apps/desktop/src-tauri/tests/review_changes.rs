@@ -265,6 +265,8 @@ fn a_hostile_git_config_changes_nothing() {
         ("diff.external", "/usr/bin/false"),
         ("diff.ts.textconv", "/usr/bin/false"),
         ("diff.renames", "false"),
+        ("diff.suppressBlankEmpty", "true"),
+        ("diff.mnemonicPrefix", "true"),
         ("status.showUntrackedFiles", "no"),
         ("core.fsmonitor", "/usr/bin/false"),
     ] {

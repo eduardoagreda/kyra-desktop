@@ -21,9 +21,11 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const TOOL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 /// Placed before every subcommand.
-const GLOBAL_ARGS: [&str; 8] = [
+const GLOBAL_ARGS: [&str; 11] = [
     "--no-optional-locks",
     "--no-pager",
+    // A path is only itself: no `*`, no `:(top)` magic.
+    "--literal-pathspecs",
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -31,6 +33,9 @@ const GLOBAL_ARGS: [&str; 8] = [
     // `diff` rewrites a stale index on its own, even with optional locks off; the agent owns that file.
     "-c",
     "diff.autoRefreshIndex=false",
+    // Blank context lines print as an empty line instead of a single space, which a reader of the hunks would skip.
+    "-c",
+    "diff.suppressBlankEmpty=false",
 ];
 
 /// Variables that would send git to another repository or change what a diff prints.
