@@ -3,6 +3,7 @@
 mod commands;
 pub mod daemon;
 
+use commands::defaults;
 use commands::session::{self, AppState};
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
@@ -27,6 +28,7 @@ pub fn run() {
             session::session_input,
             session::session_resize,
             session::session_kill,
+            defaults::app_defaults,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

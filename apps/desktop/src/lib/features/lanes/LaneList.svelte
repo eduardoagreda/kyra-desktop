@@ -1,0 +1,75 @@
+<script lang="ts">
+  import type { Lane } from "./lanes";
+
+  let { lanes, activeId, onSelect }: { lanes: Lane[]; activeId: string | null; onSelect: (id: string) => void } =
+    $props();
+</script>
+
+<ul class="lanes" aria-label="Sessions">
+  {#each lanes as lane (lane.id)}
+    <li>
+      <button class:active={lane.id === activeId} onclick={() => onSelect(lane.id)} title={lane.cwd}>
+        <span class="dot {lane.status}" aria-hidden="true"></span>
+        <span class="command">{lane.command.join(" ")}</span>
+        <span class="cwd">{lane.cwd}</span>
+        <span class="status">{lane.status === "running" ? "running" : `exited ${lane.exitCode ?? "?"}`}</span>
+      </button>
+    </li>
+  {:else}
+    <li class="empty">No sessions yet</li>
+  {/each}
+</ul>
+
+<style>
+  .lanes {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font: 12px ui-monospace, monospace;
+  }
+  button {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0 6px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-bottom: 1px solid #2a2a2a;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  button.active {
+    background: #26303d;
+  }
+  .command,
+  .cwd,
+  .status {
+    grid-column: 2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cwd,
+  .status {
+    opacity: 0.65;
+  }
+  .dot {
+    grid-row: 1;
+    align-self: center;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .dot.running {
+    background: #3fb950;
+  }
+  .dot.exited {
+    background: #8b949e;
+  }
+  .empty {
+    padding: 8px;
+    opacity: 0.6;
+  }
+</style>
