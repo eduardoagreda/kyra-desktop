@@ -17,7 +17,7 @@ function harness() {
 /** Focused, typed `text`, and the backend answered `items`. */
 async function shown(items: string[], text = "~/Documents/") {
   const h = harness();
-  h.suggest.focus("");
+  h.suggest.focus();
   h.suggest.input(text);
   vi.advanceTimersByTime(DEBOUNCE_MS);
   h.requests.at(-1)!.answer(items);
@@ -78,7 +78,7 @@ describe("folder suggestions", () => {
 
   it("a late answer to an older request is ignored", async () => {
     const h = harness();
-    h.suggest.focus("");
+    h.suggest.focus();
     h.suggest.input("~/D");
     vi.advanceTimersByTime(DEBOUNCE_MS);
     h.suggest.input("~/Do");
@@ -92,11 +92,39 @@ describe("folder suggestions", () => {
 
   it("typing quickly sends one request after the pause", () => {
     const h = harness();
-    h.suggest.focus("");
+    h.suggest.focus();
     for (const text of ["~", "~/", "~/D"]) h.suggest.input(text);
     vi.advanceTimersByTime(DEBOUNCE_MS - 1);
     expect(h.requests.length).toBe(0);
     vi.advanceTimersByTime(1);
     expect(h.requests.map((r) => r.input)).toEqual(["~/D"]);
+  });
+
+  it("focusing the field alone asks for nothing", () => {
+    const h = harness();
+    h.suggest.focus();
+    vi.advanceTimersByTime(DEBOUNCE_MS * 10);
+    expect(h.requests.length).toBe(0);
+    expect(h.view().open).toBe(false);
+  });
+
+  it("tab with several suggestions and none highlighted leaves the field", async () => {
+    const h = await shown(THREE);
+    expect(h.suggest.key("Tab")).toEqual({ kind: "pass" });
+    expect(h.view().active).toBe(-1);
+  });
+
+  it("keys pressed before the answer for new text never accept the old list", async () => {
+    const h = await shown(THREE);
+    h.suggest.input("~/Documents/S");
+    const outcomes = [h.suggest.key("ArrowDown"), h.suggest.key("Enter")];
+    expect(outcomes.filter((o) => o.kind === "accept").length).toBe(0);
+    expect(outcomes.filter((o) => o.kind === "create").length).toBe(1);
+  });
+
+  it("enter that creates the terminal closes the list", async () => {
+    const h = await shown(THREE);
+    expect(h.suggest.key("Enter")).toEqual({ kind: "create" });
+    expect(h.view().open).toBe(false);
   });
 });

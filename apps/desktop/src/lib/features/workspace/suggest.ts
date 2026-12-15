@@ -78,9 +78,9 @@ export function createSuggest(deps: SuggestDeps) {
   return {
     view,
 
-    focus(input: string) {
+    /** Only marks the field focused: queries come from typing and accepting, never from focus. */
+    focus() {
       focused = true;
-      schedule(input);
     },
 
     blur() {
@@ -88,7 +88,9 @@ export function createSuggest(deps: SuggestDeps) {
       close();
     },
 
+    /** Drops the shown list at once, so no key can accept a suggestion made for older text. */
     input(input: string) {
+      items = [];
       active = -1;
       schedule(input);
       emit();
@@ -106,11 +108,13 @@ export function createSuggest(deps: SuggestDeps) {
         case "ArrowUp":
           return move(-1);
         case "Enter":
-          return active >= 0 ? accept(active) : { kind: "create" };
+          if (active >= 0) return accept(active);
+          close();
+          return { kind: "create" };
         case "Tab":
           if (active >= 0) return accept(active);
           if (items.length === 1) return accept(0);
-          return move(1);
+          return { kind: "pass" };
         case "Escape":
           close();
           return { kind: "handled" };

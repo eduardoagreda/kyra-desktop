@@ -38,7 +38,7 @@
     aria-controls={listId}
     aria-expanded={view.open}
     aria-activedescendant={view.open && view.active >= 0 ? optionId(view.active) : undefined}
-    onfocus={() => suggest.focus(value)}
+    onfocus={() => suggest.focus()}
     onblur={() => suggest.blur()}
     oninput={() => suggest.input(value)}
     {onkeydown}
