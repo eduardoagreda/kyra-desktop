@@ -204,35 +204,39 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
     })
 }
 
-struct Entry {
-    path: String,
-    old_path: Option<String>,
-    kind: ChangeKind,
+pub(super) struct Entry {
+    pub(super) path: String,
+    pub(super) old_path: Option<String>,
+    pub(super) kind: ChangeKind,
+    /// Git's own letter: `T` is a type change, which prints two patch sections.
+    pub(super) status: u8,
     added: Option<u32>,
     removed: Option<u32>,
 }
 
-/// `diff --raw --numstat -z` against `commit`: raw records (`:<modes> <ids> <status>` then the path, or two for
-/// a rename), followed by numstat records (`<added>\t<removed>\t<path>`, or an empty path then two for a rename).
-fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
-    let mut args = vec!["diff", "--raw", "--numstat", "-z"];
-    args.extend(DIFF_FLAGS);
-    args.extend(["-M", commit, "--"]);
-    let out = git.run(root, &args)?;
-    let mut tokens = out.split(|b| *b == 0).filter(|t| !t.is_empty());
-    let mut next = tokens.next();
-    let mut entries: Vec<Entry> = Vec::new();
+/// The raw records `diff --raw -z` prints first (`:<modes> <ids> <status>`, then the path, or two for a rename),
+/// and what follows them.
+pub(super) fn raw_entries(out: &[u8]) -> (Vec<Entry>, &[u8]) {
+    fn token<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
+        let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+        let (head, tail) = rest.split_at(end);
+        *rest = tail.strip_prefix(&[0]).unwrap_or(tail);
+        head
+    }
+    let mut rest = out;
+    let mut entries = Vec::new();
     // A path never starts a record: each raw record consumes its own path tokens before the next one is read.
-    while let Some(record) = next.filter(|t| t.starts_with(b":")) {
+    while rest.starts_with(b":") {
+        let record = token(&mut rest);
         let status = record
             .rsplit(|b| *b == b' ')
             .next()
             .and_then(|s| s.first())
             .copied()
             .unwrap_or(b'M');
-        let first = lossy(tokens.next().unwrap_or_default());
+        let first = lossy(token(&mut rest));
         let (path, old_path) = match status {
-            b'R' | b'C' => (lossy(tokens.next().unwrap_or_default()), Some(first)),
+            b'R' | b'C' => (lossy(token(&mut rest)), Some(first)),
             _ => (first, None),
         };
         let kind = match status {
@@ -245,11 +249,24 @@ fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
             path,
             old_path,
             kind,
+            status,
             added: None,
             removed: None,
         });
-        next = tokens.next();
     }
+    (entries, rest)
+}
+
+/// `diff --raw --numstat -z` against `commit`: raw records, followed by numstat records
+/// (`<added>\t<removed>\t<path>`, or an empty path then two for a rename).
+fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
+    let mut args = vec!["diff", "--raw", "--numstat", "-z"];
+    args.extend(DIFF_FLAGS);
+    args.extend(["-M", commit, "--"]);
+    let out = git.run(root, &args)?;
+    let (mut entries, rest) = raw_entries(&out);
+    let mut tokens = rest.split(|b| *b == 0).filter(|t| !t.is_empty());
+    let mut next = tokens.next();
     let mut counts = BTreeMap::new();
     while let Some(record) = next {
         let mut parts = record.splitn(3, |b| *b == b'\t');
