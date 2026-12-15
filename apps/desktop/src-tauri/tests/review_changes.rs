@@ -3,7 +3,7 @@
 use kyra_desktop_lib::review::changes::{base, changes};
 use kyra_desktop_lib::review::{Base, ChangeKind, ChangedFile, Changes, Git};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -247,13 +247,19 @@ fn names_with_spaces_accents_and_newlines_survive() {
 
 #[test]
 fn a_hostile_git_config_changes_nothing() {
-    let repo = branch_repo();
+    let repo = TestRepo::new();
+    repo.write("b.ts", "one\n");
+    repo.write("t.ts", "t\n");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
     repo.write(".gitattributes", "*.ts diff=ts\n");
     repo.write("a.ts", "x\n");
     repo.commit("add a");
     repo.write("b.ts", "one\ntwo\n");
+    touch_without_changing(&repo, "t.ts");
     let plain = changes_of(&repo);
     for (key, value) in [
+        ("diff.autoRefreshIndex", "false"),
         ("color.ui", "always"),
         ("diff.noprefix", "true"),
         ("diff.external", "/usr/bin/false"),
@@ -264,28 +270,101 @@ fn a_hostile_git_config_changes_nothing() {
     ] {
         repo.git(&["config", key, value]);
     }
+    touch_without_changing(&repo, "t.ts");
     let hostile = changes_of(&repo);
-    assert_eq!(hostile, plain);
+    // The touch above is a real timestamp change; everything else must match.
+    let unstamped = |mut list: Changes| {
+        list.files.iter_mut().for_each(|f| f.stamp.clear());
+        list
+    };
+    assert_eq!(unstamped(hostile.clone()), unstamped(plain));
     assert_eq!(paths(&hostile), [".gitattributes", "a.ts", "b.ts"]);
+}
+
+/// Rewrites the same bytes later, so only the timestamp differs from what the index recorded.
+fn touch_without_changing(repo: &TestRepo, rel: &str) {
+    let bytes = fs::read(repo.path().join(rel)).expect("read");
+    std::thread::sleep(Duration::from_millis(1100));
+    repo.write(rel, bytes);
 }
 
 #[test]
 fn reading_changes_leaves_the_index_untouched_and_no_lock() {
     let repo = branch_repo();
-    repo.write("a.ts", "x\n");
-    repo.commit("add a");
+    touch_without_changing(&repo, "b.ts");
     let index = repo.path().join(".git/index");
-    // Same size, newer mtime: git would normally refresh the index entry on `status`.
-    std::thread::sleep(Duration::from_millis(1100));
-    repo.write("a.ts", "y\n");
     let stat = |p: &Path| {
         let meta = fs::metadata(p).expect("index");
-        (fs::read(p).expect("read"), meta.modified().expect("mtime"))
+        (
+            fs::read(p).expect("read"),
+            meta.modified().expect("mtime"),
+            meta.ino(),
+        )
     };
     let before = stat(&index);
-    changes_of(&repo);
+    let list = changes_of(&repo);
     assert!(stat(&index) == before, "the index was rewritten");
     assert!(!repo.path().join(".git/index.lock").exists());
+    assert!(
+        list.files.is_empty(),
+        "a touched file is no change: {:?}",
+        list.files
+    );
+}
+
+#[test]
+fn a_file_deleted_and_recreated_is_modified_with_counts_against_the_base() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", "a\nb\n");
+    repo.write("same.txt", "s\n");
+    repo.write("cached.txt", "one\n");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.git(&["rm", "-q", "f.txt", "same.txt"]);
+    repo.commit("delete");
+    repo.git(&["rm", "--cached", "-q", "cached.txt"]);
+    repo.write("f.txt", "a\nb\nc\n");
+    repo.write("same.txt", "s\n");
+    repo.write("cached.txt", "one\ntwo\nthree\n");
+    let list = changes_of(&repo);
+    assert_eq!(
+        paths(&list),
+        ["cached.txt", "f.txt"],
+        "identical content is no change"
+    );
+    for (name, added) in [("f.txt", 1), ("cached.txt", 2)] {
+        let f = file(&list, name);
+        assert_eq!(
+            (f.kind, f.uncommitted),
+            (ChangeKind::Modified, true),
+            "{name}"
+        );
+        assert_eq!((f.added, f.removed), (Some(added), Some(0)), "{name}");
+        assert_ne!(f.stamp, "gone");
+    }
+}
+
+#[test]
+fn a_required_filter_next_to_git_is_found_without_it_in_path() {
+    let repo = branch_repo();
+    repo.write("data.dat", "one\n");
+    repo.commit("add data");
+    // A tool git needs but the inherited PATH (a Finder launch) lacks: it sits beside the git binary.
+    let bin = repo.path().parent().expect("tmp").join("tools");
+    fs::create_dir(&bin).expect("mkdir");
+    script(&bin, "kyra-test-filter", "cat");
+    let real = git();
+    let wrapper = script(
+        &bin,
+        "git",
+        &format!("exec '{}' \"$@\"", real.bin().display()),
+    );
+    repo.git(&["config", "filter.kyra.clean", "kyra-test-filter"]);
+    repo.git(&["config", "filter.kyra.required", "true"]);
+    repo.write(".gitattributes", "*.dat filter=kyra\n");
+    repo.write("data.dat", "one\ntwo\n");
+    let list = changes(&Git::new(wrapper, Duration::from_secs(10)), repo.path()).expect("changes");
+    assert_eq!(file(&list, "data.dat").added, Some(2));
 }
 
 #[test]
@@ -406,7 +485,7 @@ fn a_large_output_and_a_large_stdin_do_not_deadlock() {
 fn stdin_reaches_the_child_and_listed_exit_codes_are_success() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cat = Git::new(
-        script(tmp.path(), "cat", "cat; exit 1"),
+        script(tmp.path(), "echo-stdin", "cat; exit 1"),
         Duration::from_secs(10),
     );
     assert_eq!(
@@ -455,7 +534,10 @@ fn inherited_git_variables_do_not_redirect_the_read() {
     other.commit("elsewhere");
     let repo = branch_repo();
     repo.write("here.txt", "h\n");
-    let env_dump = Git::new(script(tmp.path(), "env", "env"), Duration::from_secs(10));
+    let env_dump = Git::new(
+        script(tmp.path(), "env-dump", "env"),
+        Duration::from_secs(10),
+    );
     let _dir = EnvVar::set("GIT_DIR", &other.path().join(".git"));
     let _tree = EnvVar::set("GIT_WORK_TREE", other.path());
     let _index = EnvVar::set("GIT_INDEX_FILE", &other.path().join(".git/index"));
