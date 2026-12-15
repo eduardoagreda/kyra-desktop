@@ -317,7 +317,7 @@ fn killing_a_session_drops_its_stream() {
 }
 
 #[test]
-fn forgetting_an_exited_session_drops_its_stream_and_its_lane() {
+fn forgetting_an_exited_session_drops_its_stream_and_the_daemon_entry() {
     let mut cleanup = Cleanup::new();
     let attachments = Attachments::default();
     let (callback, events) = forwarding();
@@ -342,6 +342,19 @@ fn forgetting_an_exited_session_drops_its_stream_and_its_lane() {
         Message::Sessions(list) => assert_eq!(list.iter().filter(|s| s.id == id).count(), 0),
         other => panic!("expected Sessions, got {other:?}"),
     }
+}
+
+#[test]
+fn forgetting_a_session_the_daemon_no_longer_has_counts_as_done() {
+    let mut cleanup = Cleanup::new();
+    let attachments = Attachments::default();
+    let (callback, events) = forwarding();
+    let (client, id) = attached(&mut cleanup, &attachments, callback);
+    until_replay_end(&events);
+    attachments
+        .forget(&client, "no-such-session".into())
+        .expect("an unknown id is already forgotten");
+    assert!(attachments.contains(&id), "other streams are left alone");
 }
 
 #[test]
