@@ -61,6 +61,13 @@ export const FOCUS_FOLDER_EVENT = "focus-folder";
 export const onFocusFolder = (handler: () => void): Promise<UnlistenFn> =>
   listen(FOCUS_FOLDER_EVENT, () => handler());
 
+/** The backend found the session service gone and started a new one; earlier sessions are lost. */
+export const DAEMON_RESTARTED_EVENT = "daemon-restarted";
+
+/** Calls `handler` on every restart of the session service; resolves to the function that stops listening. */
+export const onDaemonRestarted = (handler: () => void): Promise<UnlistenFn> =>
+  listen(DAEMON_RESTARTED_EVENT, () => handler());
+
 /** Running sessions with an agent (`claude`, `codex`) in front, and what each weighs. */
 export const agentSummary = () => call<AgentInfo[]>("agent_summary");
 /** Stops the agent in front of `id` and its processes; the lane's shell keeps running. */

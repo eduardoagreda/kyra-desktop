@@ -154,11 +154,11 @@ export function createWorkspace(
 
     forget,
 
-    /** A lane's ×: an exited lane is forgotten, a running shell is killed and forgotten once it ends,
+    /** A lane's ×: an exited or lost lane is forgotten, a running shell is killed and forgotten once it ends,
      * and one with an agent in front (or whose agents cannot be read) asks first. */
     async close(sessionId: string): Promise<CloseOutcome> {
       const lane = state.lanes.lanes.find((l) => l.id === sessionId);
-      if (!lane || lane.status === "exited") {
+      if (!lane || lane.status !== "running") {
         await forget(sessionId);
         return { kind: "closed" };
       }
@@ -172,6 +172,23 @@ export function createWorkspace(
       if (agent) return { kind: "confirm", agent: agent.name };
       await kill(sessionId);
       return { kind: "closed" };
+    },
+
+    /** The session service was restarted: running lanes the new one does not list are lost, said once. */
+    async daemonRestarted() {
+      let sessions: SessionInfo[];
+      try {
+        sessions = await listed(backend.list);
+      } catch (cause) {
+        fail("listing sessions")(cause);
+        return;
+      }
+      const live = new Set(sessions.map((info) => info.id));
+      const ids = state.lanes.lanes.filter((l) => l.status === "running" && !live.has(l.id)).map((l) => l.id);
+      if (ids.length === 0) return;
+      lanes({ kind: "lost", ids });
+      const lost = ids.length === 1 ? "1 terminal from before was lost" : `${ids.length} terminals from before were lost`;
+      notify(`Kyra's session service restarted. ${lost}.`);
     },
 
     /** The confirmed close of a running lane. */

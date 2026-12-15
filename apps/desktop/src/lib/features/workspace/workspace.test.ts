@@ -192,6 +192,46 @@ describe("workspace", () => {
     });
   });
 
+  describe("after the session service restarted", () => {
+    it("running lanes the new service does not list are lost, and one notice counts them", async () => {
+      const sessions = [info("a"), info("b"), info("x", false)];
+      const { workspace, calls, notices } = await restored(sessions);
+      sessions.splice(0, sessions.length, info("c"));
+      await workspace.daemonRestarted();
+      const status = Object.fromEntries(workspace.state().lanes.lanes.map((l) => [l.id, l.status]));
+      expect(status).toEqual({ a: "lost", b: "lost", x: "exited", c: "running" });
+      expect(calls).toEqual(["list"]);
+      expect(notices).toEqual(["Kyra's session service restarted. 2 terminals from before were lost."]);
+    });
+
+    it("a single lost lane is counted in the singular", async () => {
+      const sessions = [info("a")];
+      const { workspace, notices } = await restored(sessions);
+      sessions.splice(0, sessions.length);
+      await workspace.daemonRestarted();
+      expect(notices).toEqual(["Kyra's session service restarted. 1 terminal from before was lost."]);
+    });
+
+    it("a lost lane's × removes it without asking", async () => {
+      const sessions = [info("a")];
+      const { workspace, calls } = await restored(sessions);
+      sessions.splice(0, sessions.length);
+      await workspace.daemonRestarted();
+      calls.length = 0;
+      expect(await workspace.close("a")).toEqual({ kind: "closed" });
+      expect(calls).toEqual(["forget a"]);
+      expect(workspace.state().lanes.lanes).toHaveLength(0);
+    });
+
+    it("when the listing fails no lane is marked lost and the failure is reported once", async () => {
+      const { workspace, notices, knobs } = await restored([info("a")]);
+      knobs.listError = new CommandFailed("session_list", "still down");
+      await workspace.daemonRestarted();
+      expect(workspace.state().lanes.lanes.map((l) => l.status)).toEqual(["running"]);
+      expect(notices).toEqual(["listing sessions: session_list: still down"]);
+    });
+  });
+
   describe("closing a lane with its ×", () => {
     const claude = (id: string): AgentInfo => ({ session_id: id, name: "claude", footprint_kib: 1024 });
 

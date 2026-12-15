@@ -12,7 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -30,10 +30,17 @@ pub enum AttachEvent {
     Ended { reason: String },
 }
 
+type OnRespawn = Box<dyn Fn() + Send + Sync>;
+
 /// Handle on one daemon socket; every request and attach uses its own connection, input its own channel.
 pub struct DaemonClient {
     socket: PathBuf,
-    spawned_pid: Option<u32>,
+    home: PathBuf,
+    bin: PathBuf,
+    spawned_pid: Mutex<Option<u32>>,
+    /// Held while a dead daemon is being replaced, so racing requests start one, not one each.
+    respawn: Mutex<()>,
+    on_respawn: Option<OnRespawn>,
     input_timeout: Duration,
 }
 
@@ -41,36 +48,26 @@ impl DaemonClient {
     /// Connects to the daemon in `home`, spawning `bin serve` detached (own session) when none answers.
     pub fn connect_or_spawn(home: &Path, bin: &Path) -> Result<Self> {
         let socket = home.join("sessiond.sock");
-        if probe(&socket).is_ok() {
-            return Ok(Self {
-                socket,
-                spawned_pid: None,
-                input_timeout: REQUEST_TIMEOUT,
-            });
-        }
-        let pid = spawn_daemon(home, bin)?;
-        let start = Instant::now();
-        loop {
-            match probe(&socket) {
-                Ok(()) => {
-                    return Ok(Self {
-                        socket,
-                        spawned_pid: Some(pid),
-                        input_timeout: REQUEST_TIMEOUT,
-                    })
-                }
-                Err(error) if start.elapsed() >= SPAWN_DEADLINE => {
-                    return Err(error).with_context(|| {
-                        format!(
-                            "daemon started by {} never answered on {}",
-                            bin.display(),
-                            socket.display()
-                        )
-                    })
-                }
-                Err(_) => sleep(SPAWN_POLL),
-            }
-        }
+        let spawned_pid = if probe(&socket).is_ok() {
+            None
+        } else {
+            Some(start_daemon(home, bin, &socket)?)
+        };
+        Ok(Self {
+            socket,
+            home: home.to_path_buf(),
+            bin: bin.to_path_buf(),
+            spawned_pid: Mutex::new(spawned_pid),
+            respawn: Mutex::new(()),
+            on_respawn: None,
+            input_timeout: REQUEST_TIMEOUT,
+        })
+    }
+
+    /// `f` runs each time a request finds the daemon gone and this client starts a new one.
+    pub fn with_on_respawn(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_respawn = Some(Box::new(f));
+        self
     }
 
     /// How long a caller waits for the daemon to confirm one input (default: the request timeout).
@@ -79,19 +76,41 @@ impl DaemonClient {
         self
     }
 
-    /// True only when this client's `connect_or_spawn` started the daemon.
+    /// True only when this client started the daemon it talks to.
     pub fn spawned(&self) -> bool {
-        self.spawned_pid.is_some()
+        self.spawned_pid().is_some()
     }
 
-    /// Pid of the daemon this client started, if it did.
+    /// Pid of the latest daemon this client started, if it did.
     pub fn spawned_pid(&self) -> Option<u32> {
-        self.spawned_pid
+        *relock(&self.spawned_pid)
     }
 
-    /// Sends one request on a fresh connection and returns the daemon's single reply.
+    /// Sends one request on a fresh connection and returns the daemon's single reply. A request that
+    /// cannot connect was never sent, so it is sent once more after starting a new daemon.
     pub fn request(&self, req: Request) -> Result<Message> {
-        round_trip(&self.socket, &req)
+        match round_trip(&self.socket, &req) {
+            Err(error) if error.is::<NotConnected>() => {
+                self.revive()?;
+                round_trip(&self.socket, &req).map_err(|_| DaemonUnreachable.into())
+            }
+            other => other,
+        }
+    }
+
+    /// Starts a new daemon unless one answers by the time this caller holds the gate.
+    fn revive(&self) -> Result<()> {
+        let _gate = relock(&self.respawn);
+        if probe(&self.socket).is_ok() {
+            return Ok(());
+        }
+        let pid =
+            start_daemon(&self.home, &self.bin, &self.socket).map_err(|_| DaemonUnreachable)?;
+        *relock(&self.spawned_pid) = Some(pid);
+        if let Some(on_respawn) = &self.on_respawn {
+            on_respawn();
+        }
+        Ok(())
     }
 
     /// The ordered input channel for `id`; its connection opens on the first input it carries.
@@ -136,10 +155,61 @@ impl DaemonClient {
     }
 }
 
+/// The daemon is gone and a new one could not be started; its text is meant for the user as is.
+#[derive(Debug)]
+pub struct DaemonUnreachable;
+
+impl std::fmt::Display for DaemonUnreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Kyra's session service stopped and could not be started again."
+        )
+    }
+}
+
+impl std::error::Error for DaemonUnreachable {}
+
+/// Nothing accepted the connection, so the request was never sent.
+#[derive(Debug)]
+struct NotConnected(std::io::Error);
+
+impl std::fmt::Display for NotConnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the session service is not answering: {}", self.0)
+    }
+}
+
+impl std::error::Error for NotConnected {}
+
+fn relock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Spawns `bin serve` and waits until it answers on `socket`; returns its pid.
+fn start_daemon(home: &Path, bin: &Path, socket: &Path) -> Result<u32> {
+    let pid = spawn_daemon(home, bin)?;
+    let start = Instant::now();
+    loop {
+        match probe(socket) {
+            Ok(()) => return Ok(pid),
+            Err(error) if start.elapsed() >= SPAWN_DEADLINE => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "daemon started by {} never answered on {}",
+                        bin.display(),
+                        socket.display()
+                    )
+                })
+            }
+            Err(_) => sleep(SPAWN_POLL),
+        }
+    }
+}
+
 /// A connection for request/reply traffic: both directions time out after `REQUEST_TIMEOUT`.
 pub(super) fn connect(socket: &Path) -> Result<UnixStream> {
-    let stream = UnixStream::connect(socket)
-        .with_context(|| format!("cannot connect to {}", socket.display()))?;
+    let stream = UnixStream::connect(socket).map_err(NotConnected)?;
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     Ok(stream)

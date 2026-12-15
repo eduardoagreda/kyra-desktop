@@ -47,5 +47,6 @@ export function gitLine(lane: Lane): string | null {
 /** `running`, `running · claude` with a program in front of the shell, or `exited <code>`. */
 export function laneStatus(lane: Lane): string {
   if (lane.status === "exited") return `exited ${lane.exitCode ?? "?"}`;
+  if (lane.status === "lost") return "lost";
   return lane.foreground ? `running · ${lane.foreground}` : "running";
 }

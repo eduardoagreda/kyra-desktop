@@ -8,7 +8,8 @@ export type Lane = {
   cwd: string;
   /** RFC 3339, UTC, from the daemon. */
   createdAt: string;
-  status: "running" | "exited";
+  /** `lost`: its session died with a session service that was restarted; it only shows what was. */
+  status: "running" | "exited" | "lost";
   exitCode: number | null;
   /** The folder the terminal is in now, from the latest listing; null until one says. */
   liveCwd: string | null;
@@ -21,6 +22,7 @@ export type LaneEvent =
   | { kind: "listed"; sessions: SessionInfo[] }
   | { kind: "created"; info: SessionInfo }
   | { kind: "exited"; id: string; code: number | null }
+  | { kind: "lost"; ids: string[] }
   | { kind: "forgotten"; id: string };
 
 function toLane(info: SessionInfo): Lane {
@@ -85,6 +87,8 @@ function lanesOf(state: Lane[], ev: LaneEvent): Lane[] {
       return state.map((lane) =>
         lane.id === ev.id ? { ...lane, status: "exited", exitCode: ev.code } : lane,
       );
+    case "lost":
+      return state.map((lane) => (ev.ids.includes(lane.id) ? { ...lane, status: "lost", foreground: null } : lane));
     case "forgotten":
       return state.filter((lane) => lane.id !== ev.id);
   }

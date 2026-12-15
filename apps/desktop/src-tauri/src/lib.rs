@@ -9,7 +9,10 @@ use commands::session::{self, AppState};
 use commands::{agents, defaults, preferences, quit, suggest};
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
+
+/// Emitted when a request found the daemon gone and a new one was started; its sessions are lost.
+pub const DAEMON_RESTARTED_EVENT: &str = "daemon-restarted";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,7 +20,11 @@ pub fn run() {
         .menu(menu::build)
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .setup(|app| {
-            let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?;
+            let handle = app.handle().clone();
+            let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?
+                .with_on_respawn(move || {
+                    let _ = handle.emit(DAEMON_RESTARTED_EVENT, ());
+                });
             app.manage(AppState {
                 client: Arc::new(client),
                 attachments: Arc::new(Attachments::default()),

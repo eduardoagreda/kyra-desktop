@@ -14,6 +14,7 @@ const {
   CLOSE_VIEW_EVENT,
   NEW_TERMINAL_EVENT,
   FOCUS_FOLDER_EVENT,
+  DAEMON_RESTARTED_EVENT,
   CommandRefused,
   QUIT_REQUESTED_EVENT,
   agentStop,
@@ -21,6 +22,7 @@ const {
   onCloseView,
   onNewTerminal,
   onFocusFolder,
+  onDaemonRestarted,
   onQuitRequested,
   preferencesSave,
   sessionCreate,
@@ -105,6 +107,24 @@ describe("onFocusFolder", () => {
     listeners.get(FOCUS_FOLDER_EVENT)!();
     expect(FOCUS_FOLDER_EVENT).toBe("focus-folder");
     expect(asks).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(0);
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe("onDaemonRestarted", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+  });
+
+  it("listens to the backend's restart event and sends no command of its own", async () => {
+    let restarts = 0;
+    const stop = await onDaemonRestarted(() => restarts++);
+    listeners.get(DAEMON_RESTARTED_EVENT)!();
+    expect(DAEMON_RESTARTED_EVENT).toBe("daemon-restarted");
+    expect(restarts).toBe(1);
     expect(invoke).toHaveBeenCalledTimes(0);
     stop();
     expect(listeners.size).toBe(0);
