@@ -26,6 +26,12 @@
 
   const optionId = (index: number) => `${listId}-${index}`;
 
+  // Arrow keys move the highlight past the visible rows; keep it in sight without jumping the list.
+  $effect(() => {
+    if (!view.open || view.active < 0) return;
+    document.getElementById(optionId(view.active))?.scrollIntoView({ block: "nearest" });
+  });
+
   function onkeydown(event: KeyboardEvent) {
     const outcome = suggest.key(event.key);
     if (outcome.kind === "accept") {
