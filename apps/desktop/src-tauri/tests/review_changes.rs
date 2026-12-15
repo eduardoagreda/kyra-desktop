@@ -880,6 +880,31 @@ fn a_helper_that_outlives_a_successful_run_is_ended() {
 }
 
 #[test]
+fn a_successful_run_neither_waits_for_stderr_nor_keeps_it_open() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // With job control the helper gets a group of its own, so it outlives git. Writing to a pipe nobody reads ends it.
+    let helper = "while :; do echo x; sleep 0.1; done >&2 </dev/null 2>/dev/null";
+    let body = format!(
+        "set -m\n({}) 3>&2 >/dev/null &\necho $!",
+        helper.replace(">&2", ">&3")
+    );
+    let git = Git::new(script(tmp.path(), "git", &body), Duration::from_secs(10));
+    let mut fastest = Duration::MAX;
+    for _ in 0..5 {
+        let started = Instant::now();
+        let out = git.run(tmp.path(), &["status"]).expect("run");
+        fastest = fastest.min(started.elapsed());
+        let pid: u32 = String::from_utf8(out)
+            .expect("utf-8")
+            .trim()
+            .parse()
+            .expect("pid");
+        wait_for("the helper to find its pipe closed", || !alive(pid));
+    }
+    assert!(fastest < Duration::from_millis(150), "{fastest:?}");
+}
+
+#[test]
 fn an_output_past_the_limit_is_an_error_that_says_so() {
     let tmp = tempfile::tempdir().expect("tempdir");
     // It would never end on its own.

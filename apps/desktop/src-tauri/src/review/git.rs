@@ -6,12 +6,11 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// Where git lives on a Mac, in order of preference: Homebrew (Apple silicon, Intel), then the system's.
@@ -266,7 +265,7 @@ impl Git {
         if let Some(index) = &self.index {
             command.env("GIT_INDEX_FILE", index);
         }
-        let run = capture(
+        let mut run = capture(
             &mut command,
             &format!("git {sub}"),
             stdin,
@@ -277,10 +276,12 @@ impl Git {
         if run.stdout.cut {
             return Ok(run.stdout);
         }
-        let cause = || cause(&run.stderr).map_or(String::new(), |cause| format!(": {cause}"));
         match run.status.code() {
             Some(code) if ok.contains(&code) => Ok(run.stdout),
-            Some(code) => bail!("git {sub} exited with code {code}{}", cause()),
+            Some(code) => {
+                let cause = cause(run.stderr()).map_or(String::new(), |cause| format!(": {cause}"));
+                bail!("git {sub} exited with code {code}{cause}")
+            }
             None => bail!("git {sub} was killed by a signal"),
         }
     }
@@ -328,12 +329,49 @@ fn cause(stderr: &[u8]) -> Option<&'static str> {
 struct Run {
     stdout: Head,
     status: ExitStatus,
-    /// Its last `STDERR_TAIL` bytes.
-    stderr: Vec<u8>,
+    errors: Tail,
+}
+
+impl Run {
+    /// The end of what it printed on stderr. Everyone who could hold that pipe is gone, unless one left the group:
+    /// it is not waited for long.
+    fn stderr(&mut self) -> &[u8] {
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while self.errors.pipe.is_some() && Instant::now() < deadline {
+            let _ = wait_for_any(
+                &[(self.errors.fd(), libc::POLLIN)],
+                Duration::from_millis(10),
+            );
+            self.errors.read();
+        }
+        &self.errors.bytes
+    }
+}
+
+/// Reads a pipe so its writer never stalls, and keeps the last `STDERR_TAIL` bytes.
+struct Tail {
+    /// `None` once it ended.
+    pipe: Option<ChildStderr>,
+    bytes: Vec<u8>,
+}
+
+impl Tail {
+    fn fd(&self) -> RawFd {
+        self.pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)
+    }
+
+    /// Takes what is there now, at most one chunk.
+    fn read(&mut self) {
+        if read_some(&mut self.pipe, &mut self.bytes).is_err() {
+            self.pipe = None;
+        }
+        let extra = self.bytes.len().saturating_sub(STDERR_TAIL);
+        self.bytes.drain(..extra);
+    }
 }
 
 /// Runs `command` in a process group of its own, for at most `timeout` and reading at most `limit` bytes of its
-/// output. Whatever happens, nothing of the group is left.
+/// output. Whatever happens, nothing of the group is left, nor a thread or a pipe of this process.
 fn capture(
     command: &mut Command,
     what: &str,
@@ -349,82 +387,150 @@ fn capture(
         .spawn()
         .with_context(|| format!("could not start {what}"))?;
     let deadline = Instant::now() + timeout;
-
-    // The pipes are served while the child runs, so a large output or input cannot fill one and stall.
-    let mut input = child.stdin.take().expect("piped stdin");
-    let payload = stdin.to_vec();
-    thread::spawn(move || {
-        // The child may exit without reading everything; that is its answer, not an error.
-        let _ = input.write_all(&payload);
-    });
-    let output = child.stdout.take().expect("piped stdout");
-    let (sender, stdout) = mpsc::channel();
-    thread::spawn(move || sender.send(read_head(output, limit)));
-    let errors = child.stderr.take().expect("piped stderr");
-    let (sender, stderr) = mpsc::channel();
-    thread::spawn(move || sender.send(read_tail(errors)));
-
-    let head = match stdout.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(Ok(head)) if head.cut => Ok(Some(head)),
-        Ok(Ok(head)) => exits_before(child.id(), deadline).map(|exited| exited.then_some(head)),
-        Ok(Err(error)) => Err(error),
-        // It still runs, or it exited and a helper holds the pipe.
-        Err(_) => Ok(None),
+    let mut input = child.stdin.take();
+    let mut output = child.stdout.take();
+    let mut errors = Tail {
+        pipe: child.stderr.take(),
+        bytes: Vec::new(),
     };
-    // SAFETY: the child leads this group (`process_group(0)`) and has not been collected (`exits_before` only
+    let mut head = Vec::new();
+    // All three pipes are served while the child runs, so none can fill up and stall it.
+    let mut serve = || -> io::Result<bool> {
+        let mut unsent = stdin;
+        for fd in [fd_of(&input), fd_of(&output), errors.fd()] {
+            never_block(fd)?;
+        }
+        loop {
+            if unsent.is_empty() {
+                input = None;
+            }
+            if head.len() > limit || (output.is_none() && has_exited(child.id())?) {
+                return Ok(true);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // It still runs, or it exited and a helper holds its output.
+                return Ok(false);
+            }
+            // With its output closed only its exit is missing, and no pipe tells that.
+            let pause = if output.is_some() {
+                left
+            } else {
+                left.min(Duration::from_millis(1))
+            };
+            let pipes = [
+                (fd_of(&input), libc::POLLOUT),
+                (fd_of(&output), libc::POLLIN),
+                (errors.fd(), libc::POLLIN),
+            ];
+            let [writable, readable, failing] = wait_for_any(&pipes, pause)?;
+            if let (true, Some(pipe)) = (writable, &mut input) {
+                match pipe.write(unsent) {
+                    Ok(sent) => unsent = &unsent[sent..],
+                    Err(error) if is_not_ready(&error) => {}
+                    // The child may exit without reading everything; that is its answer, not an error.
+                    Err(_) => unsent = &[],
+                }
+            }
+            if readable {
+                read_some(&mut output, &mut head)?;
+            }
+            if failing {
+                errors.read();
+            }
+        }
+    };
+    let ended = serve();
+    // SAFETY: the child leads this group (`process_group(0)`) and has not been collected (`has_exited` only
     // looks), so its pid still names the group and nothing else. An empty group is a harmless error.
     unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     let status = child.wait();
-    let stdout = head
-        .with_context(|| format!("could not read {what}"))?
-        .ok_or_else(|| anyhow!("{what} timed out after {} ms", timeout.as_millis()))?;
+    if !ended.with_context(|| format!("could not read {what}"))? {
+        bail!("{what} timed out after {} ms", timeout.as_millis());
+    }
+    let cut = head.len() > limit;
+    head.truncate(limit);
     Ok(Run {
-        stdout,
+        stdout: Head { bytes: head, cut },
         status: status.with_context(|| format!("could not wait for {what}"))?,
-        // Everyone who could hold this pipe is gone, unless one left the group: then there is no cause to tell.
-        stderr: stderr
-            .recv_timeout(Duration::from_millis(200))
-            .unwrap_or_default(),
+        errors,
     })
 }
 
-fn read_head(output: impl Read, limit: usize) -> io::Result<Head> {
-    let mut bytes = Vec::new();
-    output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    let cut = bytes.len() > limit;
-    bytes.truncate(limit);
-    Ok(Head { bytes, cut })
+fn fd_of(pipe: &Option<impl AsRawFd>) -> RawFd {
+    pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)
 }
 
-/// Reads to the end so the writer never stalls, and keeps the last `STDERR_TAIL` bytes.
-fn read_tail(mut errors: impl Read) -> Vec<u8> {
-    let mut tail = Vec::new();
-    let mut chunk = [0; STDERR_TAIL];
-    while let Ok(read @ 1..) = errors.read(&mut chunk) {
-        tail.extend_from_slice(&chunk[..read]);
-        tail.drain(..tail.len().saturating_sub(STDERR_TAIL));
+/// Adds to `bytes` what `pipe` has now, at most one chunk; a pipe that ended becomes `None`.
+fn read_some(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<()> {
+    let mut chunk = [0; 64 * 1024];
+    match pipe.as_mut().map(|pipe| pipe.read(&mut chunk)) {
+        Some(Ok(0)) => *pipe = None,
+        Some(Ok(read)) => bytes.extend_from_slice(&chunk[..read]),
+        Some(Err(error)) if !is_not_ready(&error) => return Err(error),
+        _ => {}
     }
-    tail
+    Ok(())
 }
 
-/// Waits for the exit of the child `pid` without collecting it; `false` when the deadline comes first.
-fn exits_before(pid: u32, deadline: Instant) -> io::Result<bool> {
-    loop {
-        // SAFETY: an all-zero `siginfo_t` is a valid value, and the call only writes to it.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-        // SAFETY: `info` outlives the call and `pid` is a child of this process that nobody has collected.
-        if unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) } != 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        } else if info.si_pid != 0 {
-            return Ok(true);
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        thread::sleep(Duration::from_millis(1));
+fn is_not_ready(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+fn never_block(fd: RawFd) -> io::Result<()> {
+    // SAFETY: both calls only read and set the flags of a descriptor this process owns.
+    let set = unsafe {
+        libc::fcntl(
+            fd,
+            libc::F_SETFL,
+            libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
+        )
+    };
+    if set == -1 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
+}
+
+/// Which of `pipes` (a descriptor, or -1 for none, and what it is waited for) have something to tell, after `pause` at
+/// most.
+fn wait_for_any<const N: usize>(
+    pipes: &[(RawFd, libc::c_short); N],
+    pause: Duration,
+) -> io::Result<[bool; N]> {
+    let mut polled = pipes.map(|(fd, events)| libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    });
+    // Rounded up, or the last millisecond would be spent in a loop.
+    let pause = libc::c_int::try_from(pause.as_millis() + 1).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `polled` is an array of N valid entries that outlives the call; a negative descriptor is skipped.
+    if unsafe { libc::poll(polled.as_mut_ptr(), N as libc::nfds_t, pause) } == -1 {
+        let error = io::Error::last_os_error();
+        if !is_not_ready(&error) {
+            return Err(error);
+        }
+    }
+    Ok(polled.map(|entry| entry.revents != 0))
+}
+
+/// Has the child `pid` exited? It is not collected.
+fn has_exited(pid: u32) -> io::Result<bool> {
+    // SAFETY: an all-zero `siginfo_t` is a valid value, and the call only writes to it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `info` outlives the call and `pid` is a child of this process that nobody has collected.
+    if unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) } != 0 {
+        let error = io::Error::last_os_error();
+        return if is_not_ready(&error) {
+            Ok(false)
+        } else {
+            Err(error)
+        };
+    }
+    Ok(info.si_pid != 0)
 }
