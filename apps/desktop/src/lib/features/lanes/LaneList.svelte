@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { canForget, type Lane } from "./lanes";
+  import type { Lane } from "./lanes";
   import { gitLine, laneHeading, lanePath, laneStatus } from "./place";
   import { formatStarted } from "./started";
 
@@ -8,7 +8,7 @@
     home,
     shownId,
     onSelect,
-    onForget,
+    onClose,
   }: {
     lanes: Lane[];
     /** The user's home folder, shown as `~`; empty while unknown. */
@@ -16,7 +16,7 @@
     /** The lane whose terminal the pane shows; highlighted. */
     shownId: string | null;
     onSelect: (id: string) => void;
-    onForget: (id: string) => void;
+    onClose: (id: string) => void;
   } = $props();
 
   // Re-render once a minute so "Started N days ago" advances without a reload.
@@ -47,11 +47,9 @@
           <span class="started" title={lane.createdAt}>{started}</span>
         {/if}
       </button>
-      {#if canForget(lane)}
-        <button class="forget" aria-label="Remove session" title="Remove session" onclick={() => onForget(lane.id)}
-          >×</button
-        >
-      {/if}
+      <button class="forget" aria-label="Close session" title="Close session" onclick={() => onClose(lane.id)}
+        >×</button
+      >
     </li>
   {:else}
     <li class="empty">No sessions yet</li>
