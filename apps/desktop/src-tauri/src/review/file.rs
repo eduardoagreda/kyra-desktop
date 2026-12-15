@@ -4,7 +4,7 @@
 //! submodules come out as the list counted them), an untracked file is its bytes on disk, and a file the
 //! index no longer knows but the base has is compared with the base content on stdin, as the list does.
 
-use super::changes::{base_against_disk, empty_tree, DIFF_FLAGS};
+use super::changes::{base_against_disk, empty_tree, raw_entries, Entry, DIFF_FLAGS};
 use super::git::Git;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -120,23 +120,8 @@ pub fn file_view(
     } else {
         everything()
     };
-    // Only this entry: a folder that had (or has) the same name is not part of it. Magic pathspecs are off in
-    // the runner, so they are switched on for this one command and every path is spelled `literal`.
-    let mut specs = Vec::new();
-    for name in std::iter::once(path).chain(old_path) {
-        specs.push(format!(":(literal){name}"));
-        // A submodule is a folder on disk but one entry for git, and `name/` would exclude it too.
-        if !is_submodule(git, root, base, name)? {
-            specs.push(format!(":(exclude,literal){name}/"));
-        }
-    }
-    let against = |commit: &str, format: &str| -> Result<Vec<u8>> {
-        let mut args = vec!["--no-literal-pathspecs", "diff", format, "-M"];
-        args.extend(DIFF_FLAGS);
-        args.extend([commit, "--"]);
-        args.extend(specs.iter().map(String::as_str));
-        git.run(root, &args)
-    };
+    let against =
+        |commit: &str, context: &str| entry_patch(git, root, commit, context, path, old_path);
     let tracked = |context: &str| against(base, context);
     let out = tracked(&context)?;
     // A deletion of a file that is on disk and untracked: the index lost it, the checkout has it again.
@@ -158,37 +143,23 @@ pub fn file_view(
     if has_line(&out, b"deleted file mode") {
         return Ok(empty);
     }
-    if matches!(disk, Disk::Missing) {
-        return Ok(if has_line(&out, b"new file mode") {
-            empty
-        } else {
-            FileView::Gone
-        });
-    }
     // Git has nothing to print: a file it does not track, or one whose content did not change (a new mode, a
     // new name).
     let raw = |kind| match disk.bytes() {
         (bytes, _) if is_binary(bytes) => FileView::Binary,
         (bytes, truncated) => whole(kind, bytes, truncated),
     };
-    if is_untracked(git, root, path)? {
+    if !matches!(disk, Disk::Missing) && is_untracked(git, root, path)? {
         return Ok(raw(LineKind::Add));
     }
     // What git makes of the file (filters, encoding, attributes) is what it prints against the empty tree.
-    let nothing = empty_tree(git, root)?;
-    if big {
-        // Not the whole file: only whether git calls it binary.
-        let counts = against(&nothing, "--numstat")?;
-        return Ok(if counts.starts_with(b"-\t-\t") {
-            FileView::Binary
-        } else {
-            raw(LineKind::Same)
+    let content = against(&empty_tree(git, root)?, &everything())?;
+    if content.is_empty() {
+        // Git has no entry for it: not on disk, or ignored.
+        return Ok(match disk {
+            Disk::Missing => FileView::Gone,
+            _ => raw(LineKind::Same),
         });
-    }
-    let content = against(&nothing, &everything())?;
-    if !has_line(&content, b"diff ") {
-        // Not in the index, not untracked: ignored.
-        return Ok(raw(LineKind::Same));
     }
     if has_line(&content, b"Binary files ") {
         return Ok(FileView::Binary);
@@ -202,9 +173,80 @@ pub fn file_view(
         })
         .collect();
     Ok(FileView::Text {
-        lines,
-        partial: false,
+        lines: if big { cap(lines) } else { lines },
+        partial: big,
     })
+}
+
+/// The patch of the one entry `path` in `git diff <commit>`, whole file or with `context`, or nothing when git
+/// prints none for it. The diff is limited to `path` and `old_path`, which still matches whatever lies beneath
+/// them, so the entries are read from the raw records and the patch sections that belong to them taken in turn.
+fn entry_patch(
+    git: &Git,
+    root: &Path,
+    commit: &str,
+    context: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<Vec<u8>> {
+    let mut args = vec!["diff", "--patch-with-raw", "-z", context, "-M"];
+    args.extend(DIFF_FLAGS);
+    args.extend([commit, "--", path]);
+    args.extend(old_path);
+    let out = git.run(root, &args)?;
+    let (entries, rest) = raw_entries(&out);
+    // An empty record ends the raw part.
+    let patch = rest.strip_prefix(b"\0").unwrap_or(rest);
+    let sections = sections(patch);
+    // A type change prints two files. An entry git lists but has nothing to print for (a file only touched)
+    // makes the counts differ; that is only safe to read when it is the one entry there is.
+    let wanted: usize = entries.iter().map(sections_of).sum();
+    if sections.len() != wanted && !(entries.len() == 1 && sections.is_empty()) {
+        bail!("could not tell which part of git's diff belongs to {path}");
+    }
+    let mut next = 0;
+    let mut mine = Vec::new();
+    for entry in &entries {
+        let count = if sections.is_empty() {
+            0
+        } else {
+            sections_of(entry)
+        };
+        if entry.path == path {
+            sections[next..next + count]
+                .iter()
+                .for_each(|part| mine.extend_from_slice(part));
+        }
+        next += count;
+    }
+    Ok(mine)
+}
+
+fn sections_of(entry: &Entry) -> usize {
+    if entry.status == b'T' {
+        2
+    } else {
+        1
+    }
+}
+
+/// A patch cut at each `diff ` line. A line of a hunk starts with a space, `+`, `-` or `\`, never with `diff`.
+fn sections(patch: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut at = 0;
+    for line in patch.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff ") {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    let ends = starts.iter().skip(1).copied().chain([patch.len()]);
+    starts
+        .iter()
+        .copied()
+        .zip(ends)
+        .map(|(from, to)| &patch[from..to])
+        .collect()
 }
 
 /// The size of the biggest of `path` and `old_path` in the base; 0 for what it does not have.
@@ -225,28 +267,6 @@ fn base_size(
         std::str::from_utf8(size).ok()?.parse::<u64>().ok()
     });
     Ok(sizes.max().unwrap_or(0))
-}
-
-/// Is `path` a submodule, in the base or in the index?
-fn is_submodule(git: &Git, root: &Path, base: &str, path: &str) -> Result<bool> {
-    let lists = [
-        vec!["ls-tree", "-z", base, "--", path],
-        vec!["ls-files", "-s", "-z", "--", path],
-    ];
-    for args in lists {
-        let out = git.run(root, &args)?;
-        let found = out.split(|b| *b == 0).any(|record| {
-            let mut parts = record.splitn(2, |b| *b == b'\t');
-            parts
-                .next()
-                .is_some_and(|meta| meta.starts_with(b"160000 "))
-                && parts.next() == Some(path.as_bytes())
-        });
-        if found {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Is `path` a file git does not track and does not ignore?

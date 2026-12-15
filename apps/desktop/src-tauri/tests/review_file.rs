@@ -315,10 +315,8 @@ fn names_that_start_with_a_dash_open() {
     }
     // Renamed, and recreated untracked.
     repo.git(&["mv", "--", "-x", "-y"]);
-    assert_eq!(
-        lines(&view_of(&repo, "-y", Some("-x"))),
-        ["del 1 - one", "add - 1 two"]
-    );
+    // Not similar enough to be a rename: git lists the new name as added.
+    assert_eq!(lines(&view_of(&repo, "-y", Some("-x"))), ["add - 1 two"]);
     repo.git(&["rm", "-q", "--cached", "--", "-"]);
     assert_eq!(
         lines(&view_of(&repo, "-", None)),
@@ -422,8 +420,8 @@ fn encode_utf16(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// Adds a submodule `sub` to `outer` and commits it; returns the submodule's own repository.
-fn add_submodule(outer: &TestRepo) -> std::path::PathBuf {
+/// A repository with one commit, to be a submodule.
+fn inner_repo() -> std::path::PathBuf {
     let inner = tempfile::tempdir().expect("tempdir").keep();
     git_in(&inner, &["init", "-q", "-b", "main"]);
     for (key, value) in [
@@ -435,6 +433,11 @@ fn add_submodule(outer: &TestRepo) -> std::path::PathBuf {
     fs::write(inner.join("s.txt"), "1\n").expect("write");
     git_in(&inner, &["add", "-A"]);
     git_in(&inner, &["commit", "-q", "-m", "one"]);
+    inner
+}
+
+/// Stages `inner` as the submodule `name` of `outer`.
+fn stage_submodule(outer: &TestRepo, inner: &std::path::Path, name: &str) {
     let url = inner.to_str().expect("utf-8").to_owned();
     outer.git(&[
         "-c",
@@ -443,8 +446,14 @@ fn add_submodule(outer: &TestRepo) -> std::path::PathBuf {
         "add",
         "-q",
         &url,
-        "sub",
+        name,
     ]);
+}
+
+/// Adds a submodule `sub` to `outer` and commits it; returns the submodule's own repository.
+fn add_submodule(outer: &TestRepo) -> std::path::PathBuf {
+    let inner = inner_repo();
+    stage_submodule(outer, &inner, "sub");
     outer.commit("add submodule");
     inner
 }
@@ -480,7 +489,18 @@ fn assert_view_agrees_with_list(repo: &TestRepo) {
                     entry.path
                 );
             }
+            // Too big to count here: what matters is that git calls it text.
+            (Some(_), Some(_), FileView::Text { partial: true, .. }) => {}
             (None, None, FileView::Binary) => {}
+            // The one exception: an empty file has nothing to show, even where git calls its kind binary.
+            (
+                _,
+                _,
+                FileView::Text {
+                    lines,
+                    partial: false,
+                },
+            ) if lines.is_empty() => {}
             other => panic!("{}: list and view disagree: {other:?}", entry.path),
         }
     }
@@ -528,9 +548,26 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     repo.write("n\nl/f", "nl\n");
     repo.write("d", "dd\n");
     repo.write("empty-del", "");
+    repo.write("rn", "a1\na2\na3\na4\na5\n");
+    repo.write("rf/g", "b1\nb2\nb3\nb4\nb5\n");
+    repo.write("vendor/a", "va\n");
+    repo.write("vendor/b", "vb\n");
+    repo.write("vendor2/a", "va2\n");
+    // Over 2 MiB, where git prints no hunk: a mode change or a pure rename.
+    repo.write("big.u16", encode_utf16(&numbered(110_000)));
+    repo.write("big.size", vec![0u8; 2_200_000]);
+    repo.write("lfs.size", vec![1u8; 2_300_000]);
+    let mut dat = b"z\x00\n".to_vec();
+    dat.extend(numbered(250_000).bytes());
+    repo.write("big.dat", dat);
+    repo.write("big.nod", numbered(250_000));
     symlink("m.txt", repo.path().join("link")).expect("symlink");
     repo.commit("base");
     let inner = add_submodule(&repo);
+    for name in ["sub2", "sub3", "subr"] {
+        stage_submodule(&repo, &inner_repo(), name);
+    }
+    repo.commit("more submodules");
     repo.git(&["checkout", "-q", "-b", "feature"]);
 
     // Committed on the branch.
@@ -582,6 +619,36 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     repo.write("empty-add", "");
     repo.git(&["add", "empty-add"]);
     repo.write("empty-untracked", "");
+    repo.write("empty.nod", "");
+    repo.git(&["add", "empty.nod"]);
+    repo.write("empty2.nod", "");
+    // A name renamed to a path beneath it, and the reverse, each with one edit.
+    repo.git(&["mv", "rn", "tmp-rn"]);
+    fs::create_dir(repo.path().join("rn")).expect("mkdir");
+    repo.git(&["mv", "tmp-rn", "rn/x"]);
+    repo.write("rn/x", "a1\na2\nTWO\na4\na5\n");
+    repo.git(&["mv", "rf/g", "tmp-rf"]);
+    fs::remove_dir(repo.path().join("rf")).expect("rmdir");
+    repo.git(&["mv", "tmp-rf", "rf"]);
+    repo.write("rf", "b1\nb2\nTWO\nb4\nb5\n");
+    // A folder replaced by a submodule; a submodule replaced by a folder, staged and not; a submodule renamed.
+    repo.git(&["rm", "-rq", "vendor"]);
+    stage_submodule(&repo, &inner_repo(), "vendor");
+    fs::remove_dir_all(repo.path().join("vendor2")).expect("rm");
+    repo.git(&["rm", "-q", "--cached", "vendor2/a"]);
+    stage_submodule(&repo, &inner_repo(), "vendor2");
+    repo.git(&["rm", "-qf", "sub2"]);
+    repo.write("sub2/f", "folder\n");
+    repo.git(&["add", "sub2"]);
+    fs::remove_dir_all(repo.path().join("sub3")).expect("rm");
+    repo.write("sub3/f", "folder3\n");
+    repo.git(&["mv", "subr", "subr2"]);
+    // Over 2 MiB with no hunk.
+    for name in ["big.u16", "big.size", "big.dat", "big.nod"] {
+        let path = repo.path().join(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    repo.git(&["mv", "lfs.size", "lfs2.size"]);
     // Staged, new.
     repo.write("s.drop", "keep\ndrop\nkeep2\ndrop2\n");
     repo.write("n.size", b"\x00\x01\x02\x03");
@@ -617,6 +684,19 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
         "d",
         "n\nl",
         "empty-add",
+        "rn/x",
+        "rf",
+        "vendor",
+        "vendor/a",
+        "vendor2",
+        "sub2/f",
+        "subr2",
+        "big.u16",
+        "big.size",
+        "big.dat",
+        "big.nod",
+        "lfs2.size",
+        "empty.nod",
     ] {
         assert!(
             listed.files.iter().any(|f| f.path == path),
@@ -794,4 +874,144 @@ fn a_view_never_goes_past_the_limit_in_text() {
         assert!(bytes as u64 <= WHOLE_FILE_LIMIT, "{name}: {bytes}");
         assert!(kept.len() > 100_000, "{name}: {}", kept.len());
     }
+}
+
+#[test]
+fn a_name_renamed_to_a_path_beneath_it_keeps_both_halves() {
+    let repo = TestRepo::new();
+    repo.write("d", "1\n2\n3\n4\n5\n");
+    repo.write("e/f", "a\nb\nc\nd\ne\n");
+    repo.commit("base");
+    repo.git(&["mv", "d", "tmp"]);
+    fs::create_dir(repo.path().join("d")).expect("mkdir");
+    repo.git(&["mv", "tmp", "d/x"]);
+    repo.write("d/x", "1\n2\nTWO\n4\n5\n");
+    repo.git(&["mv", "e/f", "tmp2"]);
+    fs::remove_dir(repo.path().join("e")).expect("rmdir");
+    repo.git(&["mv", "tmp2", "e"]);
+    repo.write("e", "a\nb\nC\nd\ne\n");
+    assert_eq!(
+        lines(&view_of(&repo, "d/x", Some("d"))),
+        [
+            "same 1 1 1",
+            "same 2 2 2",
+            "del 3 - 3",
+            "add - 3 TWO",
+            "same 4 4 4",
+            "same 5 5 5"
+        ]
+    );
+    assert_eq!(
+        lines(&view_of(&repo, "e", Some("e/f"))),
+        [
+            "same 1 1 a",
+            "same 2 2 b",
+            "del 3 - c",
+            "add - 3 C",
+            "same 4 4 d",
+            "same 5 5 e"
+        ]
+    );
+}
+
+#[test]
+fn a_folder_and_a_submodule_swapped_show_only_their_own_entry() {
+    let repo = TestRepo::new();
+    repo.write("vendor/a", "va\n");
+    repo.write("vendor/b", "vb\n");
+    let inner = inner_repo();
+    stage_submodule(&repo, &inner, "mod");
+    repo.commit("base");
+    let id = git_in(&inner, &["rev-parse", "HEAD"]);
+    let commit_line = format!("Subproject commit {id}");
+
+    // A folder replaced by a submodule.
+    repo.git(&["rm", "-rq", "vendor"]);
+    stage_submodule(&repo, &inner, "vendor");
+    assert_eq!(
+        lines(&view_of(&repo, "vendor", None)),
+        [format!("add - 1 {commit_line}")]
+    );
+    assert_eq!(lines(&view_of(&repo, "vendor/a", None)), ["del 1 - va"]);
+
+    // A submodule replaced by a folder, staged and then not.
+    repo.git(&["rm", "-qf", "mod"]);
+    repo.write("mod/f", "folder\n");
+    for staged in [true, false] {
+        if staged {
+            repo.git(&["add", "mod"]);
+        }
+        assert_eq!(
+            lines(&view_of(&repo, "mod", None)),
+            [format!("del 1 - {commit_line}")],
+            "{staged}"
+        );
+        assert_eq!(lines(&view_of(&repo, "mod/f", None)), ["add - 1 folder"]);
+    }
+}
+
+#[test]
+fn a_renamed_submodule_shows_its_commit() {
+    let repo = TestRepo::new();
+    let inner = inner_repo();
+    stage_submodule(&repo, &inner, "mod");
+    repo.commit("base");
+    let id = git_in(&inner, &["rev-parse", "HEAD"]);
+    repo.git(&["mv", "mod", "moved"]);
+    assert_eq!(
+        lines(&view_of(&repo, "moved", Some("mod"))),
+        [format!("same 1 1 Subproject commit {id}")]
+    );
+}
+
+#[test]
+fn a_file_in_conflict_during_a_merge_agrees_with_the_list() {
+    let repo = TestRepo::new();
+    repo.write("u.txt", "k\n");
+    repo.write("other.txt", "o\n");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "theirs"]);
+    repo.write("u.txt", "theirs\n");
+    repo.commit("theirs");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("u.txt", "ours\n");
+    repo.commit("ours");
+    let merge = std::process::Command::new("git")
+        .current_dir(repo.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["merge", "-q", "theirs"])
+        .output()
+        .expect("git");
+    assert!(!merge.status.success());
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn a_file_only_touched_shows_unchanged() {
+    let repo = committed("a\nb\n");
+    let bytes = fs::read(repo.path().join("f.txt")).expect("read");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    repo.write("f.txt", bytes);
+    assert_eq!(
+        lines(&view_of(&repo, "f.txt", None)),
+        ["same 1 1 a", "same 2 2 b"]
+    );
+}
+
+#[test]
+fn a_big_file_git_prints_no_hunk_for_is_read_as_git_does() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "filter.size.clean", "wc -c"]);
+    repo.write(".gitattributes", "*.size filter=size\n");
+    repo.write("a.size", vec![0u8; 2_200_000]);
+    repo.commit("base");
+    fs::set_permissions(
+        repo.path().join("a.size"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod");
+    // The filter turns it into one line of text: not a binary, and not 2 MiB of lines.
+    let view = view_of(&repo, "a.size", None);
+    assert_eq!(lines(&view).len(), 1, "{view:?}");
+    assert!(lines(&view)[0].starts_with("same 1 1 "));
 }
