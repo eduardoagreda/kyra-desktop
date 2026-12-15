@@ -60,8 +60,8 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | T6-fix | S2, S3, S8 | Ronda de corrección: entrada ordenada por una conexión por sesión, "Restoring…", log con hora | delegada (subagente opus + revisor) | hecha, revisión aprobada (1 ronda); "Restoring…" se prueba a mano | 9d2e0bd, 897fa95, 2e2a3c9, f3a5e0d, 6263e43 |
 | T10 | S11, S12 | Sesión terminada: solo lectura, × para quitarla; entorno propio de Kyra | delegada (subagente + revisor), razón: respaldo de contexto | hecha, revisión aprobada (1 ronda); falta verla a mano | da0700b, cc45082, d022c4f, a4a7035, 67db868, 0bc8823 |
 | T11 | S13, S14, S15, S17 | Carriles como navegación (sin pestañas), Cmd+W cierra la vista; carpeta inexistente se rechaza | delegada (subagente + revisor), razón: respaldo de contexto | hecha, revisión aprobada (1 ronda); falta verla a mano | 488eb5b, a7d68e3, 8807a19, 504dc3e, 56c4cc2, 847d6f3, b432594, 29f927e, 3198f31 |
-| T12 | S16 | Carril: carpeta actual, rama y worktree de git (+ programa en primer plano) | delegada (subagente + revisor), razón: respaldo de contexto | en curso | — |
-| T13 | S18 | Autocompletar la carpeta (menú desplegable) | delegada (subagente + revisor), razón: respaldo de contexto | pendiente, después de T12 | — |
+| T12 | S16 | Carril: carpeta actual, rama y worktree de git (+ programa en primer plano) | delegada (subagente + revisor), razón: respaldo de contexto | hecha, revisión aprobada (1 ronda); falta verla a mano | 414bca7, 7aec85b, fdd55ac, 7a19c85 |
+| T13 | S18 | Autocompletar la carpeta (menú desplegable) | delegada (subagente + revisor), razón: respaldo de contexto | en curso | — |
 | T14 | S19 | Confirmar Cmd+Q con "no volver a preguntar" | delegada (subagente + revisor), razón: respaldo de contexto | pendiente, después de T13 | — |
 | T9 | S10 | Inicio de la sesión en el carril | inline (cambio chico de UI) | hecha: RED observado, 6 mutaciones matadas; se ve a mano en la sentada | d9b592d |
 
@@ -105,4 +105,5 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L33 (2026-12-14, autor, verbatim):** "Puede salir como un toast bonito el error?". S17; entra en la ronda 1 de T11 (mismos archivos, misma área de error).
 - **L34 (2026-12-14, autor, verbatim):** "Y si hay más de una opción podría verse en un dropdown las diferentes opciones" · "Exacto, eso lo que quiero, tu muy bien claude". S18 entra al Plan 1 como T13.
 - **L35 (2026-12-15):** S19 / T14 (confirmación de Cmd+Q). El diálogo aclara que las terminales siguen vivas.
-- **Siguiente paso:** T12 (en revisión), T13, T14; luego reabrir la app empaquetada y seguir la sentada con el autor: prueba a mano de T6+T7 y las 4 mediciones de RAM con la app empaquetada; después, la revisión final de toda la rama.
+- **L36 (2026-12-15):** RAM medida con Kyra cerrada y sesiones vivas: proceso de sesiones 5.9 MB; 8 zsh 33 MB; 2 `claude` con sus MCP ~1.05 GB (del agente, no de Kyra). Al cerrar la ventana se liberan ~169 MB (app 34 + webview 135). T12 cerrada.
+- **Siguiente paso:** T13, T14; luego reabrir la app empaquetada y seguir la sentada con el autor: prueba a mano de T6+T7 y las 4 mediciones de RAM con la app empaquetada; después, la revisión final de toda la rama.
