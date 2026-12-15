@@ -5,8 +5,8 @@ pub mod daemon;
 pub mod lifecycle;
 pub mod menu;
 
-use commands::defaults;
 use commands::session::{self, AppState};
+use commands::{defaults, suggest};
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
 use tauri::{Manager, RunEvent};
@@ -35,6 +35,7 @@ pub fn run() {
             session::session_kill,
             session::session_forget,
             defaults::app_defaults,
+            suggest::folder_suggestions,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
