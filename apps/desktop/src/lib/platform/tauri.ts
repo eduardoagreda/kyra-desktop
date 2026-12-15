@@ -27,6 +27,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 export const appDefaults = () => call<Defaults>("app_defaults");
 export const sessionCreate = (spec: SpawnSpec) => call<SessionInfo>("session_create", { spec });
 export const sessionList = () => call<SessionInfo[]>("session_list");
+/** Every session the daemon holds, exited ones included, oldest first. */
+export const sessionRestore = () => call<SessionInfo[]>("session_restore");
 export const sessionDetach = (id: string) => call<void>("session_detach", { id });
 export const sessionKill = (id: string) => call<void>("session_kill", { id });
 export const sessionResize = (id: string, cols: number, rows: number) =>

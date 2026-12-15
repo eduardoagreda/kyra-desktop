@@ -1,13 +1,14 @@
-//! Wiring only: connect to the daemon, register the session commands.
+//! Wiring only: connect to the daemon, register the session commands, hook app exit.
 
 mod commands;
 pub mod daemon;
+pub mod lifecycle;
 
 use commands::defaults;
 use commands::session::{self, AppState};
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Manager, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -23,6 +24,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             session::session_create,
             session::session_list,
+            session::session_restore,
             session::session_attach,
             session::session_detach,
             session::session_input,
@@ -30,6 +32,11 @@ pub fn run() {
             session::session_kill,
             defaults::app_defaults,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let (RunEvent::Exit, Some(state)) = (event, app.try_state::<AppState>()) {
+                lifecycle::on_app_exit(&state.attachments);
+            }
+        });
 }

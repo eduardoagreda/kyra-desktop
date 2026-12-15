@@ -56,6 +56,11 @@ impl Attachments {
         lock(&self.entries).remove(id).is_some()
     }
 
+    /// Drops every stream; the sessions themselves are untouched.
+    pub fn clear(&self) {
+        lock(&self.entries).clear();
+    }
+
     /// Kills the session, then drops its stream; a failed kill keeps the stream.
     pub fn kill(&self, client: &DaemonClient, id: SessionId) -> Result<()> {
         client.request_ok(Request::Kill { id: id.clone() })?;
