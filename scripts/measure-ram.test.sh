@@ -48,4 +48,29 @@ check "absent: non-zero exit" "3" "$rc"
 check "absent: nothing on stdout" "" "$out"
 check "absent: message on stderr" "1" "$(grep -c 'not running' "$tmp/err")"
 
+# App up, no daemon: must still print the line (daemon = 0) and say so; app pid is reported.
+cat >"$tmp/nodaemon.ps" <<'P'
+200 1 200 102400 /Users/e/dev/kyra/target/debug/kyra-desktop
+201 1 200 51200 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+P
+out="$("$script" nd --ps-file "$tmp/nodaemon.ps" 2>"$tmp/err")"; rc=$?
+check "no daemon: exit 0" "0" "$rc"
+check "no daemon: line printed with sessiond 0" "nd kyra_app_mb=100 kyra_webview_mb=50 kyra_sessiond_mb=0 total_mb=150" "$out"
+check "no daemon: stderr note" "1" "$(awk '/sessiond is not running/ { n++ } END { print n + 0 }' "$tmp/err")"
+check "no daemon: app pid on stderr" "1" "$(awk '/kyra-desktop pid\(s\): 200$/ { n++ } END { print n + 0 }' "$tmp/err")"
+
+# tauri dev: helpers' responsible pid is the launching Terminal -> not counted, WARNING printed.
+cat >"$tmp/term.ps" <<'P'
+500 1 500 300000 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+200 500 500 102400 /Users/e/dev/kyra/target/debug/kyra-desktop
+201 1 500 51200 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+210 1 210 10240 /Users/e/dev/kyra/target/debug/kyra-sessiond
+P
+out="$("$script" tm --ps-file "$tmp/term.ps" 2>"$tmp/err")"; rc=$?
+check "terminal-owned helpers: not counted, line still printed" "tm kyra_app_mb=100 kyra_webview_mb=0 kyra_sessiond_mb=10 total_mb=110" "$out"
+check "terminal-owned helpers: exit 0" "0" "$rc"
+check "terminal-owned helpers: WARNING on stderr" "1" "$(awk '/WARNING: no WebKit helper attributed/ { n++ } END { print n + 0 }' "$tmp/err")"
+check "healthy run: no WARNING, daemon pid on stderr" "0 1" \
+  "$("$script" ok --ps-file "$tmp/kyra.ps" 2>&1 >/dev/null | awk '/WARNING/ { w++ } /sessiond pid\(s\): 210$/ { d++ } END { print w + 0, d + 0 }')"
+
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

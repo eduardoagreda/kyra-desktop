@@ -36,6 +36,9 @@ value plus 15% is a bug.
   Checked on this machine: a ppid-1 XPC service reports its owning app, not 1.
 - **`kyra-sessiond`**: detached (ppid 1), found by executable name `kyra-sessiond` or `kyra-sessiond-<triple>`;
   several are summed and announced on stderr. Not running is reported on stderr and counted as 0.
+- **Unattributed WebKit**: with the app up and 0 helpers attributed, a WARNING goes to stderr (under `tauri dev` the
+  helpers' responsible pid may be the launching terminal, not Kyra) and the line is still printed. Check with `-v`.
+  Matched app and daemon pids are printed on stderr on every run.
 - **Kyra not running** exits 3 with a message instead of printing zeros. Same for `--vscode` without VS Code.
 - **VS Code**: executable `Code` plus every `Code Helper*` (Helper, Renderer, Plugin, GPU). Other Electron
   processes of the same app (e.g. `chrome_crashpad_handler`, a few MB) and VS Code Insiders are not counted.

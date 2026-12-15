@@ -77,15 +77,25 @@ attribute() {
 if [ "$vscode" -eq 1 ]; then mode=vscode; parts="vscode_main vscode_helpers"; else mode=kyra; parts="kyra_app kyra_webview kyra_sessiond"; fi
 rows="$(attribute "$mode")"
 
+# awk, never grep -c/-q: both exit non-zero on 0 matches and pipefail would abort the script.
+count_of() { awk -v p="$1" '$1 == p { n++ } END { print n + 0 }' <<<"$rows"; }
+pids_of() { awk -v p="$1" '$1 == p { s = s (s ? "," : "") $3 } END { print s }' <<<"$rows"; }
+
 if [ "$mode" = vscode ]; then
-  printf '%s\n' "$rows" | grep -q '^vscode_main ' || { echo "measure-ram: VS Code (Code) is not running" >&2; exit 3; }
+  [ "$(count_of vscode_main)" -ge 1 ] || { echo "measure-ram: VS Code (Code) is not running" >&2; exit 3; }
 else
-  printf '%s\n' "$rows" | grep -q '^kyra_app ' || { echo "measure-ram: Kyra app (kyra-desktop) is not running" >&2; exit 3; }
-  n_app="$(printf '%s\n' "$rows" | grep -c '^kyra_app ')"
-  n_sd="$(printf '%s\n' "$rows" | grep -c '^kyra_sessiond ')"
+  n_app="$(count_of kyra_app)"
+  [ "$n_app" -ge 1 ] || { echo "measure-ram: Kyra app (kyra-desktop) is not running" >&2; exit 3; }
+  n_sd="$(count_of kyra_sessiond)"
   [ "$n_app" -le 1 ] || echo "measure-ram: $n_app kyra-desktop processes found, summing all" >&2
-  [ "$n_sd" -ge 1 ] || echo "measure-ram: kyra-sessiond is not running (counted as 0)" >&2
-  [ "$n_sd" -le 1 ] || echo "measure-ram: $n_sd kyra-sessiond processes found, summing all" >&2
+  echo "measure-ram: kyra-desktop pid(s): $(pids_of kyra_app)" >&2
+  if [ "$n_sd" -ge 1 ]; then
+    echo "measure-ram: kyra-sessiond pid(s): $(pids_of kyra_sessiond)" >&2
+    [ "$n_sd" -le 1 ] || echo "measure-ram: $n_sd kyra-sessiond processes found, summing all" >&2
+  else
+    echo "measure-ram: kyra-sessiond is not running (counted as 0)" >&2
+  fi
+  [ "$(count_of kyra_webview)" -ge 1 ] || echo "measure-ram: WARNING: no WebKit helper attributed to Kyra; kyra_webview_mb=0 is likely wrong (under tauri dev the helpers' responsible pid may be the launching terminal). Re-run with -v." >&2
 fi
 [ "$verbose" -eq 0 ] || printf '%s\n' "$rows" | awk '{ n=$4; for (i=5;i<=NF;i++) n=n " " $i; printf "measure-ram: %-15s pid=%s %s\n", $1, $3, n }' >&2
 
