@@ -36,7 +36,7 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | T4 | S3, S8, S9 | Task 4: snapshot `sessions.json` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | cf8e70d, 94dfc91 |
 | T5 | S3, S6, S8, S9 | Task 5: Tauri + `DaemonClient` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | 6d70286, 788d817, 4fcfac1 |
 | T6 | S1, S2, S5, S7, S8, S9 | Task 6: terminal, carriles, pestañas, split | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda); prueba a mano pendiente (con T7) | 1b3aa21, 9f5cf57 |
-| T7 | S3, S8, S9 | Task 7: salir sin matar + restaurar | delegada (subagente + revisor) | en curso | — |
+| T7 | S3, S4, S8, S9 | Task 7: salir sin matar + restaurar | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda); prueba a mano pendiente (con T6) | dfa6205, 3b66535 |
 | T8 | S4 | Task 8: línea base de RAM | pendiente | pendiente | — |
 
 Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold generado). Los commits siguen siendo por unidad de trabajo, reviewables; la integración es un merge local a `main`.
@@ -59,4 +59,5 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L13 (2026-12-14):** T4 hecha. La revisión encontró que, si el daemon se reinicia, el primer cambio borraba el registro de las sesiones que murieron (justo lo que pide S3); ahora al arrancar se guarda como `sessions.prev.json` (0600), y un archivo vacío nunca pisa una copia con sesiones. El plan de retomar agentes debe leer ese archivo.
 - **L14 (2026-12-14):** T5 hecha. La revisión encontró que la app aceptaba una variable de entorno para elegir qué binario arrancar como daemon (cualquiera con acceso al entorno podía hacer que Kyra arrancara otro programa con sus permisos de macOS): ahora solo en builds de desarrollo. También: cerrar una pestaña no soltaba su conexión (nuevo `session_detach`), CSP estricta, log 0600.
 - **L15 (2026-12-14):** T6 hecha. La revisión encontró que cerrar una pestaña mientras se reconectaba dejaba una conexión colgada que podía congelar la misma sesión al reabrirla; ahora la terminal revisa si sigue abierta antes de reconectarse. Además, la limpieza de pantalla va en la cola de escritura (S2) y refrescar la lista no esconde carriles nuevos. La prueba a mano (vim, htop, claude) se hace con el autor junto con la de T7.
-- **Siguiente paso:** T7, luego prueba a mano con el autor.
+- **L16 (2026-12-14):** T7 hecha. Cambio al plan: al reabrir no se baja el historial de cada sesión dos veces (cada terminal lo pide al conectarse). La revisión encontró que al reabrir se cargaban todas las terminales de golpe, aunque estuvieran en pestañas ocultas (choca con S4); ahora solo carga la pestaña activa y las demás al darles clic. Queda para otra rebanada: si el proceso de sesiones no arranca, Kyra se cierra sin ventana ni error (S3).
+- **Siguiente paso:** prueba a mano de T6+T7 con el autor; T8.
