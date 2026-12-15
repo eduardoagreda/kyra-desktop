@@ -854,3 +854,284 @@ fn a_program_run_through_a_symlink_is_named_after_the_symlink() {
     );
     assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
 }
+
+/// Pids a fake agent wrote; any still alive when the test ends (it failed midway) are SIGKILLed by exact pid.
+struct AgentPids(Vec<libc::pid_t>);
+
+impl Drop for AgentPids {
+    fn drop(&mut self) {
+        for &pid in self.0.iter().filter(|&&pid| alive(pid)) {
+            // SAFETY: plain syscall on a pid this test's own fake agent started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+fn alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks existence.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn count_alive(pids: &[libc::pid_t]) -> usize {
+    pids.iter().filter(|&&pid| alive(pid)).count()
+}
+
+/// A bash script run through a symlink named `claude`, so it is named like the real agent. It starts two
+/// children in its own group, one in a group of its own, and `extra` more; it writes every pid to `pids`.
+struct FakeAgent {
+    _dir: TempDir,
+    link: PathBuf,
+    script: PathBuf,
+    pids: PathBuf,
+}
+
+fn fake_agent(extra: &str) -> FakeAgent {
+    let dir = short_tmp();
+    let link = dir.path().join("claude");
+    std::os::unix::fs::symlink("/bin/bash", &link).expect("symlink");
+    let pids = dir.path().join("pids");
+    let script = dir.path().join("agent.sh");
+    let body = format!(
+        "sleep 60 & a=$!\nsleep 60 & b=$!\nperl -e 'setpgrp(0,0); exec @ARGV' sleep 60 & c=$!\n{extra}\n\
+         echo $$ $a $b $c $d > {pids}.tmp && mv {pids}.tmp {pids}\nwait\n",
+        pids = pids.display()
+    );
+    std::fs::write(&script, body).expect("script");
+    FakeAgent {
+        _dir: dir,
+        link,
+        script,
+        pids,
+    }
+}
+
+impl FakeAgent {
+    /// Types the agent's command into the session, then waits for its pids and for it to be in front.
+    fn start(&self, client: &mut Client, id: &str) -> AgentPids {
+        input(
+            client,
+            id,
+            &format!("{} {}\n", self.link.display(), self.script.display()),
+        );
+        let start = Instant::now();
+        let pids = loop {
+            if let Ok(text) = std::fs::read_to_string(&self.pids) {
+                break text
+                    .split_whitespace()
+                    .map(|pid| pid.parse().expect("pid"))
+                    .collect::<Vec<libc::pid_t>>();
+            }
+            assert!(
+                start.elapsed() < DEADLINE,
+                "the fake agent never wrote its pids"
+            );
+            sleep(Duration::from_millis(20));
+        };
+        list_until(client, "agent in front", |s| {
+            s.foreground.as_deref() == Some("claude")
+        });
+        AgentPids(pids)
+    }
+}
+
+/// True once the shell echoes a fresh marker, proving it is alive and reading input.
+fn shell_answers(home: &Path, id: &str, marker: u32) -> bool {
+    let mut watcher = connect(home);
+    watcher.attach(id);
+    let mut typist = connect(home);
+    input(&mut typist, id, &format!("echo kyra-$((6*{marker}))\n"));
+    let expected = format!("kyra-{}", 6 * marker);
+    let mut seen = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < DEADLINE {
+        match watcher.recv() {
+            Message::Output { data, .. } => seen.extend_from_slice(&data.0),
+            Message::Exited { .. } => return false,
+            other => panic!("unexpected {other:?}"),
+        }
+        if contains(&seen, expected.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn agents(client: &mut Client) -> Vec<kyra_protocol::AgentInfo> {
+    match client.request(&Request::AgentSummary) {
+        Message::Agents(list) => list,
+        other => panic!("expected Agents, got {other:?}"),
+    }
+}
+
+/// A stop may take the whole SIGTERM grace and its settle time, longer than an ordinary reply.
+fn stop(client: &mut Client, id: &str) -> Message {
+    let patient = DEADLINE * 2;
+    client
+        .stream
+        .set_read_timeout(Some(patient))
+        .expect("timeout");
+    let reply = client.request(&Request::StopAgent { id: id.to_string() });
+    client
+        .stream
+        .set_read_timeout(Some(DEADLINE))
+        .expect("timeout");
+    reply
+}
+
+fn shell_session(client: &mut Client) -> SessionInfo {
+    let info = client.create(&SHELL);
+    list_until(client, "located", |s| s.live_cwd.is_some());
+    info
+}
+
+#[test]
+fn an_agent_is_listed_once_with_the_footprint_of_its_process_tree() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let bare = shell_session(&mut client);
+    assert_eq!(agents(&mut client).len(), 0, "a bare shell is no agent");
+    let agent = fake_agent("d=");
+    let pids = agent.start(&mut client, &bare.id);
+    assert_eq!(pids.0.len(), 4);
+    let listed = agents(&mut client);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(
+        (listed[0].session_id.as_str(), listed[0].name.as_str()),
+        (bare.id.as_str(), "claude")
+    );
+    assert!(listed[0].footprint_kib > 0);
+    assert_eq!(stop(&mut client, &bare.id), Message::Ok);
+}
+
+#[test]
+fn stopping_the_agent_ends_its_four_processes_and_keeps_the_shell() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = shell_session(&mut client);
+    match stop(&mut client, &info.id) {
+        Message::Error { code, .. } => assert_eq!(code, "no_agent"),
+        other => panic!("a bare shell has no agent to stop, got {other:?}"),
+    }
+    assert!(
+        shell_answers(&daemon.home, &info.id, 1),
+        "the bare shell survives the refused stop"
+    );
+    let pids = fake_agent("d=").start(&mut client, &info.id);
+    assert_eq!(count_alive(&pids.0), 4);
+    let start = Instant::now();
+    assert_eq!(stop(&mut client, &info.id), Message::Ok);
+    assert!(
+        start.elapsed() < kyra_sessiond::sessions::STOP_GRACE,
+        "SIGTERM alone reached all of them, the stray group included"
+    );
+    assert_eq!(
+        count_alive(&pids.0),
+        0,
+        "every agent process is gone: {:?}",
+        pids.0
+    );
+    assert!(
+        shell_answers(&daemon.home, &info.id, 2),
+        "the shell outlives its agent"
+    );
+    let listed = list_until(&mut client, "back at the prompt", |s| {
+        s.foreground.is_none()
+    });
+    assert_eq!(listed.stopped_agent.as_deref(), Some("claude"));
+}
+
+#[test]
+fn a_program_that_is_not_an_agent_is_never_stopped() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = shell_session(&mut client);
+    input(&mut client, &info.id, "sleep 30\n");
+    list_until(&mut client, "running sleep", |s| {
+        s.foreground.as_deref() == Some("sleep")
+    });
+    match stop(&mut client, &info.id) {
+        Message::Error { code, .. } => assert_eq!(code, "no_agent"),
+        other => panic!("sleep is no agent, got {other:?}"),
+    }
+    let listed = list_until(&mut client, "listed", |_| true);
+    assert_eq!(
+        listed.foreground.as_deref(),
+        Some("sleep"),
+        "sleep keeps running"
+    );
+    assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
+}
+
+#[test]
+fn a_child_ignoring_sigterm_is_gone_after_the_kill_step() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = shell_session(&mut client);
+    let pids = fake_agent("(trap '' TERM; exec sleep 60) & d=$!").start(&mut client, &info.id);
+    assert_eq!(pids.0.len(), 5);
+    let start = Instant::now();
+    assert_eq!(stop(&mut client, &info.id), Message::Ok);
+    assert!(
+        start.elapsed() >= kyra_sessiond::sessions::STOP_GRACE,
+        "only SIGKILL ends it, after the grace"
+    );
+    assert_eq!(count_alive(&pids.0), 0, "{:?}", pids.0);
+    assert!(shell_answers(&daemon.home, &info.id, 3));
+}
+
+#[test]
+fn the_stopped_agent_is_saved_survives_a_restart_and_can_be_cleared() {
+    let mut daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = shell_session(&mut client);
+    let _pids = fake_agent("d=").start(&mut client, &info.id);
+    assert_eq!(stop(&mut client, &info.id), Message::Ok);
+    wait_for_snapshot(&daemon.home, |v| {
+        v["sessions"][0]["stopped_agent"] == "claude"
+    });
+    let cleared = client.request(&Request::ClearStoppedAgent {
+        id: info.id.clone(),
+    });
+    assert_eq!(cleared, Message::Ok);
+    assert_eq!(
+        list_until(&mut client, "listed", |_| true).stopped_agent,
+        None
+    );
+    let saved = wait_for_snapshot(&daemon.home, |v| {
+        v["sessions"][0].get("stopped_agent").is_none()
+    });
+    assert_eq!(saved["sessions"].as_array().map(Vec::len), Some(1));
+
+    let _pids = fake_agent("d=").start(&mut client, &info.id);
+    assert_eq!(stop(&mut client, &info.id), Message::Ok);
+    wait_for_snapshot(&daemon.home, |v| {
+        v["sessions"][0]["stopped_agent"] == "claude"
+    });
+    let _ = daemon.child.kill();
+    let _ = daemon.child.wait();
+    daemon.child = daemon_command(&daemon.home).spawn().expect("restart");
+    connect(&daemon.home).list();
+    let text = std::fs::read_to_string(daemon.home.join("sessions.prev.json")).expect("prev kept");
+    let prev: serde_json::Value = serde_json::from_str(&text).expect("prev json");
+    assert_eq!(prev["sessions"][0]["stopped_agent"], "claude");
+}
+
+#[test]
+fn an_agent_back_in_front_clears_the_stopped_mark() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = shell_session(&mut client);
+    let _first = fake_agent("d=").start(&mut client, &info.id);
+    assert_eq!(stop(&mut client, &info.id), Message::Ok);
+    let stopped = list_until(&mut client, "stopped", |s| s.foreground.is_none());
+    assert_eq!(stopped.stopped_agent.as_deref(), Some("claude"));
+    let _second = fake_agent("d=").start(&mut client, &info.id);
+    assert_eq!(
+        list_until(&mut client, "listed", |_| true).stopped_agent,
+        None
+    );
+    wait_for_snapshot(&daemon.home, |v| {
+        v["sessions"][0].get("stopped_agent").is_none()
+    });
+    assert_eq!(stop(&mut client, &info.id), Message::Ok);
+}
