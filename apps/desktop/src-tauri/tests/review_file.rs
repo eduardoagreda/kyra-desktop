@@ -135,12 +135,12 @@ fn numbered(count: u32) -> String {
 
 #[test]
 fn a_file_over_the_limit_is_partial_with_a_gap_between_changes() {
-    let content = numbered(120_000);
+    let content = numbered(250_000);
     assert!(content.len() as u64 > WHOLE_FILE_LIMIT);
     let repo = committed(&content);
     let edited = content
         .replace("row 50\n", "ROW 50\n")
-        .replace("row 100000\n", "ROW 100000\n");
+        .replace("row 200000\n", "ROW 200000\n");
     repo.write("f.txt", edited);
     let view = view_of(&repo, "f.txt", None);
     assert!(partial(&view));
@@ -155,26 +155,26 @@ fn a_file_over_the_limit_is_partial_with_a_gap_between_changes() {
     assert_eq!(shown[1], "same 47 47 row 47");
     assert!(shown.contains(&"del 50 - row 50".to_owned()));
     assert!(shown.contains(&"add - 50 ROW 50".to_owned()));
-    assert!(shown.contains(&"add - 100000 ROW 100000".to_owned()));
+    assert!(shown.contains(&"add - 200000 ROW 200000".to_owned()));
     assert_eq!(shown[gaps[1] - 1], "same 53 53 row 53");
-    assert_eq!(shown[gaps[1] + 1], "same 99997 99997 row 99997");
-    assert_eq!(shown[gaps[2] - 1], "same 100003 100003 row 100003");
+    assert_eq!(shown[gaps[1] + 1], "same 199997 199997 row 199997");
+    assert_eq!(shown[gaps[2] - 1], "same 200003 200003 row 200003");
 }
 
 #[test]
 fn a_change_at_the_very_end_of_a_big_file_has_no_trailing_gap() {
-    let content = numbered(120_000);
+    let content = numbered(250_000);
     let repo = committed(&content);
-    repo.write("f.txt", content.replace("row 120000\n", "ROW 120000\n"));
+    repo.write("f.txt", content.replace("row 250000\n", "ROW 250000\n"));
     let shown = lines(&view_of(&repo, "f.txt", None));
     assert_eq!(shown[0], "gap - - ");
-    assert_eq!(shown.last().expect("last"), "add - 120000 ROW 120000");
+    assert_eq!(shown.last().expect("last"), "add - 250000 ROW 250000");
 }
 
 #[test]
 fn an_untracked_file_over_the_limit_shows_its_first_lines_and_a_gap() {
     let repo = committed("a\n");
-    repo.write("big.txt", numbered(200_000));
+    repo.write("big.txt", numbered(250_000));
     let view = view_of(&repo, "big.txt", None);
     assert!(partial(&view));
     let shown = lines(&view);
@@ -515,6 +515,19 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     repo.write("*.ts", "one\n");
     repo.write(":(top)x", "one\n");
     repo.write("new\nline.txt", "one\n");
+    // For the mode-only changes, pure renames, swaps between file and folder, and empty files.
+    repo.write("r.u16", encode_utf16("p\nq\n"));
+    repo.write("m.u16", encode_utf16("m\nn\n"));
+    repo.write("m.size", b"\x00\x01\x02\x03\x04");
+    repo.write("m.dat", b"z\x00\nq\n");
+    repo.write("r.nod", "rn1\nrn2\n");
+    repo.write("m.nod", "mn\n");
+    repo.write("e/f", "ef1\n");
+    repo.write("e2/f", "ef2\n");
+    repo.write("e3/f", "ef3\n");
+    repo.write("n\nl/f", "nl\n");
+    repo.write("d", "dd\n");
+    repo.write("empty-del", "");
     symlink("m.txt", repo.path().join("link")).expect("symlink");
     repo.commit("base");
     let inner = add_submodule(&repo);
@@ -543,6 +556,32 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     repo.write("*.ts", "two\n");
     repo.write(":(top)x", "two\n");
     repo.write("new\nline.txt", "two\n");
+    // Git prints no hunk for these.
+    for name in ["m.u16", "m.size", "m.dat", "m.nod"] {
+        let path = repo.path().join(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    repo.git(&["mv", "r.u16", "r2.u16"]);
+    repo.git(&["mv", "r.nod", "r2.nod"]);
+    // A folder replaced by an untracked file, a staged file, an untracked link; the line "n\nl" is a name with a newline.
+    for folder in ["e", "e2", "e3", "n\nl"] {
+        fs::remove_dir_all(repo.path().join(folder)).expect("rm");
+    }
+    repo.write("e", "new\n");
+    repo.write("e2", "new2\n");
+    repo.git(&["add", "e2"]);
+    symlink("m.txt", repo.path().join("e3")).expect("symlink");
+    repo.write("n\nl", "swapped\n");
+    // A file replaced by a staged folder.
+    fs::remove_file(repo.path().join("d")).expect("rm");
+    repo.write("d/x", "x1\n");
+    repo.write("d/y", "y1\n");
+    repo.git(&["add", "d"]);
+    // Empty files: deleted, staged, untracked.
+    fs::remove_file(repo.path().join("empty-del")).expect("rm");
+    repo.write("empty-add", "");
+    repo.git(&["add", "empty-add"]);
+    repo.write("empty-untracked", "");
     // Staged, new.
     repo.write("s.drop", "keep\ndrop\nkeep2\ndrop2\n");
     repo.write("n.size", b"\x00\x01\x02\x03");
@@ -565,6 +604,19 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
         "u.u16",
         "d.dat",
         "rec.txt",
+        "r2.u16",
+        "m.u16",
+        "m.size",
+        "m.dat",
+        "r2.nod",
+        "m.nod",
+        "e",
+        "e/f",
+        "e2",
+        "e3",
+        "d",
+        "n\nl",
+        "empty-add",
     ] {
         assert!(
             listed.files.iter().any(|f| f.path == path),
@@ -581,29 +633,165 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
 
 #[test]
 fn a_change_three_lines_from_the_end_of_a_big_file_has_no_gap_after_it_and_four_has() {
-    let content = numbered(120_000);
+    let content = numbered(250_000);
     let repo = committed(&content);
-    repo.write("f.txt", content.replace("row 119997\n", "ROW\n"));
+    repo.write("f.txt", content.replace("row 249997\n", "ROW\n"));
     let shown = lines(&view_of(&repo, "f.txt", None));
-    assert_eq!(shown.last().expect("last"), "same 120000 120000 row 120000");
-    repo.write("f.txt", content.replace("row 119996\n", "ROW\n"));
+    assert_eq!(shown.last().expect("last"), "same 250000 250000 row 250000");
+    repo.write("f.txt", content.replace("row 249996\n", "ROW\n"));
     let shown = lines(&view_of(&repo, "f.txt", None));
     assert_eq!(shown.last().expect("last"), "gap - - ");
 }
 
 #[test]
-fn a_file_under_the_limit_with_more_than_a_million_lines_is_whole() {
-    let blanks = "\n".repeat(1_000_100);
-    assert!((blanks.len() as u64) < WHOLE_FILE_LIMIT);
-    let repo = committed(&blanks);
-    repo.write("f.txt", format!("{}x\n", "\n".repeat(1_000_099)));
+fn a_file_of_exactly_the_limit_is_whole_even_with_two_million_lines() {
+    let size = WHOLE_FILE_LIMIT as usize;
+    let repo = committed(&"\n".repeat(size));
+    repo.write("f.txt", format!("{}x", "\n".repeat(size - 1)));
     let view = view_of(&repo, "f.txt", None);
     assert!(!partial(&view));
     let FileView::Text { lines, .. } = view else {
         panic!("not text");
     };
-    assert_eq!(lines.len(), 1_000_101);
+    assert_eq!(lines.len(), size + 1);
     assert_eq!(lines[0].kind, LineKind::Same);
-    assert_eq!(lines[1_000_100].text, "x");
+    assert_eq!(lines[size - 2].kind, LineKind::Same);
+    assert_eq!(lines[size - 1].kind, LineKind::Del);
+    assert_eq!(lines[size].text, "x");
     assert!(lines.iter().all(|l| l.kind != LineKind::Gap));
+}
+
+#[test]
+fn a_file_one_byte_over_the_limit_is_partial() {
+    let size = WHOLE_FILE_LIMIT as usize;
+    let repo = committed(&"\n".repeat(size + 1));
+    repo.write("f.txt", format!("{}x", "\n".repeat(size)));
+    let view = view_of(&repo, "f.txt", None);
+    assert!(partial(&view));
+    let shown = lines(&view);
+    assert_eq!(shown[0], "gap - - ");
+    assert!(shown.len() < 10, "{}", shown.len());
+}
+
+#[test]
+fn a_path_that_swapped_between_file_and_folder_shows_only_itself() {
+    let repo = TestRepo::new();
+    repo.write("e/f", "x\n");
+    repo.write("n\"q\nl/f", "y\n");
+    repo.write("d", "dd\n");
+    repo.commit("base");
+    fs::remove_dir_all(repo.path().join("e")).expect("rm");
+    fs::remove_dir_all(repo.path().join("n\"q\nl")).expect("rm");
+    fs::remove_file(repo.path().join("d")).expect("rm");
+    repo.write("e", "new\n");
+    repo.write("n\"q\nl", "newer\n");
+    repo.write("d/x", "1\n");
+    repo.write("d/y", "2\n");
+    for staged in [false, true] {
+        if staged {
+            repo.git(&["add", "-A"]);
+        }
+        assert_eq!(
+            lines(&view_of(&repo, "e", None)),
+            ["add - 1 new"],
+            "{staged}"
+        );
+        assert_eq!(
+            lines(&view_of(&repo, "e/f", None)),
+            ["del 1 - x"],
+            "{staged}"
+        );
+        assert_eq!(
+            lines(&view_of(&repo, "n\"q\nl", None)),
+            ["add - 1 newer"],
+            "{staged}"
+        );
+        assert_eq!(
+            lines(&view_of(&repo, "n\"q\nl/f", None)),
+            ["del 1 - y"],
+            "{staged}"
+        );
+        assert_eq!(
+            lines(&view_of(&repo, "d", None)),
+            ["del 1 - dd"],
+            "{staged}"
+        );
+    }
+    assert_eq!(lines(&view_of(&repo, "d/x", None)), ["add - 1 1"]);
+}
+
+#[test]
+fn empty_files_are_text_with_no_lines() {
+    let repo = committed("a\n");
+    repo.write("empty-del", "");
+    repo.commit("empty");
+    fs::remove_file(repo.path().join("empty-del")).expect("rm");
+    repo.write("empty-add", "");
+    repo.git(&["add", "empty-add"]);
+    repo.write("empty-untracked", "");
+    for name in ["empty-del", "empty-add", "empty-untracked"] {
+        assert_eq!(
+            view_of(&repo, name, None),
+            FileView::Text {
+                lines: vec![],
+                partial: false
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_mode_change_or_pure_rename_reads_the_file_as_git_does() {
+    let repo = TestRepo::new();
+    repo.write(
+        ".gitattributes",
+        "*.u16 text working-tree-encoding=UTF-16\n*.nod -diff\n",
+    );
+    repo.write("a.u16", encode_utf16("p\nq\n"));
+    repo.write("b.nod", "one\ntwo\n");
+    repo.write("c.nod", "three\nfour\n");
+    repo.commit("base");
+    fs::set_permissions(repo.path().join("a.u16"), fs::Permissions::from_mode(0o755))
+        .expect("chmod");
+    assert_eq!(
+        lines(&view_of(&repo, "a.u16", None)),
+        ["same 1 1 p", "same 2 2 q"]
+    );
+    fs::set_permissions(repo.path().join("b.nod"), fs::Permissions::from_mode(0o755))
+        .expect("chmod");
+    assert_eq!(view_of(&repo, "b.nod", None), FileView::Binary);
+    repo.git(&["mv", "c.nod", "d.nod"]);
+    assert_eq!(view_of(&repo, "d.nod", Some("c.nod")), FileView::Binary);
+    repo.git(&["mv", "a.u16", "e.u16"]);
+    assert_eq!(
+        lines(&view_of(&repo, "e.u16", Some("a.u16"))),
+        ["same 1 1 p", "same 2 2 q"]
+    );
+}
+
+#[test]
+fn a_view_never_goes_past_the_limit_in_text() {
+    let big = numbered(250_000);
+    assert!(big.len() as u64 > WHOLE_FILE_LIMIT);
+    let repo = committed("a\n");
+    repo.write("gone.txt", &big);
+    repo.commit("gone");
+    fs::remove_file(repo.path().join("gone.txt")).expect("rm");
+    repo.write("added.txt", &big);
+    repo.git(&["add", "added.txt"]);
+    for (name, kind) in [("added.txt", "add"), ("gone.txt", "del")] {
+        let view = view_of(&repo, name, None);
+        assert!(partial(&view), "{name}");
+        let shown = lines(&view);
+        assert_eq!(shown.last().expect("last"), "gap - - ", "{name}");
+        let kept = &shown[..shown.len() - 1];
+        assert!(kept.iter().all(|l| l.starts_with(kind)), "{name}");
+        let FileView::Text { lines, .. } = &view else {
+            panic!()
+        };
+        let bytes: usize = lines.iter().map(|l| l.text.len() + 1).sum();
+        assert!(bytes as u64 <= WHOLE_FILE_LIMIT, "{name}: {bytes}");
+        assert!(kept.len() > 100_000, "{name}: {}", kept.len());
+    }
 }

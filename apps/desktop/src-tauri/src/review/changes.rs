@@ -1,5 +1,6 @@
 //! What a branch changed: from where it left the main branch up to what is on disk, untracked files included.
 
+use super::file::WHOLE_FILE_LIMIT;
 use super::git::Git;
 use anyhow::Result;
 use serde::Serialize;
@@ -9,8 +10,6 @@ use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-/// Untracked files above this size are listed without counts.
-const COUNT_LIMIT: u64 = 1024 * 1024;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
 /// Keeps a diff to what the list reads: no user-configured external tool, no filter, no color, whole paths,
@@ -54,7 +53,7 @@ pub struct ChangedFile {
     pub old_path: Option<String>,
     pub kind: ChangeKind,
     pub uncommitted: bool,
-    /// `None` for a binary, or an untracked file over 1 MB.
+    /// `None` for a binary, or an untracked file over `WHOLE_FILE_LIMIT`.
     pub added: Option<u32>,
     pub removed: Option<u32>,
     /// Changes whenever the file on disk does: "<mtime ns>:<size>", or "gone".
@@ -86,7 +85,7 @@ fn text(bytes: Vec<u8>) -> Option<String> {
 }
 
 /// The id of the empty tree, which depends on the repo's hash algorithm.
-fn empty_tree(git: &Git, root: &Path) -> Result<String> {
+pub(super) fn empty_tree(git: &Git, root: &Path) -> Result<String> {
     let out = git.run_with(root, &["hash-object", "-t", "tree", "--stdin"], &[], &[0])?;
     Ok(text(out).unwrap_or_default())
 }
@@ -359,14 +358,14 @@ fn untracked_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
         .collect())
 }
 
-/// Lines in an untracked file: a symlink is one line and is never followed; a binary, a file over 1 MB
+/// Lines in an untracked file: a symlink is one line and is never followed; a binary, a file over `WHOLE_FILE_LIMIT`
 /// or anything that is not a regular file has no count.
 fn untracked_lines(path: &Path) -> io::Result<Option<u32>> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
         return Ok(Some(1));
     }
-    if !meta.is_file() || meta.len() > COUNT_LIMIT {
+    if !meta.is_file() || meta.len() > WHOLE_FILE_LIMIT {
         return Ok(None);
     }
     // NOFOLLOW: the name may have become a link since the check. NONBLOCK: or a pipe, which would stall.
@@ -375,8 +374,9 @@ fn untracked_lines(path: &Path) -> io::Result<Option<u32>> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let mut bytes = Vec::new();
-    file.take(COUNT_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > COUNT_LIMIT || bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0) {
+    file.take(WHOLE_FILE_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > WHOLE_FILE_LIMIT || bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0)
+    {
         return Ok(None);
     }
     let newlines = bytes.iter().filter(|b| **b == b'\n').count();
