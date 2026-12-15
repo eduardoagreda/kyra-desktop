@@ -16,10 +16,14 @@ const info = (id: string, running = true): SessionInfo => ({
  * `forget` refuses a running session (`still_running`) as the daemon does; `agents` and `kill` are settable. */
 function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError?: Error) {
   const calls: string[] = [];
-  const knobs: { agents: AgentInfo[] | Error; killError?: Error } = { agents: [] };
+  const knobs: { agents: AgentInfo[] | Error; killError?: Error; listError?: Error } = { agents: [] };
   const backend: WorkspaceBackend = {
     restore: async () => (calls.push("restore"), sessions),
-    list: async () => (calls.push("list"), sessions),
+    list: async () => {
+      calls.push("list");
+      if (knobs.listError) throw knobs.listError;
+      return sessions;
+    },
     create: async (spec: SpawnSpec) => {
       calls.push(`create ${spec.cwd}`);
       if (createError) throw createError;
@@ -154,6 +158,38 @@ describe("workspace", () => {
     );
     fire();
     expect(closed).toHaveLength(0);
+  });
+
+  describe("Cmd+T: a new terminal where the shown one is", () => {
+    it("opens in the folder the shown terminal is in now, read from a fresh listing", async () => {
+      const sessions = [info("a"), info("b")];
+      const { workspace, calls } = await restored(sessions);
+      sessions[1].live_cwd = "/Users/x/aj/src";
+      await workspace.newTerminalHere("/bin/zsh", "/Users/x");
+      expect(calls).toEqual(["list", "create /Users/x/aj/src"]);
+      expect(workspace.state().view.shown).toBe("new");
+    });
+
+    it("with no live folder known, opens where the shown terminal started", async () => {
+      const { workspace, calls } = await restored([info("a")]);
+      await workspace.newTerminalHere("/bin/zsh", "/Users/x");
+      expect(calls).toEqual(["list", "create /tmp"]);
+    });
+
+    it("with nothing shown, opens in the folder field's folder", async () => {
+      const { workspace, calls } = await restored([]);
+      await workspace.newTerminalHere("/bin/zsh", "/Users/x/aj");
+      expect(calls).toEqual(["list", "create /Users/x/aj"]);
+    });
+
+    it("a failed listing still opens it, where the last listing saw the shown terminal", async () => {
+      const sessions = [{ ...info("a"), live_cwd: "/Users/x/old" }];
+      const { workspace, calls, notices, knobs } = await restored(sessions);
+      knobs.listError = new CommandFailed("session_list", "daemon down");
+      await workspace.newTerminalHere("/bin/zsh", "/Users/x");
+      expect(calls).toEqual(["list", "create /Users/x/old"]);
+      expect(notices).toHaveLength(0);
+    });
   });
 
   describe("closing a lane with its ×", () => {

@@ -13,12 +13,14 @@ vi.mock("@tauri-apps/api/event", () => ({
 const {
   CLOSE_VIEW_EVENT,
   NEW_TERMINAL_EVENT,
+  FOCUS_FOLDER_EVENT,
   CommandRefused,
   QUIT_REQUESTED_EVENT,
   agentStop,
   folderSuggestions,
   onCloseView,
   onNewTerminal,
+  onFocusFolder,
   onQuitRequested,
   preferencesSave,
   sessionCreate,
@@ -84,6 +86,24 @@ describe("onNewTerminal", () => {
     const stop = await onNewTerminal(() => asks++);
     listeners.get(NEW_TERMINAL_EVENT)!();
     expect(NEW_TERMINAL_EVENT).toBe("new-terminal");
+    expect(asks).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(0);
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe("onFocusFolder", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+  });
+
+  it("listens to the menu's focus-folder event and sends no command of its own", async () => {
+    let asks = 0;
+    const stop = await onFocusFolder(() => asks++);
+    listeners.get(FOCUS_FOLDER_EVENT)!();
+    expect(FOCUS_FOLDER_EVENT).toBe("focus-folder");
     expect(asks).toBe(1);
     expect(invoke).toHaveBeenCalledTimes(0);
     stop();

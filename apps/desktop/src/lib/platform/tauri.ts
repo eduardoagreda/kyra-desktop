@@ -50,9 +50,16 @@ export const onCloseView = (handler: () => void): Promise<UnlistenFn> => listen(
 /** The app menu's New Terminal item (Cmd+T) emits this. */
 export const NEW_TERMINAL_EVENT = "new-terminal";
 
-/** Calls `handler` on every Cmd+T; resolves to the function that stops listening. */
+/** Calls `handler` on every Cmd+T (a new terminal where the shown one is); resolves to the function that stops listening. */
 export const onNewTerminal = (handler: () => void): Promise<UnlistenFn> =>
   listen(NEW_TERMINAL_EVENT, () => handler());
+
+/** The app menu's Go to Folder item (Cmd+L) emits this. */
+export const FOCUS_FOLDER_EVENT = "focus-folder";
+
+/** Calls `handler` on every Cmd+L; resolves to the function that stops listening. */
+export const onFocusFolder = (handler: () => void): Promise<UnlistenFn> =>
+  listen(FOCUS_FOLDER_EVENT, () => handler());
 
 /** Running sessions with an agent (`claude`, `codex`) in front, and what each weighs. */
 export const agentSummary = () => call<AgentInfo[]>("agent_summary");

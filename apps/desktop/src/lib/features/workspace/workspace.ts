@@ -87,6 +87,22 @@ export function createWorkspace(
     }
   }
 
+  async function newTerminal(shell: string, cwd: string) {
+    try {
+      const info = await backend.create({
+        command: [shell, "-l"],
+        cwd,
+        env: { TERM: "xterm-256color", COLORTERM: "truecolor" },
+        cols: 80,
+        rows: 24,
+      });
+      lanes({ kind: "created", info });
+      view({ kind: "show", sessionId: info.id });
+    } catch (cause) {
+      fail("creating the terminal")(cause);
+    }
+  }
+
   return {
     state: () => state,
 
@@ -120,20 +136,18 @@ export function createWorkspace(
       }
     },
 
-    async newTerminal(shell: string, cwd: string) {
+    newTerminal,
+
+    /** Cmd+T: a new terminal in the folder the shown one is in now (else where it started), or in
+     * `fallback` when none is shown. A failed listing keeps the last one's folder. */
+    async newTerminalHere(shell: string, fallback: string) {
       try {
-        const info = await backend.create({
-          command: [shell, "-l"],
-          cwd,
-          env: { TERM: "xterm-256color", COLORTERM: "truecolor" },
-          cols: 80,
-          rows: 24,
-        });
-        lanes({ kind: "created", info });
-        view({ kind: "show", sessionId: info.id });
-      } catch (cause) {
-        fail("creating the terminal")(cause);
+        await listed(backend.list);
+      } catch {
+        // The last listing's folder still serves.
       }
+      const lane = state.lanes.lanes.find((l) => l.id === state.view.shown);
+      await newTerminal(shell, lane ? (lane.liveCwd ?? lane.cwd) : fallback);
     },
 
     select: (sessionId: string) => view({ kind: "show", sessionId }),

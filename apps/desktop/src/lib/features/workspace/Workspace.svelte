@@ -8,6 +8,7 @@
     folderSuggestions,
     onCloseView,
     onNewTerminal,
+    onFocusFolder,
     onQuitRequested,
     preferencesLoad,
     preferencesSave,
@@ -113,13 +114,20 @@
       toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
-    const stopNewTerminalListening = onNewTerminal(() => folderInput.focusField()).catch((cause) => {
+    const stopNewTerminalListening = onNewTerminal(() => {
+      if (shell) void workspace.newTerminalHere(shell, folder);
+    }).catch((cause) => {
       toasts.push(`listening for Cmd+T: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
+    const stopFocusFolderListening = onFocusFolder(() => folderInput.focusField()).catch((cause) => {
+      toasts.push(`listening for Cmd+L: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
     return () => {
       window.removeEventListener("focus", refresh);
       stopNewTerminalListening.then((stop) => stop());
+      stopFocusFolderListening.then((stop) => stop());
       stopAutoRefresh();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
