@@ -67,7 +67,7 @@
   }
   li {
     display: flex;
-    border-bottom: 1px solid #2a2a2a;
+    border-bottom: 1px solid var(--k-border);
   }
   button {
     display: grid;
@@ -91,7 +91,7 @@
     opacity: 1;
   }
   button.active {
-    background: #26303d;
+    background: var(--k-selection);
   }
   .title,
   .git,
@@ -109,7 +109,7 @@
     opacity: 0.65;
   }
   .git {
-    color: #d2a8ff;
+    color: var(--k-accent-soft);
   }
   .dot {
     grid-row: 1;
@@ -119,10 +119,10 @@
     border-radius: 50%;
   }
   .dot.running {
-    background: #3fb950;
+    background: var(--k-success);
   }
   .dot.exited {
-    background: #8b949e;
+    background: var(--k-idle);
   }
   .empty {
     padding: 8px;

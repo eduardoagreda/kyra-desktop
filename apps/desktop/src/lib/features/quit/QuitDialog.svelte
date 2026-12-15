@@ -73,16 +73,16 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background: rgb(0 0 0 / 55%);
+    background: var(--k-shadow);
     z-index: 20;
   }
   .dialog {
     width: min(440px, 90vw);
     padding: 16px 18px;
-    border: 1px solid #3a3a3a;
+    border: 1px solid var(--k-border);
     border-radius: 8px;
-    background: #1c1c1c;
-    color: #ddd;
+    background: var(--k-surface);
+    color: var(--k-text);
     font: 13px system-ui, sans-serif;
     outline: none;
   }
@@ -112,13 +112,13 @@
   }
   button {
     padding: 4px 14px;
-    border: 1px solid #444;
+    border: 1px solid var(--k-border);
     border-radius: 4px;
-    background: #2a2a2a;
+    background: var(--k-raised);
     color: inherit;
   }
   button.primary {
-    background: #26303d;
-    border-color: #3b5070;
+    background: var(--k-accent-strong);
+    border-color: var(--k-accent);
   }
 </style>

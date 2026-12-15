@@ -77,17 +77,17 @@
     padding: 4px 0;
     overflow-y: auto;
     list-style: none;
-    border: 1px solid #2a2a2a;
+    border: 1px solid var(--k-border);
     border-radius: 6px;
-    background: #1b1f26;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    background: var(--k-raised);
+    box-shadow: 0 6px 20px var(--k-shadow);
   }
   ul[hidden] {
     display: none;
   }
   li {
     padding: 4px 10px;
-    color: #ddd;
+    color: var(--k-text);
     font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
     white-space: nowrap;
     overflow: hidden;
@@ -96,6 +96,6 @@
   }
   li:hover,
   li[aria-selected="true"] {
-    background: #2a3240;
+    background: var(--k-selection);
   }
 </style>
