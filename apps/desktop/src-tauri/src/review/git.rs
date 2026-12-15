@@ -63,7 +63,7 @@ const CAUSES: [(&str, &str); 7] = [
 ];
 
 /// Placed before every subcommand.
-const GLOBAL_ARGS: [&str; 11] = [
+const GLOBAL_ARGS: [&str; 13] = [
     "--no-optional-locks",
     "--no-pager",
     // A path is only itself: no `*`, no `:(top)` magic.
@@ -78,6 +78,9 @@ const GLOBAL_ARGS: [&str; 11] = [
     // Blank context lines print as an empty line instead of a single space, which a reader of the hunks would skip.
     "-c",
     "diff.suppressBlankEmpty=false",
+    // By name. A configured order would move a file's patch away from the start, and one that is missing fails.
+    "-c",
+    "diff.orderFile=/dev/null",
 ];
 
 /// Goes before the subcommand when an argument is a name git printed. On a Mac git recomposes the accents of its

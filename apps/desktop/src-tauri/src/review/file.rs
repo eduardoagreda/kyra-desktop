@@ -6,25 +6,28 @@
 //! base has is read through an index that holds it as the base does, as the list does.
 //!
 //! They differ in two places. An empty file is text with no lines, even where git calls its kind binary and the list
-//! has no counts. And the list stops counting untracked files past its budget, while the view reads the one it is
-//! asked for.
+//! has no counts. And the list does not count an untracked file that is too big or past its budget, while the view
+//! shows what it can of the one it is asked for.
 
 use super::changes::{
     empty_tree, is_deleted, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,
 };
-use super::git::{Git, EXACT_NAMES};
+use super::git::{Git, Head, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Files above this size (on disk or in the base) are shown as changes with context only.
 pub const WHOLE_FILE_LIMIT: u64 = 2_097_152;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
+/// How much of a patch is read. Two sides within `WHOLE_FILE_LIMIT` always fit: at worst every line is empty and takes
+/// two bytes. A longer patch is of a file too big to show whole, and the rest of it is not needed.
+const PATCH_LIMIT: usize = 4 * WHOLE_FILE_LIMIT as usize + 64 * 1024;
 /// Context lines around a change when the file is too big to show whole.
 const CONTEXT: u32 = 3;
 
@@ -67,18 +70,16 @@ pub enum FileView {
     Gone,
 }
 
-/// `path` under `root`; refuses absolute paths and any `..`.
+/// `path` under `root`; refuses absolute paths, any `..` and any spelling git does not use.
 pub fn inside(root: &Path, path: &str) -> Result<PathBuf> {
     relative(path)?;
     Ok(root.join(path))
 }
 
-/// Only a plain relative path with no `..`.
+/// Only a relative path as git writes it. Another spelling (`./a`, `a//b`, `a/`) would open the same file but match
+/// nothing git prints, and a changed file would look unchanged.
 fn relative(path: &str) -> Result<()> {
-    let plain = Path::new(path)
-        .components()
-        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
-    if path.is_empty() || !plain {
+    if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
         bail!("{path:?} is not a path inside the checkout");
     }
     Ok(())
@@ -169,24 +170,24 @@ pub fn file_view(
     }
     let out = out?;
     // A type change prints each side on its own, and an empty one prints nothing even when git calls it binary.
-    if sections(&out).len() == 2 && has_no_counts(&numstat(git, root, &[base, "--", path])?) {
+    if sections(&out.bytes).len() == 2 && has_no_counts(&numstat(git, root, &[base, "--", path])?) {
         return Ok(FileView::Binary);
     }
-    if has_line(&out, b"@@ ") || has_line(&out, b"Binary files ") {
-        return from_diff(out, big, &tracked);
+    if has_line(&out.bytes, b"@@ ") || has_line(&out.bytes, b"Binary files ") {
+        return from_diff(&out, big, &tracked);
     }
     let empty = FileView::Text {
         lines: Vec::new(),
         partial: false,
     };
     // An empty file that went away: nothing to show, but not nothing at all.
-    if has_line(&out, b"deleted file mode") {
+    if has_line(&out.bytes, b"deleted file mode") {
         return Ok(empty);
     }
     // Git has nothing to print: the content did not change (a new mode, a new name), or it does not know the file.
     // What git makes of the file (filters, encoding, attributes) is what it prints against the empty tree.
     let content = entry_patch(git, root, &empty_tree(git, root)?, &everything(), path)?;
-    if content.is_empty() {
+    if content.bytes.is_empty() {
         // Git has no entry for it: not on disk, or ignored.
         return match disk {
             // The list's stand-in for bytes that are not UTF-8: the name it came from cannot be asked for.
@@ -197,7 +198,7 @@ pub fn file_view(
             _ => Ok(raw(LineKind::Same)),
         };
     }
-    if has_line(&content, b"Binary files ") {
+    if has_line(&content.bytes, b"Binary files ") {
         return Ok(FileView::Binary);
     }
     // The same as the old name held, whose attributes also have a say in what is binary. Read from there: git may
@@ -206,26 +207,29 @@ pub fn file_view(
         Some(pair) => pair.old_content(git, root, base)?,
         None => content,
     };
-    if has_line(&content, b"Binary files ") {
+    if has_line(&content.bytes, b"Binary files ") {
         return Ok(FileView::Binary);
     }
-    Ok(unchanged(hunks(&content), big))
+    Ok(unchanged(&content, big))
 }
 
 /// A file git printed as all of one side, when the other side is the same.
-fn unchanged(lines: Vec<Line>, big: bool) -> FileView {
-    let lines = lines
-        .into_iter()
-        .map(|line| Line {
-            kind: LineKind::Same,
-            old: line.old.or(line.new),
-            new: line.new.or(line.old),
-            ..line
-        })
-        .collect();
+fn unchanged(content: &Head, big: bool) -> FileView {
+    let (mut lines, over) = hunks(&content.bytes, room(big));
+    for line in &mut lines {
+        line.kind = LineKind::Same;
+        line.old = line.old.or(line.new);
+        line.new = line.new.or(line.old);
+    }
+    text_view(lines, big, content.cut || over)
+}
+
+/// The lines to show. With `more` after them, or of a `big` file, they are only a part.
+fn text_view(lines: Vec<Line>, big: bool, more: bool) -> FileView {
+    let partial = big || more;
     FileView::Text {
-        lines: if big { cap(lines) } else { lines },
-        partial: big,
+        lines: if partial { cap(lines, more) } else { lines },
+        partial,
     }
 }
 
@@ -240,7 +244,7 @@ struct Pair<'a> {
 
 impl Pair<'_> {
     /// The patch between the two, nothing when they hold the same.
-    fn patch(&self, git: &Git, root: &Path, base: &str, context: &str) -> Result<Vec<u8>> {
+    fn patch(&self, git: &Git, root: &Path, base: &str, context: &str) -> Result<Head> {
         let old = format!("{base}:{}", self.old);
         if self.new.is_submodule {
             // Git only pairs a submodule with the same commit, which is not an object of this repo to compare.
@@ -249,10 +253,11 @@ impl Pair<'_> {
                 &[&EXACT_NAMES[..], &["rev-parse", "--verify", &old]].concat(),
             )?;
             let line = [b"+Subproject commit ", id.trim_ascii()].concat();
-            if !has_line(&entry_patch(git, root, base, context, self.path)?, &line) {
+            let patch = entry_patch(git, root, base, context, self.path)?;
+            if !has_line(&patch.bytes, &line) {
                 bail!("{} is not the submodule it was paired with", self.path);
             }
-            return Ok(Vec::new());
+            return Ok(nothing());
         }
         // Both sides keep their names, and with them their attributes.
         let staged = format!(":0:{}", self.path);
@@ -264,17 +269,17 @@ impl Pair<'_> {
         } else {
             args.extend([&old, &staged, "--"]);
         }
-        git.run(root, &args)
+        git.run_head(root, &args, PATCH_LIMIT)
     }
 
     /// The old content, printed whole as an addition.
-    fn old_content(&self, git: &Git, root: &Path, base: &str) -> Result<Vec<u8>> {
+    fn old_content(&self, git: &Git, root: &Path, base: &str) -> Result<Head> {
         let (empty, context) = (empty_tree(git, root)?, everything());
         let mut args = EXACT_NAMES.to_vec();
         args.extend(["diff", &context, "--no-renames"]);
         args.extend(DIFF_FLAGS);
         args.extend([&empty, base, "--", self.old]);
-        git.run(root, &args)
+        git.run_head(root, &args, PATCH_LIMIT)
     }
 }
 
@@ -305,33 +310,51 @@ fn has_no_counts(numstat: &[u8]) -> bool {
     numstat.starts_with(b"-\t-\t")
 }
 
+fn nothing() -> Head {
+    Head {
+        bytes: Vec::new(),
+        cut: false,
+    }
+}
+
 /// The patch of the one entry `path` in `git diff <commit>`, or nothing when git prints none for it. Limiting the
 /// diff to `path` still matches whatever lies beneath it, so the raw records tell which part of the patch is its.
-fn entry_patch(git: &Git, root: &Path, commit: &str, context: &str, path: &str) -> Result<Vec<u8>> {
+fn entry_patch(git: &Git, root: &Path, commit: &str, context: &str, path: &str) -> Result<Head> {
     let mut args = EXACT_NAMES.to_vec();
-    args.extend(["diff", "--patch-with-raw", "-z", context, "--no-renames"]);
+    args.extend(["diff", "--patch-with-raw", "--no-abbrev", "-z"]);
+    args.extend([context, "--no-renames"]);
     args.extend(DIFF_FLAGS);
     args.extend([commit, "--", path]);
-    let out = git.run(root, &args)?;
-    let (entries, rest) = raw_entries(&out);
+    let out = git.run_head(root, &args, PATCH_LIMIT)?;
+    let (entries, rest) = raw_entries(&out.bytes);
+    // An empty record ends the raw part.
+    let patch = rest.strip_prefix(b"\0").unwrap_or(rest);
+    if out.cut && patch.is_empty() {
+        bail!("too many files changed beneath {path} to tell its own change");
+    }
     let Some(at) = entries
         .iter()
         .position(|entry| entry.path == path.as_bytes())
     else {
-        return Ok(Vec::new());
+        return Ok(nothing());
     };
-    // An empty record ends the raw part.
-    let patch = rest.strip_prefix(b"\0").unwrap_or(rest);
     if entries.len() == 1 {
-        return Ok(patch.to_vec());
+        return Ok(Head {
+            bytes: patch.to_vec(),
+            cut: out.cut,
+        });
     }
     // A name with others beneath it is on one side and they are on the other: additions and deletions, which
-    // print one section each.
+    // print one section each, in order of name. So its own comes first, and a cut falls in it or after it.
     let sections = sections(patch);
-    if sections.len() != entries.len() {
-        bail!("could not tell which part of git's diff belongs to {path}");
-    }
-    Ok(sections[at].to_vec())
+    let found = match sections.get(at) {
+        Some(found) if out.cut || sections.len() == entries.len() => found,
+        _ => bail!("could not tell which part of git's diff belongs to {path}"),
+    };
+    Ok(Head {
+        bytes: found.to_vec(),
+        cut: out.cut && at + 1 == sections.len(),
+    })
 }
 
 /// A patch cut at each `diff ` line. A line of a hunk starts with a space, `+`, `-` or `\`, never with `diff`.
@@ -389,57 +412,52 @@ fn has_line(out: &[u8], prefix: &[u8]) -> bool {
 }
 
 /// The lines of a diff `git` printed. `rerun` prints it again with another amount of context.
-fn from_diff(out: Vec<u8>, big: bool, rerun: &dyn Fn(&str) -> Result<Vec<u8>>) -> Result<FileView> {
-    if has_line(&out, b"Binary files ") {
+fn from_diff(out: &Head, big: bool, rerun: &dyn Fn(&str) -> Result<Head>) -> Result<FileView> {
+    if has_line(&out.bytes, b"Binary files ") {
         return Ok(FileView::Binary);
     }
-    let mut lines = hunks(&out);
-    if let [old, new] = sections(&out)[..] {
-        join_type_change(&mut lines, old, new)?;
+    let (mut lines, over) = hunks(&out.bytes, room(big));
+    let mut more = out.cut || over;
+    if big && !more && trailing_context(&lines) == CONTEXT as usize {
+        // The context after the last change fills up exactly when lines may follow it: one more line tells.
+        let wider = rerun(&format!("-U{}", CONTEXT + 1))?;
+        let (wider_lines, _) = hunks(&wider.bytes, |_| true);
+        more = wider.cut || trailing_context(&wider_lines) > CONTEXT as usize;
     }
-    // The context after the last change fills up exactly when lines may follow it: one more line tells.
-    if big && trailing_context(&lines) == CONTEXT as usize {
-        let wider = hunks(&rerun(&format!("-U{}", CONTEXT + 1))?);
-        if trailing_context(&wider) > CONTEXT as usize {
-            lines.push(gap());
-        }
+    // Only a whole view has to have the list's counts.
+    if let ([old, new], false) = (&sections(&out.bytes)[..], big || more) {
+        lines = join_type_change(lines, old, new)?;
     }
-    if big {
-        lines = cap(lines);
-    }
-    Ok(FileView::Text {
-        lines,
-        partial: big,
-    })
+    Ok(text_view(lines, big, more))
 }
 
-/// A file that became a link, or the reverse, prints as all of one removed and then all of the other added, but
-/// the list counts a line both have as unchanged. A link is one line with no newline after it, so that can only be
-/// the last one.
-fn join_type_change(lines: &mut Vec<Line>, old: &[u8], new: &[u8]) -> Result<()> {
+/// A type change (a file, a link, a submodule) prints as all of one removed and then all of the other added, but the
+/// list counts a line both have as unchanged. A link and a submodule are one line, so there is at most one to join.
+fn join_type_change(mut lines: Vec<Line>, old: &[u8], new: &[u8]) -> Result<Vec<Line>> {
     let (old, new) = (side(old), side(new));
     let (olds, news): (Vec<_>, Vec<_>) = (
         old.split_inclusive(|b| *b == b'\n').collect(),
         new.split_inclusive(|b| *b == b'\n').collect(),
     );
-    let (few, many) = if olds.len() < news.len() {
-        (&olds, &news)
-    } else {
-        (&news, &olds)
+    let Some((i, j)) = olds.iter().enumerate().find_map(|(i, line)| {
+        let j = news.iter().position(|other| other == line)?;
+        Some((i, j))
+    }) else {
+        return Ok(lines);
     };
-    if few.len() > 1 && few.iter().any(|line| many.contains(line)) {
+    // A link whose target has newlines: more than one line could be shared.
+    if olds.len() > 1 && news.len() > 1 {
         bail!("could not tell which lines a file and its link share");
     }
-    if few.len() == 1 && few.last() == many.last() {
-        let added = lines.pop();
-        let removed = lines.remove(olds.len() - 1);
-        lines.extend(added.map(|line| Line {
-            kind: LineKind::Same,
-            old: removed.old,
-            ..line
-        }));
-    }
-    Ok(())
+    let mut added = lines.split_off(olds.len());
+    let removed = lines.remove(i);
+    added[j].kind = LineKind::Same;
+    added[j].old = removed.old;
+    // One of the two sides had only this line, so the order of the other one is the order of all.
+    let after = lines.split_off(i);
+    lines.extend(added);
+    lines.extend(after);
+    Ok(lines)
 }
 
 /// The content of the only side a patch section has.
@@ -459,15 +477,29 @@ fn side(section: &[u8]) -> Vec<u8> {
     content
 }
 
-/// Stops at the last whole line that keeps the text within `WHOLE_FILE_LIMIT`, and says lines follow.
-fn cap(mut lines: Vec<Line>) -> Vec<Line> {
-    let mut bytes = 0;
-    let over = lines.iter().position(|line| {
-        bytes += line.text.len() + 1;
-        bytes as u64 > WHOLE_FILE_LIMIT
-    });
-    if let Some(at) = over {
-        lines.truncate(at);
+/// Is there room for one more line? A `big` file is shown up to `WHOLE_FILE_LIMIT` in all; any other is whole while
+/// each of its sides, as text to show, is within it. Bytes that are not UTF-8 and filters can make it longer than the
+/// file was.
+fn room(big: bool) -> impl FnMut(&Line) -> bool {
+    let (mut all, mut old, mut new) = (0, 0, 0);
+    move |line| {
+        let len = line.text.len() as u64 + 1;
+        all += len;
+        old += line.old.map_or(0, |_| len);
+        new += line.new.map_or(0, |_| len);
+        // The last line may have no newline to count.
+        let used = if big { all } else { old.max(new) - 1 };
+        used <= WHOLE_FILE_LIMIT
+    }
+}
+
+/// Stops at the last whole line that keeps the text within `WHOLE_FILE_LIMIT`. Ends in a gap when that, or `more`,
+/// leaves lines out.
+fn cap(mut lines: Vec<Line>, more: bool) -> Vec<Line> {
+    let mut fits = room(true);
+    let over = lines.iter().position(|line| !fits(line));
+    lines.truncate(over.unwrap_or(lines.len()));
+    if more || over.is_some() {
         lines.pop_if(|last| last.kind == LineKind::Gap);
         lines.push(gap());
     }
@@ -583,6 +615,8 @@ fn whole(kind: LineKind, bytes: &[u8], truncated: bool) -> FileView {
             .map_or(0, |at| at + 1)];
     }
     let mut lines = Vec::new();
+    let mut fits = room(truncated);
+    let mut more = truncated;
     for (index, raw) in split_lines(text).enumerate() {
         let number = Some(index as u32 + 1);
         let (old, new) = match kind {
@@ -590,20 +624,19 @@ fn whole(kind: LineKind, bytes: &[u8], truncated: bool) -> FileView {
             LineKind::Del => (number, None),
             _ => (number, number),
         };
-        lines.push(Line {
+        let line = Line {
             kind,
             old,
             new,
             text: text_of(raw),
-        });
+        };
+        if !fits(&line) {
+            more = true;
+            break;
+        }
+        lines.push(line);
     }
-    if truncated {
-        lines.push(gap());
-    }
-    FileView::Text {
-        lines,
-        partial: truncated,
-    }
+    text_view(lines, truncated, more)
 }
 
 /// Lines split on `\n` only; the empty piece after a final newline is not a line.
@@ -632,15 +665,15 @@ fn gap() -> Line {
 }
 
 /// The lines of every hunk, with a gap before the first and between hunks when lines were left out there (the
-/// one after the last is the caller's to tell). Anything before the first `@@` is a header.
-fn hunks(out: &[u8]) -> Vec<Line> {
+/// one after the last is the caller's to tell). Anything before the first `@@` is a header. Stops at the first line that
+/// does not fit, and says so.
+fn hunks(out: &[u8], mut fits: impl FnMut(&Line) -> bool) -> (Vec<Line>, bool) {
     let mut lines = Vec::new();
     let (mut old, mut new) = (1u32, 1u32);
     let mut started = false;
-    let mut pieces: Vec<&[u8]> = out.split(|b| *b == b'\n').collect();
-    // What follows the last newline.
-    pieces.pop();
-    for raw in pieces {
+    // What follows the last newline is not a whole line.
+    let end = out.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    for raw in out[..end].split(|b| *b == b'\n') {
         if raw.starts_with(b"@@ ") {
             let (start_old, start_new) = header(raw).unwrap_or((old, new));
             let hidden = if started {
@@ -663,39 +696,27 @@ fn hunks(out: &[u8]) -> Vec<Line> {
         }
         // An empty line is a blank context line git was told to print without its space.
         let (marker, text) = raw.split_first().map_or((b' ', raw), |(m, t)| (*m, t));
-        match marker {
-            b' ' => {
-                lines.push(Line {
-                    kind: LineKind::Same,
-                    old: Some(old),
-                    new: Some(new),
-                    text: text_of(text),
-                });
-                (old, new) = (old + 1, new + 1);
-            }
-            b'-' => {
-                lines.push(Line {
-                    kind: LineKind::Del,
-                    old: Some(old),
-                    new: None,
-                    text: text_of(text),
-                });
-                old += 1;
-            }
-            b'+' => {
-                lines.push(Line {
-                    kind: LineKind::Add,
-                    old: None,
-                    new: Some(new),
-                    text: text_of(text),
-                });
-                new += 1;
-            }
+        let (kind, in_old, in_new) = match marker {
+            b' ' => (LineKind::Same, true, true),
+            b'-' => (LineKind::Del, true, false),
+            b'+' => (LineKind::Add, false, true),
             // `\ No newline at end of file`.
-            _ => {}
+            _ => continue,
+        };
+        let line = Line {
+            kind,
+            old: in_old.then_some(old),
+            new: in_new.then_some(new),
+            text: text_of(text),
+        };
+        if !fits(&line) {
+            return (lines, true);
         }
+        lines.push(line);
+        old += u32::from(in_old);
+        new += u32::from(in_new);
     }
-    lines
+    (lines, false)
 }
 
 /// The first line of each side of `@@ -a[,b] +c[,d] @@`. A side with no lines names the line before.

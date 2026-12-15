@@ -293,6 +293,7 @@ fn a_hostile_git_config_changes_nothing() {
         ("diff.ts.algorithm", "patience"),
         ("diff.suppressBlankEmpty", "true"),
         ("diff.mnemonicPrefix", "true"),
+        ("diff.orderFile", "/nonexistent"),
         ("status.showUntrackedFiles", "no"),
         ("core.fsmonitor", "/usr/bin/false"),
     ] {
@@ -684,8 +685,10 @@ fn an_untracked_symlink_counts_one_line_and_is_not_followed() {
     std::os::unix::fs::symlink("target.txt", repo.path().join("link")).expect("symlink");
     std::os::unix::fs::symlink("/nonexistent/place", repo.path().join("dangling"))
         .expect("symlink");
+    std::os::unix::fs::symlink("two\nlines", repo.path().join("odd")).expect("symlink");
     let list = changes_of(&repo);
     assert_eq!(file(&list, "link").added, Some(1));
+    assert_eq!(file(&list, "odd").added, Some(2), "as the view shows it");
     assert_eq!(file(&list, "dangling").added, Some(1));
     assert_eq!(file(&list, "target.txt").added, Some(3));
 }
