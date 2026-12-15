@@ -48,8 +48,8 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | T7 | S3, S4, S8, S9 | Task 7: salir sin matar + restaurar | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda); prueba a mano pendiente (con T6) | dfa6205, 3b66535 |
 | T8 | S4 | Task 8: línea base de RAM | delegada (script) + con el autor (mediciones) | script hecho, revisión aprobada (1 ronda); mediciones pendientes; script corregido a `footprint` (verificado contra `footprint -p`: 6960 KiB = 6960 KiB) | 40040aa, a2dcd1d, aa81774 |
 | T6-fix | S2, S3, S8 | Ronda de corrección: entrada ordenada por una conexión por sesión, "Restoring…", log con hora | delegada (subagente opus + revisor) | hecha, revisión aprobada (1 ronda); "Restoring…" se prueba a mano | 9d2e0bd, 897fa95, 2e2a3c9, f3a5e0d, 6263e43 |
-| T10 | S11, S12 | Sesión terminada: solo lectura, × para quitarla; entorno propio de Kyra | delegada (subagente + revisor), razón: respaldo de contexto | en curso | — |
-| T11 | S13, S14 | Cmd+W cierra pestaña; carpeta inexistente se rechaza | delegada (subagente + revisor), razón: respaldo de contexto | pendiente, después de T10 | — |
+| T10 | S11, S12 | Sesión terminada: solo lectura, × para quitarla; entorno propio de Kyra | delegada (subagente + revisor), razón: respaldo de contexto | hecha, revisión aprobada (1 ronda); falta verla a mano | da0700b, cc45082, d022c4f, a4a7035, 67db868, 0bc8823 |
+| T11 | S13, S14 | Cmd+W cierra pestaña; carpeta inexistente se rechaza | delegada (subagente + revisor), razón: respaldo de contexto | en espera: depende de la decisión sobre las pestañas | — |
 | T9 | S10 | Inicio de la sesión en el carril | inline (cambio chico de UI) | hecha: RED observado, 6 mutaciones matadas; se ve a mano en la sentada | d9b592d |
 
 Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold generado). Los commits siguen siendo por unidad de trabajo, reviewables; la integración es un merge local a `main`.
