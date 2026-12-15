@@ -6,6 +6,7 @@
   import { terminalFont, terminalTheme } from "../../platform/theme";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
   import { encodeBinary, encodeInput } from "./input";
+  import { wordJump } from "./keys";
   import { createTerminalSession } from "./session";
   import { useShellWidths, WIDTH_OPTIONS } from "./widths";
 
@@ -51,6 +52,13 @@
       alreadyExited: exited,
     });
 
+    term.attachCustomKeyEventHandler((ev) => {
+      const sequence = wordJump(ev);
+      if (sequence === null) return true;
+      ev.preventDefault();
+      session.type(encodeInput(sequence));
+      return false;
+    });
     const input = term.onData((data) => session.type(encodeInput(data)));
     const binary = term.onBinary((data) => session.type(encodeBinary(data)));
     const resize = term.onResize(({ cols, rows }) => session.resize(cols, rows));
