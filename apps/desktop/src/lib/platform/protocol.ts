@@ -1,0 +1,55 @@
+// Wire shapes of the daemon protocol as serde emits them (externally tagged enums, base64 bytes).
+
+export type SessionStatus = "Running" | { Exited: { code: number | null } };
+
+/** The git checkout a folder is in; absent fields come across as missing or null. */
+export type GitPlace = {
+  repo: string;
+  branch?: string | null;
+  /** Short commit id when HEAD is detached. */
+  detached?: string | null;
+  /** Linked worktree name; absent in the main checkout. */
+  worktree?: string | null;
+};
+
+export type SessionInfo = {
+  id: string;
+  command: string[];
+  cwd: string;
+  created_at: string;
+  status: SessionStatus;
+  /** Where the terminal is now; only a listing carries these, and only for a running session. */
+  live_cwd?: string | null;
+  foreground?: string | null;
+  git?: GitPlace | null;
+};
+
+/** An agent in front of a running session and what it and its processes weigh. */
+export type AgentInfo = { session_id: string; name: string; footprint_kib: number };
+
+export type SpawnSpec = {
+  command: string[];
+  cwd: string;
+  env: Record<string, string>;
+  cols: number;
+  rows: number;
+};
+
+export type WireMessage =
+  | { Replay: { id: string; data: string } }
+  | { ReplayEnd: { id: string } }
+  | { Output: { id: string; data: string } }
+  | { Exited: { id: string; code: number | null } }
+  | { Error: { code: string; message: string } }
+  | { Created: SessionInfo }
+  | { Sessions: SessionInfo[] }
+  | "Ok";
+
+export type AttachEvent =
+  | { event: "Message"; data: WireMessage }
+  | { event: "Ended"; data: { reason: string } };
+
+export type Defaults = { shell: string; home: string };
+
+/** What Cmd+Q does, from the app's own preferences file. */
+export type Preferences = { confirmQuit: boolean; stopAgents: boolean };

@@ -1,0 +1,144 @@
+<script lang="ts">
+  import type { Lane } from "./lanes";
+  import { gitLine, laneHeading, lanePath, laneStatus } from "./place";
+  import { formatStarted } from "./started";
+
+  let {
+    lanes,
+    home,
+    shownId,
+    onSelect,
+    onClose,
+  }: {
+    lanes: Lane[];
+    /** The user's home folder, shown as `~`; empty while unknown. */
+    home: string;
+    /** The lane whose terminal the pane shows; highlighted. */
+    shownId: string | null;
+    onSelect: (id: string) => void;
+    onClose: (id: string) => void;
+  } = $props();
+
+  // Re-render once a minute so "Started N days ago" advances without a reload.
+  let now = $state(new Date());
+  $effect(() => {
+    const timer = setInterval(() => (now = new Date()), 60_000);
+    return () => clearInterval(timer);
+  });
+</script>
+
+<ul class="lanes" aria-label="Sessions">
+  {#each lanes as lane (lane.id)}
+    {@const started = formatStarted(lane.createdAt, now)}
+    {@const git = gitLine(lane)}
+    {@const path = lanePath(lane, home)}
+    <li>
+      <button class:active={lane.id === shownId}
+        aria-current={lane.id === shownId ? "true" : undefined} onclick={() => onSelect(lane.id)}
+        title={lane.liveCwd ?? lane.cwd}>
+        <span class="dot {lane.status}" aria-hidden="true"></span>
+        <span class="title">{laneHeading(lane, home)}</span>
+        {#if git}
+          <span class="git">{git}</span>
+        {/if}
+        <span class="status">{laneStatus(lane)}</span>
+        <span class="cwd">{path}</span>
+        {#if started}
+          <span class="started" title={lane.createdAt}>{started}</span>
+        {/if}
+      </button>
+      <button class="forget" aria-label="Close session" title="Close session" onclick={() => onClose(lane.id)}>
+        <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
+          <path d="M2 2 8 8M8 2 2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+      </button>
+    </li>
+  {:else}
+    <li class="empty">No sessions yet</li>
+  {/each}
+</ul>
+
+<style>
+  .lanes {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font: 12px ui-monospace, monospace;
+  }
+  li {
+    position: relative;
+    display: flex;
+    border-bottom: 1px solid var(--k-border);
+  }
+  button {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0 6px;
+    width: 100%;
+    padding: 6px 28px 6px 8px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  /* Small, top-right and red on hover: it removes something, so it must not look like the lane itself. */
+  button.forget {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    grid-template-columns: 1fr;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 4px;
+    color: var(--k-muted);
+  }
+  button.forget:hover,
+  button.forget:focus-visible {
+    background: var(--k-danger);
+    color: var(--k-text);
+  }
+  button.active {
+    background: var(--k-selection);
+  }
+  .title,
+  .git,
+  .cwd,
+  .status,
+  .started {
+    grid-column: 2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cwd,
+  .status,
+  .started {
+    opacity: 0.65;
+  }
+  .git {
+    color: var(--k-accent-soft);
+  }
+  .dot {
+    grid-row: 1;
+    align-self: center;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .dot.running {
+    background: var(--k-success);
+  }
+  .dot.exited {
+    background: var(--k-idle);
+  }
+  .dot.lost {
+    background: var(--k-danger);
+  }
+  .empty {
+    padding: 8px;
+    opacity: 0.6;
+  }
+</style>

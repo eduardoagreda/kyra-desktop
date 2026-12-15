@@ -1,0 +1,85 @@
+// The only module that imports @tauri-apps/api: typed wrappers over the session commands.
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { commandError } from "./errors";
+import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
+
+export { CommandFailed, CommandRefused } from "./errors";
+export type * from "./protocol";
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    throw commandError(command, error);
+  }
+}
+
+export const appDefaults = () => call<Defaults>("app_defaults");
+export const sessionCreate = (spec: SpawnSpec) => call<SessionInfo>("session_create", { spec });
+export const sessionList = () => call<SessionInfo[]>("session_list");
+/** Every session the daemon holds, exited ones included, oldest first. */
+export const sessionRestore = () => call<SessionInfo[]>("session_restore");
+export const sessionDetach = (id: string) => call<void>("session_detach", { id });
+export const sessionKill = (id: string) => call<void>("session_kill", { id });
+/** Drops an exited session from the daemon for good; the daemon refuses a running one. */
+export const sessionForget = (id: string) => call<void>("session_forget", { id });
+/** Folders that complete what was typed, as the text the field should become; never rejects for a bad path. */
+export const folderSuggestions = (input: string) => call<string[]>("folder_suggestions", { input });
+export const sessionResize = (id: string, cols: number, rows: number) =>
+  call<void>("session_resize", { id, cols, rows });
+
+/** `Vec<u8>` crosses as a JSON number array: a Uint8Array inside an argument object would not. */
+export const sessionInput = (id: string, data: Uint8Array) =>
+  call<void>("session_input", { id, data: Array.from(data) });
+
+/** Opens the attach stream; resolves once the backend registered it, events follow on `onEvent`. */
+export function sessionAttach(id: string, onEvent: (event: AttachEvent) => void): Promise<void> {
+  const channel = new Channel<AttachEvent>();
+  channel.onmessage = onEvent;
+  return call<void>("session_attach", { id, channel });
+}
+
+/** The app menu's Close item (Cmd+W) emits this instead of closing the window. */
+export const CLOSE_VIEW_EVENT = "close-view";
+
+/** Calls `handler` on every Cmd+W; resolves to the function that stops listening. */
+export const onCloseView = (handler: () => void): Promise<UnlistenFn> => listen(CLOSE_VIEW_EVENT, () => handler());
+
+/** The app menu's New Terminal item (Cmd+T) emits this. */
+export const NEW_TERMINAL_EVENT = "new-terminal";
+
+/** Calls `handler` on every Cmd+T (a new terminal where the shown one is); resolves to the function that stops listening. */
+export const onNewTerminal = (handler: () => void): Promise<UnlistenFn> =>
+  listen(NEW_TERMINAL_EVENT, () => handler());
+
+/** The app menu's Go to Folder item (Cmd+L) emits this. */
+export const FOCUS_FOLDER_EVENT = "focus-folder";
+
+/** Calls `handler` on every Cmd+L; resolves to the function that stops listening. */
+export const onFocusFolder = (handler: () => void): Promise<UnlistenFn> =>
+  listen(FOCUS_FOLDER_EVENT, () => handler());
+
+/** The backend found the session service gone and started a new one; earlier sessions are lost. */
+export const DAEMON_RESTARTED_EVENT = "daemon-restarted";
+
+/** Calls `handler` on every restart of the session service; resolves to the function that stops listening. */
+export const onDaemonRestarted = (handler: () => void): Promise<UnlistenFn> =>
+  listen(DAEMON_RESTARTED_EVENT, () => handler());
+
+/** Running sessions with an agent (`claude`, `codex`) in front, and what each weighs. */
+export const agentSummary = () => call<AgentInfo[]>("agent_summary");
+/** Stops the agent in front of `id` and its processes; the lane's shell keeps running. */
+export const agentStop = (id: string) => call<void>("agent_stop", { id });
+export const preferencesLoad = () => call<Preferences>("preferences_load");
+export const preferencesSave = (preferences: Preferences) => call<void>("preferences_save", { preferences });
+/** Exits the app; the sessions keep running in the daemon. */
+export const appQuit = () => call<void>("app_quit");
+
+/** The app menu's Quit item (Cmd+Q) emits this instead of quitting. */
+export const QUIT_REQUESTED_EVENT = "quit-requested";
+
+/** Calls `handler` on every Cmd+Q; resolves to the function that stops listening. */
+export const onQuitRequested = (handler: () => void): Promise<UnlistenFn> =>
+  listen(QUIT_REQUESTED_EVENT, () => handler());

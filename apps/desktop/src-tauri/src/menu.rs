@@ -1,0 +1,224 @@
+//! The app menu: the standard macOS items, except that Cmd+W closes the shown view instead of the window
+//! and Cmd+Q asks the frontend to confirm instead of quitting.
+
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Runtime};
+
+/// Menu id of the Close item; the frontend listens for `CLOSE_VIEW_EVENT`.
+pub const CLOSE_VIEW_ID: &str = "close-view";
+pub const CLOSE_VIEW_EVENT: &str = "close-view";
+pub const CLOSE_VIEW_ACCELERATOR: &str = "CmdOrCtrl+W";
+
+/// Menu id of New Terminal; the frontend opens one where the shown terminal is on `NEW_TERMINAL_EVENT`.
+pub const NEW_TERMINAL_ID: &str = "new-terminal";
+pub const NEW_TERMINAL_EVENT: &str = "new-terminal";
+pub const NEW_TERMINAL_ACCELERATOR: &str = "CmdOrCtrl+T";
+
+/// Menu id of Go to Folder; the frontend focuses the folder field on `FOCUS_FOLDER_EVENT`.
+pub const FOCUS_FOLDER_ID: &str = "focus-folder";
+pub const FOCUS_FOLDER_EVENT: &str = "focus-folder";
+pub const FOCUS_FOLDER_ACCELERATOR: &str = "CmdOrCtrl+L";
+
+/// Menu id of Quit; the frontend listens for `QUIT_REQUESTED_EVENT`, confirms, then exits the app itself.
+pub const QUIT_REQUESTED_ID: &str = "quit-requested";
+pub const QUIT_REQUESTED_EVENT: &str = "quit-requested";
+pub const QUIT_ACCELERATOR: &str = "CmdOrCtrl+Q";
+
+/// One menu entry. There is deliberately no Close Window: on Kyra's single window it quits the app.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Entry {
+    About,
+    Hide,
+    HideOthers,
+    ShowAll,
+    /// Emits `QUIT_REQUESTED_EVENT` on `QUIT_ACCELERATOR`; Dock Quit and logout still quit natively.
+    Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Minimize,
+    Zoom,
+    Separator,
+    /// Emits `NEW_TERMINAL_EVENT` on `NEW_TERMINAL_ACCELERATOR`.
+    NewTerminal,
+    /// Emits `FOCUS_FOLDER_EVENT` on `FOCUS_FOLDER_ACCELERATOR`.
+    FocusFolder,
+    /// Emits `CLOSE_VIEW_EVENT` on `CLOSE_VIEW_ACCELERATOR`.
+    CloseView,
+}
+
+/// The menu as data: submenu titles and their entries, in order.
+pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
+    use Entry::*;
+    vec![
+        (
+            app_name.to_string(),
+            vec![About, Separator, Hide, HideOthers, ShowAll, Separator, Quit],
+        ),
+        ("File".into(), vec![NewTerminal, FocusFolder, CloseView]),
+        (
+            "Edit".into(),
+            vec![Undo, Redo, Separator, Cut, Copy, Paste, SelectAll],
+        ),
+        ("Window".into(), vec![Minimize, Zoom]),
+    ]
+}
+
+/// Builds `layout` with Tauri's items; needs a running app, so only `layout` is unit-tested.
+pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let app_name = app.package_info().name.clone();
+    let mut menu = MenuBuilder::new(app);
+    for (title, entries) in layout(&app_name) {
+        let mut submenu = SubmenuBuilder::new(app, title);
+        for entry in entries {
+            submenu = match entry {
+                Entry::About => submenu.about(None),
+                Entry::Hide => submenu.hide(),
+                Entry::HideOthers => submenu.hide_others(),
+                Entry::ShowAll => submenu.show_all(),
+                Entry::Quit => submenu.item(
+                    &MenuItemBuilder::with_id(QUIT_REQUESTED_ID, format!("Quit {app_name}"))
+                        .accelerator(QUIT_ACCELERATOR)
+                        .build(app)?,
+                ),
+                Entry::Undo => submenu.undo(),
+                Entry::Redo => submenu.redo(),
+                Entry::Cut => submenu.cut(),
+                Entry::Copy => submenu.copy(),
+                Entry::Paste => submenu.paste(),
+                Entry::SelectAll => submenu.select_all(),
+                Entry::Minimize => submenu.minimize(),
+                Entry::Zoom => submenu.maximize(),
+                Entry::Separator => submenu.separator(),
+                Entry::NewTerminal => submenu.item(
+                    &MenuItemBuilder::with_id(NEW_TERMINAL_ID, "New Terminal")
+                        .accelerator(NEW_TERMINAL_ACCELERATOR)
+                        .build(app)?,
+                ),
+                Entry::FocusFolder => submenu.item(
+                    &MenuItemBuilder::with_id(FOCUS_FOLDER_ID, "Go to Folder")
+                        .accelerator(FOCUS_FOLDER_ACCELERATOR)
+                        .build(app)?,
+                ),
+                Entry::CloseView => submenu.item(
+                    &MenuItemBuilder::with_id(CLOSE_VIEW_ID, "Close")
+                        .accelerator(CLOSE_VIEW_ACCELERATOR)
+                        .build(app)?,
+                ),
+            };
+        }
+        menu = menu.item(&submenu.build()?);
+    }
+    menu.build()
+}
+
+/// The frontend event a menu item forwards to; `None` for the items handled natively.
+pub fn forwarded_event(id: &str) -> Option<&'static str> {
+    match id {
+        NEW_TERMINAL_ID => Some(NEW_TERMINAL_EVENT),
+        FOCUS_FOLDER_ID => Some(FOCUS_FOLDER_EVENT),
+        CLOSE_VIEW_ID => Some(CLOSE_VIEW_EVENT),
+        QUIT_REQUESTED_ID => Some(QUIT_REQUESTED_EVENT),
+        _ => None,
+    }
+}
+
+/// Forwards New Terminal, Go to Folder, Close and Quit to the frontend; every other item is handled natively.
+pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    if let Some(event) = forwarded_event(id) {
+        if let Err(error) = app.emit(event, ()) {
+            eprintln!("kyra: cannot forward {id} to the window: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries() -> Vec<Entry> {
+        layout("Kyra").into_iter().flat_map(|(_, e)| e).collect()
+    }
+
+    #[test]
+    fn exactly_one_close_item_is_bound_to_cmd_w_and_emits_close_view() {
+        assert_eq!(
+            entries().iter().filter(|e| **e == Entry::CloseView).count(),
+            1
+        );
+        assert_eq!(CLOSE_VIEW_ACCELERATOR, "CmdOrCtrl+W");
+        assert_eq!(CLOSE_VIEW_ID, "close-view");
+        assert_eq!(CLOSE_VIEW_EVENT, "close-view");
+    }
+
+    #[test]
+    fn exactly_one_new_terminal_item_is_bound_to_cmd_t_and_asks_the_frontend() {
+        assert_eq!(
+            entries()
+                .iter()
+                .filter(|e| **e == Entry::NewTerminal)
+                .count(),
+            1
+        );
+        assert_eq!(NEW_TERMINAL_ACCELERATOR, "CmdOrCtrl+T");
+        assert_eq!(forwarded_event(NEW_TERMINAL_ID), Some("new-terminal"));
+        let file = layout("Kyra")
+            .into_iter()
+            .find(|(title, _)| title == "File")
+            .unwrap()
+            .1;
+        assert_eq!(
+            file,
+            vec![Entry::NewTerminal, Entry::FocusFolder, Entry::CloseView]
+        );
+    }
+
+    #[test]
+    fn exactly_one_focus_folder_item_is_bound_to_cmd_l_and_asks_the_frontend() {
+        assert_eq!(
+            entries()
+                .iter()
+                .filter(|e| **e == Entry::FocusFolder)
+                .count(),
+            1
+        );
+        assert_eq!(FOCUS_FOLDER_ACCELERATOR, "CmdOrCtrl+L");
+        assert_eq!(forwarded_event(FOCUS_FOLDER_ID), Some("focus-folder"));
+    }
+
+    #[test]
+    fn exactly_one_quit_item_is_bound_to_cmd_q_and_asks_the_frontend() {
+        assert_eq!(entries().iter().filter(|e| **e == Entry::Quit).count(), 1);
+        assert_eq!(QUIT_ACCELERATOR, "CmdOrCtrl+Q");
+        assert_eq!(forwarded_event(QUIT_REQUESTED_ID), Some("quit-requested"));
+        assert_eq!(forwarded_event(CLOSE_VIEW_ID), Some("close-view"));
+        let native = ["about", "hide", "copy", "paste", ""];
+        assert_eq!(
+            native
+                .iter()
+                .filter(|id| forwarded_event(id).is_some())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn quit_and_the_edit_items_stay_so_cmd_q_and_copy_paste_keep_working() {
+        let all = entries();
+        for kept in [
+            Entry::Quit,
+            Entry::Undo,
+            Entry::Redo,
+            Entry::Cut,
+            Entry::Copy,
+            Entry::Paste,
+            Entry::SelectAll,
+            Entry::Minimize,
+        ] {
+            assert_eq!(all.iter().filter(|e| **e == kept).count(), 1, "{kept:?}");
+        }
+    }
+}

@@ -1,0 +1,59 @@
+//! Wiring only: connect to the daemon, install the app menu, register the commands, hook app exit.
+
+pub mod commands;
+pub mod daemon;
+pub mod lifecycle;
+pub mod menu;
+
+use commands::session::{self, AppState};
+use commands::{agents, defaults, preferences, quit, suggest};
+use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
+use std::sync::Arc;
+use tauri::{Emitter, Manager, RunEvent};
+
+/// Emitted when a request found the daemon gone and a new one was started; its sessions are lost.
+pub const DAEMON_RESTARTED_EVENT: &str = "daemon-restarted";
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .menu(menu::build)
+        .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?
+                .with_on_respawn(move || {
+                    let _ = handle.emit(DAEMON_RESTARTED_EVENT, ());
+                });
+            app.manage(AppState {
+                client: Arc::new(client),
+                attachments: Arc::new(Attachments::default()),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            session::session_create,
+            session::session_list,
+            session::session_restore,
+            session::session_attach,
+            session::session_detach,
+            session::session_input,
+            session::session_resize,
+            session::session_kill,
+            session::session_forget,
+            defaults::app_defaults,
+            suggest::folder_suggestions,
+            agents::agent_summary,
+            agents::agent_stop,
+            preferences::preferences_load,
+            preferences::preferences_save,
+            quit::app_quit,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let (RunEvent::Exit, Some(state)) = (event, app.try_state::<AppState>()) {
+                lifecycle::on_app_exit(&state.attachments);
+            }
+        });
+}

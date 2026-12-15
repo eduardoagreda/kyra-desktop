@@ -1,0 +1,38 @@
+// Kyra's palette, sampled from docs/design/kyra-reference.png. The only place a color is written.
+export const palette = {
+  canvas: "#17161f",
+  surface: "#212130",
+  raised: "#2b2a3d",
+  border: "#36354e",
+  text: "#f4f1fd",
+  muted: "#a8a3c7",
+  accent: "#8767ed",
+  accentStrong: "#795bdd",
+  accentSoft: "#a497f6",
+  danger: "#dd5961",
+  success: "#3fb950",
+  idle: "#8b8aa3",
+  shadow: "rgb(8 7 16 / 55%)",
+  selection: "rgb(135 103 237 / 35%)",
+} as const;
+
+export const terminalTheme = {
+  background: palette.canvas,
+  foreground: palette.text,
+  cursor: palette.accent,
+  cursorAccent: palette.canvas,
+  selectionBackground: palette.selection,
+};
+
+export const terminalFont = {
+  fontSize: 13,
+  fontFamily: '"SF Mono", Menlo, Monaco, monospace',
+};
+
+const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+/** `:root` block exposing each palette color as `--k-<name>` for component styles. */
+export function cssVariables(): string {
+  const lines = Object.entries(palette).map(([name, value]) => `  --k-${kebab(name)}: ${value};`);
+  return `:root {\n${lines.join("\n")}\n}`;
+}
