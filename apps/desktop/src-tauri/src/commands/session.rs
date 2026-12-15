@@ -1,6 +1,7 @@
-//! Session commands: one request to the daemon each (input on its session's channel), errors returned to the UI as text.
+//! Session commands: one request to the daemon each (input on its session's channel); errors cross to the UI
+//! as text, or as `{ code, message }` when the message is meant for the user as is.
 
-use super::folder::expand_home;
+use super::folder::resolve_folder;
 use crate::daemon::{AttachEvent, Attachments, DaemonClient};
 use crate::lifecycle;
 use anyhow::{anyhow, Result};
@@ -16,15 +17,37 @@ pub struct AppState {
     pub attachments: Arc<Attachments>,
 }
 
-/// An error crossing the IPC boundary: the full cause chain as one string.
+/// An error crossing the IPC boundary: a refusal's code and human message, or else the full cause chain.
 #[derive(Debug, Serialize)]
-pub struct CommandError(String);
+#[serde(untagged)]
+pub enum CommandError {
+    Refused { code: String, message: String },
+    Failed(String),
+}
 
 impl From<anyhow::Error> for CommandError {
     fn from(error: anyhow::Error) -> Self {
-        CommandError(format!("{error:#}"))
+        match error.downcast::<DaemonRefusal>() {
+            Ok(DaemonRefusal { code, message }) => CommandError::Refused { code, message },
+            Err(error) => CommandError::Failed(format!("{error:#}")),
+        }
     }
 }
+
+/// The daemon's `Error` reply, kept typed so its message reaches the user without internals around it.
+#[derive(Debug)]
+struct DaemonRefusal {
+    code: String,
+    message: String,
+}
+
+impl std::fmt::Display for DaemonRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "daemon error {}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for DaemonRefusal {}
 
 /// Runs a blocking daemon call off the async runtime.
 async fn blocking<T: Send + 'static>(
@@ -39,20 +62,24 @@ async fn blocking<T: Send + 'static>(
 /// Turns the daemon's `Error` reply into a Rust error.
 fn reply(message: Message) -> Result<Message> {
     match message {
-        Message::Error { code, message } => Err(anyhow!("daemon error {code}: {message}")),
+        Message::Error { code, message } => Err(DaemonRefusal { code, message }.into()),
         other => Ok(other),
     }
 }
 
-/// `~` in the folder means home; with `HOME` unset it passes as typed and the daemon refuses it.
+/// The folder is trimmed and `~` expanded; anything still relative is refused before it reaches the daemon.
 #[tauri::command]
 pub async fn session_create(
     state: State<'_, AppState>,
     mut spec: SpawnSpec,
 ) -> Result<SessionInfo, CommandError> {
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        spec.cwd = expand_home(&spec.cwd, std::path::Path::new(&home));
-    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    spec.cwd = resolve_folder(&spec.cwd, home.as_deref().map(std::path::Path::new)).map_err(|message| {
+        CommandError::Refused {
+            code: "bad_cwd".into(),
+            message,
+        }
+    })?;
     let client = Arc::clone(&state.client);
     blocking(
         move || match reply(client.request(Request::Create(spec))?)? {
@@ -140,4 +167,35 @@ pub async fn session_kill(state: State<'_, AppState>, id: String) -> Result<(), 
 pub async fn session_forget(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {
     let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
     blocking(move || attachments.forget(&client, id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(error: CommandError) -> serde_json::Value {
+        serde_json::to_value(error).expect("serializable")
+    }
+
+    #[test]
+    fn a_daemon_refusal_crosses_as_its_code_and_human_message_only() {
+        let refusal = reply(Message::Error {
+            code: "bad_cwd".into(),
+            message: "Folder not found: /x".into(),
+        })
+        .expect_err("an Error reply is an error");
+        assert_eq!(
+            json(CommandError::from(refusal)),
+            serde_json::json!({ "code": "bad_cwd", "message": "Folder not found: /x" })
+        );
+    }
+
+    #[test]
+    fn any_other_error_still_crosses_as_its_full_cause_chain() {
+        let error = anyhow!("socket closed").context("reading the reply");
+        assert_eq!(
+            json(CommandError::from(error)),
+            serde_json::json!("reading the reply: socket closed")
+        );
+    }
 }
