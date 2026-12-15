@@ -1542,12 +1542,23 @@ name = "kyra-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "kyra-gitdir",
  "kyra-protocol",
  "libc",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
+]
+
+[[package]]
+name = "kyra-gitdir"
+version = "0.1.0"
+dependencies = [
+ "kyra-protocol",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1565,6 +1576,7 @@ name = "kyra-sessiond"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "kyra-gitdir",
  "kyra-protocol",
  "libc",
  "portable-pty",

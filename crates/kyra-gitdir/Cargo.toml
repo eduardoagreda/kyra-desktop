@@ -1,0 +1,12 @@
+[package]
+name = "kyra-gitdir"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kyra-protocol = { path = "../kyra-protocol" }
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
