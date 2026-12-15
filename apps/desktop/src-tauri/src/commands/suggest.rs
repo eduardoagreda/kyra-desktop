@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 /// At most this many suggestions reach the dropdown.
 pub const MAX_SUGGESTIONS: usize = 20;
 
-/// The names of `dir`'s entries that are folders, symlinks to folders included.
-pub type ListFolders = dyn Fn(&Path) -> io::Result<Vec<String>>;
+/// The names of `dir`'s entries that pass `keep` and are folders, symlinks to folders included.
+pub type ListFolders<'a> = dyn Fn(&Path, &dyn Fn(&str) -> bool) -> io::Result<Vec<String>> + 'a;
 
 /// Splits `typed` at its last `/`: the parent (resolved like S14) is listed, the tail is the prefix.
 /// Each suggestion is the typed parent, as spelled, plus a matching folder name and `/`.
 /// Hidden folders only when the prefix starts with `.`; case-insensitive; sorted; capped; never an error.
-pub fn suggestions(typed: &str, home: Option<&Path>, list: &ListFolders) -> Vec<String> {
+pub fn suggestions(typed: &str, home: Option<&Path>, list: &ListFolders<'_>) -> Vec<String> {
     let typed = typed.trim_start();
     let (parent_text, prefix) = match typed.rfind('/') {
         Some(slash) => typed.split_at(slash + 1),
@@ -23,15 +23,14 @@ pub fn suggestions(typed: &str, home: Option<&Path>, list: &ListFolders) -> Vec<
     if !parent.is_absolute() {
         return Vec::new();
     }
-    let Ok(names) = list(&parent) else {
+    let wanted = prefix.to_lowercase();
+    let keep = |name: &str| {
+        (prefix.starts_with('.') || !name.starts_with('.'))
+            && name.to_lowercase().starts_with(&wanted)
+    };
+    let Ok(mut matches) = list(&parent, &keep) else {
         return Vec::new();
     };
-    let wanted = prefix.to_lowercase();
-    let mut matches: Vec<String> = names
-        .into_iter()
-        .filter(|name| prefix.starts_with('.') || !name.starts_with('.'))
-        .filter(|name| name.to_lowercase().starts_with(&wanted))
-        .collect();
     matches.sort_by(|a, b| {
         a.to_lowercase()
             .cmp(&b.to_lowercase())
@@ -44,16 +43,26 @@ pub fn suggestions(typed: &str, home: Option<&Path>, list: &ListFolders) -> Vec<
         .collect()
 }
 
-/// The real reader: UTF-8 entry names whose target (symlinks followed) is a folder.
-pub fn list_folders(dir: &Path) -> io::Result<Vec<String>> {
+/// The real reader: UTF-8 entry names kept by `keep` whose target (symlinks followed) is a folder.
+pub fn list_folders(dir: &Path, keep: &dyn Fn(&str) -> bool) -> io::Result<Vec<String>> {
+    list_folders_with(dir, keep, &|path| {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+    })
+}
+
+/// Stats only the names `keep` accepts: the stat is the slow part on a network folder.
+fn list_folders_with(
+    dir: &Path,
+    keep: &dyn Fn(&str) -> bool,
+    is_dir: &dyn Fn(&Path) -> bool,
+) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        let path: PathBuf = entry.path();
-        if !std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+        let Ok(name) = entry.file_name().into_string() else {
             continue;
-        }
-        if let Ok(name) = entry.file_name().into_string() {
+        };
+        if keep(&name) && is_dir(&entry.path()) {
             names.push(name);
         }
     }
@@ -190,5 +199,23 @@ mod tests {
     fn an_existing_parent_in_the_same_tree_reaches_the_listing() {
         let home = home_with(|_| {});
         assert_eq!(suggest(&home, "~/Documents/S").len(), 1);
+    }
+
+    #[test]
+    fn only_names_matching_the_prefix_are_checked_for_being_a_folder() {
+        let home = home_with(|h| {
+            fs::write(h.join("Documents/Zeta.txt"), "x").unwrap();
+            fs::create_dir(h.join("Documents/.Si")).unwrap();
+        });
+        let checks = std::cell::Cell::new(0);
+        let counting = |path: &Path| {
+            checks.set(checks.get() + 1);
+            path.is_dir()
+        };
+        let list =
+            |dir: &Path, keep: &dyn Fn(&str) -> bool| list_folders_with(dir, keep, &counting);
+        let got = suggestions("~/Documents/Si", Some(home.path()), &list);
+        assert_eq!(got, vec!["~/Documents/Simplit/"]);
+        assert_eq!(checks.get(), 1);
     }
 }
