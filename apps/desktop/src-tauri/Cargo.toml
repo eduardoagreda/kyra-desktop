@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 kyra-protocol = { path = "../../../crates/kyra-protocol" }
+kyra-gitdir = { path = "../../../crates/kyra-gitdir" }
 anyhow.workspace = true
 libc.workspace = true
 serde.workspace = true
