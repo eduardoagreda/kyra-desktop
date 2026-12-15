@@ -16,13 +16,17 @@ const info = (id: string, running = true): SessionInfo => ({
  * `forget` refuses a running session (`still_running`) as the daemon does; `agents` and `kill` are settable. */
 function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError?: Error) {
   const calls: string[] = [];
-  const knobs: { agents: AgentInfo[] | Error; killError?: Error; listError?: Error } = { agents: [] };
+  const knobs: { agents: AgentInfo[] | Error; killError?: Error; listError?: Error; listHold?: Promise<void> } = {
+    agents: [],
+  };
   const backend: WorkspaceBackend = {
     restore: async () => (calls.push("restore"), sessions),
     list: async () => {
       calls.push("list");
+      const listed = [...sessions];
+      if (knobs.listHold) await knobs.listHold;
       if (knobs.listError) throw knobs.listError;
-      return sessions;
+      return listed;
     },
     create: async (spec: SpawnSpec) => {
       calls.push(`create ${spec.cwd}`);
@@ -56,10 +60,18 @@ async function restored(sessions: SessionInfo[], createError?: Error, defaultsEr
   const { backend, calls, knobs } = fakeBackend(sessions, createError, defaultsError);
   let last: WorkspaceState | null = null;
   const notices: string[] = [];
-  const workspace = createWorkspace(backend, (state) => (last = state), (message) => notices.push(message));
+  const sticky: string[] = [];
+  const workspace = createWorkspace(
+    backend,
+    (state) => (last = state),
+    (message, options) => {
+      notices.push(message);
+      if (options?.sticky) sticky.push(message);
+    },
+  );
   await workspace.restore();
   calls.length = 0;
-  return { workspace, calls, notices, knobs, latest: () => last! };
+  return { workspace, calls, notices, sticky, knobs, latest: () => last! };
 }
 
 const nine = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => info(id)).concat(info("x", false));
@@ -195,13 +207,29 @@ describe("workspace", () => {
   describe("after the session service restarted", () => {
     it("running lanes the new service does not list are lost, and one notice counts them", async () => {
       const sessions = [info("a"), info("b"), info("x", false)];
-      const { workspace, calls, notices } = await restored(sessions);
+      const { workspace, calls, notices, sticky } = await restored(sessions);
       sessions.splice(0, sessions.length, info("c"));
       await workspace.daemonRestarted();
       const status = Object.fromEntries(workspace.state().lanes.lanes.map((l) => [l.id, l.status]));
       expect(status).toEqual({ a: "lost", b: "lost", x: "exited", c: "running" });
       expect(calls).toEqual(["list"]);
       expect(notices).toEqual(["Kyra's session service restarted. 2 terminals from before were lost."]);
+      expect(sticky).toEqual(notices);
+    });
+
+    it("a terminal opened while the new service was being listed is not counted as lost", async () => {
+      const sessions = [info("a")];
+      const { workspace, notices, knobs } = await restored(sessions);
+      sessions.splice(0, sessions.length);
+      let release = () => {};
+      knobs.listHold = new Promise<void>((done) => (release = done));
+      const restarted = workspace.daemonRestarted();
+      await workspace.newTerminal("/bin/zsh", "/tmp");
+      release();
+      await restarted;
+      const status = Object.fromEntries(workspace.state().lanes.lanes.map((l) => [l.id, l.status]));
+      expect(status).toEqual({ a: "lost", new: "running" });
+      expect(notices).toEqual(["Kyra's session service restarted. 1 terminal from before was lost."]);
     });
 
     it("a single lost lane is counted in the singular", async () => {

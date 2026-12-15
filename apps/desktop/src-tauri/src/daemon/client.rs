@@ -92,7 +92,14 @@ impl DaemonClient {
         match round_trip(&self.socket, &req) {
             Err(error) if error.is::<NotConnected>() => {
                 self.revive()?;
-                round_trip(&self.socket, &req).map_err(|_| DaemonUnreachable.into())
+                round_trip(&self.socket, &req).map_err(|error| {
+                    match error.downcast::<NotConnected>() {
+                        Ok(cause) => {
+                            anyhow::Error::from(DaemonUnreachable).context(cause.to_string())
+                        }
+                        Err(other) => other,
+                    }
+                })
             }
             other => other,
         }
@@ -104,8 +111,9 @@ impl DaemonClient {
         if probe(&self.socket).is_ok() {
             return Ok(());
         }
-        let pid =
-            start_daemon(&self.home, &self.bin, &self.socket).map_err(|_| DaemonUnreachable)?;
+        let pid = start_daemon(&self.home, &self.bin, &self.socket).map_err(|cause| {
+            anyhow::Error::from(DaemonUnreachable).context(format!("{cause:#}"))
+        })?;
         *relock(&self.spawned_pid) = Some(pid);
         if let Some(on_respawn) = &self.on_respawn {
             on_respawn();
