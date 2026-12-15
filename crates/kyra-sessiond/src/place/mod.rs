@@ -1,0 +1,7 @@
+//! Where a session is: the folder and program of its terminal, and the git checkout around that folder.
+
+mod git;
+mod process;
+
+pub use git::{git_place, parse_gitdir_file, parse_head, Head};
+pub use process::{process_cwd, process_name};

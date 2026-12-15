@@ -116,6 +116,9 @@ mod tests {
             cwd: PathBuf::from("/tmp/work"),
             created_at: "2026-12-14T10:00:00Z".to_string(),
             status,
+            live_cwd: None,
+            foreground: None,
+            git: None,
         }
     }
 

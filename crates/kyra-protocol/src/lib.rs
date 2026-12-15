@@ -58,6 +58,30 @@ pub struct SessionInfo {
     /// RFC 3339, UTC.
     pub created_at: String,
     pub status: SessionStatus,
+    /// Working directory of the foreground process (else the shell), read at `List` time; never persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_cwd: Option<PathBuf>,
+    /// Executable name of the foreground process; `None` while the session's own shell is in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<String>,
+    /// The git checkout `live_cwd` is in, read from the `.git` files; boxed to keep `Message` small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<Box<GitPlace>>,
+}
+
+/// Where a folder sits in git: the repository, its branch or detached commit, and the linked worktree.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct GitPlace {
+    /// Folder name of the main checkout.
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Short (7 character) commit id when HEAD is detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached: Option<String>,
+    /// Name of the linked worktree; `None` in the main checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -262,6 +286,64 @@ mod tests {
         let err = write_frame(&mut buf, &req).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(buf.is_empty(), "nothing is written for a refused frame");
+    }
+
+    fn plain_info() -> SessionInfo {
+        SessionInfo {
+            id: "s1".into(),
+            command: vec!["/bin/zsh".into(), "-l".into()],
+            cwd: PathBuf::from("/tmp"),
+            created_at: "2026-12-14T10:00:00Z".into(),
+            status: SessionStatus::Running,
+            live_cwd: None,
+            foreground: None,
+            git: None,
+        }
+    }
+
+    fn round_trip(info: &SessionInfo) -> SessionInfo {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &Message::Sessions(vec![info.clone()])).unwrap();
+        match read_frame(&mut buf.as_slice()).unwrap() {
+            Message::Sessions(mut list) if list.len() == 1 => list.remove(0),
+            other => panic!("expected one session, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_info_with_its_place_round_trips() {
+        let info = SessionInfo {
+            live_cwd: Some(PathBuf::from("/tmp/kyra/apps")),
+            foreground: Some("claude".into()),
+            git: Some(Box::new(GitPlace {
+                repo: "kyra".into(),
+                branch: Some("main".into()),
+                detached: None,
+                worktree: Some("t12".into()),
+            })),
+            ..plain_info()
+        };
+        assert_eq!(round_trip(&info), info);
+    }
+
+    #[test]
+    fn session_info_without_a_place_round_trips_and_omits_the_fields() {
+        let info = plain_info();
+        assert_eq!(round_trip(&info), info);
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            json.as_object().unwrap().len(),
+            5,
+            "only the original fields: {json}"
+        );
+    }
+
+    #[test]
+    fn an_old_daemons_session_info_still_decodes() {
+        let old = r#"{"id":"s1","command":["/bin/zsh","-l"],"cwd":"/tmp",
+            "created_at":"2026-12-14T10:00:00Z","status":"Running"}"#;
+        let info: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(info, plain_info());
     }
 
     #[test]

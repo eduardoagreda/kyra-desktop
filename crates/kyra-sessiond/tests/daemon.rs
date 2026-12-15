@@ -751,3 +751,87 @@ fn a_relative_folder_replies_bad_cwd_and_creates_nothing() {
     );
     assert_eq!(client.list().len(), 0);
 }
+
+/// Lists until `done` holds for the one session, or panics after `DEADLINE` with the last listing.
+fn list_until(client: &mut Client, what: &str, done: impl Fn(&SessionInfo) -> bool) -> SessionInfo {
+    let start = Instant::now();
+    loop {
+        let listed = client.list();
+        assert_eq!(listed.len(), 1, "one session: {listed:?}");
+        if done(&listed[0]) {
+            return listed[0].clone();
+        }
+        assert!(start.elapsed() < DEADLINE, "never {what}: {:?}", listed[0]);
+        sleep(Duration::from_millis(50));
+    }
+}
+
+fn input(client: &mut Client, id: &str, text: &str) {
+    let request = Request::Input {
+        id: id.to_string(),
+        data: Bytes(text.as_bytes().to_vec()),
+    };
+    assert_eq!(client.request(&request), Message::Ok);
+}
+
+/// An interactive shell without rc files, so it runs foreground jobs in their own process group.
+const SHELL: [&str; 3] = ["/bin/zsh", "-f", "-i"];
+
+#[test]
+fn a_shell_that_changes_folder_is_listed_in_its_new_folder() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let target = short_tmp();
+    let target = target.path().canonicalize().expect("canonical");
+    let info = client.create(&SHELL);
+    let running = wait_for_snapshot(&daemon.home, |v| v["sessions"][0]["status"] == "Running");
+    let saved = running["sessions"][0]
+        .as_object()
+        .expect("one saved session");
+    assert_eq!(
+        saved.len(),
+        5,
+        "the live place is never persisted: {saved:?}"
+    );
+    input(&mut client, &info.id, &format!("cd {}\n", target.display()));
+    let listed = list_until(&mut client, "moved", |s| {
+        s.live_cwd.as_deref() == Some(target.as_path())
+    });
+    assert_eq!(
+        listed.cwd,
+        PathBuf::from("/tmp"),
+        "the creation folder is kept as is"
+    );
+    input(&mut client, &info.id, "exit\n");
+}
+
+#[test]
+fn a_foreground_program_is_named_and_the_bare_shell_is_not() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = client.create(&SHELL);
+    let bare = list_until(&mut client, "located", |s| s.live_cwd.is_some());
+    assert_eq!(bare.foreground, None, "the shell itself at its prompt");
+    input(&mut client, &info.id, "sleep 30\n");
+    let busy = list_until(&mut client, "running sleep", |s| s.foreground.is_some());
+    assert_eq!(busy.foreground.as_deref(), Some("sleep"));
+    assert_eq!(
+        busy.live_cwd, bare.live_cwd,
+        "sleep runs where the shell is"
+    );
+    assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
+}
+
+#[test]
+fn an_exited_session_has_no_place() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    client.create(&["sh", "-c", "exit 0"]);
+    let exited = list_until(&mut client, "exited", |s| {
+        s.status != SessionStatus::Running
+    });
+    assert_eq!(
+        (exited.live_cwd, exited.foreground, exited.git),
+        (None, None, None)
+    );
+}

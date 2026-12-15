@@ -1,6 +1,7 @@
 //! One live session: a PTY process, its scrollback and its callbacks.
 
 use super::scrollback::Scrollback;
+use crate::place;
 use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
 use anyhow::{Context, Result};
 use kyra_protocol::{Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
@@ -148,7 +149,33 @@ impl Session {
             cwd: self.spec.cwd.clone(),
             created_at: self.created_at.clone(),
             status: relock(&self.shared).status.clone(),
+            live_cwd: None,
+            foreground: None,
+            git: None,
         }
+    }
+
+    /// `info` plus where the session is now: live folder, foreground program and git place.
+    /// Read fresh on every call; an exited session, or anything unreadable, leaves those fields `None`.
+    pub fn located_info(&self) -> SessionInfo {
+        let mut info = self.info();
+        if info.status != SessionStatus::Running {
+            return info;
+        }
+        let Some(shell) = self.process.pid() else {
+            return info;
+        };
+        let front = self.process.foreground_pid().filter(|&pid| pid != shell);
+        info.live_cwd = front
+            .and_then(place::process_cwd)
+            .or_else(|| place::process_cwd(shell));
+        info.foreground = front.and_then(place::process_name);
+        info.git = info
+            .live_cwd
+            .as_deref()
+            .and_then(place::git_place)
+            .map(Box::new);
+        info
     }
 
     pub fn scrollback(&self) -> Vec<u8> {
