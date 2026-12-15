@@ -2,11 +2,14 @@
 //! 2 MiB, only the changes with their context. The list and this view are two readings of one diff: a tracked
 //! file is whatever `git diff <base>` prints (so filters, encodings, attributes, binaries, type changes and
 //! submodules come out as the list counted them), a renamed one is compared with the old name the list gives and
-//! nothing is ever paired here, an untracked file is its bytes on disk, and a file the
-//! index no longer knows but the base has is compared with the base content on stdin, as the list does.
+//! nothing is ever paired here, an untracked file is its bytes on disk, and a file the index no longer knows but the
+//! base has is read through an index that holds it as the base does, as the list does.
+//!
+//! They differ in one place: an empty file is text with no lines, even where git calls its kind binary and the list
+//! has no counts.
 
 use super::changes::{
-    base_against_disk, empty_tree, is_deleted, raw_entries, ChangeKind, Entry, DIFF_FLAGS,
+    empty_tree, is_deleted, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,
 };
 use super::git::{Git, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
@@ -123,10 +126,32 @@ pub fn file_view(
     } else {
         everything()
     };
-    let pair = match old_path {
-        Some(old) => Pair::find(git, root, base, path, old)?,
-        None => None,
+    let raw = |kind| match disk.bytes() {
+        (bytes, _) if is_binary(bytes) => FileView::Binary,
+        (bytes, truncated) => whole(kind, bytes, truncated),
     };
+    let entry = raw_entry(git, root, base, path)?;
+    let kind = entry.as_ref().map(|entry| entry.kind);
+    let on_disk = !matches!(disk, Disk::Missing);
+    let mut pair = None;
+    let mut lost = None;
+    if let (Some(old), Some(ChangeKind::Added)) = (old_path, kind) {
+        pair = entry.map(|new| Pair { old, path, new });
+    } else if matches!(kind, None | Some(ChangeKind::Deleted))
+        && on_disk
+        && is_untracked(git, root, path)?
+    {
+        // Untracked, but the base has it: the index lost it.
+        lost = entry;
+        if lost.is_none() || !is_deleted(git, root, base, path.as_bytes())? {
+            return Ok(raw(LineKind::Add));
+        }
+    }
+    // Git reads a lost file through an index that still has it.
+    let index = lost
+        .map(|entry| BaseIndex::new(git, &[&entry]))
+        .transpose()?;
+    let git = index.as_ref().map_or(git, |index| &index.git);
     let tracked = |context: &str| match &pair {
         Some(pair) => pair.patch(git, root, base, context),
         None => entry_patch(git, root, base, context, path),
@@ -142,33 +167,6 @@ pub fn file_view(
         return Ok(FileView::Gone);
     }
     let out = out?;
-    let raw = |kind| match disk.bytes() {
-        (bytes, _) if is_binary(bytes) => FileView::Binary,
-        (bytes, truncated) => whole(kind, bytes, truncated),
-    };
-    // A deletion of a file that is on disk and untracked: the index lost it, the checkout has it again.
-    if has_line(&out, b"deleted file mode")
-        && !matches!(disk, Disk::Missing)
-        && is_untracked(git, root, path)?
-    {
-        if !is_deleted(git, root, base, path)? {
-            return Ok(raw(LineKind::Add));
-        }
-        let compared = |format: &[&str]| base_against_disk(git, root, base, path, format);
-        if has_no_counts(&compared(&["--numstat", "-z"])?) {
-            return Ok(FileView::Binary);
-        }
-        let changed = compared(&[&context])?;
-        if !has_line(&changed, b"@@ ") {
-            // The same content: what git printed as deleted.
-            return Ok(if has_line(&out, b"Binary files ") {
-                FileView::Binary
-            } else {
-                unchanged(hunks(&out), big)
-            });
-        }
-        return from_diff(changed, big, &|context| compared(&[context]));
-    }
     // A type change prints each side on its own, and an empty one prints nothing even when git calls it binary.
     if sections(&out).len() == 2 && has_no_counts(&numstat(git, root, &[base, "--", path])?) {
         return Ok(FileView::Binary);
@@ -184,11 +182,7 @@ pub fn file_view(
     if has_line(&out, b"deleted file mode") {
         return Ok(empty);
     }
-    // Git has nothing to print: a file it does not track, or one whose content did not change (a new mode, a
-    // new name).
-    if !matches!(disk, Disk::Missing) && is_untracked(git, root, path)? {
-        return Ok(raw(LineKind::Add));
-    }
+    // Git has nothing to print: the content did not change (a new mode, a new name), or it does not know the file.
     // What git makes of the file (filters, encoding, attributes) is what it prints against the empty tree.
     let content = entry_patch(git, root, &empty_tree(git, root)?, &everything(), path)?;
     if content.is_empty() {
@@ -238,30 +232,12 @@ fn unchanged(lines: Vec<Line>, big: bool) -> FileView {
 /// repo; here it is only read, never made again.
 struct Pair<'a> {
     old: &'a str,
+    path: &'a str,
+    /// What the base lacks: `path`. When it is no new name any more, there is no pair and it is compared with itself.
     new: Entry,
 }
 
-impl<'a> Pair<'a> {
-    /// `None` when `path` is not a new name in the base any more: it is then compared with itself.
-    fn find(
-        git: &Git,
-        root: &Path,
-        base: &str,
-        path: &str,
-        old: &'a str,
-    ) -> Result<Option<Pair<'a>>> {
-        let mut args = EXACT_NAMES.to_vec();
-        args.extend(["diff", "--raw", "--no-abbrev", "-z", "--no-renames"]);
-        args.extend(DIFF_FLAGS);
-        args.extend([base, "--", path]);
-        let out = git.run(root, &args)?;
-        let (entries, _) = raw_entries(&out);
-        let new = entries
-            .into_iter()
-            .find(|entry| entry.path == path && entry.kind == ChangeKind::Added);
-        Ok(new.map(|new| Pair { old, new }))
-    }
-
+impl Pair<'_> {
     /// The patch between the two, nothing when they hold the same.
     fn patch(&self, git: &Git, root: &Path, base: &str, context: &str) -> Result<Vec<u8>> {
         let old = format!("{base}:{}", self.old);
@@ -272,21 +248,18 @@ impl<'a> Pair<'a> {
                 &[&EXACT_NAMES[..], &["rev-parse", "--verify", &old]].concat(),
             )?;
             let line = [b"+Subproject commit ", id.trim_ascii()].concat();
-            if !has_line(
-                &entry_patch(git, root, base, context, &self.new.path)?,
-                &line,
-            ) {
-                bail!("{} is not the submodule it was paired with", self.new.path);
+            if !has_line(&entry_patch(git, root, base, context, self.path)?, &line) {
+                bail!("{} is not the submodule it was paired with", self.path);
             }
             return Ok(Vec::new());
         }
         // Both sides keep their names, and with them their attributes.
-        let staged = format!(":0:{}", self.new.path);
+        let staged = format!(":0:{}", self.path);
         let mut args = EXACT_NAMES.to_vec();
         args.extend(["diff", context]);
         args.extend(DIFF_FLAGS);
         if self.new.on_disk {
-            args.extend([&old, "--", &self.new.path]);
+            args.extend([&old, "--", self.path]);
         } else {
             args.extend([&old, &staged, "--"]);
         }
@@ -302,6 +275,19 @@ impl<'a> Pair<'a> {
         args.extend([&empty, base, "--", self.old]);
         git.run(root, &args)
     }
+}
+
+/// The entry of `path` itself in `git diff <commit>`, if it has one.
+fn raw_entry(git: &Git, root: &Path, commit: &str, path: &str) -> Result<Option<Entry>> {
+    let mut args = EXACT_NAMES.to_vec();
+    args.extend(["diff", "--raw", "--no-abbrev", "-z", "--no-renames"]);
+    args.extend(DIFF_FLAGS);
+    args.extend([commit, "--", path]);
+    let out = git.run(root, &args)?;
+    let (entries, _) = raw_entries(&out);
+    Ok(entries
+        .into_iter()
+        .find(|entry| entry.path == path.as_bytes()))
 }
 
 /// The counts git gives for a diff of one name, as the list reads them.
@@ -327,7 +313,10 @@ fn entry_patch(git: &Git, root: &Path, commit: &str, context: &str, path: &str) 
     args.extend([commit, "--", path]);
     let out = git.run(root, &args)?;
     let (entries, rest) = raw_entries(&out);
-    let Some(at) = entries.iter().position(|entry| entry.path == path) else {
+    let Some(at) = entries
+        .iter()
+        .position(|entry| entry.path == path.as_bytes())
+    else {
         return Ok(Vec::new());
     };
     // An empty record ends the raw part.
@@ -556,12 +545,7 @@ fn read_disk(root: &Path, abs: &Path) -> io::Result<Disk> {
     if !meta.is_file() {
         return Ok(Disk::Missing);
     }
-    // NOFOLLOW: the name may have become a link since the check. NONBLOCK: or a pipe, which would stall.
-    let file = match File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let file = match open_regular(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Disk::Missing),
         Err(error) => return Err(error),
@@ -574,7 +558,16 @@ fn read_disk(root: &Path, abs: &Path) -> io::Result<Disk> {
     })
 }
 
-fn is_binary(bytes: &[u8]) -> bool {
+/// Opens what was just seen to be a regular file.
+pub(super) fn open_regular(path: &Path) -> io::Result<File> {
+    // NOFOLLOW: the name may have become a link since. NONBLOCK: or a pipe, which would stall.
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+pub(super) fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0)
 }
 
