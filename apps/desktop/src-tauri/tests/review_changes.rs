@@ -1,6 +1,6 @@
 //! The git runner and the list of a branch's changes, against real repositories and fake `git` binaries.
 
-use kyra_desktop_lib::review::changes::{base, changes};
+use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
 use kyra_desktop_lib::review::{Base, ChangeKind, ChangedFile, Changes, Git};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -259,6 +259,13 @@ fn a_hostile_git_config_changes_nothing() {
     for name in ["swap.md", "swap.ts"] {
         repo.write(name, &before);
     }
+    // Two edited renames: more than the limit set below compares.
+    let moved = |name: &str, lines: u32| -> String {
+        (0..lines).map(|n| format!("{name} {n}\n")).collect()
+    };
+    for name in ["old1", "old2"] {
+        repo.write(name, moved(name, 20));
+    }
     repo.commit("base");
     repo.git(&["checkout", "-q", "-b", "feature"]);
     for name in ["swap.md", "swap.ts"] {
@@ -266,6 +273,10 @@ fn a_hostile_git_config_changes_nothing() {
     }
     repo.write(".gitattributes", "*.ts diff=ts\n");
     repo.write("a.ts", "x\n");
+    for (old, new) in [("old1", "new1"), ("old2", "new2")] {
+        repo.git(&["mv", old, new]);
+        repo.write(new, moved(old, 21));
+    }
     repo.commit("add a");
     repo.write("b.ts", "one\ntwo\n");
     touch_without_changing(&repo, "t.ts");
@@ -277,6 +288,7 @@ fn a_hostile_git_config_changes_nothing() {
         ("diff.external", "/usr/bin/false"),
         ("diff.ts.textconv", "/usr/bin/false"),
         ("diff.renames", "false"),
+        ("diff.renameLimit", "1"),
         ("diff.algorithm", "patience"),
         ("diff.ts.algorithm", "patience"),
         ("diff.suppressBlankEmpty", "true"),
@@ -296,8 +308,22 @@ fn a_hostile_git_config_changes_nothing() {
     assert_eq!(unstamped(hostile.clone()), unstamped(plain));
     assert_eq!(
         paths(&hostile),
-        [".gitattributes", "a.ts", "b.ts", "swap.md", "swap.ts"]
+        [
+            ".gitattributes",
+            "a.ts",
+            "b.ts",
+            "new1",
+            "new2",
+            "swap.md",
+            "swap.ts"
+        ]
     );
+    for (new, old) in [("new1", "old1"), ("new2", "old2")] {
+        let renamed = file(&hostile, new);
+        assert_eq!(renamed.kind, ChangeKind::Renamed);
+        assert_eq!(renamed.old_path.as_deref(), Some(old));
+        assert_eq!((renamed.added, renamed.removed), (Some(1), Some(0)));
+    }
 }
 
 /// Rewrites the same bytes later, so only the timestamp differs from what the index recorded.
@@ -512,6 +538,25 @@ fn a_recreated_file_that_vanishes_before_or_while_git_reads_it_is_deleted() {
 }
 
 #[test]
+fn an_untracked_file_whose_folder_became_a_file_since_is_left_out() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = branch_repo();
+    repo.write("d/new.txt", "n\n");
+    repo.write("stays.txt", "s\n");
+    let folder = repo.path().join("d");
+    // The last read of the untracked files is done by the time the diff runs.
+    let swapping = git_after(
+        tmp.path(),
+        &format!(
+            "case \"$*\" in *' diff '*) rm -rf '{0}'; echo x > '{0}';; esac",
+            folder.display()
+        ),
+    );
+    let list = changes(&swapping, repo.path()).expect("changes");
+    assert_eq!(paths(&list), ["stays.txt"]);
+}
+
+#[test]
 fn comparing_lost_files_leaves_nothing_behind() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = repo_with_a_lost_file();
@@ -554,6 +599,59 @@ fn tree(dir: &Path) -> Vec<(PathBuf, u64, i64, i64)> {
     }
     found.sort();
     found
+}
+
+#[test]
+fn a_repo_with_sha_256_ids_is_read_the_same() {
+    let repo = TestRepo::with_format("sha256");
+    repo.write("f.txt", "a\n");
+    repo.write("lost.txt", "one\n");
+    repo.write("same.txt", "s\n");
+    let list = changes_of(&repo);
+    assert_eq!(list.base.commit.len(), 64, "the empty tree");
+    assert_eq!(paths(&list), ["f.txt", "lost.txt", "same.txt"]);
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.git(&["rm", "-q", "--cached", "lost.txt", "same.txt"]);
+    repo.write("lost.txt", "one\ntwo\n");
+    repo.write("f.txt", "a\nb\n");
+    repo.git(&["commit", "-q", "-m", "more", "f.txt"]);
+    let list = changes_of(&repo);
+    assert_eq!(list.base.commit, repo.git(&["rev-parse", "main"]));
+    assert_eq!(paths(&list), ["f.txt", "lost.txt"]);
+    for name in ["f.txt", "lost.txt"] {
+        let f = file(&list, name);
+        assert_eq!((f.added, f.removed), (Some(1), Some(0)), "{name}");
+    }
+}
+
+#[test]
+fn past_the_budget_untracked_files_are_listed_in_order_without_counts() {
+    let repo = branch_repo();
+    let limit = kyra_desktop_lib::review::WHOLE_FILE_LIMIT;
+    let whole = (UNTRACKED_BUDGET / limit) as usize;
+    let content = "x\n".repeat(limit as usize / 2);
+    for n in 0..whole + 2 {
+        repo.write(&format!("big{n:03}.txt"), &content);
+    }
+    repo.write("z.txt", "z\n");
+    let list = changes_of(&repo);
+    assert_eq!(list.files.len(), whole + 3);
+    for (n, f) in list.files.iter().enumerate() {
+        let expected = (n < whole).then_some(limit as u32 / 2);
+        assert_eq!(f.added, expected, "{}", f.path);
+        assert_eq!(f.removed, expected.map(|_| 0), "{}", f.path);
+    }
+}
+
+#[test]
+fn names_that_are_not_utf8_stay_apart_even_when_they_look_the_same() {
+    let repo = TestRepo::new();
+    // A Mac's disk cannot hold them, but a commit made elsewhere can.
+    repo.commit_names(&[b"caf\xe8", b"caf\xe9"]);
+    let list = changes_of(&repo);
+    assert_eq!(paths(&list), ["caf\u{fffd}", "caf\u{fffd}"]);
+    assert!(list.files.iter().all(|f| f.kind == ChangeKind::Deleted));
 }
 
 #[test]

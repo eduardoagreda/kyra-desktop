@@ -1,8 +1,8 @@
 //! One changed file as whole-file diff lines, against real repositories.
 
-use kyra_desktop_lib::review::changes::{base, changes};
+use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
 use kyra_desktop_lib::review::file::{file_view, inside, FileView, LineKind, WHOLE_FILE_LIMIT};
-use kyra_desktop_lib::review::Git;
+use kyra_desktop_lib::review::{ChangedFile, Changes, Git};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
@@ -531,7 +531,19 @@ fn one_sided(kind: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every listed file, read both ways: the view has the list's counts, or is binary where the list has none.
+/// Is `entry` untracked, with more before it than the list reads in all?
+fn is_past_budget(repo: &TestRepo, list: &Changes, entry: &ChangedFile) -> bool {
+    let untracked = repo.git(&["ls-files", "-o", "--exclude-standard"]);
+    let is_untracked = |path: &str| untracked.lines().any(|name| name == path);
+    let read = list.files.iter().filter(|f| is_untracked(&f.path));
+    let sizes = read
+        .filter(|f| f.path <= entry.path)
+        .map(|f| repo.path().join(&f.path).metadata().expect("stat").len());
+    is_untracked(&entry.path) && sizes.sum::<u64>() > UNTRACKED_BUDGET
+}
+
+/// Every listed file, read both ways: the view has the list's counts, or is binary where the list has none. Untracked
+/// files past the list's budget are the one kind it lists without counts and the view still reads.
 fn assert_view_agrees_with_list(repo: &TestRepo) {
     let git = git();
     let list = changes(&git, repo.path()).expect("changes");
@@ -565,6 +577,7 @@ fn assert_view_agrees_with_list(repo: &TestRepo) {
             // Too big to count here: what matters is that git calls it text.
             (Some(_), Some(_), FileView::Text { partial: true, .. }) => {}
             (None, None, FileView::Binary) => {}
+            (None, None, FileView::Text { .. }) if is_past_budget(repo, &list, entry) => {}
             // The one exception: an empty file has nothing to show, even where git calls its kind binary.
             (
                 _,
@@ -866,6 +879,19 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
                 .collect::<Vec<_>>()
         );
     }
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn an_untracked_file_past_the_lists_budget_still_opens() {
+    let repo = committed("a\n");
+    let content = "x\n".repeat(WHOLE_FILE_LIMIT as usize / 2);
+    for n in 0..=UNTRACKED_BUDGET / WHOLE_FILE_LIMIT {
+        repo.write(&format!("big{n:03}.txt"), &content);
+    }
+    repo.write("z.txt", "z\n");
+    assert_eq!(listed(&repo, "z.txt"), (None, None, None));
+    assert_eq!(lines(&view_of(&repo, "z.txt", None)), ["add - 1 z"]);
     assert_view_agrees_with_list(&repo);
 }
 
@@ -1219,7 +1245,7 @@ fn a_rename_is_compared_with_the_old_name_the_list_gives_not_a_closer_one() {
 }
 
 #[test]
-fn a_deletion_the_list_could_not_pair_for_its_rename_limit_shows_its_lines() {
+fn a_configured_rename_limit_changes_neither_the_list_nor_the_view() {
     let repo = TestRepo::new();
     repo.git(&["config", "diff.renameLimit", "1"]);
     repo.write("d", rows("one", 1..=20));
@@ -1230,11 +1256,9 @@ fn a_deletion_the_list_could_not_pair_for_its_rename_limit_shows_its_lines() {
     repo.write("d/x", rows("one", 1..=19));
     repo.write("y", rows("zed", 1..=19));
     repo.git(&["add", "d", "y"]);
-    assert_eq!(listed(&repo, "d"), (None, Some(0), Some(20)));
-    assert_eq!(
-        lines(&view_of(&repo, "d", None)),
-        one_sided("del", &rows("one", 1..=20))
-    );
+    for (new, old) in [("d/x", "d"), ("y", "z")] {
+        assert_eq!(listed(&repo, new), (Some(old.to_owned()), Some(0), Some(1)));
+    }
     assert_view_agrees_with_list(&repo);
 }
 
