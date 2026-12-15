@@ -34,6 +34,7 @@ pub enum AttachEvent {
 pub struct DaemonClient {
     socket: PathBuf,
     spawned_pid: Option<u32>,
+    input_timeout: Duration,
 }
 
 impl DaemonClient {
@@ -44,6 +45,7 @@ impl DaemonClient {
             return Ok(Self {
                 socket,
                 spawned_pid: None,
+                input_timeout: REQUEST_TIMEOUT,
             });
         }
         let pid = spawn_daemon(home, bin)?;
@@ -54,6 +56,7 @@ impl DaemonClient {
                     return Ok(Self {
                         socket,
                         spawned_pid: Some(pid),
+                        input_timeout: REQUEST_TIMEOUT,
                     })
                 }
                 Err(error) if start.elapsed() >= SPAWN_DEADLINE => {
@@ -68,6 +71,12 @@ impl DaemonClient {
                 Err(_) => sleep(SPAWN_POLL),
             }
         }
+    }
+
+    /// How long a caller waits for the daemon to confirm one input (default: the request timeout).
+    pub fn with_input_timeout(mut self, timeout: Duration) -> Self {
+        self.input_timeout = timeout;
+        self
     }
 
     /// True only when this client's `connect_or_spawn` started the daemon.
@@ -87,7 +96,7 @@ impl DaemonClient {
 
     /// The ordered input channel for `id`; its connection opens on the first input it carries.
     pub fn open_input(&self, id: SessionId) -> Result<InputChannel> {
-        InputChannel::open(self.socket.clone(), id)
+        InputChannel::open(self.socket.clone(), id, self.input_timeout)
     }
 
     /// Like `request`, for calls whose only good reply is `Ok`; a daemon `Error` becomes an error.
