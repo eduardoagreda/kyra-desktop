@@ -1,8 +1,9 @@
-//! Wiring only: connect to the daemon, register the session commands, hook app exit.
+//! Wiring only: connect to the daemon, install the app menu, register the session commands, hook app exit.
 
 mod commands;
 pub mod daemon;
 pub mod lifecycle;
+pub mod menu;
 
 use commands::defaults;
 use commands::session::{self, AppState};
@@ -13,6 +14,8 @@ use tauri::{Manager, RunEvent};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .menu(menu::build)
+        .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .setup(|app| {
             let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?;
             app.manage(AppState {

@@ -1,6 +1,7 @@
 // The only module that imports @tauri-apps/api: typed wrappers over the session commands.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AttachEvent, Defaults, SessionInfo, SpawnSpec } from "./protocol";
 
 export type * from "./protocol";
@@ -46,3 +47,9 @@ export function sessionAttach(id: string, onEvent: (event: AttachEvent) => void)
   channel.onmessage = onEvent;
   return call<void>("session_attach", { id, channel });
 }
+
+/** The app menu's Close item (Cmd+W) emits this instead of closing the window. */
+export const CLOSE_VIEW_EVENT = "close-view";
+
+/** Calls `handler` on every Cmd+W; resolves to the function that stops listening. */
+export const onCloseView = (handler: () => void): Promise<UnlistenFn> => listen(CLOSE_VIEW_EVENT, () => handler());
