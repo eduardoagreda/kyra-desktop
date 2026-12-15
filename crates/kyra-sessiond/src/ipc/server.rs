@@ -126,7 +126,7 @@ impl Connection {
     fn handle(&self, request: Request, registry: &Arc<Registry>) -> io::Result<()> {
         let reply = match request {
             Request::Create(spec) => registry.create(spec).map(Message::Created),
-            Request::List => Ok(Message::Sessions(registry.list())),
+            Request::List => Ok(Message::Sessions(registry.list_located())),
             Request::Attach { id } => return self.attach(&id, registry),
             Request::Input {
                 id,

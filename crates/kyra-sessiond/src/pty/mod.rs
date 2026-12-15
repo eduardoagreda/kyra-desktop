@@ -99,6 +99,15 @@ impl PtyProcess {
         Ok(())
     }
 
+    pub fn pid(&self) -> Option<libc::pid_t> {
+        self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
+    }
+
+    /// Leader of the terminal's foreground process group (the shell itself while it waits at a prompt).
+    pub fn foreground_pid(&self) -> Option<libc::pid_t> {
+        lock(&self.master).process_group_leader()
+    }
+
     pub fn has_exited(&self) -> bool {
         self.reaped.load(Ordering::SeqCst)
     }

@@ -82,14 +82,14 @@ impl Registry {
         Ok(info)
     }
 
+    /// Oldest first; what change listeners (and so the snapshot on disk) see.
     pub fn list(&self) -> Vec<SessionInfo> {
-        let mut list: Vec<SessionInfo> = self.snapshot().iter().map(|s| s.info()).collect();
-        list.sort_by(|a, b| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        list
+        sorted(self.snapshot().iter().map(|s| s.info()).collect())
+    }
+
+    /// `list` plus each running session's live folder, foreground program and git place, read now.
+    pub fn list_located(&self) -> Vec<SessionInfo> {
+        sorted(self.snapshot().iter().map(|s| s.located_info()).collect())
     }
 
     /// Scrollback so far and the live stream (`Output`, then `Exited`).
@@ -161,6 +161,15 @@ impl Registry {
             listener(list.clone());
         }
     }
+}
+
+fn sorted(mut list: Vec<SessionInfo>) -> Vec<SessionInfo> {
+    list.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    list
 }
 
 fn relock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

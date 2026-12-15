@@ -4,5 +4,6 @@ pub mod ipc;
 pub mod log;
 pub mod paths;
 pub mod persistence;
+pub mod place;
 mod pty;
 pub mod sessions;
