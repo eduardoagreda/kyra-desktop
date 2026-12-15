@@ -4,17 +4,16 @@
   import LaneList from "../lanes/LaneList.svelte";
   import { lanesReducer, type Lane, type LaneEvent } from "../lanes/lanes";
   import Terminal from "../terminal/Terminal.svelte";
-
-  type Tab = { id: number; panes: string[] };
+  import { initialTabs, tabsReducer, type TabsEvent } from "./tabs";
 
   let lanes = $state<Lane[]>([]);
-  let tabs = $state<Tab[]>([]);
-  let activeTab = $state<number | null>(null);
+  let tabState = $state(initialTabs);
   let folder = $state("");
   let shell = $state("");
   let error = $state<string | null>(null);
-  let nextTab = 1;
 
+  const tabs = $derived(tabState.tabs);
+  const activeTab = $derived(tabState.active);
   const active = $derived(tabs.find((t) => t.id === activeTab) ?? null);
 
   const fail = (what: string) => (cause: unknown) => {
@@ -25,6 +24,10 @@
     lanes = lanesReducer(lanes, ev);
   }
 
+  function dispatchTab(ev: TabsEvent) {
+    tabState = tabsReducer(tabState, ev);
+  }
+
   async function refresh() {
     try {
       dispatch({ kind: "listed", sessions: await sessionList() });
@@ -33,13 +36,14 @@
     }
   }
 
-  // On startup: every lane comes back; each running one gets a tab, whose Terminal re-attaches
-  // and replays its output. Exited lanes stay in the list.
+  // On startup: every lane comes back and each running one gets a tab, but only the active (newest)
+  // tab mounts its Terminal; the others mount on first activation. Exited lanes stay in the list.
   async function restore() {
     try {
       const sessions = await sessionRestore();
       dispatch({ kind: "listed", sessions });
-      for (const info of sessions) if (info.status === "Running") openTab([info.id]);
+      const running = sessions.filter((info) => info.status === "Running").map((info) => info.id);
+      dispatchTab({ kind: "restored", sessionIds: running });
     } catch (cause) {
       fail("restoring sessions")(cause);
     }
@@ -63,15 +67,9 @@
     }
   }
 
-  function openTab(panes: string[]) {
-    const tab = { id: nextTab++, panes };
-    tabs = [...tabs, tab];
-    activeTab = tab.id;
-  }
-
   async function newTerminal() {
     const id = await spawn(folder);
-    if (id) openTab([id]);
+    if (id) dispatchTab({ kind: "open", panes: [id] });
   }
 
   async function split() {
@@ -79,20 +77,18 @@
     const tab = active;
     const cwd = lanes.find((l) => l.id === tab.panes[0])?.cwd ?? folder;
     const id = await spawn(cwd);
-    if (id) tabs = tabs.map((t) => (t.id === tab.id ? { ...t, panes: [...t.panes, id] } : t));
+    if (id) dispatchTab({ kind: "addPane", id: tab.id, sessionId: id });
   }
 
   // Closing a tab only unmounts its terminals; their sessions keep running.
   function closeTab(id: number) {
-    const index = tabs.findIndex((t) => t.id === id);
-    tabs = tabs.filter((t) => t.id !== id);
-    if (activeTab === id) activeTab = tabs[Math.max(0, index - 1)]?.id ?? null;
+    dispatchTab({ kind: "close", id });
   }
 
   function select(sessionId: string) {
     const tab = tabs.find((t) => t.panes.includes(sessionId));
-    if (tab) activeTab = tab.id;
-    else openTab([sessionId]);
+    if (tab) dispatchTab({ kind: "activate", id: tab.id });
+    else dispatchTab({ kind: "open", panes: [sessionId] });
   }
 
   function exited(id: string, code: number | null) {
@@ -131,7 +127,7 @@
       <div class="tabs" role="tablist">
         {#each tabs as tab (tab.id)}
           <span class="tab" class:current={tab.id === activeTab}>
-            <button role="tab" aria-selected={tab.id === activeTab} onclick={() => (activeTab = tab.id)}>
+            <button role="tab" aria-selected={tab.id === activeTab} onclick={() => dispatchTab({ kind: "activate", id: tab.id })}>
               {lanes.find((l) => l.id === tab.panes[0])?.command.join(" ") ?? "terminal"}{tab.panes.length > 1 ? " | split" : ""}
             </button>
             <button aria-label="Close tab" onclick={() => closeTab(tab.id)}>×</button>
@@ -148,9 +144,11 @@
     <div class="panes">
       {#each tabs as tab (tab.id)}
         <div class="tabbody" hidden={tab.id !== activeTab}>
-          {#each tab.panes as sessionId (sessionId)}
-            <Terminal {sessionId} onExited={(code) => exited(sessionId, code)} />
-          {/each}
+          {#if tabState.mounted.includes(tab.id)}
+            {#each tab.panes as sessionId (sessionId)}
+              <Terminal {sessionId} onExited={(code) => exited(sessionId, code)} />
+            {/each}
+          {/if}
         </div>
       {/each}
       {#if tabs.length === 0}
