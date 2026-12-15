@@ -114,7 +114,8 @@ export function createSuggest(deps: SuggestDeps) {
         case "Tab":
           if (active >= 0) return accept(active);
           if (items.length === 1) return accept(0);
-          return { kind: "pass" };
+          // Several and none chosen: keep the list and the focus where they are.
+          return { kind: "handled" };
         case "Escape":
           close();
           return { kind: "handled" };
