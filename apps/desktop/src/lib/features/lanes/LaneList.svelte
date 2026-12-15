@@ -4,12 +4,13 @@
 
   let {
     lanes,
-    activeId,
+    shownId,
     onSelect,
     onForget,
   }: {
     lanes: Lane[];
-    activeId: string | null;
+    /** The lane whose terminal the pane shows; highlighted. */
+    shownId: string | null;
     onSelect: (id: string) => void;
     onForget: (id: string) => void;
   } = $props();
@@ -26,7 +27,8 @@
   {#each lanes as lane (lane.id)}
     {@const started = formatStarted(lane.createdAt, now)}
     <li>
-      <button class:active={lane.id === activeId} onclick={() => onSelect(lane.id)} title={lane.cwd}>
+      <button class:active={lane.id === shownId}
+        aria-current={lane.id === shownId ? "true" : undefined} onclick={() => onSelect(lane.id)} title={lane.cwd}>
         <span class="dot {lane.status}" aria-hidden="true"></span>
         <span class="command">{lane.command.join(" ")}</span>
         <span class="cwd">{lane.cwd}</span>
