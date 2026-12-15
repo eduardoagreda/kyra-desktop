@@ -35,8 +35,8 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | T3 | S3, S4, S8, S9 | Task 3: registry + socket server | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | 659e9d5, 24da424, db2e470, e5f17f4 |
 | T4 | S3, S8, S9 | Task 4: snapshot `sessions.json` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | cf8e70d, 94dfc91 |
 | T5 | S3, S6, S8, S9 | Task 5: Tauri + `DaemonClient` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | 6d70286, 788d817, 4fcfac1 |
-| T6 | S1, S2, S5, S7, S8, S9 | Task 6: terminal, carriles, pestañas, split | delegada (subagente + revisor) | en curso | — |
-| T7 | S3 | Task 7: salir sin matar + restaurar | pendiente | pendiente | — |
+| T6 | S1, S2, S5, S7, S8, S9 | Task 6: terminal, carriles, pestañas, split | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda); prueba a mano pendiente (con T7) | 1b3aa21, 9f5cf57 |
+| T7 | S3, S8, S9 | Task 7: salir sin matar + restaurar | delegada (subagente + revisor) | en curso | — |
 | T8 | S4 | Task 8: línea base de RAM | pendiente | pendiente | — |
 
 Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold generado). Los commits siguen siendo por unidad de trabajo, reviewables; la integración es un merge local a `main`.
@@ -58,4 +58,5 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L12 (2026-12-14):** T3 hecha: historial en pedazos de 1 MiB + `ReplayEnd` (plan T5–T7 actualizado, 677d79c), desuscripción al cerrar, suscripciones con tope, avisos fuera del bloqueo. Autor: "Hay que ir marcando en la bitácora coo en engram los avances, sino perdemos contexto de eso".
 - **L13 (2026-12-14):** T4 hecha. La revisión encontró que, si el daemon se reinicia, el primer cambio borraba el registro de las sesiones que murieron (justo lo que pide S3); ahora al arrancar se guarda como `sessions.prev.json` (0600), y un archivo vacío nunca pisa una copia con sesiones. El plan de retomar agentes debe leer ese archivo.
 - **L14 (2026-12-14):** T5 hecha. La revisión encontró que la app aceptaba una variable de entorno para elegir qué binario arrancar como daemon (cualquiera con acceso al entorno podía hacer que Kyra arrancara otro programa con sus permisos de macOS): ahora solo en builds de desarrollo. También: cerrar una pestaña no soltaba su conexión (nuevo `session_detach`), CSP estricta, log 0600.
-- **Siguiente paso:** T6.
+- **L15 (2026-12-14):** T6 hecha. La revisión encontró que cerrar una pestaña mientras se reconectaba dejaba una conexión colgada que podía congelar la misma sesión al reabrirla; ahora la terminal revisa si sigue abierta antes de reconectarse. Además, la limpieza de pantalla va en la cola de escritura (S2) y refrescar la lista no esconde carriles nuevos. La prueba a mano (vim, htop, claude) se hace con el autor junto con la de T7.
+- **Siguiente paso:** T7, luego prueba a mano con el autor.
