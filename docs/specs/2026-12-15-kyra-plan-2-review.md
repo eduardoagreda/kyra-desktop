@@ -157,7 +157,7 @@ al cambio anterior y al siguiente. Lleva coloreado de sintaxis, que se carga sol
 
 - Un archivo borrado se ve completo en rojo.
 - Un binario dice "Binary file" y no se muestra.
-- Un archivo de más de 1 MB muestra solo los cambios con su contexto, y lo dice.
+- Un archivo de más de 2 MB muestra solo los cambios con su contexto, y lo dice.
 - Los archivos largos se dibujan por partes.
 
 ### 5.4 Documentos `.md`

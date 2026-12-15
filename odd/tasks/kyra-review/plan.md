@@ -142,7 +142,7 @@ pub enum ChangeKind { Added, Modified, Deleted, Renamed }
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     pub path: String, pub old_path: Option<String>, pub kind: ChangeKind, pub uncommitted: bool,
-    /// `None` for a binary, or an untracked file over 1 MB.
+    /// `None` for a binary, or an untracked file over 2 MB.
     pub added: Option<u32>, pub removed: Option<u32>,
     /// Changes whenever the file on disk does: "<mtime ns>:<size>", or "gone".
     pub stamp: String,
@@ -192,7 +192,7 @@ fn a_run_past_its_timeout_fails_and_leaves_no_child()     // bin = script with `
 - Produces:
 
 ```rust
-pub const WHOLE_FILE_LIMIT: u64 = 1_048_576;
+pub const WHOLE_FILE_LIMIT: u64 = 2_097_152;
 #[serde(rename_all = "lowercase")]
 pub enum LineKind { Same, Add, Del, /** Unshown lines between two parts. */ Gap }
 pub struct Line { pub kind: LineKind, pub old: Option<u32>, pub new: Option<u32>, pub text: String }

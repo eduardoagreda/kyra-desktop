@@ -9,7 +9,7 @@ Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) 
 - **S1 — Código y decisión juntos.** "en una vea el código y en otra el .md en lectura bien para ir guiandome de que se hizo en el código y de donde se tomo como decisión"
   Aceptación: §5.1. Cmd+R abre y cierra la revisión del carril; la terminal sigue viva y recibe lo que se teclea.
 - **S2 — Toda la rama, en archivo completo.** "De hecho si voy con A, porque así veo los cambios completos en el script y puedo analizar si lo que se hace es lo mejor"
-  Aceptación: §5.3. Contra la rama principal del repo; lo que no tiene commit va arriba; archivo completo con lo cambiado resaltado.
+  Aceptación: §5.3. Contra la rama principal del repo; lo que no tiene commit va arriba; archivo completo con lo cambiado resaltado. Entero hasta 2 MB por archivo; más grande, solo los cambios con su contexto (L12).
 - **S3 — Dos acomodos.** "Me gusta la B, también la C. Podríamos dejar ambas y activarlas en la configuración de Kyra. Por defecto la B"
   Aceptación: §5.1 y §5.6. B = "Side by side" (por defecto); C = "One at a time".
 - **S4 — Configuración en el menú de Kyra.** "También podemos añadir el espacio de configuración a nivel opciones en Kyra (sobre la barra de estados)"
@@ -64,4 +64,6 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L9 (2026-12-15):** T1 hecha y aprobada por su revisor, sin hallazgos bloqueantes. Revisión nativa: riesgo medio, no corresponde. Detalles menores anotados para la revisión final.
 - **L10 (2026-12-15):** T2 hecha. Su revisor encontró que `git diff` reescribía el índice del repo (rompía S8) y otros problemas; corregidos en `6fe6759` y verificados por un segundo revisor. 26 pruebas propias; suite de Rust en verde.
 - **L11 (2026-12-15, autor, verbatim):** "sí, dale con la revisión nativa". Riesgo nativo de T2: alto (ejecuta procesos). La revisión no pudo empezar: Gentle AI pide antes actualizar sus archivos (`gentle-ai sync`), que cambia la configuración global del autor; se le pregunta.
-- **Siguiente paso:** T3, y la revisión nativa de T2 cuando el autor responda.
+- **L12 (2026-12-15, autor, verbatim):** "dejémoslo en 2 mb, habrán archivos grandes como los de icarus-api o temporal de simpli-2-router, así que con un poco de olgura no pasa nada". El límite de archivo completo pasa de 1 MB a 2 MB, por archivo (S2, T3). Medido antes: el código versionado más grande de `icarus-api` pesa 335 KB y el de `simpli-2-router` 368 KB.
+- **L13 (2026-12-15, autor, verbatim):** "Si, hay qye hacerlo" (actualizar Gentle AI, con copia previa de la configuración). Hecho; la revisión nativa quedó destrabada y se hará sobre T2 y T3 juntas, porque las correcciones de T3 cambian código de T2.
+- **Siguiente paso:** cerrar las correcciones de T3 y pedir el permiso de la revisión nativa.
