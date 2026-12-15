@@ -263,3 +263,36 @@ fn a_stuck_daemon_surfaces_unconfirmed_on_one_connection_and_detach_still_closes
         fake.closed(conns[0])
     });
 }
+
+#[test]
+fn a_bracketed_utf8_paste_reaches_a_real_session_byte_for_byte() {
+    let _turn = FORKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cleanup = Cleanup::new();
+    let client = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin()).expect("spawn");
+    cleanup.pids.extend(client.spawned_pid());
+    let out = cleanup.home.parent().expect("parent").join("out");
+    // Raw mode: the line discipline must not edit what a paste carries.
+    let spec = SpawnSpec {
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            format!("stty raw -echo; cat > '{}'", out.display()),
+        ],
+        ..sleep_spec()
+    };
+    let id = match client.request(Request::Create(spec)).expect("create") {
+        Message::Created(info) => info.id,
+        other => panic!("expected Created, got {other:?}"),
+    };
+    let attachments = Attachments::default();
+    attachments
+        .attach(&client, id.clone(), |_| true)
+        .expect("attach");
+    let channel = attachments.input_channel(&client, &id).expect("channel");
+    let paste = "\u{1b}[200~Hola Claude, cómo estás? 🐺\u{1b}[201~".as_bytes().to_vec();
+    channel.send(paste.clone()).expect("input acknowledged");
+    wait_for("cat to write the paste", || {
+        std::fs::read(&out).is_ok_and(|bytes| bytes.len() >= paste.len())
+    });
+    assert_eq!(std::fs::read(&out).expect("out"), paste);
+}
