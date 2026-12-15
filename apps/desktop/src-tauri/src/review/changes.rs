@@ -35,7 +35,8 @@ const MAIN_REFS: [&str; 4] = [
     "refs/heads/master",
 ];
 
-/// The most one listing reads of untracked files, in path order; the files after that have no counts.
+/// The most one listing reads of untracked files, in path order. The first file that does not fit has no count, nor do
+/// the ones after it, except empty files and links, which are not read.
 pub const UNTRACKED_BUDGET: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -516,7 +517,7 @@ fn untracked_paths(git: &Git, root: &Path) -> Result<BTreeSet<Vec<u8>>> {
 }
 
 /// Lines in an untracked file: a symlink is its target path and is never followed; a binary, a file over `WHOLE_FILE_LIMIT`
-/// or past what is left of `budget`, or anything that is not a regular file has no count.
+/// or bigger than what is left of `budget`, or anything that is not a regular file has no count.
 fn untracked_lines(path: &Path, budget: &mut u64) -> io::Result<Option<u32>> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
@@ -525,7 +526,8 @@ fn untracked_lines(path: &Path, budget: &mut u64) -> io::Result<Option<u32>> {
     if !meta.is_file() || meta.len() > WHOLE_FILE_LIMIT {
         return Ok(None);
     }
-    // The first file that does not fit ends it, so that which files have counts follows from their order alone.
+    // The first file that does not fit ends it for all but empty ones, so that which files have counts follows from
+    // their order and sizes alone.
     let left = budget.checked_sub(meta.len());
     *budget = left.unwrap_or(0);
     if left.is_none() {

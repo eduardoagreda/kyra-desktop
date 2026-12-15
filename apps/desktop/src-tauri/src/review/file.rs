@@ -710,12 +710,20 @@ fn gap() -> Line {
 /// one after the last is the caller's to tell). Anything before the first `@@` is a header. Stops after the first line
 /// that does not fit, and says so: `cap` takes that one out, or cuts it.
 fn hunks(out: &[u8], mut fits: impl FnMut(&Line) -> bool) -> (Vec<Line>, bool) {
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
     let (mut old, mut new) = (1u32, 1u32);
     let mut started = false;
-    // Only a cut patch has no newline at its end. It is longer than any room, so its broken line never fits.
-    let body = out.strip_suffix(b"\n").unwrap_or(out);
-    for raw in body.split(|b| *b == b'\n') {
+    // Only a cut patch has no newline at its end. Its broken line would look whole, so it is left out, unless it is all
+    // there is to show.
+    let end = out.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+    let (body, broken) = out.split_at(end);
+    let body = body.strip_suffix(b"\n").unwrap_or(body);
+    let whole = body.split(|b| *b == b'\n').map(|raw| (raw, false));
+    let broken = (!broken.is_empty()).then_some((broken, true));
+    for (raw, is_broken) in whole.chain(broken) {
+        if is_broken && lines.iter().any(|line| line.kind != LineKind::Gap) {
+            break;
+        }
         if raw.starts_with(b"@@ ") {
             let (start_old, start_new) = header(raw).unwrap_or((old, new));
             let hidden = if started {
