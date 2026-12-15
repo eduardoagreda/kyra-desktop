@@ -599,3 +599,54 @@ fn every_daemon_log_line_starts_with_a_utc_timestamp() {
         assert!(rest.starts_with("kyra-sessiond: "), "line was: {line}");
     }
 }
+
+/// Collects everything the session prints until it exits.
+fn output_until_exit(client: &mut Client, id: &str) -> String {
+    let mut seen = client.attach(id).concat();
+    client.recv_until(|m| match m {
+        Message::Output { data, .. } => {
+            seen.extend_from_slice(&data.0);
+            None
+        }
+        Message::Exited { .. } => Some(()),
+        other => panic!("unexpected {other:?}"),
+    });
+    String::from_utf8(seen).expect("utf8")
+}
+
+fn lines_starting(text: &str, prefix: &str) -> Vec<String> {
+    text.split("\r\n")
+        .filter(|line| line.starts_with(prefix))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_session_gets_kyras_terminal_identity_not_the_launching_terminals() {
+    let tmp = short_tmp();
+    let home = tmp.path().join("h");
+    std::fs::create_dir(&home).expect("home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let mut command = daemon_command(&home);
+    command
+        .env("TERM_PROGRAM", "Apple_Terminal")
+        .env("TERM_PROGRAM_VERSION", "455")
+        .env("TERM_SESSION_ID", "w0t0p0:F00")
+        .env("ITERM_SESSION_ID", "w0t0p0:BA5")
+        .env("__CFBundleIdentifier", "com.apple.Terminal");
+    let daemon = Daemon {
+        child: command.spawn().expect("spawn daemon"),
+        home,
+        _tmp: tmp,
+    };
+    let mut client = connect(&daemon.home);
+    let info = client.create(&["sh", "-c", "sleep 0.2; env"]);
+    let env = output_until_exit(&mut client, &info.id);
+    assert_eq!(lines_starting(&env, "TERM_PROGRAM="), ["TERM_PROGRAM=Kyra"]);
+    let version = format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(lines_starting(&env, "TERM_PROGRAM_VERSION="), [version]);
+    assert_eq!(lines_starting(&env, "TERM_SESSION_ID=").len(), 0);
+    assert_eq!(lines_starting(&env, "ITERM_SESSION_ID=").len(), 0);
+    assert_eq!(lines_starting(&env, "__CFBundleIdentifier=").len(), 0);
+    assert_eq!(lines_starting(&env, "KYRA_SESSION_ID=").len(), 1);
+}

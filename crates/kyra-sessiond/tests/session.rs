@@ -179,3 +179,23 @@ fn attaching_after_exit_yields_the_scrollback_then_exited() {
     assert!(seen.is_empty());
     assert_eq!(code, Some(6));
 }
+
+#[test]
+fn an_explicit_spec_env_overrides_kyras_term_program() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let out = Arc::clone(&output);
+    let mut spec = spec(&["sh", "-c", "printf '<%s>' \"$TERM_PROGRAM\""], dir.path());
+    spec.env.insert("TERM_PROGRAM".into(), "Custom".into());
+    let _session = Session::spawn(
+        "s-term-program".into(),
+        spec,
+        Box::new(move |data| out.lock().unwrap().extend_from_slice(data)),
+        Box::new(|_| {}),
+    )
+    .expect("spawn");
+    wait_until("the program name", || {
+        contains(&output.lock().unwrap(), b">")
+    });
+    assert_eq!(String::from_utf8_lossy(&output.lock().unwrap()), "<Custom>");
+}

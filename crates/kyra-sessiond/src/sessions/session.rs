@@ -1,7 +1,7 @@
 //! One live session: a PTY process, its scrollback and its callbacks.
 
 use super::scrollback::Scrollback;
-use crate::pty::{is_pty_closed, PtyProcess};
+use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
 use anyhow::{Context, Result};
 use kyra_protocol::{Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::io::{self, Read, Write};
@@ -19,6 +19,14 @@ const KILL_GRACE: Duration = Duration::from_millis(500);
 const SUBSCRIBER_BUFFER: usize = 1024;
 /// How long an exit waits for the reader to drain; a grandchild holding the PTY open must not block it forever.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Identity of the terminal the daemon was launched from; a shell that sees them resumes that
+/// terminal's saved session (zsh's "Restored session") with one id shared by every Kyra terminal.
+const FOREIGN_TERMINAL_VARS: [&str; 3] = [
+    "TERM_SESSION_ID",
+    "ITERM_SESSION_ID",
+    "__CFBundleIdentifier",
+];
 
 pub type OnOutput = Box<dyn Fn(&[u8]) + Send>;
 pub type OnExit = Box<dyn Fn(Option<i32>) + Send>;
@@ -60,7 +68,15 @@ impl Session {
         on_output: OnOutput,
         on_exit: OnExit,
     ) -> Result<Session> {
-        let process = Arc::new(PtyProcess::spawn(&spec, &[("KYRA_SESSION_ID", &id)])?);
+        let env = ChildEnv {
+            unset: &FOREIGN_TERMINAL_VARS,
+            defaults: &[
+                ("TERM_PROGRAM", "Kyra"),
+                ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+            ],
+            forced: &[("KYRA_SESSION_ID", &id)],
+        };
+        let process = Arc::new(PtyProcess::spawn(&spec, &env)?);
         let reader = process.reader()?;
         let writer = process.writer()?;
         let shared = Arc::new(Mutex::new(Shared {
