@@ -634,15 +634,31 @@ fn a_session_gets_kyras_terminal_identity_not_the_launching_terminals() {
         .env("TERM_PROGRAM_VERSION", "455")
         .env("TERM_SESSION_ID", "w0t0p0:F00")
         .env("ITERM_SESSION_ID", "w0t0p0:BA5")
-        .env("__CFBundleIdentifier", "com.apple.Terminal");
+        .env("__CFBundleIdentifier", "com.apple.Terminal")
+        .env("LC_TERMINAL", "iTerm2")
+        .env("LC_TERMINAL_VERSION", "3.5.0")
+        .env("TERM", "dumb");
     let daemon = Daemon {
         child: command.spawn().expect("spawn daemon"),
         home,
         _tmp: tmp,
     };
     let mut client = connect(&daemon.home);
-    let info = client.create(&["sh", "-c", "sleep 0.2; env"]);
+    let spec = SpawnSpec {
+        command: vec!["sh".into(), "-c".into(), "sleep 0.2; env".into()],
+        cwd: PathBuf::from("/tmp"),
+        env: BTreeMap::from([("TERM".to_string(), "xterm-256color".to_string())]),
+        cols: 80,
+        rows: 24,
+    };
+    let info = match client.request(&Request::Create(spec)) {
+        Message::Created(info) => info,
+        other => panic!("expected Created, got {other:?}"),
+    };
     let env = output_until_exit(&mut client, &info.id);
+    assert_eq!(lines_starting(&env, "TERM="), ["TERM=xterm-256color"]);
+    assert_eq!(lines_starting(&env, "LC_TERMINAL=").len(), 0);
+    assert_eq!(lines_starting(&env, "LC_TERMINAL_VERSION=").len(), 0);
     assert_eq!(lines_starting(&env, "TERM_PROGRAM="), ["TERM_PROGRAM=Kyra"]);
     let version = format!("TERM_PROGRAM_VERSION={}", env!("CARGO_PKG_VERSION"));
     assert_eq!(lines_starting(&env, "TERM_PROGRAM_VERSION="), [version]);
