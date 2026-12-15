@@ -4,7 +4,7 @@ use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
 use kyra_desktop_lib::review::file::{
     file_view, inside, FileView, Line, LineKind, WHOLE_FILE_LIMIT,
 };
-use kyra_desktop_lib::review::{ChangedFile, Changes, Git};
+use kyra_desktop_lib::review::{ChangeKind, ChangedFile, Changes, Git};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
@@ -1211,6 +1211,45 @@ fn views_agree_with_a_list_that_git_could_not_count_whole() {
     assert_eq!(counted("f.x"), (None, Some(0), Some(20)));
     for name in ["b.x", "d.x", "gone.txt"] {
         assert_eq!(counted(name), (None, None, None), "{name}");
+    }
+}
+
+#[test]
+fn a_view_pairs_renames_as_a_list_made_in_parts_does() {
+    let repo = TestRepo::new();
+    let content =
+        |n: u32, rows: u32| -> String { (1..=rows).map(|row| format!("{n} {row}\n")).collect() };
+    for n in 0..40 {
+        repo.write(&format!("old{n:02}.y"), content(n, 20));
+        repo.write(&format!("bad{n:02}.x"), content(100 + n, 20));
+    }
+    repo.commit("base");
+    for n in 0..40 {
+        let (old, new) = (format!("old{n:02}.y"), format!("new{n:02}.y"));
+        repo.git(&["mv", &old, &new]);
+        repo.write(&new, content(n, 21));
+        repo.write(&old, "another file\n");
+        repo.write(&format!("bad{n:02}.x"), "b\n");
+    }
+    // One filter for all, which fails for some: too many to count every file, so the list leaves renames apart.
+    repo.write(
+        ".git/info/attributes",
+        "*.x filter=picky\n*.y filter=picky\n",
+    );
+    let picky = "f=$(cat; echo .); case \"$f\" in b*) exit 1;; esac; printf %s \"${f%.}\"";
+    repo.git(&["config", "filter.picky.clean", picky]);
+    repo.git(&["config", "filter.picky.required", "true"]);
+    let list = changes(&git(), repo.path()).expect("changes");
+    let old = list.files.iter().filter(|f| f.path.starts_with("old"));
+    let apart: Vec<_> = old.filter(|f| f.kind == ChangeKind::Modified).collect();
+    assert!(!apart.is_empty());
+    for file in apart {
+        let view = view_of(&repo, &file.path, None);
+        let removed = lines(&view)
+            .iter()
+            .filter(|line| line.starts_with("del"))
+            .count();
+        assert_eq!(removed, 20, "{}", file.path);
     }
 }
 

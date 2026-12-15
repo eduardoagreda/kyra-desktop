@@ -185,6 +185,10 @@ impl Git {
         }
     }
 
+    pub(super) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     pub fn bin(&self) -> &Path {
         &self.bin
     }
@@ -291,13 +295,12 @@ impl Git {
         if let Some(index) = &self.index {
             command.env("GIT_INDEX_FILE", index);
         }
-        let mut run = capture(
-            &mut command,
-            &format!("git {sub}"),
-            stdin,
-            limit,
-            self.timeout,
-        )?;
+        let what = format!("git {sub}");
+        let mut run = capture(&mut command, &what, stdin, limit, self.timeout)?;
+        // A file that gets shorter while git reads it can kill git. One that was stopped here is no such case.
+        if !run.stdout.cut && run.status.code().is_none() {
+            run = capture(&mut command, &what, stdin, limit, self.timeout)?;
+        }
         // Stopped at the limit: how it ended says nothing.
         if run.stdout.cut {
             return Ok(run.stdout);
