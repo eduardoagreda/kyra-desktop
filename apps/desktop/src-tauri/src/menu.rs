@@ -145,7 +145,10 @@ mod tests {
 
     #[test]
     fn exactly_one_close_item_is_bound_to_cmd_w_and_emits_close_view() {
-        assert_eq!(entries().iter().filter(|e| **e == Entry::CloseView).count(), 1);
+        assert_eq!(
+            entries().iter().filter(|e| **e == Entry::CloseView).count(),
+            1
+        );
         assert_eq!(CLOSE_VIEW_ACCELERATOR, "CmdOrCtrl+W");
         assert_eq!(CLOSE_VIEW_ID, "close-view");
         assert_eq!(CLOSE_VIEW_EVENT, "close-view");
@@ -153,16 +156,35 @@ mod tests {
 
     #[test]
     fn exactly_one_new_terminal_item_is_bound_to_cmd_t_and_asks_the_frontend() {
-        assert_eq!(entries().iter().filter(|e| **e == Entry::NewTerminal).count(), 1);
+        assert_eq!(
+            entries()
+                .iter()
+                .filter(|e| **e == Entry::NewTerminal)
+                .count(),
+            1
+        );
         assert_eq!(NEW_TERMINAL_ACCELERATOR, "CmdOrCtrl+T");
         assert_eq!(forwarded_event(NEW_TERMINAL_ID), Some("new-terminal"));
-        let file = layout("Kyra").into_iter().find(|(title, _)| title == "File").unwrap().1;
-        assert_eq!(file, vec![Entry::NewTerminal, Entry::FocusFolder, Entry::CloseView]);
+        let file = layout("Kyra")
+            .into_iter()
+            .find(|(title, _)| title == "File")
+            .unwrap()
+            .1;
+        assert_eq!(
+            file,
+            vec![Entry::NewTerminal, Entry::FocusFolder, Entry::CloseView]
+        );
     }
 
     #[test]
     fn exactly_one_focus_folder_item_is_bound_to_cmd_l_and_asks_the_frontend() {
-        assert_eq!(entries().iter().filter(|e| **e == Entry::FocusFolder).count(), 1);
+        assert_eq!(
+            entries()
+                .iter()
+                .filter(|e| **e == Entry::FocusFolder)
+                .count(),
+            1
+        );
         assert_eq!(FOCUS_FOLDER_ACCELERATOR, "CmdOrCtrl+L");
         assert_eq!(forwarded_event(FOCUS_FOLDER_ID), Some("focus-folder"));
     }
@@ -174,7 +196,13 @@ mod tests {
         assert_eq!(forwarded_event(QUIT_REQUESTED_ID), Some("quit-requested"));
         assert_eq!(forwarded_event(CLOSE_VIEW_ID), Some("close-view"));
         let native = ["about", "hide", "copy", "paste", ""];
-        assert_eq!(native.iter().filter(|id| forwarded_event(id).is_some()).count(), 0);
+        assert_eq!(
+            native
+                .iter()
+                .filter(|id| forwarded_event(id).is_some())
+                .count(),
+            0
+        );
     }
 
     #[test]

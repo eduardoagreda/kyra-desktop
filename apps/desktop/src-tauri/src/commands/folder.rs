@@ -50,7 +50,10 @@ mod tests {
 
     #[test]
     fn a_relative_folder_is_resolved_against_home() {
-        assert_eq!(resolved("Documents/Simplit/kyra"), PathBuf::from("/Users/x/Documents/Simplit/kyra"));
+        assert_eq!(
+            resolved("Documents/Simplit/kyra"),
+            PathBuf::from("/Users/x/Documents/Simplit/kyra")
+        );
         assert_eq!(resolved("~other/dir"), PathBuf::from("/Users/x/~other/dir"));
     }
 
@@ -79,7 +82,13 @@ mod tests {
 
     #[test]
     fn without_a_home_a_relative_folder_stays_relative_for_the_daemon_to_refuse() {
-        assert_eq!(resolve_folder(Path::new(" ~/x "), None), PathBuf::from("~/x"));
-        assert_eq!(resolve_folder(Path::new("docs"), None), PathBuf::from("docs"));
+        assert_eq!(
+            resolve_folder(Path::new(" ~/x "), None),
+            PathBuf::from("~/x")
+        );
+        assert_eq!(
+            resolve_folder(Path::new("docs"), None),
+            PathBuf::from("docs")
+        );
     }
 }

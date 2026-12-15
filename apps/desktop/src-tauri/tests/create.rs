@@ -59,8 +59,12 @@ fn a_relative_folder_that_does_not_exist_is_refused_naming_the_resolved_path() {
 fn an_absolute_folder_opens_unchanged() {
     let (_cleanup, client, _home_dir, home) = setup();
     let absolute = home.join("proj");
-    let info = create_session(&client, spec_in(&absolute.to_string_lossy()), Some(Path::new("/elsewhere")))
-        .expect("created");
+    let info = create_session(
+        &client,
+        spec_in(&absolute.to_string_lossy()),
+        Some(Path::new("/elsewhere")),
+    )
+    .expect("created");
     assert_eq!(info.cwd, absolute);
     assert_eq!(session_count(&client), 1);
     let _ = client.request(Request::Kill { id: info.id });

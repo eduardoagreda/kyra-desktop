@@ -75,7 +75,11 @@ pub(super) fn reply(message: Message) -> Result<Message> {
 }
 
 /// Creates a session in the resolved folder (see `resolve_folder`), so the lane shows an absolute path.
-pub fn create_session(client: &DaemonClient, mut spec: SpawnSpec, home: Option<&Path>) -> Result<SessionInfo> {
+pub fn create_session(
+    client: &DaemonClient,
+    mut spec: SpawnSpec,
+    home: Option<&Path>,
+) -> Result<SessionInfo> {
     spec.cwd = resolve_folder(&spec.cwd, home);
     match reply(client.request(Request::Create(spec))?)? {
         Message::Created(info) => Ok(info),
@@ -89,7 +93,9 @@ pub async fn session_create(
     spec: SpawnSpec,
 ) -> Result<SessionInfo, CommandError> {
     let client = Arc::clone(&state.client);
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
     blocking(move || create_session(&client, spec, home.as_deref())).await
 }
 

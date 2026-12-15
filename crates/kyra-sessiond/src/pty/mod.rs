@@ -155,7 +155,11 @@ mod tests {
             cols: 80,
             rows: 24,
         };
-        let env = ChildEnv { unset: &[], defaults: &[], forced: &[] };
+        let env = ChildEnv {
+            unset: &[],
+            defaults: &[],
+            forced: &[],
+        };
         PtyProcess::spawn(&spec, &env).expect("spawn")
     }
 
