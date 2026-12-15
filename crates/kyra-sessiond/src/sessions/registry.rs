@@ -92,22 +92,8 @@ impl Registry {
     }
 
     /// `list` plus each running session's live folder, foreground program and git place, read now.
-    /// A session whose agent is back in front loses its `stopped_agent` mark, and listeners hear of it.
     pub fn list_located(&self) -> Vec<SessionInfo> {
-        let mut cleared = false;
-        let list = self
-            .snapshot()
-            .iter()
-            .map(|s| {
-                let (info, was_cleared) = s.located_info();
-                cleared |= was_cleared;
-                info
-            })
-            .collect();
-        if cleared {
-            self.notify();
-        }
-        sorted(list)
+        sorted(self.snapshot().iter().map(|s| s.located_info()).collect())
     }
 
     /// Every running session with an agent in front, oldest first; the process table is read once.
@@ -125,20 +111,13 @@ impl Registry {
         found.into_iter().map(|(_, agent)| agent).collect()
     }
 
-    /// Stops the agent in front of `id` and its processes (never the shell), then records it as stopped.
+    /// Stops the agent in front of `id` and its processes; the shell is never signalled.
     pub fn stop_agent(&self, id: &str) -> Result<(), RegistryError> {
-        self.get(id)?
-            .stop_agent()
-            .ok_or_else(|| RegistryError::NoAgent(id.to_string()))?;
-        self.notify();
-        Ok(())
-    }
-
-    pub fn clear_stopped_agent(&self, id: &str) -> Result<(), RegistryError> {
-        if self.get(id)?.clear_stopped_agent() {
-            self.notify();
+        if self.get(id)?.stop_agent() {
+            Ok(())
+        } else {
+            Err(RegistryError::NoAgent(id.to_string()))
         }
-        Ok(())
     }
 
     /// Scrollback so far and the live stream (`Output`, then `Exited`).

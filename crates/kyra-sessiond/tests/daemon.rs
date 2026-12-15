@@ -1034,10 +1034,9 @@ fn stopping_the_agent_ends_its_four_processes_and_keeps_the_shell() {
         shell_answers(&daemon.home, &info.id, 2),
         "the shell outlives its agent"
     );
-    let listed = list_until(&mut client, "back at the prompt", |s| {
+    list_until(&mut client, "back at the prompt", |s| {
         s.foreground.is_none()
     });
-    assert_eq!(listed.stopped_agent.as_deref(), Some("claude"));
 }
 
 #[test]
@@ -1077,61 +1076,4 @@ fn a_child_ignoring_sigterm_is_gone_after_the_kill_step() {
     );
     assert_eq!(count_alive(&pids.0), 0, "{:?}", pids.0);
     assert!(shell_answers(&daemon.home, &info.id, 3));
-}
-
-#[test]
-fn the_stopped_agent_is_saved_survives_a_restart_and_can_be_cleared() {
-    let mut daemon = start_daemon();
-    let mut client = connect(&daemon.home);
-    let info = shell_session(&mut client);
-    let _pids = fake_agent("d=").start(&mut client, &info.id);
-    assert_eq!(stop(&mut client, &info.id), Message::Ok);
-    wait_for_snapshot(&daemon.home, |v| {
-        v["sessions"][0]["stopped_agent"] == "claude"
-    });
-    let cleared = client.request(&Request::ClearStoppedAgent {
-        id: info.id.clone(),
-    });
-    assert_eq!(cleared, Message::Ok);
-    assert_eq!(
-        list_until(&mut client, "listed", |_| true).stopped_agent,
-        None
-    );
-    let saved = wait_for_snapshot(&daemon.home, |v| {
-        v["sessions"][0].get("stopped_agent").is_none()
-    });
-    assert_eq!(saved["sessions"].as_array().map(Vec::len), Some(1));
-
-    let _pids = fake_agent("d=").start(&mut client, &info.id);
-    assert_eq!(stop(&mut client, &info.id), Message::Ok);
-    wait_for_snapshot(&daemon.home, |v| {
-        v["sessions"][0]["stopped_agent"] == "claude"
-    });
-    let _ = daemon.child.kill();
-    let _ = daemon.child.wait();
-    daemon.child = daemon_command(&daemon.home).spawn().expect("restart");
-    connect(&daemon.home).list();
-    let text = std::fs::read_to_string(daemon.home.join("sessions.prev.json")).expect("prev kept");
-    let prev: serde_json::Value = serde_json::from_str(&text).expect("prev json");
-    assert_eq!(prev["sessions"][0]["stopped_agent"], "claude");
-}
-
-#[test]
-fn an_agent_back_in_front_clears_the_stopped_mark() {
-    let daemon = start_daemon();
-    let mut client = connect(&daemon.home);
-    let info = shell_session(&mut client);
-    let _first = fake_agent("d=").start(&mut client, &info.id);
-    assert_eq!(stop(&mut client, &info.id), Message::Ok);
-    let stopped = list_until(&mut client, "stopped", |s| s.foreground.is_none());
-    assert_eq!(stopped.stopped_agent.as_deref(), Some("claude"));
-    let _second = fake_agent("d=").start(&mut client, &info.id);
-    assert_eq!(
-        list_until(&mut client, "listed", |_| true).stopped_agent,
-        None
-    );
-    wait_for_snapshot(&daemon.home, |v| {
-        v["sessions"][0].get("stopped_agent").is_none()
-    });
-    assert_eq!(stop(&mut client, &info.id), Message::Ok);
 }

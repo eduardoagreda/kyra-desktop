@@ -139,9 +139,6 @@ impl Connection {
             Request::Forget { id } => registry.forget(&id).map(|()| Message::Ok),
             Request::AgentSummary => Ok(Message::Agents(registry.agents())),
             Request::StopAgent { id } => registry.stop_agent(&id).map(|()| Message::Ok),
-            Request::ClearStoppedAgent { id } => {
-                registry.clear_stopped_agent(&id).map(|()| Message::Ok)
-            }
         };
         self.send(&reply.unwrap_or_else(|error| error_message(&error)))
     }
