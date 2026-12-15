@@ -2,7 +2,7 @@
 # Sum resident memory (RSS) per process group for Kyra or VS Code.
 #   measure-ram.sh [-v] [--ps-file FILE] <label>
 #   measure-ram.sh [-v] [--ps-file FILE] --vscode <label>
-# Snapshot format, one process per line: "pid ppid rpid rss_kib comm"
+# Snapshot format, one process per line: "pid ppid rpid footprint_kib comm"
 #   rpid = macOS "responsible pid" (the app a launchd/XPC helper works for).
 # Values are printed as integer MB (KiB / 1024, rounded to nearest).
 set -euo pipefail
@@ -22,19 +22,27 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$label" ] || usage
 
-# Live snapshot: ps plus the responsible pid of every process (libSystem, no root needed).
+# Live snapshot: ps plus each process's responsible pid and physical footprint (libSystem, no root).
+# Footprint, not RSS: RSS leaves out compressed memory, which is most of an idle process.
 live_snapshot() {
   local ps_out
   ps_out="$(ps -axww -o pid=,ppid=,rss=,comm=)"
   command -v python3 >/dev/null 2>&1 || { echo "measure-ram: python3 is required to resolve WebKit helpers" >&2; exit 2; }
   printf '%s\n' "$ps_out" | python3 -c '
 import ctypes, sys
-f = ctypes.CDLL("/usr/lib/libSystem.B.dylib").responsibility_get_pid_responsible_for_pid
-f.argtypes = [ctypes.c_int]; f.restype = ctypes.c_int
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+responsible = lib.responsibility_get_pid_responsible_for_pid
+responsible.argtypes = [ctypes.c_int]; responsible.restype = ctypes.c_int
+lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+usage = (ctypes.c_uint64 * 40)()  # rusage_info_v2: 16-byte uuid, then uint64 fields
+def footprint_kib(pid, rss_kib):
+    if lib.proc_pid_rusage(pid, 2, ctypes.byref(usage)) != 0:
+        return rss_kib  # not ours to inspect (root process): RSS is the best available
+    return str(usage[2 + 7] // 1024)  # ri_phys_footprint
 for line in sys.stdin:
     p = line.split(None, 3)
     if len(p) < 4: continue
-    print(p[0], p[1], f(int(p[0])), p[2], p[3].rstrip("\n"))
+    print(p[0], p[1], responsible(int(p[0])), footprint_kib(int(p[0]), p[2]), p[3].rstrip("\n"))
 '
 }
 
