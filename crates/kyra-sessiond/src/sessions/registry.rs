@@ -5,6 +5,7 @@ use kyra_protocol::{SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub type ChangeListener = Box<dyn Fn(Vec<SessionInfo>) + Send + Sync>;
@@ -18,6 +19,8 @@ pub enum RegistryError {
     Kill(anyhow::Error),
     Resize(anyhow::Error),
     StillRunning(SessionId),
+    /// The spec's folder does not exist or is not a directory.
+    BadCwd(PathBuf),
 }
 
 impl fmt::Display for RegistryError {
@@ -29,6 +32,7 @@ impl fmt::Display for RegistryError {
             Self::Kill(e) => write!(f, "cannot kill session: {e:#}"),
             Self::Resize(e) => write!(f, "cannot resize session: {e:#}"),
             Self::StillRunning(id) => write!(f, "session {id} is still running"),
+            Self::BadCwd(path) => write!(f, "Folder not found: {}", path.display()),
         }
     }
 }
@@ -56,7 +60,11 @@ impl Registry {
         relock(&self.listeners).push(Arc::from(f));
     }
 
+    /// Refuses a missing or non-directory `cwd` before spawning: the PTY would fall back to `$HOME` silently.
     pub fn create(self: &Arc<Self>, spec: SpawnSpec) -> Result<SessionInfo, RegistryError> {
+        if !spec.cwd.is_dir() {
+            return Err(RegistryError::BadCwd(spec.cwd));
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let on_exit = {
             let registry = Arc::downgrade(self);
