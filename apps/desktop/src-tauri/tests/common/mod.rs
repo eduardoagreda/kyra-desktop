@@ -1,6 +1,8 @@
 //! Helpers shared by the integration tests: a real daemon on a throwaway `KYRA_HOME`.
 #![allow(dead_code)] // each test crate uses a subset
 
+pub mod fake_daemon;
+
 use kyra_protocol::{read_frame, write_frame, Message, Request, SpawnSpec};
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;

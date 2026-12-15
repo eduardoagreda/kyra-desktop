@@ -1,13 +1,20 @@
 //! The live attach streams, one per session; an entry exists exactly while its stream can still deliver.
+//! An entry also owns the session's input channel, so every path that drops the stream closes it too.
 
-use super::{AttachEvent, AttachHandle, DaemonClient};
-use anyhow::Result;
+use super::{AttachEvent, AttachHandle, DaemonClient, InputChannel};
+use anyhow::{Context, Result};
 use kyra_protocol::{Request, SessionId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-type Entries = Mutex<HashMap<SessionId, (u64, AttachHandle)>>;
+struct Entry {
+    token: u64,
+    _stream: AttachHandle,
+    input: Option<InputChannel>,
+}
+
+type Entries = Mutex<HashMap<SessionId, Entry>>;
 
 #[derive(Default)]
 pub struct Attachments {
@@ -15,14 +22,14 @@ pub struct Attachments {
     next_token: AtomicU64,
 }
 
-fn lock(entries: &Entries) -> MutexGuard<'_, HashMap<SessionId, (u64, AttachHandle)>> {
+fn lock(entries: &Entries) -> MutexGuard<'_, HashMap<SessionId, Entry>> {
     entries.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Removes `id` only while it still holds the stream that `token` identifies.
 fn remove_if(entries: &Entries, id: &str, token: u64) {
     let mut map = lock(entries);
-    if map.get(id).is_some_and(|(current, _)| *current == token) {
+    if map.get(id).is_some_and(|entry| entry.token == token) {
         map.remove(id);
     }
 }
@@ -47,11 +54,37 @@ impl Attachments {
                 remove_if(&entries, &key, token);
             }
         })?;
-        map.insert(id, (token, handle));
+        map.insert(
+            id,
+            Entry {
+                token,
+                _stream: handle,
+                input: None,
+            },
+        );
         Ok(())
     }
 
-    /// Drops the stream for `id`; true when there was one.
+    /// The input channel of an attached session, opened on first use.
+    pub fn input_channel(&self, client: &DaemonClient, id: &str) -> Result<InputChannel> {
+        let mut map = lock(&self.entries);
+        let entry = map
+            .get_mut(id)
+            .with_context(|| format!("session {id} is not attached"))?;
+        if let Some(channel) = &entry.input {
+            return Ok(channel.clone());
+        }
+        let channel = client.open_input(id.to_string())?;
+        entry.input = Some(channel.clone());
+        Ok(channel)
+    }
+
+    /// Writes `data` to the session behind every earlier input, waiting for the daemon's `Ok`.
+    pub fn input(&self, client: &DaemonClient, id: &str, data: Vec<u8>) -> Result<()> {
+        self.input_channel(client, id)?.send(data)
+    }
+
+    /// Drops the stream (and input channel) for `id`; true when there was one.
     pub fn detach(&self, id: &str) -> bool {
         lock(&self.entries).remove(id).is_some()
     }

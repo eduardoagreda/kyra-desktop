@@ -1,5 +1,6 @@
 //! Unix-socket client for the session daemon: connect-or-spawn, requests, attach streams.
 
+use super::InputChannel;
 use anyhow::{bail, Context, Result};
 use kyra_protocol::{read_frame, write_frame, FrameError, Message, Request, SessionId};
 use serde::Serialize;
@@ -29,7 +30,7 @@ pub enum AttachEvent {
     Ended { reason: String },
 }
 
-/// Handle on one daemon socket; every request and attach uses its own connection.
+/// Handle on one daemon socket; every request and attach uses its own connection, input its own channel.
 pub struct DaemonClient {
     socket: PathBuf,
     spawned_pid: Option<u32>,
@@ -39,7 +40,7 @@ impl DaemonClient {
     /// Connects to the daemon in `home`, spawning `bin serve` detached (own session) when none answers.
     pub fn connect_or_spawn(home: &Path, bin: &Path) -> Result<Self> {
         let socket = home.join("sessiond.sock");
-        if UnixStream::connect(&socket).is_ok() {
+        if probe(&socket).is_ok() {
             return Ok(Self {
                 socket,
                 spawned_pid: None,
@@ -48,8 +49,8 @@ impl DaemonClient {
         let pid = spawn_daemon(home, bin)?;
         let start = Instant::now();
         loop {
-            match UnixStream::connect(&socket) {
-                Ok(_) => {
+            match probe(&socket) {
+                Ok(()) => {
                     return Ok(Self {
                         socket,
                         spawned_pid: Some(pid),
@@ -58,7 +59,7 @@ impl DaemonClient {
                 Err(error) if start.elapsed() >= SPAWN_DEADLINE => {
                     return Err(error).with_context(|| {
                         format!(
-                            "daemon started by {} never accepted on {}",
+                            "daemon started by {} never answered on {}",
                             bin.display(),
                             socket.display()
                         )
@@ -81,11 +82,12 @@ impl DaemonClient {
 
     /// Sends one request on a fresh connection and returns the daemon's single reply.
     pub fn request(&self, req: Request) -> Result<Message> {
-        let mut stream = self.connect()?;
-        stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
-        stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
-        write_frame(&mut stream, &req).context("cannot send the request")?;
-        read_frame(&mut stream).context("cannot read the reply")
+        round_trip(&self.socket, &req)
+    }
+
+    /// The ordered input channel for `id`; its connection opens on the first input it carries.
+    pub fn open_input(&self, id: SessionId) -> Result<InputChannel> {
+        InputChannel::open(self.socket.clone(), id)
     }
 
     /// Like `request`, for calls whose only good reply is `Ok`; a daemon `Error` becomes an error.
@@ -104,7 +106,8 @@ impl DaemonClient {
         id: SessionId,
         on_event: impl Fn(AttachEvent) + Send + 'static,
     ) -> Result<AttachHandle> {
-        let mut stream = self.connect()?;
+        let mut stream = UnixStream::connect(&self.socket)
+            .with_context(|| format!("cannot connect to {}", self.socket.display()))?;
         write_frame(&mut stream, &Request::Attach { id }).context("cannot send the attach")?;
         let closer = stream
             .try_clone()
@@ -122,11 +125,28 @@ impl DaemonClient {
             .context("cannot start the attach reader")?;
         Ok(AttachHandle { closer, closed })
     }
+}
 
-    fn connect(&self) -> Result<UnixStream> {
-        UnixStream::connect(&self.socket)
-            .with_context(|| format!("cannot connect to {}", self.socket.display()))
-    }
+/// A connection for request/reply traffic: both directions time out after `REQUEST_TIMEOUT`.
+pub(super) fn connect(socket: &Path) -> Result<UnixStream> {
+    let stream = UnixStream::connect(socket)
+        .with_context(|| format!("cannot connect to {}", socket.display()))?;
+    stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+    stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
+    Ok(stream)
+}
+
+/// Sends one request on a fresh connection and returns the daemon's single reply.
+fn round_trip(socket: &Path, req: &Request) -> Result<Message> {
+    let mut stream = connect(socket)?;
+    write_frame(&mut stream, req).context("cannot send the request")?;
+    read_frame(&mut stream).context("cannot read the reply")
+}
+
+/// Alive means it answered a real request: a bare connect-and-close shows up in the daemon as a
+/// client that hung up before setup.
+fn probe(socket: &Path) -> Result<()> {
+    round_trip(socket, &Request::List).map(drop)
 }
 
 /// Forwards frames until the stream ends and returns why it ended.

@@ -12,6 +12,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 mod common;
+use common::fake_daemon::{FakeDaemon, Seen};
 use common::{alive, sessiond_bin, sleep_spec, wait_for, Cleanup, DEADLINE};
 
 const HELPER: &str = "helper_spawn_session_and_wait";
@@ -50,6 +51,29 @@ fn connect_or_spawn_reuses_a_running_daemon() {
         Message::Sessions(list) => assert_eq!(list.len(), 1, "both clients see one daemon"),
         other => panic!("expected Sessions, got {other:?}"),
     }
+}
+
+#[test]
+fn the_liveness_probe_is_a_full_request_never_a_bare_connect() {
+    let fake = FakeDaemon::start();
+    let client = DaemonClient::connect_or_spawn(
+        &fake.home,
+        std::path::Path::new("/nonexistent/kyra-sessiond"),
+    )
+    .expect("the fake answers the probe");
+    assert!(!client.spawned());
+    wait_for("the probe connection to close", || {
+        fake.seen()
+            .iter()
+            .any(|seen| matches!(seen, Seen::Closed(_)))
+    });
+    assert_eq!(fake.silent_connections(), 0, "seen: {:?}", fake.seen());
+    let probes = fake
+        .seen()
+        .into_iter()
+        .filter(|seen| matches!(seen, Seen::Frame(_, Request::List)))
+        .count();
+    assert_eq!(probes, 1);
 }
 
 /// Re-run by `the_daemon_survives_the_client_process` as the client that gets killed.
