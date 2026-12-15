@@ -36,7 +36,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | ID | Specs | Plan | Riesgo | Ruta | Estado | Commit |
 |---|---|---|---|---|---|---|
 | T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | delegada | hecha | `bc7af35` |
-| T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | pendiente | |
+| T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | hecha; revisión nativa pendiente | `965d9e4`, `6fe6759` |
 | T3 | S2 | Task 3: un archivo completo | none | delegada | pendiente | |
 | T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | pendiente | |
 | T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | pendiente | |
@@ -62,4 +62,6 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L7 (2026-12-15, autor, verbatim):** "Digo, nos falta que avancemos con el ODD, el paln como tal debería de convivir ahí". Se crea este documento y el plan pasa de `docs/superpowers/plans/` a `odd/tasks/kyra-review/plan.md`.
 - **L8 (2026-12-15, autor, verbatim):** "subagentes". Cada tarea la implementa un subagente y otro la revisa antes de la siguiente; revisión de toda la rama al final. Base antes de empezar: 179 pruebas de Rust y 177 del front en verde.
 - **L9 (2026-12-15):** T1 hecha y aprobada por su revisor, sin hallazgos bloqueantes. Revisión nativa: riesgo medio, no corresponde. Detalles menores anotados para la revisión final.
-- **Siguiente paso:** T2.
+- **L10 (2026-12-15):** T2 hecha. Su revisor encontró que `git diff` reescribía el índice del repo (rompía S8) y otros problemas; corregidos en `6fe6759` y verificados por un segundo revisor. 26 pruebas propias; suite de Rust en verde.
+- **L11 (2026-12-15, autor, verbatim):** "sí, dale con la revisión nativa". Riesgo nativo de T2: alto (ejecuta procesos). La revisión no pudo empezar: Gentle AI pide antes actualizar sus archivos (`gentle-ai sync`), que cambia la configuración global del autor; se le pregunta.
+- **Siguiente paso:** T3, y la revisión nativa de T2 cuando el autor responda.
