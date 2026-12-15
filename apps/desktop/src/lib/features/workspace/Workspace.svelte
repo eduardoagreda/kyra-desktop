@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import {
     appDefaults,
+    folderSuggestions,
     onCloseView,
     sessionCreate,
     sessionForget,
@@ -11,6 +12,7 @@
   import LaneList from "../lanes/LaneList.svelte";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
+  import FolderInput from "./FolderInput.svelte";
   import { startAutoRefresh, type Visibility } from "./autorefresh";
   import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
@@ -80,7 +82,7 @@
         workspace.newTerminal(shell, folder);
       }}
     >
-      <input bind:value={folder} aria-label="Folder for the new terminal" spellcheck="false" />
+      <FolderInput bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
     <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onForget={workspace.forget} />

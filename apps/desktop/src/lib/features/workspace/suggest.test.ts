@@ -1,0 +1,102 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEBOUNCE_MS, createSuggest, type SuggestView } from "./suggest";
+
+/** A suggester whose backend answers each request only when the test resolves it. */
+function harness() {
+  const requests: { input: string; answer: (list: string[]) => void }[] = [];
+  let view: SuggestView = { items: [], active: -1, open: false };
+  const suggest = createSuggest({
+    fetch: (input) => new Promise((answer) => requests.push({ input, answer })),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    onChange: (next) => (view = next),
+  });
+  return { suggest, requests, view: () => view };
+}
+
+/** Focused, typed `text`, and the backend answered `items`. */
+async function shown(items: string[], text = "~/Documents/") {
+  const h = harness();
+  h.suggest.focus("");
+  h.suggest.input(text);
+  vi.advanceTimersByTime(DEBOUNCE_MS);
+  h.requests.at(-1)!.answer(items);
+  await Promise.resolve();
+  return h;
+}
+
+const THREE = ["~/Documents/Other/", "~/Documents/Simplit/", "~/Documents/Work/"];
+
+describe("folder suggestions", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("down, down, up highlights the second suggestion", async () => {
+    const h = await shown(THREE);
+    h.suggest.key("ArrowDown");
+    h.suggest.key("ArrowDown");
+    h.suggest.key("ArrowUp");
+    expect(h.view().active).toBe(0);
+    expect(h.view().items.length).toBe(3);
+  });
+
+  it("enter or tab on a highlighted suggestion accepts its text and closes the list", async () => {
+    for (const key of ["Enter", "Tab"]) {
+      const h = await shown(THREE);
+      h.suggest.key("ArrowDown");
+      h.suggest.key("ArrowDown");
+      expect(h.suggest.key(key)).toEqual({ kind: "accept", text: "~/Documents/Simplit/" });
+      expect(h.view().open).toBe(false);
+    }
+  });
+
+  it("accepting asks again for the folders inside it", async () => {
+    const h = await shown(THREE);
+    h.suggest.key("ArrowDown");
+    h.suggest.key("Enter");
+    expect(h.requests.map((r) => r.input)).toEqual(["~/Documents/", "~/Documents/Other/"]);
+  });
+
+  it("tab with a single suggestion accepts it without a highlight", async () => {
+    const h = await shown(["~/Documents/Simplit/"], "~/Documents/Si");
+    expect(h.suggest.key("Tab")).toEqual({ kind: "accept", text: "~/Documents/Simplit/" });
+  });
+
+  it("escape closes the list without changing the text", async () => {
+    const h = await shown(THREE);
+    h.suggest.key("ArrowDown");
+    expect(h.suggest.key("Escape")).toEqual({ kind: "handled" });
+    expect(h.view().open).toBe(false);
+  });
+
+  it("enter with nothing highlighted creates the terminal instead of accepting", async () => {
+    const h = await shown(THREE);
+    const outcomes = [h.suggest.key("Enter")];
+    expect(outcomes.filter((o) => o.kind === "create").length).toBe(1);
+    expect(outcomes.filter((o) => o.kind === "accept").length).toBe(0);
+  });
+
+  it("a late answer to an older request is ignored", async () => {
+    const h = harness();
+    h.suggest.focus("");
+    h.suggest.input("~/D");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    h.suggest.input("~/Do");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+    expect(h.requests.length).toBe(2);
+    h.requests[1].answer(["~/Documents/"]);
+    h.requests[0].answer(["~/Desktop/", "~/Documents/", "~/Downloads/"]);
+    await Promise.resolve();
+    expect(h.view().items).toEqual(["~/Documents/"]);
+  });
+
+  it("typing quickly sends one request after the pause", () => {
+    const h = harness();
+    h.suggest.focus("");
+    for (const text of ["~", "~/", "~/D"]) h.suggest.input(text);
+    vi.advanceTimersByTime(DEBOUNCE_MS - 1);
+    expect(h.requests.length).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(h.requests.map((r) => r.input)).toEqual(["~/D"]);
+  });
+});

@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const { CLOSE_VIEW_EVENT, CommandRefused, onCloseView, sessionCreate } = await import("./tauri");
+const { CLOSE_VIEW_EVENT, CommandRefused, folderSuggestions, onCloseView, sessionCreate } = await import("./tauri");
 
 describe("onCloseView", () => {
   beforeEach(() => {
@@ -42,5 +42,15 @@ describe("call", () => {
     const error = await sessionCreate(spec).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CommandRefused);
     expect((error as Error).message).toBe("Folder not found: /Users/x/tmp");
+  });
+});
+
+describe("folderSuggestions", () => {
+  it("asks the folder_suggestions command with the typed text", async () => {
+    invoke.mockClear();
+    invoke.mockResolvedValueOnce(["~/Documents/Simplit/"]);
+    expect(await folderSuggestions("~/Documents/Si")).toEqual(["~/Documents/Simplit/"]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("folder_suggestions", { input: "~/Documents/Si" });
   });
 });
