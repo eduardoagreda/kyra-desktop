@@ -10,6 +10,16 @@ export type StreamAction =
   | { kind: "ended"; reason: string }
   | { kind: "error"; message: string };
 
+/** ESC c (RIS): xterm's full reset, sent in-band so it keeps its place behind earlier writes. */
+const RESET_BYTES = Uint8Array.of(0x1b, 0x63);
+
+/** The bytes an action puts on xterm's single write queue; `null` for actions that do not write. */
+export function toTerminalWrite(action: StreamAction): Uint8Array | null {
+  if (action.kind === "reset") return RESET_BYTES;
+  if (action.kind === "write") return action.bytes;
+  return null;
+}
+
 export const MAX_REATTACH_ATTEMPTS = 8;
 
 /** Delay before reattach attempt `attempt` (0-based): 250 ms doubling, capped at 5 s. */

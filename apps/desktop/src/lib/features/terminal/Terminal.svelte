@@ -5,7 +5,8 @@
   import { onMount } from "svelte";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
   import { encodeBinary, encodeInput } from "./input";
-  import { backoffMs, createAttachStream, MAX_REATTACH_ATTEMPTS, type StreamAction } from "./stream";
+  import { createReattacher } from "./reattach";
+  import { createAttachStream, toTerminalWrite, type StreamAction } from "./stream";
 
   let { sessionId, onExited }: { sessionId: string; onExited: (code: number | null) => void } = $props();
 
@@ -21,8 +22,6 @@
     fit.fit();
 
     let disposed = false;
-    let failures = 0;
-    let retry: ReturnType<typeof setTimeout> | undefined;
 
     const report = (what: string) => (error: unknown) => {
       problem = `${what}: ${error instanceof Error ? error.message : String(error)}`;
@@ -42,13 +41,11 @@
         if (disposed || generation !== generations) return;
         switch (action.kind) {
           case "reset":
-            term.reset();
-            break;
           case "write":
-            term.write(action.bytes);
+            term.write(toTerminalWrite(action)!);
             break;
           case "attached":
-            failures = 0;
+            reattacher.attached();
             problem = null;
             sessionResize(sessionId, term.cols, term.rows).catch(report("resize"));
             break;
@@ -59,44 +56,45 @@
             problem = action.message;
             break;
           case "ended":
-            scheduleReattach(action.reason);
+            void reattacher.schedule(action.reason);
             break;
         }
       }
     }
 
     function attach(resetOnFirst: boolean) {
+      if (disposed) return;
       const generation = ++generations;
       const stream = createAttachStream({ resetOnFirst });
-      sessionAttach(sessionId, (event) => apply(stream.handle(event), generation)).catch((error) => {
-        if (!disposed && generation === generations) scheduleReattach(String(error));
-      });
+      sessionAttach(sessionId, (event) => apply(stream.handle(event), generation))
+        .then(() => {
+          // An attach that landed after unmount would otherwise outlive the view.
+          if (disposed) sessionDetach(sessionId).catch((error) => console.error("session_detach failed", error));
+        })
+        .catch((error) => {
+          if (!disposed && generation === generations) void reattacher.schedule(String(error));
+        });
     }
 
-    async function scheduleReattach(reason: string) {
-      if (failures >= MAX_REATTACH_ATTEMPTS) {
-        finished = `Lost the connection to this session (${reason}).`;
-        return;
-      }
-      try {
-        const sessions = await sessionList();
-        if (!sessions.some((s) => s.id === sessionId)) {
-          finished = "This session no longer exists.";
-          return;
-        }
-      } catch (error) {
-        report("session list")(error);
-      }
-      problem = `Reconnecting (${reason})`;
-      retry = setTimeout(() => attach(true), backoffMs(failures++));
-    }
+    const reattacher = createReattacher({
+      sessionExists: async () => (await sessionList()).some((s) => s.id === sessionId),
+      attach: () => attach(true),
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      notify: (note) => {
+        if (note.kind === "gone") finished = "This session no longer exists.";
+        else if (note.kind === "gave-up") finished = `Lost the connection to this session (${note.reason}).`;
+        else if (note.kind === "list-failed") report("session list")(note.error);
+        else problem = `Reconnecting (${note.reason})`;
+      },
+    });
 
     attach(false);
     term.focus();
 
     return () => {
       disposed = true;
-      clearTimeout(retry);
+      reattacher.dispose();
       observer.disconnect();
       input.dispose();
       binary.dispose();

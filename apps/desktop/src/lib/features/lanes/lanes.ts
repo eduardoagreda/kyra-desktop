@@ -29,8 +29,16 @@ function toLane(info: SessionInfo): Lane {
 export function lanesReducer(state: Lane[], ev: LaneEvent): Lane[] {
   switch (ev.kind) {
     case "listed": {
+      // Merge by id: a lane created or exited after the request began must not be undone by it.
+      const known = new Map(state.map((lane) => [lane.id, lane]));
       const byId = new Map<string, Lane>();
-      for (const info of ev.sessions) if (!byId.has(info.id)) byId.set(info.id, toLane(info));
+      for (const info of ev.sessions) {
+        if (byId.has(info.id)) continue;
+        const fresh = toLane(info);
+        const kept = known.get(info.id);
+        byId.set(info.id, kept?.status === "exited" && fresh.status === "running" ? kept : fresh);
+      }
+      for (const lane of state) if (!byId.has(lane.id)) byId.set(lane.id, lane);
       return [...byId.values()];
     }
     case "created":

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { AttachEvent } from "../../platform/protocol";
-import { backoffMs, createAttachStream, decodeBase64, MAX_REATTACH_ATTEMPTS } from "./stream";
+import { backoffMs, createAttachStream, decodeBase64, MAX_REATTACH_ATTEMPTS, toTerminalWrite } from "./stream";
 
 const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
 const replay = (bytes: number[]): AttachEvent => ({ event: "Message", data: { Replay: { id: "s", data: b64(bytes) } } });
@@ -73,4 +73,19 @@ test("backoff grows, is capped, and the attempts are bounded", () => {
   expect(Math.max(...delays)).toBe(5000);
   expect(MAX_REATTACH_ATTEMPTS).toBeGreaterThan(1);
   expect(MAX_REATTACH_ATTEMPTS).toBeLessThanOrEqual(20);
+});
+
+test("a reset travels in the write queue: old bytes, then RIS, then new bytes, in that order", () => {
+  const stream = createAttachStream({ resetOnFirst: true });
+  const actions = [
+    { kind: "write", bytes: Uint8Array.of(1) } as const,
+    ...stream.handle(replay([2])),
+    ...stream.handle(replayEnd),
+  ];
+  const queue = actions.flatMap((a) => {
+    const bytes = toTerminalWrite(a);
+    return bytes ? [Array.from(bytes)] : [];
+  });
+  expect(queue).toEqual([[1], [0x1b, 0x63], [2]]);
+  expect(toTerminalWrite({ kind: "attached" })).toBeNull();
 });
