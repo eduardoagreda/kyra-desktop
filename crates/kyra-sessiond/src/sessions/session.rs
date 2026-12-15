@@ -20,12 +20,14 @@ const SUBSCRIBER_BUFFER: usize = 1024;
 /// How long an exit waits for the reader to drain; a grandchild holding the PTY open must not block it forever.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Identity of the terminal the daemon was launched from; a shell that sees them resumes that
-/// terminal's saved session (zsh's "Restored session") with one id shared by every Kyra terminal.
-const FOREIGN_TERMINAL_VARS: [&str; 3] = [
+/// Identity of the terminal the daemon was launched from: a shell that sees it resumes that terminal's
+/// saved session (zsh's "Restored session"), and tools would take Kyra for iTerm2 or Terminal.app.
+const FOREIGN_TERMINAL_VARS: [&str; 5] = [
     "TERM_SESSION_ID",
     "ITERM_SESSION_ID",
     "__CFBundleIdentifier",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
 ];
 
 pub type OnOutput = Box<dyn Fn(&[u8]) + Send>;
