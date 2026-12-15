@@ -22,13 +22,17 @@ export function laneHeading(lane: Lane, home: string): string {
   return repo && repo !== title ? `${repo} / ${title}` : title;
 }
 
+/** `path` with a leading `home` replaced by `~`; a home that is only a name prefix is left alone. */
+export function shortenHome(path: string, home: string): string {
+  const root = home ? trimSlash(home) : "";
+  if (!root || root === "/") return path;
+  if (path === root) return "~";
+  return path.startsWith(`${root}/`) ? `~${path.slice(root.length)}` : path;
+}
+
 /** The full folder path, with home shortened to `~`. */
 export function lanePath(lane: Lane, home: string): string {
-  const folder = folderOf(lane);
-  const root = home ? trimSlash(home) : "";
-  if (!root || root === "/") return folder;
-  if (folder === root) return "~";
-  return folder.startsWith(`${root}/`) ? `~${folder.slice(root.length)}` : folder;
+  return shortenHome(folderOf(lane), home);
 }
 
 /** `branch`, or `detached <sha>`, after `<worktree> ·` in a linked worktree; null outside a repo. */

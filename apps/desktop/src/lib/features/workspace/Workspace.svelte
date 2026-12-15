@@ -111,7 +111,7 @@
         workspace.newTerminal(shell, folder);
       }}
     >
-      <FolderInput bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" />
+      <FolderInput bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" {home} />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
     <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onForget={workspace.forget} />

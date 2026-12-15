@@ -1,12 +1,18 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { folderLabel } from "./folderLabel";
   import { createSuggest, type SuggestView } from "./suggest";
 
   let {
     value = $bindable(""),
     fetch,
     label,
-  }: { value?: string; fetch: (input: string) => Promise<string[]>; label: string } = $props();
+    home = "",
+  }: { value?: string; fetch: (input: string) => Promise<string[]>; label: string; home?: string } = $props();
+
+  let input: HTMLInputElement;
+  /** Keeps the end of a long path in sight: that is the part that tells folders apart. */
+  const showEnd = () => requestAnimationFrame(() => (input.scrollLeft = input.scrollWidth));
 
   const listId = `folder-suggestions-${Math.random().toString(36).slice(2)}`;
   let view = $state<SuggestView>({ items: [], active: -1, open: false });
@@ -22,7 +28,10 @@
 
   function onkeydown(event: KeyboardEvent) {
     const outcome = suggest.key(event.key);
-    if (outcome.kind === "accept") value = outcome.text;
+    if (outcome.kind === "accept") {
+      value = outcome.text;
+      showEnd();
+    }
     if (outcome.kind === "accept" || outcome.kind === "handled") event.preventDefault();
   }
 </script>
@@ -30,6 +39,8 @@
 <div class="field">
   <input
     bind:value
+    bind:this={input}
+    title={value}
     aria-label={label}
     spellcheck="false"
     autocomplete="off"
@@ -39,12 +50,16 @@
     aria-expanded={view.open}
     aria-activedescendant={view.open && view.active >= 0 ? optionId(view.active) : undefined}
     onfocus={() => suggest.focus()}
-    onblur={() => suggest.blur()}
+    onblur={() => {
+      suggest.blur();
+      showEnd();
+    }}
     oninput={() => suggest.input(value)}
     {onkeydown}
   />
   <ul id={listId} role="listbox" aria-label="Folder suggestions" hidden={!view.open}>
     {#each view.items as item, index (item)}
+      {@const label = folderLabel(item, home)}
       <li
         id={optionId(index)}
         role="option"
@@ -52,9 +67,12 @@
         onmousedown={(event) => {
           event.preventDefault();
           value = suggest.pick(index).text;
+          showEnd();
         }}
+        title={item}
       >
-        {item}
+        <span class="name">{label.name}</span>
+        <span class="parent"><bdi>{label.parent}</bdi></span>
       </li>
     {/each}
   </ul>
@@ -86,13 +104,28 @@
     display: none;
   }
   li {
-    padding: 4px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 5px 10px;
     color: var(--k-text);
     font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     cursor: pointer;
+  }
+  li span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .name {
+    font-weight: 600;
+  }
+  /* rtl puts the ellipsis on the left, so the parent's tail (nearest the folder) stays visible. */
+  .parent {
+    direction: rtl;
+    text-align: left;
+    font-size: 11px;
+    color: var(--k-muted);
   }
   li:hover,
   li[aria-selected="true"] {
