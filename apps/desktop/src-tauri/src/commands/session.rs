@@ -1,6 +1,7 @@
 //! Session commands: one request to the daemon each, errors returned to the UI as text.
 
 use crate::daemon::{AttachEvent, Attachments, DaemonClient};
+use crate::lifecycle;
 use anyhow::{anyhow, Result};
 use kyra_protocol::{Bytes, Message, Request, SessionInfo, SpawnSpec};
 use serde::Serialize;
@@ -65,6 +66,13 @@ pub async fn session_list(state: State<'_, AppState>) -> Result<Vec<SessionInfo>
         other => Err(anyhow!("unexpected daemon reply: {other:?}")),
     })
     .await
+}
+
+/// Every session, exited ones included, for the UI to rebuild its lanes on startup.
+#[tauri::command]
+pub async fn session_restore(state: State<'_, AppState>) -> Result<Vec<SessionInfo>, CommandError> {
+    let client = Arc::clone(&state.client);
+    blocking(move || lifecycle::restore(&client)).await
 }
 
 /// Streams `AttachEvent`s into `channel`; a second attach replaces the first, and a dead channel

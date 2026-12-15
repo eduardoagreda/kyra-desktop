@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { appDefaults, sessionCreate, sessionList } from "../../platform/tauri";
+  import { appDefaults, sessionCreate, sessionList, sessionRestore } from "../../platform/tauri";
   import LaneList from "../lanes/LaneList.svelte";
   import { lanesReducer, type Lane, type LaneEvent } from "../lanes/lanes";
   import Terminal from "../terminal/Terminal.svelte";
@@ -30,6 +30,18 @@
       dispatch({ kind: "listed", sessions: await sessionList() });
     } catch (cause) {
       fail("listing sessions")(cause);
+    }
+  }
+
+  // On startup: every lane comes back; each running one gets a tab, whose Terminal re-attaches
+  // and replays its output. Exited lanes stay in the list.
+  async function restore() {
+    try {
+      const sessions = await sessionRestore();
+      dispatch({ kind: "listed", sessions });
+      for (const info of sessions) if (info.status === "Running") openTab([info.id]);
+    } catch (cause) {
+      fail("restoring sessions")(cause);
     }
   }
 
@@ -94,7 +106,7 @@
         folder = defaults.home;
       })
       .catch(fail("reading the shell and home folder"));
-    refresh();
+    restore();
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   });
