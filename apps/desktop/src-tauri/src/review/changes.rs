@@ -12,13 +12,10 @@ use std::path::Path;
 
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
-/// Keeps a diff to what the list reads: no user-configured external tool, no filter, no color, whole paths,
-/// a submodule as its two commit ids whatever uncommitted work it holds, and one algorithm. Naming it matters even
-/// though it is git's default: a configured one changes the counts, and git keeps the one of a file's driver for
-/// every file after it.
-pub(super) const DIFF_FLAGS: [&str; 7] = [
-    "--no-ext-diff",
-    "--no-textconv",
+/// Keeps a diff to what the list reads: no color, whole paths, a submodule as its two commit ids whatever
+/// uncommitted work it holds, and one algorithm. Naming it matters even though it is git's default: a configured one
+/// changes the counts, and git keeps the one of a file's driver for every file after it.
+pub(super) const DIFF_FLAGS: [&str; 5] = [
     "--no-color",
     "--no-relative",
     "--submodule=short",

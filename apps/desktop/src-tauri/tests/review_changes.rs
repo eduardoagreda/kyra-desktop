@@ -2,6 +2,7 @@
 
 use kyra_desktop_lib::review::changes::{base, changes};
 use kyra_desktop_lib::review::{Base, ChangeKind, ChangedFile, Changes, Git};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -488,39 +489,235 @@ fn a_folder_that_is_no_repo_is_an_error_without_output() {
 fn git_is_found_without_homebrew_in_path() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let missing = tmp.path().join("homebrew-git");
+    let plain = tmp.path().join("not-executable");
+    fs::write(&plain, "#!/bin/sh\n").expect("write");
     let second = script(tmp.path(), "local-git", "exit 0");
-    let third = script(tmp.path(), "system-git", "exit 0");
-    let found =
-        Git::locate_among(&[missing.clone(), second.clone(), third.clone()]).expect("found");
+    let third = script(tmp.path(), "other-git", "exit 0");
+    let none = Path::new("/nonexistent");
+    let locate = |list: &[&PathBuf]| {
+        let list: Vec<PathBuf> = list.iter().map(|path| path.to_path_buf()).collect();
+        Git::locate_among(&list, none, none)
+    };
+    let found = locate(&[&missing, &plain, &second, &third]).expect("found");
     assert_eq!(found.bin(), second);
-    assert!(Git::locate_among(&[missing]).is_err());
+    let error = locate(&[&missing, &plain]).expect_err("none");
+    assert_eq!(error.to_string(), "git is not installed");
+}
+
+#[test]
+fn the_systems_git_counts_only_when_the_developer_tools_are_there() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ran = tmp.path().join("ran");
+    let system = script(tmp.path(), "git", &format!("touch '{}'", ran.display()));
+    let tools = tmp.path().join("tools");
+    let locate = |xcode_select: &str| {
+        let xcode_select = script(tmp.path(), "xcode-select", xcode_select);
+        Git::locate_among(std::slice::from_ref(&system), &system, &xcode_select)
+    };
+    let prints_tools = format!("[ \"$*\" = -p ] && echo '{}'", tools.display());
+    for without in ["exit 2", &prints_tools] {
+        let error = locate(without).expect_err("a placeholder");
+        assert_eq!(error.to_string(), "git is not installed");
+    }
+    fs::create_dir_all(tools.join("usr/bin")).expect("mkdir");
+    script(&tools.join("usr/bin"), "git", "exit 0");
+    assert_eq!(locate(&prints_tools).expect("found").bin(), system);
+    assert!(!ran.exists(), "running it opens the dialog");
+}
+
+/// Runs a fake git that starts a helper and then does `then`, with longer and longer timeouts until the helper did
+/// start (the first run of a new script can be slow). Checks that the run timed out and the helper is dead.
+fn assert_times_out_and_leaves_no_helper(then: &str) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pidfile = tmp.path().join("pid");
+    // The helper keeps the stdout pipe open.
+    let body = format!("sleep 300 &\necho $! > '{}'\n{then}", pidfile.display());
+    let bin = script(tmp.path(), "slow-git", &body);
+    let mut limit = Duration::from_millis(100);
+    let pid = loop {
+        let started = Instant::now();
+        let error = Git::new(bin.clone(), limit)
+            .run(tmp.path(), &["status"])
+            .expect_err("times out");
+        let took = started.elapsed();
+        assert!(took < limit + Duration::from_secs(30), "hung for {took:?}");
+        assert!(error.to_string().contains("timed out"), "{error}");
+        let written = fs::read_to_string(&pidfile).unwrap_or_default();
+        if let Ok(pid) = written.trim().parse::<u32>() {
+            break pid;
+        }
+        limit *= 2;
+    };
+    wait_for("the helper to die", || !alive(pid));
 }
 
 #[test]
 fn a_run_past_its_timeout_fails_and_leaves_no_child() {
+    assert_times_out_and_leaves_no_helper("wait");
+}
+
+#[test]
+fn a_helper_that_outlives_git_and_holds_its_output_is_ended() {
+    assert_times_out_and_leaves_no_helper("exit 0");
+}
+
+#[test]
+fn a_helper_that_outlives_a_successful_run_is_ended() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let pidfile = tmp.path().join("pid");
-    // The grandchild keeps the stdout pipe open, like a helper git spawned.
     let bin = script(
         tmp.path(),
-        "slow-git",
-        &format!("sleep 30 &\necho $! > '{}'\nwait", pidfile.display()),
+        "git",
+        "sleep 300 >/dev/null 2>&1 </dev/null &\necho $!",
     );
-    let slow = Git::new(bin, Duration::from_millis(200));
-    let started = Instant::now();
-    let error = slow.run(tmp.path(), &["status"]).expect_err("times out");
+    let out = Git::new(bin, Duration::from_secs(10))
+        .run(tmp.path(), &["status"])
+        .expect("run");
+    let pid = String::from_utf8(out).expect("utf-8");
+    let pid: u32 = pid.trim().parse().expect("number");
+    wait_for("the helper to die", || !alive(pid));
+}
+
+#[test]
+fn an_output_past_the_limit_is_an_error_that_says_so() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // It would never end on its own.
+    let endless = script(tmp.path(), "endless", "echo $$ > pid; exec cat /dev/zero");
+    let error = Git::new(endless, Duration::from_secs(30))
+        .run(tmp.path(), &["diff"])
+        .expect_err("too large");
+    let text = error.to_string();
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "hung for {:?}",
-        started.elapsed()
+        text.contains("git diff") && text.contains("too large"),
+        "{text}"
     );
-    assert!(error.to_string().contains("timed out"), "{error}");
-    let pid: u32 = fs::read_to_string(&pidfile)
-        .expect("pid")
-        .trim()
-        .parse()
-        .expect("number");
-    wait_for("the grandchild to die", || !alive(pid));
+    let pid = fs::read_to_string(tmp.path().join("pid")).expect("pid");
+    let pid: u32 = pid.trim().parse().expect("number");
+    wait_for("the endless git to die", || !alive(pid));
+}
+
+#[test]
+fn a_caller_that_wants_the_beginning_gets_it_and_git_is_stopped() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let limit = Duration::from_secs(30);
+    let endless = script(tmp.path(), "endless", "exec cat /dev/zero");
+    let started = Instant::now();
+    let head = Git::new(endless, limit)
+        .run_head(tmp.path(), &["diff"], 1000)
+        .expect("head");
+    assert!(head.cut);
+    assert_eq!(head.bytes, vec![0; 1000]);
+    assert!(started.elapsed() < limit, "git was not stopped");
+    // All of it fits, exactly.
+    let short = script(tmp.path(), "short", "printf 12345");
+    let head = Git::new(short, limit)
+        .run_head(tmp.path(), &["diff"], 5)
+        .expect("head");
+    assert!(!head.cut);
+    assert_eq!(head.bytes, b"12345");
+}
+
+#[test]
+fn a_failure_tells_its_cause_in_plain_words_and_never_in_gits() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let failing = |said: &str| {
+        let body = format!("echo \"{said}\" >&2; exit 128");
+        let bin = script(tmp.path(), "failing", &body);
+        let result = Git::new(bin, Duration::from_secs(10)).run(tmp.path(), &["diff"]);
+        format!("{:#}", result.expect_err("fails"))
+    };
+    for (said, cause) in [
+        (
+            "fatal: not a git repository (or any of the parent directories): .git",
+            "this folder is not in a git repository",
+        ),
+        (
+            "fatal: detected dubious ownership in repository at '/SECRET'",
+            "another user owns it",
+        ),
+        (
+            "SECRET noise\nerror: cannot run SECRET\nfatal: a.psd: clean filter 'lfs' failed",
+            "a required filter failed or is missing",
+        ),
+        ("fatal: index file corrupt", "the index is damaged"),
+        (
+            "fatal: Unable to create '/SECRET/.git/index.lock': File exists.",
+            "the index is locked",
+        ),
+    ] {
+        let text = failing(said);
+        assert!(
+            text.starts_with("git diff exited with code 128: "),
+            "{text}"
+        );
+        assert!(text.contains(cause), "{said}: {text}");
+        assert!(!text.contains("SECRET"), "{text}");
+    }
+    // The last thing said counts, however much a filter printed before it.
+    let long = format!("{}\nfatal: index file corrupt", "noise\n".repeat(20_000));
+    let log = tmp.path().join("log");
+    fs::write(&log, long).expect("write");
+    let bin = script(tmp.path(), "noisy", "cat log >&2; exit 128");
+    let noisy = Git::new(bin, Duration::from_secs(10)).run(tmp.path(), &["diff"]);
+    let text = noisy.expect_err("fails").to_string();
+    assert!(text.contains("the index is damaged"), "{text}");
+    // Anything else, and what only a filter said, stays unknown.
+    for said in ["fatal: SECRET", "not a git repository"] {
+        assert_eq!(failing(said), "git diff exited with code 128");
+    }
+}
+
+#[test]
+fn a_real_failure_is_told_by_its_cause() {
+    let repo = branch_repo();
+    let error = |repo: &TestRepo| {
+        let result = changes(&git(), repo.path());
+        format!("{:#}", result.expect_err("fails"))
+    };
+    repo.write(".gitattributes", "*.ts filter=gone\n");
+    repo.git(&["config", "filter.gone.clean", "kyra-no-such-tool"]);
+    repo.git(&["config", "filter.gone.required", "true"]);
+    repo.write("b.ts", "two\n");
+    let text = error(&repo);
+    assert!(text.contains("a required filter failed"), "{text}");
+    repo.write(".git/index", "DIRC");
+    let text = error(&repo);
+    assert!(text.contains("the index is damaged"), "{text}");
+}
+
+/// A fake git that prints its arguments, one per line.
+fn print_args(dir: &Path) -> Git {
+    let bin = script(dir, "print-args", "printf '%s\\n' \"$@\"");
+    Git::new(bin, Duration::from_secs(10))
+}
+
+#[test]
+fn no_diff_runs_without_the_flags_that_keep_external_programs_out() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let fake = print_args(tmp.path());
+    for args in [
+        &["diff", "HEAD"][..],
+        &["-c", "a.b=c", "diff", "HEAD"],
+        &["-c", "a.b=c", "-c", "d.e=f", "diff-index", "HEAD"],
+        &["show", "HEAD"],
+        &["log", "-p"],
+    ] {
+        let out = fake.run(tmp.path(), args).expect("run");
+        let out = String::from_utf8(out).expect("utf-8");
+        let printed: Vec<&str> = out.lines().collect();
+        let sub = args.len() - 2;
+        let end = [args[sub], "--no-ext-diff", "--no-textconv", args[sub + 1]];
+        assert!(printed.ends_with(&end), "{args:?}: {printed:?}");
+    }
+    let out = fake.run(tmp.path(), &["status"]).expect("run");
+    assert!(out.ends_with(b"\nstatus\n"), "{out:?}");
+    // With the programs configured for real, and no flags from the caller.
+    let repo = branch_repo();
+    repo.write(".gitattributes", "*.ts diff=ts\n");
+    repo.git(&["config", "diff.external", "/usr/bin/false"]);
+    repo.git(&["config", "diff.ts.textconv", "/usr/bin/false"]);
+    repo.write("b.ts", "two\n");
+    let out = git().run(repo.path(), &["diff", "HEAD"]).expect("diff");
+    assert!(String::from_utf8_lossy(&out).contains("+two"), "{out:?}");
 }
 
 #[test]
@@ -572,18 +769,55 @@ fn an_error_names_the_subcommand_and_code_but_never_the_output() {
     assert!(!text.contains("SECRET"), "{text}");
 }
 
-/// Restores an environment variable when the test ends, pass or fail.
-struct EnvVar(&'static str);
+/// Gives an environment variable back its previous value when the test ends, pass or fail.
+struct EnvVar(&'static str, Option<OsString>);
 impl EnvVar {
-    fn set(name: &'static str, value: &Path) -> EnvVar {
+    fn set(name: &'static str, value: impl AsRef<OsStr>) -> EnvVar {
+        let previous = std::env::var_os(name);
         std::env::set_var(name, value);
-        EnvVar(name)
+        EnvVar(name, previous)
     }
 }
 impl Drop for EnvVar {
     fn drop(&mut self) {
-        std::env::remove_var(self.0);
+        match self.1.take() {
+            Some(previous) => std::env::set_var(self.0, previous),
+            None => std::env::remove_var(self.0),
+        }
     }
+}
+
+#[test]
+fn a_test_variable_gets_its_previous_value_back() {
+    let name = "KYRA_TEST_VARIABLE";
+    let _outer = EnvVar::set(name, "before");
+    drop(EnvVar::set(name, "during"));
+    assert_eq!(std::env::var(name).as_deref(), Ok("before"));
+}
+
+#[test]
+fn tool_folders_outside_homebrew_are_in_the_path_when_they_exist() {
+    let home = tempfile::tempdir().expect("tempdir");
+    for dir in [".asdf/shims", ".local/share/mise/shims"] {
+        fs::create_dir_all(home.path().join(dir)).expect("mkdir");
+    }
+    let fake = Git::new(
+        script(home.path(), "print-path", "echo \"$PATH\""),
+        Duration::from_secs(10),
+    );
+    let _home = EnvVar::set("HOME", home.path());
+    let out = fake.run(home.path(), &["x"]).expect("run");
+    let out = String::from_utf8(out).expect("utf-8");
+    let dirs: Vec<PathBuf> = std::env::split_paths(out.trim()).collect();
+    let at = |dir: &Path| dirs.iter().position(|d| d == dir);
+    let (asdf, mise) = (".asdf/shims", ".local/share/mise/shims");
+    let found = at(&home.path().join(asdf)).expect("asdf");
+    assert!(at(&home.path().join(mise)).is_some(), "{dirs:?}");
+    assert!(at(&home.path().join(".nix-profile/bin")).is_none());
+    if let Some(homebrew) = at(Path::new("/opt/homebrew/bin")) {
+        assert!(homebrew < found, "{dirs:?}");
+    }
+    assert!(found < at(Path::new("/usr/bin")).expect("inherited"));
 }
 
 #[test]
@@ -598,11 +832,28 @@ fn inherited_git_variables_do_not_redirect_the_read() {
         script(tmp.path(), "env-dump", "env"),
         Duration::from_secs(10),
     );
-    let _dir = EnvVar::set("GIT_DIR", &other.path().join(".git"));
+    let _dir = EnvVar::set("GIT_DIR", other.path().join(".git"));
     let _tree = EnvVar::set("GIT_WORK_TREE", other.path());
-    let _index = EnvVar::set("GIT_INDEX_FILE", &other.path().join(".git/index"));
+    let _index = EnvVar::set("GIT_INDEX_FILE", other.path().join(".git/index"));
+    let _parameters = EnvVar::set("GIT_CONFIG_PARAMETERS", "'core.bare'='true'");
+    let _shallow = EnvVar::set("GIT_SHALLOW_FILE", other.path().join("b.ts"));
+    let _graft = EnvVar::set("GIT_GRAFT_FILE", other.path().join("b.ts"));
+    // The count goes last and is dropped first: without its pairs every git in this process would fail.
+    let _key = EnvVar::set("GIT_CONFIG_KEY_0", "core.bare");
+    let _value = EnvVar::set("GIT_CONFIG_VALUE_0", "true");
+    let _count = EnvVar::set("GIT_CONFIG_COUNT", "1");
     let dumped = String::from_utf8(env_dump.run(tmp.path(), &["x"]).expect("env")).expect("utf-8");
-    for name in ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE="] {
+    for name in [
+        "GIT_DIR=",
+        "GIT_WORK_TREE=",
+        "GIT_INDEX_FILE=",
+        "GIT_CONFIG_PARAMETERS=",
+        "GIT_CONFIG_COUNT=",
+        "GIT_CONFIG_KEY_",
+        "GIT_CONFIG_VALUE_",
+        "GIT_SHALLOW_FILE=",
+        "GIT_GRAFT_FILE=",
+    ] {
         assert!(!dumped.contains(name), "{name} leaked: {dumped}");
     }
     for fixed in ["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"] {
