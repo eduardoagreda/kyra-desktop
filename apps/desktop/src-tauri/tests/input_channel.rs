@@ -1,10 +1,11 @@
 //! Keystrokes travel on one long-lived, ordered connection per attached session.
 
-use kyra_desktop_lib::daemon::{Attachments, DaemonClient};
+use kyra_desktop_lib::daemon::{Attachments, DaemonClient, Unconfirmed};
 use kyra_desktop_lib::lifecycle;
 use kyra_protocol::{Message, Request, SpawnSpec};
 use std::path::Path;
 use std::sync::{mpsc, Mutex, PoisonError};
+use std::time::Duration;
 
 mod common;
 use common::fake_daemon::{FakeDaemon, OnInput};
@@ -194,4 +195,71 @@ fn input_for_a_session_that_is_not_attached_is_an_error() {
         .expect_err("not attached");
     assert!(format!("{error:#}").contains("not attached"), "{error:#}");
     assert_eq!(fake.input_connections().len(), 0);
+}
+
+#[test]
+fn an_input_confirmed_late_is_not_failed_and_later_inputs_keep_its_connection_and_order() {
+    let fake = FakeDaemon::start();
+    let client =
+        DaemonClient::connect_or_spawn(&fake.home, Path::new("/nonexistent/kyra-sessiond"))
+            .expect("connect to the fake")
+            .with_input_timeout(Duration::from_millis(500));
+    let attachments = Attachments::default();
+    attachments
+        .attach(&client, ID.into(), |_| true)
+        .expect("attach");
+    let channel = attachments.input_channel(&client, ID).expect("channel");
+    // A paste into a busy shell: the daemon confirms it only after the caller stopped waiting.
+    fake.delay_next_input_reply(Duration::from_millis(900));
+    let late = channel
+        .enqueue(b"paste".to_vec())
+        .expect("enqueue")
+        .wait()
+        .expect_err("the caller stops waiting");
+    assert!(
+        late.downcast_ref::<Unconfirmed>().is_some(),
+        "reported as unconfirmed, not as a failed send: {late:#}"
+    );
+    let rest: Vec<Vec<u8>> = (0..50).map(payload).collect();
+    let pending: Vec<_> = rest
+        .iter()
+        .map(|data| channel.enqueue(data.clone()).expect("enqueue"))
+        .collect();
+    for reply in pending {
+        reply.wait().expect("input acknowledged");
+    }
+    let mut sent = vec![b"paste".to_vec()];
+    sent.extend(rest);
+    assert_eq!(fake.inputs(), sent);
+    assert_eq!(fake.input_connections().len(), 1);
+}
+
+#[test]
+fn a_stuck_daemon_surfaces_unconfirmed_on_one_connection_and_detach_still_closes_it() {
+    let fake = FakeDaemon::start();
+    let client =
+        DaemonClient::connect_or_spawn(&fake.home, Path::new("/nonexistent/kyra-sessiond"))
+            .expect("connect to the fake")
+            .with_input_timeout(Duration::from_millis(200));
+    let attachments = Attachments::default();
+    attachments
+        .attach(&client, ID.into(), |_| true)
+        .expect("attach");
+    fake.set_on_input(OnInput::NeverReply);
+    for data in [b"a".to_vec(), b"b".to_vec()] {
+        let error = attachments
+            .input(&client, ID, data)
+            .expect_err("never confirmed");
+        assert!(error.downcast_ref::<Unconfirmed>().is_some(), "{error:#}");
+    }
+    let conns = fake.input_connections();
+    assert_eq!(
+        conns.len(),
+        1,
+        "a stuck daemon never gets a second input connection"
+    );
+    attachments.detach(ID);
+    wait_for("the stuck input connection to close", || {
+        fake.closed(conns[0])
+    });
 }
