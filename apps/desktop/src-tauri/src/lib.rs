@@ -1,4 +1,4 @@
-//! Wiring only: connect to the daemon, install the app menu, register the session commands, hook app exit.
+//! Wiring only: connect to the daemon, install the app menu, register the commands, hook app exit.
 
 pub mod commands;
 pub mod daemon;
@@ -6,7 +6,7 @@ pub mod lifecycle;
 pub mod menu;
 
 use commands::session::{self, AppState};
-use commands::{defaults, suggest};
+use commands::{agents, defaults, preferences, quit, suggest};
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
 use tauri::{Manager, RunEvent};
@@ -36,6 +36,11 @@ pub fn run() {
             session::session_forget,
             defaults::app_defaults,
             suggest::folder_suggestions,
+            agents::agent_summary,
+            agents::agent_stop,
+            preferences::preferences_load,
+            preferences::preferences_save,
+            quit::app_quit,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
