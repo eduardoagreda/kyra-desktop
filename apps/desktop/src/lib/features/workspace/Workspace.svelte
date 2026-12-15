@@ -10,36 +10,48 @@
   } from "../../platform/tauri";
   import LaneList from "../lanes/LaneList.svelte";
   import Terminal from "../terminal/Terminal.svelte";
+  import Toasts from "../toasts/Toasts.svelte";
+  import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
   import { createWorkspace } from "./workspace";
 
+  let toastList = $state<Toast[]>([]);
+  const toasts = createToasts({
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    onChange: (list) => (toastList = list),
+  });
   const workspace = createWorkspace(
-    { restore: sessionRestore, list: sessionList, create: sessionCreate, forget: sessionForget },
+    {
+      restore: sessionRestore,
+      list: sessionList,
+      create: sessionCreate,
+      forget: sessionForget,
+      defaults: appDefaults,
+    },
     (next) => (current = next),
+    toasts.push,
   );
   let current = $state(workspace.state());
   let folder = $state("");
   let shell = $state("");
-  let defaultsError = $state<string | null>(null);
 
   const lanes = $derived(current.lanes.lanes);
   const shown = $derived(current.view.shown);
-  const error = $derived(current.error ?? defaultsError);
 
   onMount(() => {
-    appDefaults()
-      .then((defaults) => {
-        shell = defaults.shell;
-        folder = defaults.home;
-      })
-      .catch((cause) => (defaultsError = `reading the shell and home folder: ${cause instanceof Error ? cause.message : cause}`));
+    workspace.defaults().then((defaults) => {
+      if (!defaults) return;
+      shell = defaults.shell;
+      folder = defaults.home;
+    });
     workspace.restore();
     const refresh = () => workspace.refresh();
     window.addEventListener("focus", refresh);
-    const unlisten = onCloseView(() => workspace.closeView());
+    const stopListening = workspace.listenForClose(onCloseView);
     return () => {
       window.removeEventListener("focus", refresh);
-      unlisten.then((stop) => stop());
+      stopListening.then((stop) => stop());
     };
   });
 </script>
@@ -55,9 +67,6 @@
       <input bind:value={folder} aria-label="Folder for the new terminal" spellcheck="false" />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
-    {#if error}
-      <p class="error" role="alert">{error}</p>
-    {/if}
     <LaneList {lanes} shownId={shown} onSelect={workspace.select} onForget={workspace.forget} />
   </aside>
 
@@ -73,6 +82,8 @@
     {/each}
   </section>
 </div>
+
+<Toasts toasts={toastList} onDismiss={toasts.dismiss} onHover={toasts.hover} />
 
 <style>
   .workspace {
@@ -103,13 +114,6 @@
   }
   section > :global(*) {
     flex: 1;
-  }
-  .error {
-    margin: 0 8px 8px;
-    padding: 6px 8px;
-    background: #7a1f1f;
-    color: #fff;
-    overflow-wrap: anywhere;
   }
   .empty {
     padding: 16px;
