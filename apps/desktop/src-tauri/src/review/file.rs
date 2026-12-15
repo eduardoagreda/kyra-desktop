@@ -1,5 +1,5 @@
-//! One changed file as lines to draw: the whole file with what was added and removed in its place, or, past
-//! 2 MiB, only the changes with their context. The list and this view are two readings of one diff: a tracked
+//! One changed file as lines to draw: the whole file with what was added and removed in its place, or, when the
+//! file or its text is past 2 MiB, only the changes with their context. The list and this view are two readings of one diff: a tracked
 //! file is whatever `git diff <base>` prints (so filters, encodings, attributes, binaries, type changes and
 //! submodules come out as the list counted them), a renamed one is compared with the old name the list gives and
 //! nothing is ever paired here, an untracked file is its bytes on disk, and a file the index no longer knows but the
@@ -30,6 +30,10 @@ const BINARY_SNIFF: usize = 8000;
 const PATCH_LIMIT: usize = 4 * WHOLE_FILE_LIMIT as usize + 64 * 1024;
 /// Context lines around a change when the file is too big to show whole.
 const CONTEXT: u32 = 3;
+
+fn unified(context: u32) -> String {
+    format!("-U{context}")
+}
 
 /// Context that reaches every line of a file within `WHOLE_FILE_LIMIT` (at most one line per byte): one hunk.
 fn everything() -> String {
@@ -123,11 +127,7 @@ pub fn file_view(
     }
     let disk = read_disk(root, &abs).with_context(|| format!("could not read {path}"))?;
     let big = base_size(git, root, base, path, old_path)?.max(disk.size()) > WHOLE_FILE_LIMIT;
-    let context = if big {
-        format!("-U{CONTEXT}")
-    } else {
-        everything()
-    };
+    let context = if big { unified(CONTEXT) } else { everything() };
     let raw = |kind| match disk.bytes() {
         (bytes, _) if is_binary(bytes) => FileView::Binary,
         (bytes, truncated) => whole(kind, bytes, truncated),
@@ -416,19 +416,50 @@ fn from_diff(out: &Head, big: bool, rerun: &dyn Fn(&str) -> Result<Head>) -> Res
     if has_line(&out.bytes, b"Binary files ") {
         return Ok(FileView::Binary);
     }
-    let (mut lines, over) = hunks(&out.bytes, room(big));
+    let shorter;
+    let out = if big {
+        out
+    } else {
+        let (lines, over) = hunks(&out.bytes, room(false));
+        if !(out.cut || over) {
+            // Only a whole view has to have the list's counts.
+            let lines = match sections(&out.bytes)[..] {
+                [old, new] => join_type_change(lines, old, new)?,
+                _ => lines,
+            };
+            return Ok(text_view(lines, false, false));
+        }
+        // Its text is longer than the file: the first part of it could leave every change out.
+        shorter = rerun(&unified(CONTEXT))?;
+        &shorter
+    };
+    let mut lines = changes_only(out, CONTEXT, rerun)?;
+    let is_change = |line: &Line| matches!(line.kind, LineKind::Add | LineKind::Del);
+    if !lines.iter().any(is_change) {
+        // The lines around the change left no room for it.
+        lines = changes_only(&rerun(&unified(0))?, 0, rerun)?;
+    }
+    Ok(FileView::Text {
+        lines,
+        partial: true,
+    })
+}
+
+/// What there is room for of a patch printed with `context` lines around each change.
+fn changes_only(
+    out: &Head,
+    context: u32,
+    rerun: &dyn Fn(&str) -> Result<Head>,
+) -> Result<Vec<Line>> {
+    let (lines, over) = hunks(&out.bytes, room(true));
     let mut more = out.cut || over;
-    if big && !more && trailing_context(&lines) == CONTEXT as usize {
+    if !more && trailing_context(&lines) == context as usize {
         // The context after the last change fills up exactly when lines may follow it: one more line tells.
-        let wider = rerun(&format!("-U{}", CONTEXT + 1))?;
+        let wider = rerun(&unified(context + 1))?;
         let (wider_lines, _) = hunks(&wider.bytes, |_| true);
-        more = wider.cut || trailing_context(&wider_lines) > CONTEXT as usize;
+        more = wider.cut || trailing_context(&wider_lines) > context as usize;
     }
-    // Only a whole view has to have the list's counts.
-    if let ([old, new], false) = (&sections(&out.bytes)[..], big || more) {
-        lines = join_type_change(lines, old, new)?;
-    }
-    Ok(text_view(lines, big, more))
+    Ok(cap(lines, more))
 }
 
 /// A type change (a file, a link, a submodule) prints as all of one removed and then all of the other added, but the
@@ -493,12 +524,21 @@ fn room(big: bool) -> impl FnMut(&Line) -> bool {
     }
 }
 
-/// Stops at the last whole line that keeps the text within `WHOLE_FILE_LIMIT`. Ends in a gap when that, or `more`,
-/// leaves lines out.
+/// Stops at the last whole line that keeps the text within `WHOLE_FILE_LIMIT`, or inside the first line when not even
+/// that one fits. Ends in a gap when that, or `more`, leaves something out.
 fn cap(mut lines: Vec<Line>, more: bool) -> Vec<Line> {
     let mut fits = room(true);
     let over = lines.iter().position(|line| !fits(line));
-    lines.truncate(over.unwrap_or(lines.len()));
+    if let Some(at) = over {
+        lines.truncate(at + 1);
+        if lines[..at].iter().all(|line| line.kind == LineKind::Gap) {
+            let text = &mut lines[at].text;
+            // Its newline and a gap before it take the other two.
+            text.truncate(text.floor_char_boundary(WHOLE_FILE_LIMIT as usize - 2));
+        } else {
+            lines.pop();
+        }
+    }
     if more || over.is_some() {
         lines.pop_if(|last| last.kind == LineKind::Gap);
         lines.push(gap());
@@ -604,7 +644,8 @@ pub(super) fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0)
 }
 
-/// Every line of `bytes` as `kind`. When the content was cut, only its whole lines count and a gap follows.
+/// Every line of `bytes` as `kind`. When the content was cut, only its whole lines count (or what there is of the
+/// first) and a gap follows.
 fn whole(kind: LineKind, bytes: &[u8], truncated: bool) -> FileView {
     let mut text = bytes;
     if truncated {
@@ -612,7 +653,7 @@ fn whole(kind: LineKind, bytes: &[u8], truncated: bool) -> FileView {
         text = &text[..text
             .iter()
             .rposition(|b| *b == b'\n')
-            .map_or(0, |at| at + 1)];
+            .map_or(text.len(), |at| at + 1)];
     }
     let mut lines = Vec::new();
     let mut fits = room(truncated);
@@ -630,11 +671,12 @@ fn whole(kind: LineKind, bytes: &[u8], truncated: bool) -> FileView {
             new,
             text: text_of(raw),
         };
-        if !fits(&line) {
+        let over = !fits(&line);
+        lines.push(line);
+        if over {
             more = true;
             break;
         }
-        lines.push(line);
     }
     text_view(lines, truncated, more)
 }
@@ -665,15 +707,15 @@ fn gap() -> Line {
 }
 
 /// The lines of every hunk, with a gap before the first and between hunks when lines were left out there (the
-/// one after the last is the caller's to tell). Anything before the first `@@` is a header. Stops at the first line that
-/// does not fit, and says so.
+/// one after the last is the caller's to tell). Anything before the first `@@` is a header. Stops after the first line
+/// that does not fit, and says so: `cap` takes that one out, or cuts it.
 fn hunks(out: &[u8], mut fits: impl FnMut(&Line) -> bool) -> (Vec<Line>, bool) {
     let mut lines = Vec::new();
     let (mut old, mut new) = (1u32, 1u32);
     let mut started = false;
-    // What follows the last newline is not a whole line.
-    let end = out.iter().rposition(|b| *b == b'\n').unwrap_or(0);
-    for raw in out[..end].split(|b| *b == b'\n') {
+    // Only a cut patch has no newline at its end. It is longer than any room, so its broken line never fits.
+    let body = out.strip_suffix(b"\n").unwrap_or(out);
+    for raw in body.split(|b| *b == b'\n') {
         if raw.starts_with(b"@@ ") {
             let (start_old, start_new) = header(raw).unwrap_or((old, new));
             let hidden = if started {
@@ -709,10 +751,11 @@ fn hunks(out: &[u8], mut fits: impl FnMut(&Line) -> bool) -> (Vec<Line>, bool) {
             new: in_new.then_some(new),
             text: text_of(text),
         };
-        if !fits(&line) {
+        let over = !fits(&line);
+        lines.push(line);
+        if over {
             return (lines, true);
         }
-        lines.push(line);
         old += u32::from(in_old);
         new += u32::from(in_new);
     }
