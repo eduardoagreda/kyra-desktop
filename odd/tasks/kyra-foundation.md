@@ -37,7 +37,7 @@ Fuera de este feature: sandbox y credenciales (las sesiones de este feature **no
 | T5 | S3, S6, S8, S9 | Task 5: Tauri + `DaemonClient` | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda) | 6d70286, 788d817, 4fcfac1 |
 | T6 | S1, S2, S5, S7, S8, S9 | Task 6: terminal, carriles, pestañas, split | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda); prueba a mano pendiente (con T7) | 1b3aa21, 9f5cf57 |
 | T7 | S3, S4, S8, S9 | Task 7: salir sin matar + restaurar | delegada (subagente + revisor) | hecha, revisión aprobada (1 ronda); prueba a mano pendiente (con T6) | dfa6205, 3b66535 |
-| T8 | S4 | Task 8: línea base de RAM | pendiente | pendiente | — |
+| T8 | S4 | Task 8: línea base de RAM | delegada (script) + con el autor (mediciones) | script hecho, revisión aprobada (1 ronda); mediciones pendientes | 40040aa, a2dcd1d |
 
 Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold generado). Los commits siguen siendo por unidad de trabajo, reviewables; la integración es un merge local a `main`.
 
@@ -60,4 +60,5 @@ Pronóstico: ~1,500–2,000 líneas escritas (Rust + TS, sin contar el scaffold 
 - **L14 (2026-12-14):** T5 hecha. La revisión encontró que la app aceptaba una variable de entorno para elegir qué binario arrancar como daemon (cualquiera con acceso al entorno podía hacer que Kyra arrancara otro programa con sus permisos de macOS): ahora solo en builds de desarrollo. También: cerrar una pestaña no soltaba su conexión (nuevo `session_detach`), CSP estricta, log 0600.
 - **L15 (2026-12-14):** T6 hecha. La revisión encontró que cerrar una pestaña mientras se reconectaba dejaba una conexión colgada que podía congelar la misma sesión al reabrirla; ahora la terminal revisa si sigue abierta antes de reconectarse. Además, la limpieza de pantalla va en la cola de escritura (S2) y refrescar la lista no esconde carriles nuevos. La prueba a mano (vim, htop, claude) se hace con el autor junto con la de T7.
 - **L16 (2026-12-14):** T7 hecha. Cambio al plan: al reabrir no se baja el historial de cada sesión dos veces (cada terminal lo pide al conectarse). La revisión encontró que al reabrir se cargaban todas las terminales de golpe, aunque estuvieran en pestañas ocultas (choca con S4); ahora solo carga la pestaña activa y las demás al darles clic. Queda para otra rebanada: si el proceso de sesiones no arranca, Kyra se cierra sin ventana ni error (S3).
-- **Siguiente paso:** prueba a mano de T6+T7 con el autor; T8.
+- **L17 (2026-12-14):** T8, parte 1: script `scripts/measure-ram.sh`. Los procesos de la ventana (WebKit) no cuelgan de Kyra, así que se atribuyen por el pid responsable que da macOS; la revisión encontró que el script se moría sin avisar si faltaba el proceso de sesiones, y que con `tauri dev` la ventana podría medirse en 0 (ahora avisa). Primer dato: VS Code con el repo de Kyra abierto, 574 MB.
+- **Siguiente paso:** una sentada con el autor: prueba a mano de T6+T7 y las 4 mediciones de RAM; después, la revisión final de toda la rama.
