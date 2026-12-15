@@ -4,6 +4,7 @@ pub mod commands;
 pub mod daemon;
 pub mod lifecycle;
 pub mod menu;
+pub mod review;
 
 use commands::session::{self, AppState};
 use commands::{agents, defaults, preferences, quit, suggest};

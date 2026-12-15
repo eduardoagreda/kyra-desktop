@@ -1,0 +1,344 @@
+//! What a branch changed: from where it left the main branch up to what is on disk, untracked files included.
+
+use super::git::Git;
+use anyhow::Result;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+
+/// Untracked files above this size are listed without counts.
+const COUNT_LIMIT: u64 = 1024 * 1024;
+/// Git's own test for binary: a NUL in the first 8000 bytes.
+const BINARY_SNIFF: usize = 8000;
+/// The main-branch candidates after `origin/HEAD`, best first.
+const MAIN_REFS: [&str; 4] = [
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+    "refs/heads/main",
+    "refs/heads/master",
+];
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Base {
+    pub commit: String,
+    /// `None`: only uncommitted changes are shown.
+    pub label: Option<String>,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub kind: ChangeKind,
+    pub uncommitted: bool,
+    /// `None` for a binary, or an untracked file over 1 MB.
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    /// Changes whenever the file on disk does: "<mtime ns>:<size>", or "gone".
+    pub stamp: String,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Changes {
+    pub base: Base,
+    /// Sorted by path.
+    pub files: Vec<ChangedFile>,
+}
+
+/// Does `reference` name a commit? "Missing" is an answer; a git that cannot run is an error.
+fn resolves(git: &Git, root: &Path, reference: &str) -> Result<bool> {
+    let spec = format!("{reference}^{{commit}}");
+    let out = git.run_with(
+        root,
+        &["rev-parse", "--verify", "--quiet", &spec],
+        &[],
+        &[0, 1],
+    )?;
+    Ok(!out.is_empty())
+}
+
+fn text(bytes: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The id of the empty tree, which depends on the repo's hash algorithm.
+fn empty_tree(git: &Git, root: &Path) -> Result<String> {
+    let out = git.run_with(root, &["hash-object", "-t", "tree", "--stdin"], &[], &[0])?;
+    Ok(text(out).unwrap_or_default())
+}
+
+/// First main-branch candidate that exists: `origin/HEAD`'s target, else the usual names.
+fn main_ref(git: &Git, root: &Path) -> Result<Option<String>> {
+    let origin_head = git.run_with(
+        root,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        &[],
+        &[0, 1],
+    )?;
+    // A dangling `origin/HEAD` (its target is gone) falls through to the next candidate.
+    let target = text(origin_head).filter(|t| t.starts_with("refs/remotes/"));
+    for candidate in target.iter().map(String::as_str).chain(MAIN_REFS) {
+        if resolves(git, root, candidate)? {
+            return Ok(Some(candidate.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+pub fn base(git: &Git, root: &Path) -> Result<Base> {
+    if !resolves(git, root, "HEAD")? {
+        return Ok(Base {
+            commit: empty_tree(git, root)?,
+            label: None,
+        });
+    }
+    let only_loose = || Base {
+        commit: "HEAD".to_owned(),
+        label: None,
+    };
+    let Some(main) = main_ref(git, root)? else {
+        return Ok(only_loose());
+    };
+    let current = text(git.run_with(root, &["symbolic-ref", "--quiet", "HEAD"], &[], &[0, 1])?);
+    if current.as_deref() == Some(main.as_str()) {
+        return Ok(only_loose());
+    }
+    let merge_base = git.run_with(root, &["merge-base", "HEAD", &main], &[], &[0, 1])?;
+    let Some(commit) = text(merge_base) else {
+        return Ok(only_loose());
+    };
+    let label = main
+        .strip_prefix("refs/remotes/")
+        .or_else(|| main.strip_prefix("refs/heads/"))
+        .unwrap_or(&main);
+    Ok(Base {
+        commit,
+        label: Some(label.to_owned()),
+    })
+}
+
+pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
+    let base = base(git, root)?;
+    let loose = uncommitted_paths(git, root)?;
+    let mut files = BTreeMap::new();
+    for entry in diff_entries(git, root, &base.commit)? {
+        let stamp = stamp(&root.join(&entry.path));
+        let uncommitted = loose.contains(&entry.path);
+        files.insert(
+            entry.path.clone(),
+            ChangedFile {
+                path: entry.path,
+                old_path: entry.old_path,
+                kind: entry.kind,
+                uncommitted,
+                added: entry.added,
+                removed: entry.removed,
+                stamp,
+            },
+        );
+    }
+    for path in untracked_paths(git, root)? {
+        if files.contains_key(&path) {
+            continue;
+        }
+        let abs = root.join(&path);
+        let added = match untracked_lines(&abs) {
+            Ok(lines) => lines,
+            // Gone since git listed it: nothing left to show.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => None,
+        };
+        let stamp = stamp(&abs);
+        let removed = added.map(|_| 0);
+        let file = ChangedFile {
+            path: path.clone(),
+            old_path: None,
+            kind: ChangeKind::Added,
+            uncommitted: true,
+            added,
+            removed,
+            stamp,
+        };
+        files.insert(path, file);
+    }
+    Ok(Changes {
+        base,
+        files: files.into_values().collect(),
+    })
+}
+
+struct Entry {
+    path: String,
+    old_path: Option<String>,
+    kind: ChangeKind,
+    added: Option<u32>,
+    removed: Option<u32>,
+}
+
+/// `diff --raw --numstat -z` against `commit`: raw records (`:<modes> <ids> <status>` then the path, or two for
+/// a rename), followed by numstat records (`<added>\t<removed>\t<path>`, or an empty path then two for a rename).
+fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
+    let args = [
+        "diff",
+        "--raw",
+        "--numstat",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-relative",
+        "--submodule=short",
+        "-M",
+        commit,
+        "--",
+    ];
+    let out = git.run(root, &args)?;
+    let mut tokens = out.split(|b| *b == 0).filter(|t| !t.is_empty());
+    let mut next = tokens.next();
+    let mut entries = Vec::new();
+    // A path never starts a record: each raw record consumes its own path tokens before the next one is read.
+    while let Some(record) = next.filter(|t| t.starts_with(b":")) {
+        let status = record
+            .rsplit(|b| *b == b' ')
+            .next()
+            .and_then(|s| s.first())
+            .copied()
+            .unwrap_or(b'M');
+        let first = lossy(tokens.next().unwrap_or_default());
+        let (path, old_path) = match status {
+            b'R' | b'C' => (lossy(tokens.next().unwrap_or_default()), Some(first)),
+            _ => (first, None),
+        };
+        let kind = match status {
+            b'A' => ChangeKind::Added,
+            b'D' => ChangeKind::Deleted,
+            b'R' => ChangeKind::Renamed,
+            _ => ChangeKind::Modified,
+        };
+        entries.push(Entry {
+            path,
+            old_path,
+            kind,
+            added: None,
+            removed: None,
+        });
+        next = tokens.next();
+    }
+    let mut counts = BTreeMap::new();
+    while let Some(record) = next {
+        let mut parts = record.splitn(3, |b| *b == b'\t');
+        let (added, removed, path) = (parts.next(), parts.next(), parts.next().unwrap_or_default());
+        let path = if path.is_empty() {
+            tokens.next(); // the old name; counts are keyed by the new one
+            lossy(tokens.next().unwrap_or_default())
+        } else {
+            lossy(path)
+        };
+        counts.insert(path, (count(added), count(removed)));
+        next = tokens.next();
+    }
+    for entry in &mut entries {
+        if let Some((added, removed)) = counts.get(&entry.path) {
+            (entry.added, entry.removed) = (*added, *removed);
+        }
+    }
+    Ok(entries)
+}
+
+/// `-` is git's "binary".
+fn count(field: Option<&[u8]>) -> Option<u32> {
+    std::str::from_utf8(field?).ok()?.parse().ok()
+}
+
+fn lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Every path with a change that is not committed: staged, unstaged or untracked.
+fn uncommitted_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
+    let out = git.run(
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+    )?;
+    // With `--no-renames` every record is one token: `1 <XY> ...` and `u <XY> ...` end in the path, `? <path>`.
+    let paths = out.split(|b| *b == 0).filter_map(|record| {
+        let fields = match record.first()? {
+            b'1' => 9,
+            b'u' => 11,
+            b'?' => 2,
+            _ => return None,
+        };
+        record
+            .splitn(fields, |b| *b == b' ')
+            .nth(fields - 1)
+            .map(lossy)
+    });
+    Ok(paths.collect())
+}
+
+/// Untracked files that are not ignored; a folder (a nested repo) is not a file.
+fn untracked_paths(git: &Git, root: &Path) -> Result<Vec<String>> {
+    let out = git.run(root, &["ls-files", "-o", "--exclude-standard", "-z"])?;
+    Ok(out
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty() && !name.ends_with(b"/"))
+        .map(lossy)
+        .collect())
+}
+
+/// Lines in an untracked file: a symlink is one line and is never followed; a binary, a file over 1 MB
+/// or anything that is not a regular file has no count.
+fn untracked_lines(path: &Path) -> io::Result<Option<u32>> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(Some(1));
+    }
+    if !meta.is_file() || meta.len() > COUNT_LIMIT {
+        return Ok(None);
+    }
+    // NOFOLLOW: the name may have become a link since the check. NONBLOCK: or a pipe, which would stall.
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let mut bytes = Vec::new();
+    file.take(COUNT_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > COUNT_LIMIT || bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0) {
+        return Ok(None);
+    }
+    let newlines = bytes.iter().filter(|b| **b == b'\n').count();
+    let unterminated = bytes.last().is_some_and(|last| *last != b'\n');
+    Ok(u32::try_from(newlines + usize::from(unterminated)).ok())
+}
+
+/// "<mtime ns>:<size>" of the entry itself (a link is not followed), or "gone".
+fn stamp(path: &Path) -> String {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let nanos = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
+            format!("{nanos}:{}", meta.len())
+        }
+        Err(_) => "gone".to_owned(),
+    }
+}
