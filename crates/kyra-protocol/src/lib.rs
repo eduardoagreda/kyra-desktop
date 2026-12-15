@@ -64,10 +64,25 @@ pub struct SessionInfo {
 pub enum Request {
     Create(SpawnSpec),
     List,
-    Attach { id: SessionId },
-    Input { id: SessionId, data: Bytes },
-    Resize { id: SessionId, cols: u16, rows: u16 },
-    Kill { id: SessionId },
+    Attach {
+        id: SessionId,
+    },
+    Input {
+        id: SessionId,
+        data: Bytes,
+    },
+    Resize {
+        id: SessionId,
+        cols: u16,
+        rows: u16,
+    },
+    Kill {
+        id: SessionId,
+    },
+    /// Drops an exited session from the daemon; a running one is refused.
+    Forget {
+        id: SessionId,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

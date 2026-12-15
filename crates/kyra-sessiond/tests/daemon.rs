@@ -336,6 +336,7 @@ fn an_unknown_session_is_an_error_message() {
             rows: 1,
         },
         Request::Kill { id: "nope".into() },
+        Request::Forget { id: "nope".into() },
     ] {
         match client.request(&request) {
             Message::Error { code, .. } => assert_eq!(code, "unknown_session", "for {request:?}"),
@@ -649,4 +650,45 @@ fn a_session_gets_kyras_terminal_identity_not_the_launching_terminals() {
     assert_eq!(lines_starting(&env, "ITERM_SESSION_ID=").len(), 0);
     assert_eq!(lines_starting(&env, "__CFBundleIdentifier=").len(), 0);
     assert_eq!(lines_starting(&env, "KYRA_SESSION_ID=").len(), 1);
+}
+
+#[test]
+fn a_forgotten_session_leaves_the_list_and_the_snapshot() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let done = client.create(&["sh", "-c", "exit 0"]);
+    let live = client.create(&["sleep", "30"]);
+    wait_for_snapshot(&daemon.home, |v| {
+        v["sessions"].as_array().is_some_and(|all| {
+            all.iter()
+                .any(|s| s["id"] == done.id.as_str() && s["status"] != "Running")
+        })
+    });
+    assert_eq!(
+        client.request(&Request::Forget {
+            id: done.id.clone()
+        }),
+        Message::Ok
+    );
+    assert_eq!(client.list().len(), 1);
+    let snapshot = wait_for_snapshot(&daemon.home, |v| {
+        v["sessions"].as_array().map(Vec::len) == Some(1)
+    });
+    assert_eq!(snapshot["sessions"][0]["id"], live.id.as_str());
+    let _ = client.request(&Request::Kill { id: live.id });
+}
+
+#[test]
+fn forgetting_a_running_session_replies_still_running() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let live = client.create(&["sleep", "30"]);
+    match client.request(&Request::Forget {
+        id: live.id.clone(),
+    }) {
+        Message::Error { code, .. } => assert_eq!(code, "still_running"),
+        other => panic!("expected Error, got {other:?}"),
+    }
+    assert_eq!(client.list().iter().filter(|s| s.id == live.id).count(), 1);
+    let _ = client.request(&Request::Kill { id: live.id });
 }
