@@ -41,6 +41,12 @@ function toLane(info: SessionInfo): Lane {
   };
 }
 
+/** An exited session is listed without a place: it keeps where it last was, minus the program that ended. */
+function withLastPlace(fresh: Lane, kept: Lane | undefined): Lane {
+  if (!kept || fresh.status !== "exited" || fresh.liveCwd !== null) return fresh;
+  return { ...fresh, liveCwd: kept.liveCwd, git: kept.git, foreground: null };
+}
+
 export type LanesState = {
   lanes: Lane[];
   /** Ids the daemon forgot; a list that was in flight when the × was clicked must not revive them. */
@@ -71,7 +77,7 @@ function lanesOf(state: Lane[], ev: LaneEvent): Lane[] {
         if (byId.has(info.id)) continue;
         const fresh = toLane(info);
         const kept = known.get(info.id);
-        byId.set(info.id, kept?.status === "exited" && fresh.status === "running" ? kept : fresh);
+        byId.set(info.id, kept?.status === "exited" && fresh.status === "running" ? kept : withLastPlace(fresh, kept));
       }
       for (const lane of state) if (!byId.has(lane.id)) byId.set(lane.id, lane);
       return [...byId.values()];

@@ -133,3 +133,44 @@ describe("workspace.poll", () => {
     expect(notices).toHaveLength(2);
   });
 });
+
+describe("out-of-order listings", () => {
+  /** A backend whose `list` calls resolve only when the test says, in any order. */
+  function deferredBackend() {
+    const pending: ((sessions: SessionInfo[]) => void)[] = [];
+    const backend: WorkspaceBackend = {
+      restore: async () => [],
+      list: () => new Promise((resolve) => pending.push(resolve)),
+      create: async () => info("new"),
+      forget: async () => {},
+      defaults: async () => ({ shell: "/bin/zsh", home: "/Users/x" }),
+    };
+    return { backend, pending };
+  }
+  const at = (live_cwd: string): SessionInfo => ({ ...info("a"), live_cwd });
+
+  it("an older listing that resolves last does not overwrite a newer one", async () => {
+    const { backend, pending } = deferredBackend();
+    const workspace = createWorkspace(backend, () => {}, () => {});
+    const older = workspace.refresh();
+    const newer = workspace.poll();
+    pending[1]([at("/new")]);
+    await newer;
+    pending[0]([at("/old")]);
+    await older;
+    expect(workspace.state().lanes.lanes.map((lane) => lane.liveCwd)).toEqual(["/new"]);
+  });
+
+  it("listings that resolve in order are all applied", async () => {
+    const { backend, pending } = deferredBackend();
+    const workspace = createWorkspace(backend, () => {}, () => {});
+    const first = workspace.poll();
+    const second = workspace.refresh();
+    pending[0]([at("/first")]);
+    await first;
+    expect(workspace.state().lanes.lanes.map((lane) => lane.liveCwd)).toEqual(["/first"]);
+    pending[1]([at("/second")]);
+    await second;
+    expect(workspace.state().lanes.lanes.map((lane) => lane.liveCwd)).toEqual(["/second"]);
+  });
+});

@@ -122,3 +122,26 @@ test("a later listing moves a lane to its new folder, program and branch", () =>
     git: { repo: "kyra", branch: "FEATURE-x" },
   });
 });
+
+test("an exited lane keeps the last folder and branch it was in, without a foreground program", () => {
+  const live: SessionInfo = {
+    ...info("a"),
+    live_cwd: "/r/kyra/apps",
+    foreground: "claude",
+    git: { repo: "kyra", branch: "FEATURE-x" },
+  };
+  let s = lanesReducer(initialLanes, { kind: "listed", sessions: [live, { ...info("b"), live_cwd: "/r/b" }] });
+  s = lanesReducer(s, {
+    kind: "listed",
+    sessions: [info("a", { Exited: { code: 0 } }), info("b", { Exited: { code: 1 } })],
+  });
+  expect(s.lanes.filter((l) => l.status === "exited")).toHaveLength(2);
+  expect(s.lanes[0]).toMatchObject({ liveCwd: "/r/kyra/apps", git: { branch: "FEATURE-x" }, foreground: null });
+  expect(s.lanes[1]).toMatchObject({ liveCwd: "/r/b", git: null });
+});
+
+test("a running lane takes the new listing's place as is, even when it says nothing", () => {
+  let s = lanesReducer(initialLanes, { kind: "listed", sessions: [{ ...info("a"), live_cwd: "/r/x" }] });
+  s = lanesReducer(s, { kind: "listed", sessions: [info("a")] });
+  expect(s.lanes[0].liveCwd).toBeNull();
+});

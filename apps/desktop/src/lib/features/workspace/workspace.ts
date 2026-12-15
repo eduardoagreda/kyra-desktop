@@ -28,6 +28,9 @@ export function createWorkspace(
 ) {
   let state: WorkspaceState = { lanes: initialLanes, view: initialView };
   let pollFailed = false;
+  // Listings are numbered when issued; one that resolves after a newer one was applied is dropped.
+  let issued = 0;
+  let applied = 0;
 
   function set(next: WorkspaceState) {
     if (next.lanes === state.lanes && next.view === state.view) return;
@@ -35,6 +38,16 @@ export function createWorkspace(
     onChange(state);
   }
   const lanes = (ev: LaneEvent) => set({ ...state, lanes: lanesReducer(state.lanes, ev) });
+  /** Issues a listing and applies it only if no newer one was applied meanwhile. */
+  async function listed(fetch: () => Promise<SessionInfo[]>): Promise<SessionInfo[]> {
+    const seq = ++issued;
+    const sessions = await fetch();
+    if (seq > applied) {
+      applied = seq;
+      lanes({ kind: "listed", sessions });
+    }
+    return sessions;
+  }
   const view = (ev: ViewEvent) => set({ ...state, view: viewReducer(state.view, ev) });
   // A refusal is already worded for the user; anything else says what was being done.
   const fail = (what: string) => (cause: unknown) =>
@@ -46,8 +59,7 @@ export function createWorkspace(
     /** Every lane comes back; only the newest running one is shown, so only it mounts a Terminal. */
     async restore() {
       try {
-        const sessions = await backend.restore();
-        lanes({ kind: "listed", sessions });
+        const sessions = await listed(backend.restore);
         const running = sessions.filter((info) => info.status === "Running").map((info) => info.id);
         view({ kind: "restored", runningIds: running });
       } catch (cause) {
@@ -57,7 +69,7 @@ export function createWorkspace(
 
     async refresh() {
       try {
-        lanes({ kind: "listed", sessions: await backend.list() });
+        await listed(backend.list);
       } catch (cause) {
         fail("listing sessions")(cause);
       }
@@ -66,7 +78,7 @@ export function createWorkspace(
     /** The periodic `refresh`: a failure is reported once, then again only after a listing succeeded. */
     async poll() {
       try {
-        lanes({ kind: "listed", sessions: await backend.list() });
+        await listed(backend.list);
         pollFailed = false;
       } catch (cause) {
         if (!pollFailed) fail("listing sessions")(cause);
