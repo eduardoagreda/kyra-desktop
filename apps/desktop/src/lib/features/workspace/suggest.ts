@@ -99,9 +99,15 @@ export function createSuggest(deps: SuggestDeps) {
     /** Mouse choice of the suggestion at `index`. */
     pick: (index: number) => accept(index),
 
-    key(key: string): KeyOutcome {
+    /** `current` is the field's text: ↓ on a closed list asks again for it, as typed or as set. */
+    key(key: string, current = ""): KeyOutcome {
       const open = view().open;
-      if (!open) return key === "Enter" ? { kind: "create" } : { kind: "pass" };
+      if (!open) {
+        if (key === "Enter") return { kind: "create" };
+        if (key !== "ArrowDown" || !focused) return { kind: "pass" };
+        query(current);
+        return { kind: "handled" };
+      }
       switch (key) {
         case "ArrowDown":
           return move(1);

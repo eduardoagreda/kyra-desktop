@@ -33,7 +33,7 @@
   });
 
   function onkeydown(event: KeyboardEvent) {
-    const outcome = suggest.key(event.key);
+    const outcome = suggest.key(event.key, value);
     if (outcome.kind === "accept") {
       value = outcome.text;
       showEnd();

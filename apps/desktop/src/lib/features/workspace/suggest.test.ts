@@ -116,6 +116,30 @@ describe("folder suggestions", () => {
     expect(h.requests).toHaveLength(1);
   });
 
+  it("down arrow on a list closed with esc asks again for the same text, which stays as typed", async () => {
+    const h = await shown(THREE, "~/Documents/");
+    h.suggest.key("Escape");
+    expect(h.view().open).toBe(false);
+    expect(h.suggest.key("ArrowDown", "~/Documents/")).toEqual({ kind: "handled" });
+    expect(h.requests.map((r) => r.input)).toEqual(["~/Documents/", "~/Documents/"]);
+    h.requests.at(-1)!.answer(THREE);
+    await Promise.resolve();
+    expect(h.view()).toEqual({ items: THREE, active: -1, open: true });
+  });
+
+  it("down arrow asks for the field's text even when it was never typed, like the default folder", async () => {
+    const h = harness();
+    h.suggest.focus();
+    expect(h.suggest.key("ArrowDown", "/Users/x")).toEqual({ kind: "handled" });
+    expect(h.requests.map((r) => r.input)).toEqual(["/Users/x"]);
+  });
+
+  it("down arrow in a field that is not focused passes and asks nothing", () => {
+    const h = harness();
+    expect(h.suggest.key("ArrowDown", "/Users/x")).toEqual({ kind: "pass" });
+    expect(h.requests).toHaveLength(0);
+  });
+
   it("keys pressed before the answer for new text never accept the old list", async () => {
     const h = await shown(THREE);
     h.suggest.input("~/Documents/S");
