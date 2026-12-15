@@ -7,7 +7,6 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 mod common;
@@ -809,6 +808,25 @@ fn the_systems_git_counts_only_when_the_developer_tools_are_there() {
     assert!(!ran.exists(), "running it opens the dialog");
 }
 
+#[test]
+fn a_check_for_the_developer_tools_that_fails_is_not_told_as_a_missing_git() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ran = tmp.path().join("ran");
+    let system = script(tmp.path(), "git", &format!("touch '{}'", ran.display()));
+    let other = script(tmp.path(), "other-git", "exit 0");
+    let killed = script(tmp.path(), "xcode-select", "kill -9 $$");
+    for check in [Path::new("/nonexistent"), &killed] {
+        let error = Git::locate_among(std::slice::from_ref(&system), &system, check);
+        let text = error.expect_err("unknown").to_string();
+        assert_eq!(text, "could not check if the developer tools are installed");
+        // Another git is as good as ever.
+        let both = [system.clone(), other.clone()];
+        let found = Git::locate_among(&both, &system, check).expect("found");
+        assert_eq!(found.bin(), other);
+    }
+    assert!(!ran.exists(), "running it opens the dialog");
+}
+
 /// Runs a fake git that starts a helper and then does `then`, with longer and longer timeouts until the helper did
 /// start (the first run of a new script can be slow). Checks that the run timed out and the helper is dead.
 fn assert_times_out_and_leaves_no_helper(then: &str) {
@@ -1000,14 +1018,15 @@ fn a_clone_without_all_its_history_is_never_completed() {
     let root = tmp.path().join("clone");
     let objects = || tree(&root.join(".git/objects"));
     let before = objects();
-    // Whatever git this Mac has: each has to obey. Without the developer tools, Apple's only asks to install them.
-    let tools = Command::new("/usr/bin/xcode-select").arg("-p").output();
-    let has_tools = tools.is_ok_and(|out| out.status.success());
-    for (bin, usable) in [("/opt/homebrew/bin/git", true), ("/usr/bin/git", has_tools)] {
-        if !usable || !Path::new(bin).exists() {
-            continue;
-        }
-        let git = Git::new(PathBuf::from(bin), Duration::from_secs(10));
+    // Whatever git this Mac has: each has to obey.
+    let only = |bin: &str| {
+        let system = Path::new("/usr/bin/git");
+        Git::locate_among(&[bin.into()], system, Path::new("/usr/bin/xcode-select"))
+    };
+    let others = ["/opt/homebrew/bin/git", "/usr/bin/git"].map(only);
+    let gits = [git()].into_iter().chain(others.into_iter().flatten());
+    for git in gits {
+        let bin = git.bin().display();
         let base = base(&git, &root).expect("base").commit;
         let list = changes(&git, &root).expect_err("the old content is missing");
         let view = file_view(&git, &root, &base, "b.ts", None).expect_err("missing");
@@ -1151,10 +1170,13 @@ fn tool_folders_outside_homebrew_are_in_the_path_when_they_exist() {
     let found = at(&home.path().join(asdf)).expect("asdf");
     assert!(at(&home.path().join(mise)).is_some(), "{dirs:?}");
     assert!(at(&home.path().join(".nix-profile/bin")).is_none());
+    // A shim fails when no version is chosen: it must not hide a program that was already found.
+    let inherited = std::env::var_os("PATH").expect("PATH");
+    let last = std::env::split_paths(&inherited).filter_map(|dir| at(&dir));
+    assert!(last.max().expect("inherited") < found, "{dirs:?}");
     if let Some(homebrew) = at(Path::new("/opt/homebrew/bin")) {
-        assert!(homebrew < found, "{dirs:?}");
+        assert!(homebrew < at(Path::new("/usr/bin")).expect("inherited"));
     }
-    assert!(found < at(Path::new("/usr/bin")).expect("inherited"));
 }
 
 #[test]

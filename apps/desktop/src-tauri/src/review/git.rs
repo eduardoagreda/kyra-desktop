@@ -25,16 +25,16 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 /// How much of the end of stderr is kept to find the cause of a failure.
 const STDERR_TAIL: usize = 8 * 1024;
-/// Where git's helpers (git-lfs, credential tools) live when the app was not started from a shell: Homebrew,
-/// MacPorts and Nix.
-const TOOL_DIRS: [&str; 5] = [
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    "/opt/local/bin",
+/// Where git's helpers (git-lfs, credential tools) live when the app was not started from a shell: Homebrew and
+/// MacPorts.
+const TOOL_DIRS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+/// The same for Nix. These and the ones under the home folder come last, to find only what is nowhere else: a
+/// version manager's stand-in for a program fails when no version is chosen.
+const NIX_DIRS: [&str; 2] = [
     "/run/current-system/sw/bin",
     "/nix/var/nix/profiles/default/bin",
 ];
-/// The same, under the home folder: Nix, mise and asdf.
+/// Under the home folder: Nix, mise and asdf.
 const HOME_TOOL_DIRS: [&str; 3] = [".nix-profile/bin", ".local/share/mise/shims", ".asdf/shims"];
 /// Every subcommand that can print a diff, and so start a program the config or the attributes name.
 const DIFFING: [&str; 6] = [
@@ -145,13 +145,21 @@ impl Git {
 
     /// `locate` over a given list, in order. `system` only counts when `xcode_select` knows where the real one is.
     pub fn locate_among(candidates: &[PathBuf], system: &Path, xcode_select: &Path) -> Result<Git> {
-        candidates
-            .iter()
-            .find(|path| {
-                is_executable(path) && (*path != system || has_developer_git(xcode_select))
-            })
-            .map(|bin| Git::new(bin.clone(), TIMEOUT))
-            .ok_or_else(|| anyhow!("git is not installed"))
+        let mut unknown = None;
+        for bin in candidates.iter().filter(|path| is_executable(path)) {
+            let usable = *bin != *system
+                || has_developer_git(xcode_select).unwrap_or_else(|error| {
+                    unknown = Some(error);
+                    false
+                });
+            if usable {
+                return Ok(Git::new(bin.clone(), TIMEOUT));
+            }
+        }
+        Err(unknown.map_or_else(
+            || anyhow!("git is not installed"),
+            |error| error.context("could not check if the developer tools are installed"),
+        ))
     }
 
     pub fn new(bin: PathBuf, timeout: Duration) -> Git {
@@ -174,20 +182,23 @@ impl Git {
         &self.bin
     }
 
-    /// The `PATH` for git: its own folder first, then the tool folders that exist, then the inherited one.
+    /// The `PATH` for git: its own folder, Homebrew and MacPorts, the inherited one, then Nix and the version managers.
+    /// Only the folders that exist are added.
     fn path(&self) -> OsString {
         let own = self.bin.parent().map(Path::to_path_buf);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let under_home = home
             .iter()
             .flat_map(|home| HOME_TOOL_DIRS.iter().map(move |dir| home.join(dir)));
-        let tools = TOOL_DIRS.iter().map(PathBuf::from).chain(under_home);
+        let tools = TOOL_DIRS.iter().map(PathBuf::from);
+        let fallbacks = NIX_DIRS.iter().map(PathBuf::from).chain(under_home);
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs: Vec<PathBuf> = Vec::new();
         for dir in own
             .into_iter()
             .chain(tools.filter(|dir| dir.is_dir()))
             .chain(std::env::split_paths(&inherited))
+            .chain(fallbacks.filter(|dir| dir.is_dir()))
         {
             if !dirs.contains(&dir) {
                 dirs.push(dir);
@@ -288,14 +299,16 @@ fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// Are the developer tools there, git included? The folder `xcode-select` names may be gone.
-fn has_developer_git(xcode_select: &Path) -> bool {
+/// Are the developer tools there, git included? The folder `xcode-select` names may be gone. An error when it gives no
+/// answer.
+fn has_developer_git(xcode_select: &Path) -> Result<bool> {
     let mut command = Command::new(xcode_select);
-    let Ok(run) = capture(command.arg("-p"), "xcode-select", &[], 4096, TIMEOUT) else {
-        return false;
-    };
+    let run = capture(command.arg("-p"), "xcode-select", &[], 4096, TIMEOUT)?;
+    if run.status.code().is_none() {
+        bail!("xcode-select was killed by a signal");
+    }
     let folder = String::from_utf8_lossy(&run.stdout.bytes).trim().to_owned();
-    run.status.success() && is_executable(&Path::new(&folder).join("usr/bin/git"))
+    Ok(run.status.success() && is_executable(&Path::new(&folder).join("usr/bin/git")))
 }
 
 /// The cause in what git printed, if it is a known one.

@@ -1243,6 +1243,56 @@ fn a_change_in_a_file_whose_text_outgrows_the_limit_is_shown_with_its_context() 
 }
 
 #[test]
+fn a_line_the_read_limit_cuts_is_never_shown_as_if_it_were_whole() {
+    let repo = TestRepo::new();
+    let blocks = 90_000;
+    repo.write("list.json", "1,\n".repeat(8 * blocks));
+    repo.commit("base");
+    let block = ["1,\n".repeat(3), "1,\n".repeat(4)].join("2,\n");
+    repo.write("list.json", block.repeat(blocks));
+    // Git repeats a long key in the header of every hunk, so the headers use up what is read of the patch long before
+    // the lines fill the view. Made here, to have the cut fall inside a line.
+    let patch = |key: usize| -> Vec<u8> {
+        let mut out =
+            b":100644 100644 1 0 M\0list.json\0\0diff --git a/list.json b/list.json\n".to_vec();
+        for n in 0..blocks {
+            let (at, key) = (8 * n + 1, "k".repeat(if n == 0 { key } else { 80 }));
+            let same = " 1,\n".repeat(3);
+            let hunk = format!("@@ -{at},7 +{at},7 @@ {key}\n{same}-1,\n+2,\n{same}");
+            out.extend(hunk.as_bytes());
+        }
+        out
+    };
+    let limit = 4 * WHOLE_FILE_LIMIT as usize + 64 * 1024;
+    let unmoved = patch(0);
+    let added = unmoved[..limit - 1].windows(3).rposition(|w| w == b"\n+2");
+    let moved = limit - (added.expect("an added line") + 3);
+    let patch = patch(moved);
+    assert!(patch[..limit].ends_with(b"\n+2") && patch[limit] == b',');
+    let tmp = tempfile::tempdir().expect("tempdir");
+    fs::write(tmp.path().join("patch"), patch).expect("write");
+    let fake = tmp.path().join("git");
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *--patch-with-raw*) exec cat '{}';; esac\nexec '{}' \"$@\"\n",
+        tmp.path().join("patch").display(),
+        git().bin().display()
+    );
+    fs::write(&fake, body).expect("write");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let fake = Git::new(fake, std::time::Duration::from_secs(10));
+    let view = file_view(&fake, repo.path(), &base_of(&repo), "list.json", None).expect("view");
+    let FileView::Text { lines, partial } = view else {
+        panic!("not text");
+    };
+    assert!(partial);
+    let [.., removed, end] = &lines[..] else {
+        panic!("no lines");
+    };
+    assert_eq!((removed.kind, &removed.text[..]), (LineKind::Del, "1,"));
+    assert_eq!(end.kind, LineKind::Gap);
+}
+
+#[test]
 fn a_change_among_lines_too_long_to_fit_around_it_is_still_shown() {
     let repo = TestRepo::new();
     let long = |n: u32| format!("{n}{}\n", "x".repeat(900_000));
