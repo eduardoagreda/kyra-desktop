@@ -468,6 +468,13 @@ fn rows(name: &str, range: std::ops::RangeInclusive<u32>) -> String {
     range.map(|n| format!("{name} {n}\n")).collect()
 }
 
+/// Two blocks around a line of their own, 14 lines. Swapping them reads as 6 lines changed, or as 13, depending on
+/// the diff algorithm.
+fn two_blocks(first: &str, second: &str) -> String {
+    let block = |name: &str| format!("{name}\n").repeat(if name == "a" { 5 } else { 8 });
+    format!("{}mid\n{}", block(first), block(second))
+}
+
 /// Three names that a diff limited to one of them pairs differently from the whole one; `change_pairing` moves them.
 fn write_pairing_base(repo: &TestRepo, dir: &str) {
     repo.write(&format!("{dir}d"), rows("one", 1..=20));
@@ -579,14 +586,19 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
         ("filter.drop.clean", "sed /drop/d"),
         ("filter.size.clean", "wc -c"),
         ("core.autocrlf", "true"),
+        ("diff.alg.algorithm", "patience"),
     ] {
         repo.git(&["config", key, value]);
     }
     repo.write(
         ".gitattributes",
-        "*.drop filter=drop\n*.size filter=size\n*.u16 text working-tree-encoding=UTF-16\n*.dat diff\n*.nod -diff\n",
+        "*.drop filter=drop\n*.size filter=size\n*.u16 text working-tree-encoding=UTF-16\n*.dat diff\n*.nod -diff\n*.alg diff=alg\n",
     );
     repo.write("m.txt", "a\nb\nc\n");
+    // Git keeps the algorithm of the first one's driver for the files after it.
+    for name in ["0.alg", "swap.txt"] {
+        repo.write(name, two_blocks("a", "b"));
+    }
     repo.write("old.txt", "one\ntwo\nthree\nfour\n");
     repo.write("gone.txt", "g\n");
     repo.write("rec.txt", "r1\nr2\n");
@@ -639,7 +651,7 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     write_pairing_base(&repo, "pair/");
     repo.commit("base");
     let inner = add_submodule(&repo);
-    for name in ["sub2", "sub3", "subr", "sub-dirty"] {
+    for name in ["sub2", "sub3", "subr", "sub-dirty", "sub-file", "sub-link"] {
         stage_submodule(&repo, &inner_repo(), name);
     }
     repo.commit("more submodules");
@@ -750,6 +762,16 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     git_in(&inner, &["commit", "-q", "-a", "-m", "two"]);
     repo.git(&["-C", "sub", "fetch", "-q"]);
     repo.git(&["-C", "sub", "checkout", "-q", "origin/main"]);
+    for name in ["0.alg", "swap.txt"] {
+        repo.write(name, two_blocks("b", "a"));
+    }
+    // Submodules the index lost, with an untracked file and link in their place.
+    for name in ["sub-file", "sub-link"] {
+        repo.git(&["rm", "-q", "--cached", name]);
+        fs::remove_dir_all(repo.path().join(name)).expect("rm");
+    }
+    repo.write("sub-file", "sf1\nsf2\n");
+    symlink("m.txt", repo.path().join("sub-link")).expect("symlink");
     // Uncommitted work inside a submodule: on top of the moved commit, and alone.
     repo.write("sub/s.txt", "loose\n");
     repo.write("sub-dirty/s.txt", "loose\n");
@@ -800,6 +822,10 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
         "pair/d/x",
         "pair/e",
         "pair/g",
+        "0.alg",
+        "swap.txt",
+        "sub-file",
+        "sub-link",
     ] {
         assert!(
             listed.files.iter().any(|f| f.path == path),
@@ -1345,6 +1371,55 @@ fn a_file_renamed_out_of_a_filter_shows_what_the_base_holds() {
         lines(&view_of(&repo, "b.txt", Some("a.drop"))),
         ["same 1 1 keep", "same 2 2 keep2"]
     );
+}
+
+#[test]
+fn a_configured_diff_algorithm_changes_neither_the_list_nor_the_view() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", "*.alg diff=alg\n");
+    for name in ["0.alg", "again.alg", "old.alg", "swap.txt"] {
+        repo.write(name, two_blocks("a", "b") + &rows(name, 1..=40));
+    }
+    repo.commit("base");
+    repo.git(&["mv", "old.alg", "new.txt"]);
+    repo.git(&["rm", "-q", "--cached", "again.alg"]);
+    for (name, old) in [
+        ("0.alg", "0.alg"),
+        ("again.alg", "again.alg"),
+        ("new.txt", "old.alg"),
+        ("swap.txt", "swap.txt"),
+    ] {
+        repo.write(name, two_blocks("b", "a") + &rows(old, 1..=40));
+    }
+    repo.git(&["add", "-N", "new.txt"]);
+    for key in ["diff.alg.algorithm", "diff.algorithm"] {
+        repo.git(&["config", key, "patience"]);
+        for name in ["0.alg", "again.alg", "new.txt", "swap.txt"] {
+            let (_, added, removed) = listed(&repo, name);
+            assert_eq!((added, removed), (Some(6), Some(6)), "{key}: {name}");
+        }
+        assert_view_agrees_with_list(&repo);
+    }
+}
+
+#[test]
+fn a_file_in_the_place_of_a_submodule_the_index_lost_is_compared_with_its_commit() {
+    let repo = TestRepo::new();
+    let inner = add_submodule(&repo);
+    let id = git_in(&inner, &["rev-parse", "HEAD"]);
+    repo.git(&["rm", "-q", "--cached", "sub"]);
+    fs::remove_dir_all(repo.path().join("sub")).expect("rm");
+    repo.write("sub", "one\ntwo\n");
+    assert_eq!(listed(&repo, "sub"), (None, Some(2), Some(1)));
+    assert_eq!(
+        lines(&view_of(&repo, "sub", None)),
+        [
+            format!("del 1 - Subproject commit {id}"),
+            "add - 1 one".to_owned(),
+            "add - 2 two".to_owned()
+        ]
+    );
+    assert_view_agrees_with_list(&repo);
 }
 
 #[test]
