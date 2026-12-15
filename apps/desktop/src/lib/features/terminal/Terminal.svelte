@@ -4,7 +4,7 @@
   import "@xterm/xterm/css/xterm.css";
   import { onMount } from "svelte";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
-  import { encodeBinary, encodeInput } from "./input";
+  import { createInputGate, encodeBinary, encodeInput } from "./input";
   import { createReattacher } from "./reattach";
   import { createAttachStream, toTerminalWrite, type StreamAction } from "./stream";
 
@@ -27,8 +27,9 @@
       problem = `${what}: ${error instanceof Error ? error.message : String(error)}`;
     };
 
-    const input = term.onData((data) => sessionInput(sessionId, encodeInput(data)).catch(report("input")));
-    const binary = term.onBinary((data) => sessionInput(sessionId, encodeBinary(data)).catch(report("input")));
+    const gate = createInputGate((bytes: Uint8Array) => sessionInput(sessionId, bytes).catch(report("input")));
+    const input = term.onData((data) => gate.forward(encodeInput(data)));
+    const binary = term.onBinary((data) => gate.forward(encodeBinary(data)));
     const resize = term.onResize(({ cols, rows }) => sessionResize(sessionId, cols, rows).catch(report("resize")));
     const observer = new ResizeObserver(() => fit.fit());
     observer.observe(host);
@@ -45,6 +46,10 @@
             term.write(toTerminalWrite(action)!);
             break;
           case "attached":
+            // xterm parses writes later; this callback runs once the whole replay has been parsed.
+            term.write("", () => {
+              if (generation === generations) gate.open();
+            });
             reattacher.attached();
             problem = null;
             sessionResize(sessionId, term.cols, term.rows).catch(report("resize"));
@@ -65,6 +70,7 @@
     function attach(resetOnFirst: boolean) {
       if (disposed) return;
       const generation = ++generations;
+      gate.close();
       const stream = createAttachStream({ resetOnFirst });
       sessionAttach(sessionId, (event) => apply(stream.handle(event), generation))
         .then(() => {
