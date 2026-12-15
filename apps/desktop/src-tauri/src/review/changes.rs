@@ -1,17 +1,18 @@
 //! What a branch changed: from where it left the main branch up to what is on disk, untracked files included.
 
-use super::file::WHOLE_FILE_LIMIT;
+use super::file::{is_binary, open_regular, WHOLE_FILE_LIMIT};
 use super::git::Git;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Git's own test for binary: a NUL in the first 8000 bytes.
-const BINARY_SNIFF: usize = 8000;
 /// Keeps a diff to what the list reads: no color, whole paths, a submodule as its two commit ids whatever
 /// uncommitted work it holds, and one algorithm. Naming it matters even though it is git's default: a configured one
 /// changes the counts, and git keeps the one of a file's driver for every file after it.
@@ -56,7 +57,7 @@ pub struct ChangedFile {
     pub old_path: Option<String>,
     pub kind: ChangeKind,
     pub uncommitted: bool,
-    /// `None` for a binary, or an untracked file over `WHOLE_FILE_LIMIT`.
+    /// `None` for a binary, a file that cannot be read, or an untracked file over `WHOLE_FILE_LIMIT`.
     pub added: Option<u32>,
     pub removed: Option<u32>,
     /// Changes whenever the file on disk does: "<mtime ns>:<size>", or "gone".
@@ -147,86 +148,77 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
     let base = base(git, root)?;
     let loose = uncommitted_paths(git, root)?;
     let untracked = untracked_paths(git, root)?;
-    let mut files = BTreeMap::new();
-    // Untracked paths the diff already accounts for, as a deletion that is really a new version.
-    let mut recreated = HashSet::new();
-    for mut entry in diff_entries(git, root, &base.commit)? {
+    let entries = diff_entries(git, root, &["-M", &base.commit, "--"])?;
+    // Deleted from the index but present on disk: a modification, or nothing if the file is the base's.
+    let lost: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| entry.kind == ChangeKind::Deleted && untracked.contains(&entry.path))
+        .collect();
+    let mut recreated = recreated(git, root, &lost)?;
+    let known: HashSet<Vec<u8>> = entries.iter().map(|entry| entry.path.clone()).collect();
+    let mut files = Vec::new();
+    for mut entry in entries {
         let mut uncommitted = loose.contains(&entry.path);
-        if entry.kind == ChangeKind::Deleted && untracked.contains(&entry.path) {
-            // Deleted from the index but present on disk: a modification, or nothing if the content is the base's.
-            recreated.insert(entry.path.clone());
-            let counts = match recreated_counts(git, root, &base.commit, &entry.path) {
-                Ok(Some(counts)) => Some(counts),
-                Ok(None) => continue,
-                // Gone since git listed it: deleted after all.
-                Err(_) if fs::symlink_metadata(root.join(&entry.path)).is_err() => None,
-                // A file that cannot be read has no counts; the rest of the list does not depend on it.
-                Err(_) => Some((None, None)),
-            };
-            if let Some((added, removed)) = counts {
-                (entry.kind, entry.added, entry.removed, uncommitted) =
-                    (ChangeKind::Modified, added, removed, true);
+        match recreated.remove(&entry.path) {
+            Some(Recreated::Same) => continue,
+            Some(Recreated::Changed(counts)) => {
+                (entry.kind, entry.counts, uncommitted) = (ChangeKind::Modified, counts, true);
             }
+            None => {}
         }
-        let stamp = stamp(&root.join(&entry.path));
-        files.insert(
-            entry.path.clone(),
-            ChangedFile {
-                path: entry.path,
-                old_path: entry.old_path,
-                kind: entry.kind,
-                uncommitted,
-                added: entry.added,
-                removed: entry.removed,
-                stamp,
-            },
-        );
+        files.push(ChangedFile {
+            path: lossy(&entry.path),
+            old_path: entry.old_path.as_deref().map(lossy),
+            kind: entry.kind,
+            uncommitted,
+            added: entry.counts.0,
+            removed: entry.counts.1,
+            stamp: stamp(&on_disk(root, &entry.path)),
+        });
     }
-    for path in untracked {
-        if files.contains_key(&path) || recreated.contains(&path) {
-            continue;
-        }
-        let abs = root.join(&path);
+    for path in untracked.iter().filter(|path| !known.contains(*path)) {
+        let abs = on_disk(root, path);
         let added = match untracked_lines(&abs) {
             Ok(lines) => lines,
             // Gone since git listed it: nothing left to show.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if is_gone(&error) => continue,
             Err(_) => None,
         };
-        let stamp = stamp(&abs);
-        let removed = added.map(|_| 0);
-        let file = ChangedFile {
-            path: path.clone(),
+        files.push(ChangedFile {
+            path: lossy(path),
             old_path: None,
             kind: ChangeKind::Added,
             uncommitted: true,
             added,
-            removed,
-            stamp,
-        };
-        files.insert(path, file);
+            removed: added.map(|_| 0),
+            stamp: stamp(&abs),
+        });
     }
-    Ok(Changes {
-        base,
-        files: files.into_values().collect(),
-    })
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Changes { base, files })
 }
 
+/// Lines added and removed; `None` where git says binary.
+type Counts = (Option<u32>, Option<u32>);
+
 pub(super) struct Entry {
-    pub(super) path: String,
-    pub(super) old_path: Option<String>,
+    /// The exact bytes git printed, as names need not be UTF-8.
+    pub(super) path: Vec<u8>,
+    old_path: Option<Vec<u8>>,
     pub(super) kind: ChangeKind,
+    /// The old side: its mode, and its id in hexadecimal.
+    old_mode: u32,
+    old_id: Vec<u8>,
     /// The new side is a submodule.
     pub(super) is_submodule: bool,
     /// The new side is the file on disk; otherwise the index answers for it (nothing changed since, or git was
     /// told not to look).
     pub(super) on_disk: bool,
-    added: Option<u32>,
-    removed: Option<u32>,
+    counts: Counts,
 }
 
-/// The raw records `diff --raw -z` prints first (`:<modes> <ids> <status>`, then the path, or two for a rename),
-/// and what follows them.
+/// The raw records `diff --raw --no-abbrev -z` prints first (`:<modes> <ids> <status>`, then the path, or two for a
+/// rename), and what follows them.
 pub(super) fn raw_entries(out: &[u8]) -> (Vec<Entry>, &[u8]) {
     fn token<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
         let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
@@ -239,21 +231,13 @@ pub(super) fn raw_entries(out: &[u8]) -> (Vec<Entry>, &[u8]) {
     // A path never starts a record: each raw record consumes its own path tokens before the next one is read.
     while rest.starts_with(b":") {
         let record = token(&mut rest);
-        let status = record
-            .rsplit(|b| *b == b' ')
-            .next()
-            .and_then(|s| s.first())
-            .copied()
-            .unwrap_or(b'M');
         // `:<old mode> <new mode> <old id> <new id> <status>`; an id of zeros is content git has not stored.
-        let mut fields = record.split(|b| *b == b' ').skip(1);
-        let is_submodule = fields.next() == Some(b"160000");
-        let on_disk = fields
-            .nth(1)
-            .is_some_and(|id| id.iter().all(|b| *b == b'0'));
-        let first = lossy(token(&mut rest));
+        let fields: Vec<&[u8]> = record[1..].split(|b| *b == b' ').collect();
+        let field = |at: usize| fields.get(at).copied().unwrap_or_default();
+        let status = field(4).first().copied().unwrap_or(b'M');
+        let first = token(&mut rest).to_vec();
         let (path, old_path) = match status {
-            b'R' | b'C' => (lossy(token(&mut rest)), Some(first)),
+            b'R' | b'C' => (token(&mut rest).to_vec(), Some(first)),
             _ => (first, None),
         };
         let kind = match status {
@@ -266,43 +250,45 @@ pub(super) fn raw_entries(out: &[u8]) -> (Vec<Entry>, &[u8]) {
             path,
             old_path,
             kind,
-            is_submodule,
-            on_disk,
-            added: None,
-            removed: None,
+            old_mode: std::str::from_utf8(field(0))
+                .ok()
+                .and_then(|mode| u32::from_str_radix(mode, 8).ok())
+                .unwrap_or(0),
+            old_id: field(2).to_vec(),
+            is_submodule: field(1) == b"160000",
+            on_disk: field(3).iter().all(|b| *b == b'0'),
+            counts: (None, None),
         });
     }
     (entries, rest)
 }
 
-/// `diff --raw --numstat -z` against `commit`: raw records, followed by numstat records
+/// The entries of `diff --raw --numstat -z <what>`: raw records, followed by numstat records
 /// (`<added>\t<removed>\t<path>`, or an empty path then two for a rename).
-fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
-    let mut args = vec!["diff", "--raw", "--numstat", "-z"];
+fn diff_entries(git: &Git, root: &Path, what: &[&str]) -> Result<Vec<Entry>> {
+    let mut args = vec!["diff", "--raw", "--no-abbrev", "--numstat", "-z"];
     args.extend(DIFF_FLAGS);
-    args.extend(["-M", commit, "--"]);
+    args.extend(what);
     let out = git.run(root, &args)?;
     let (mut entries, rest) = raw_entries(&out);
     let mut tokens = rest.split(|b| *b == 0).filter(|t| !t.is_empty());
-    let mut next = tokens.next();
-    let mut counts = BTreeMap::new();
-    while let Some(record) = next {
+    let mut counts = HashMap::new();
+    while let Some(record) = tokens.next() {
         let mut parts = record.splitn(3, |b| *b == b'\t');
         let (added, removed, path) = (parts.next(), parts.next(), parts.next().unwrap_or_default());
         let path = if path.is_empty() {
             tokens.next(); // the old name; counts are keyed by the new one
-            lossy(tokens.next().unwrap_or_default())
+            tokens.next().unwrap_or_default()
         } else {
-            lossy(path)
+            path
         };
         counts.insert(path, (count(added), count(removed)));
-        next = tokens.next();
     }
     // Without a numstat record the content is the base's and only the timestamp differs (`diff` still lists it
     // when it may not refresh the index): not a change.
-    entries.retain_mut(|entry| match counts.get(&entry.path) {
-        Some((added, removed)) => {
-            (entry.added, entry.removed) = (*added, *removed);
+    entries.retain_mut(|entry| match counts.get(entry.path.as_slice()) {
+        Some(found) => {
+            entry.counts = *found;
             true
         }
         None => false,
@@ -312,8 +298,8 @@ fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
 
 /// Does the list see `path` as deleted? Not when git paired it with the new name of a rename: then whatever is at
 /// `path` now is a file of its own. Only the whole diff knows.
-pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &str) -> Result<bool> {
-    let mut args = vec!["diff", "--raw", "-z"];
+pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &[u8]) -> Result<bool> {
+    let mut args = vec!["diff", "--raw", "--no-abbrev", "-z"];
     args.extend(DIFF_FLAGS);
     args.extend(["-M", commit, "--"]);
     let out = git.run(root, &args)?;
@@ -323,47 +309,142 @@ pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &str) -> Re
         .any(|entry| entry.kind == ChangeKind::Deleted && entry.path == path))
 }
 
-/// Counts of the file on disk against its content at `commit`; `None` when they are the same.
-fn recreated_counts(
-    git: &Git,
-    root: &Path,
-    commit: &str,
-    path: &str,
-) -> Result<Option<(Option<u32>, Option<u32>)>> {
-    let out = base_against_disk(git, root, commit, path, &["--numstat", "-z"])?;
-    let Some(record) = out.split(|b| *b == 0).find(|t| !t.is_empty()) else {
-        return Ok(None);
-    };
-    let mut fields = record.split(|b| *b == b'\t');
-    Ok(Some((count(fields.next()), count(fields.next()))))
+/// What a file the index lost is next to the base.
+enum Recreated {
+    Same,
+    Changed(Counts),
 }
 
-/// `path` at `commit` against the file on disk, printed as `format` says. A path the index no longer knows
-/// (deleted in a commit, then recreated) is read this way by the list and by the file view alike. Empty
-/// when the content is the same. A submodule's content is the line git prints for it. `-` reads one side from
-/// stdin: the base content never touches the disk.
-pub(super) fn base_against_disk(
-    git: &Git,
-    root: &Path,
-    commit: &str,
-    path: &str,
-    format: &[&str],
-) -> Result<Vec<u8>> {
-    // `<mode> commit <id>\t<name>`: the commit itself is not in this repo.
-    let entry = git.run(root, &["ls-tree", "-z", commit, "--", path])?;
-    let mut fields = entry.split(|b| b" \t".contains(b)).skip(1);
-    let base = match (fields.next(), fields.next()) {
-        (Some(b"commit"), Some(id)) => [b"Subproject commit ", id, b"\n"].concat(),
-        _ => git.run(root, &["cat-file", "blob", &format!("{commit}:{path}")])?,
-    };
-    // A lone `-` would read as stdin.
-    let disk = if path == "-" { "./-" } else { path };
-    let mut args = vec!["diff", "--no-index"];
-    args.extend(format);
-    args.extend(DIFF_FLAGS);
-    args.extend(["--", "-", disk]);
-    // Exit 1 means "there are differences".
-    git.run_with(root, &args, &base, &[0, 1])
+/// The `lost` entries that are on disk, compared with the base in a single run. One that went away since has no
+/// answer here.
+fn recreated(git: &Git, root: &Path, lost: &[&Entry]) -> Result<HashMap<Vec<u8>, Recreated>> {
+    let (mut readable, mut closed) = readable(root, lost);
+    let compared = compare(git, root, &readable).or_else(|error| {
+        // Git fails as a whole for one file it cannot read: did one go away, or close, since it was looked at?
+        let before = readable.len();
+        (readable, closed) = self::readable(root, lost);
+        if readable.len() == before {
+            return Err(error);
+        }
+        compare(git, root, &readable)
+    })?;
+    let mut found = HashMap::new();
+    for entry in readable {
+        found.insert(entry.path.clone(), Recreated::Same);
+    }
+    // A file that cannot be read has no counts; the rest of the list does not depend on it.
+    for entry in closed {
+        found.insert(entry.path.clone(), Recreated::Changed((None, None)));
+    }
+    for entry in compared {
+        if entry.kind == ChangeKind::Deleted {
+            found.remove(&entry.path);
+        } else {
+            found.insert(entry.path, Recreated::Changed(entry.counts));
+        }
+    }
+    Ok(found)
+}
+
+fn compare(git: &Git, root: &Path, files: &[&Entry]) -> Result<Vec<Entry>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let index = BaseIndex::new(git, files)?;
+    diff_entries(&index.git, root, &["--no-renames", "--"])
+}
+
+/// Splits `entries` into those git will be able to read on disk and those it will not; one that is gone is in
+/// neither.
+fn readable<'a>(root: &Path, entries: &[&'a Entry]) -> (Vec<&'a Entry>, Vec<&'a Entry>) {
+    let (mut readable, mut closed) = (Vec::new(), Vec::new());
+    for entry in entries {
+        let path = on_disk(root, &entry.path);
+        let opened = fs::symlink_metadata(&path).and_then(|meta| match meta.is_file() {
+            true => open_regular(&path).map(drop),
+            false => Ok(()),
+        });
+        match opened {
+            Ok(()) => readable.push(*entry),
+            Err(error) if is_gone(&error) => {}
+            Err(_) => closed.push(*entry),
+        }
+    }
+    (readable, closed)
+}
+
+/// An index of its own, outside the repo, that holds some files as the base has them. With it git compares those
+/// files with the disk as it does any tracked one: mode, type, filters and attributes included. It is written here
+/// and not by `git update-index`, which can run the author's hooks and write into the repo (`core.splitIndex`).
+pub(super) struct BaseIndex {
+    path: PathBuf,
+    /// Reads this index.
+    pub(super) git: Git,
+}
+
+impl BaseIndex {
+    /// `files` are entries whose old side is the base.
+    pub(super) fn new(git: &Git, files: &[&Entry]) -> Result<BaseIndex> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("kyra-index-{}-{next}", std::process::id()));
+        // Left by a process that was killed and had this one's id.
+        let _ = fs::remove_file(&path);
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .context("could not create a temporary index")?;
+        // From here on, dropping it removes the file.
+        let index = BaseIndex {
+            git: git.with_index(&path),
+            path,
+        };
+        file.write_all(&index_of(files)?)
+            .context("could not write a temporary index")?;
+        Ok(index)
+    }
+}
+
+impl Drop for BaseIndex {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Git's index format, version 2 (gitformat-index). The times and sizes are zero, so git reads every file instead of
+/// trusting them.
+fn index_of(files: &[&Entry]) -> Result<Vec<u8>> {
+    // Git wants the entries in the order of their names.
+    let files: BTreeMap<&[u8], &Entry> = files.iter().map(|f| (f.path.as_slice(), *f)).collect();
+    let mut out = b"DIRC".to_vec();
+    out.extend(2u32.to_be_bytes());
+    out.extend(u32::try_from(files.len())?.to_be_bytes());
+    let mut id_len = 0;
+    for (name, entry) in files {
+        let id = entry
+            .old_id
+            .chunks(2)
+            .map(|pair| Ok(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?))
+            .collect::<Result<Vec<u8>>>()?;
+        id_len = id.len();
+        let start = out.len();
+        // Times, device and inode, then the mode, then owner and size.
+        out.extend([0; 24]);
+        out.extend(entry.old_mode.to_be_bytes());
+        out.extend([0; 12]);
+        out.extend(id);
+        // The flags hold the length of the name, or all ones when it does not fit.
+        out.extend((name.len().min(0xfff) as u16).to_be_bytes());
+        out.extend(name);
+        // One to eight zeros, up to a multiple of eight.
+        let len = out.len() - start;
+        out.resize(start + (len / 8 + 1) * 8, 0);
+    }
+    // The checksum: zeros say there is none.
+    out.resize(out.len() + id_len, 0);
+    Ok(out)
 }
 
 /// `-` is git's "binary".
@@ -375,8 +456,20 @@ fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+fn on_disk(root: &Path, path: &[u8]) -> PathBuf {
+    root.join(OsStr::from_bytes(path))
+}
+
+/// The name, or a folder on the way to it, is not there any more.
+fn is_gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// Every path with a change that is not committed: staged, unstaged or untracked.
-fn uncommitted_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
+fn uncommitted_paths(git: &Git, root: &Path) -> Result<HashSet<Vec<u8>>> {
     let out = git.run(
         root,
         &[
@@ -399,18 +492,18 @@ fn uncommitted_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
         record
             .splitn(fields, |b| *b == b' ')
             .nth(fields - 1)
-            .map(lossy)
+            .map(<[u8]>::to_vec)
     });
     Ok(paths.collect())
 }
 
 /// Untracked files that are not ignored; a folder (a nested repo) is not a file.
-fn untracked_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
+fn untracked_paths(git: &Git, root: &Path) -> Result<BTreeSet<Vec<u8>>> {
     let out = git.run(root, &["ls-files", "-o", "--exclude-standard", "-z"])?;
     Ok(out
         .split(|b| *b == 0)
         .filter(|name| !name.is_empty() && !name.ends_with(b"/"))
-        .map(lossy)
+        .map(<[u8]>::to_vec)
         .collect())
 }
 
@@ -424,15 +517,11 @@ fn untracked_lines(path: &Path) -> io::Result<Option<u32>> {
     if !meta.is_file() || meta.len() > WHOLE_FILE_LIMIT {
         return Ok(None);
     }
-    // NOFOLLOW: the name may have become a link since the check. NONBLOCK: or a pipe, which would stall.
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
     let mut bytes = Vec::new();
-    file.take(WHOLE_FILE_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > WHOLE_FILE_LIMIT || bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0)
-    {
+    open_regular(path)?
+        .take(WHOLE_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > WHOLE_FILE_LIMIT || is_binary(&bytes) {
         return Ok(None);
     }
     let newlines = bytes.iter().filter(|b| **b == b'\n').count();

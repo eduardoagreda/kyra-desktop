@@ -400,6 +400,162 @@ fn a_recreated_file_that_cannot_be_read_is_listed_without_counts() {
     assert_eq!((entry.added, entry.removed), (None, None));
 }
 
+/// The real git, after `first` ran in the shell.
+fn git_after(dir: &Path, first: &str) -> Git {
+    let body = format!("{first}\nexec '{}' \"$@\"", git().bin().display());
+    Git::new(script(dir, "git", &body), Duration::from_secs(10))
+}
+
+#[test]
+fn the_number_of_git_processes_does_not_grow_with_the_files_the_index_lost() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let log = tmp.path().join("log");
+    let counting = git_after(tmp.path(), &format!("echo run >> '{}'", log.display()));
+    let runs_with = |files: usize| {
+        let repo = TestRepo::new();
+        for n in 0..files {
+            repo.write(&format!("f{n}.txt"), format!("{n}\n"));
+        }
+        repo.commit("base");
+        repo.git(&["rm", "-rq", "--cached", "."]);
+        repo.write("f0.txt", "0\nmore\n");
+        fs::write(&log, "").expect("write");
+        let list = changes(&counting, repo.path()).expect("changes");
+        assert_eq!(paths(&list), ["f0.txt"]);
+        assert_eq!(file(&list, "f0.txt").added, Some(1));
+        fs::read_to_string(&log).expect("log").lines().count()
+    };
+    assert_eq!(runs_with(1), runs_with(40));
+}
+
+#[test]
+fn a_recreated_file_keeps_the_mode_and_type_the_base_had() {
+    let repo = TestRepo::new();
+    let set_mode = |name: &str, mode: u32| {
+        fs::set_permissions(repo.path().join(name), fs::Permissions::from_mode(mode))
+            .expect("chmod");
+    };
+    let link = |target: &str, name: &str| {
+        let _ = fs::remove_file(repo.path().join(name));
+        std::os::unix::fs::symlink(target, repo.path().join(name)).expect("symlink");
+    };
+    for name in ["same.sh", "lost-x.sh", "got-x.sh"] {
+        repo.write(name, format!("{name}\n"));
+    }
+    set_mode("same.sh", 0o755);
+    set_mode("lost-x.sh", 0o755);
+    link("target", "same-link");
+    link("target", "moved-link");
+    repo.commit("base");
+    repo.git(&["rm", "-rq", "--cached", "."]);
+    set_mode("lost-x.sh", 0o644);
+    set_mode("got-x.sh", 0o755);
+    link("elsewhere", "moved-link");
+    let list = changes_of(&repo);
+    assert_eq!(paths(&list), ["got-x.sh", "lost-x.sh", "moved-link"]);
+    for (name, count) in [("got-x.sh", 0), ("lost-x.sh", 0), ("moved-link", 1)] {
+        let f = file(&list, name);
+        assert_eq!(f.kind, ChangeKind::Modified, "{name}");
+        assert_eq!((f.added, f.removed), (Some(count), Some(count)), "{name}");
+    }
+}
+
+/// `lost.txt` is in the base and on disk, with one more line, but not in the index.
+fn repo_with_a_lost_file() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("lost.txt", "one\n");
+    repo.write("other.txt", "o\n");
+    repo.commit("base");
+    repo.git(&["rm", "-q", "--cached", "lost.txt"]);
+    repo.write("lost.txt", "one\ntwo\n");
+    repo.write("other.txt", "O\n");
+    repo
+}
+
+/// True in the shell of a fake git that was asked to compare the files the index lost.
+const COMPARING: &str = "[ -n \"$GIT_INDEX_FILE\" ]";
+
+#[test]
+fn a_git_that_fails_while_counting_is_an_error_and_not_a_binary() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = repo_with_a_lost_file();
+    let failing = git_after(tmp.path(), &format!("{COMPARING} && exit 9"));
+    let error = changes(&failing, repo.path()).expect_err("git failed");
+    assert!(error.to_string().contains("git diff"), "{error}");
+    // The base's content is missing from the repo.
+    let id = repo.git(&["rev-parse", "HEAD:lost.txt"]);
+    let object = format!(".git/objects/{}/{}", &id[..2], &id[2..]);
+    fs::remove_file(repo.path().join(object)).expect("rm");
+    assert!(changes(&git(), repo.path()).is_err());
+}
+
+#[test]
+fn a_recreated_file_that_vanishes_before_or_while_git_reads_it_is_deleted() {
+    for then in ["", "exit 128"] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo = repo_with_a_lost_file();
+        let lost = repo.path().join("lost.txt");
+        let vanishing = git_after(
+            tmp.path(),
+            &format!(
+                "if {COMPARING} && [ -e '{0}' ]; then rm '{0}'; {then}\nfi",
+                lost.display()
+            ),
+        );
+        let list = changes(&vanishing, repo.path()).expect("changes");
+        assert!(!lost.exists());
+        assert_eq!(paths(&list), ["lost.txt", "other.txt"]);
+        let f = file(&list, "lost.txt");
+        assert_eq!((f.kind, f.stamp.as_str()), (ChangeKind::Deleted, "gone"));
+        assert_eq!((f.added, f.removed), (Some(0), Some(1)));
+    }
+}
+
+#[test]
+fn comparing_lost_files_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = repo_with_a_lost_file();
+    // Both would run or write in the repo if the index were git's to write.
+    repo.git(&["config", "core.splitIndex", "true"]);
+    let hook = script(
+        &repo.path().join(".git/hooks"),
+        "post-index-change",
+        "touch .git/hook-ran",
+    );
+    assert!(hook.exists());
+    let seen = tmp.path().join("seen");
+    let noting = git_after(
+        tmp.path(),
+        &format!(
+            "{COMPARING} && echo \"$GIT_INDEX_FILE\" > '{}'",
+            seen.display()
+        ),
+    );
+    let before = tree(&repo.path().join(".git"));
+    let list = changes(&noting, repo.path()).expect("changes");
+    assert_eq!(file(&list, "lost.txt").added, Some(1));
+    assert!(before == tree(&repo.path().join(".git")));
+    let index = fs::read_to_string(seen).expect("an index of its own");
+    let index = Path::new(index.trim());
+    assert!(!index.starts_with(repo.path()) && !index.exists());
+}
+
+/// Every file under `dir` with its size and time.
+fn tree(dir: &Path) -> Vec<(PathBuf, u64, i64, i64)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).expect("read_dir") {
+        let path = entry.expect("entry").path();
+        let meta = fs::symlink_metadata(&path).expect("stat");
+        if meta.is_dir() {
+            found.extend(tree(&path));
+        } else {
+            found.push((path, meta.len(), meta.mtime(), meta.mtime_nsec()));
+        }
+    }
+    found.sort();
+    found
+}
+
 #[test]
 fn a_required_filter_next_to_git_is_found_without_it_in_path() {
     let repo = branch_repo();

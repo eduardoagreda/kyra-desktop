@@ -648,6 +648,14 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     repo.write("src.txt", rows("sr", 1..=9));
     // A file that holds, as its last line, the target of the link that replaces it.
     repo.write("f2same.txt", "first\nm.txt");
+    for name in ["lost-mode.sh", "lost-x.sh"] {
+        repo.write(name, format!("{name}\n"));
+        let path = repo.path().join(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    repo.write("lost.drop", "keep lost\ndrop\n");
+    symlink("m.txt", repo.path().join("lost-link")).expect("symlink");
+    repo.write("lost-type", "plain\nm.txt");
     write_pairing_base(&repo, "pair/");
     repo.commit("base");
     let inner = add_submodule(&repo);
@@ -660,6 +668,22 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     // Committed on the branch.
     repo.git(&["rm", "-q", "rec.txt"]);
     repo.commit("drop rec");
+    // Lost by the index and still on disk: as it was, with another mode, through a filter, and as another type.
+    for name in [
+        "lost-mode.sh",
+        "lost-x.sh",
+        "lost.drop",
+        "lost-link",
+        "lost-type",
+    ] {
+        repo.git(&["rm", "-q", "--cached", name]);
+    }
+    for (name, mode) in [("lost-mode.sh", 0o644), ("lost.drop", 0o755)] {
+        let path = repo.path().join(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    fs::remove_file(repo.path().join("lost-type")).expect("rm");
+    symlink("m.txt", repo.path().join("lost-type")).expect("symlink");
     // Loose changes.
     repo.write("m.txt", "a\nB\nc\n");
     repo.git(&["mv", "old.txt", "new.txt"]);
@@ -777,7 +801,9 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     repo.write("sub-dirty/s.txt", "loose\n");
     repo.write("sub-dirty/new.txt", "loose\n");
     let listed = changes(&git(), repo.path()).expect("changes");
-    assert!(listed.files.iter().all(|f| f.path != "sub-dirty"));
+    for path in ["sub-dirty", "lost-x.sh", "lost-link"] {
+        assert!(listed.files.iter().all(|f| f.path != path), "{path}");
+    }
     for path in [
         "sub",
         "b.size",
@@ -826,6 +852,9 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
         "swap.txt",
         "sub-file",
         "sub-link",
+        "lost-mode.sh",
+        "lost.drop",
+        "lost-type",
     ] {
         assert!(
             listed.files.iter().any(|f| f.path == path),
@@ -1340,14 +1369,16 @@ fn a_recreated_file_with_only_a_new_mode_is_read_as_git_does() {
     );
     assert_eq!(listed(&repo, "a.nod"), (None, None, None));
     assert_eq!(view_of(&repo, "a.nod", None), FileView::Binary);
-    // A link has no attributes, so the list counts it even here.
+    // A link in the place of a file git calls binary has no counts, in the index or lost by it.
     fs::remove_file(repo.path().join("a.nod")).expect("rm");
     symlink("target", repo.path().join("a.nod")).expect("symlink");
-    assert_eq!(listed(&repo, "a.nod"), (None, Some(1), Some(1)));
-    assert_eq!(
-        lines(&view_of(&repo, "a.nod", None)),
-        ["del 1 - one", "add - 1 target"]
-    );
+    for staged in [false, true] {
+        if staged {
+            repo.git(&["add", "a.nod"]);
+        }
+        assert_eq!(listed(&repo, "a.nod"), (None, None, None), "{staged}");
+        assert_eq!(view_of(&repo, "a.nod", None), FileView::Binary, "{staged}");
+    }
 }
 
 #[test]
@@ -1487,22 +1518,9 @@ fn work_inside_a_submodule_is_not_a_change_of_this_repo_but_its_commit_is() {
 
 #[test]
 fn a_name_that_is_not_utf8_is_an_error_rather_than_gone() {
-    let repo = committed("a\n");
-    let blob = repo.git(&["rev-parse", "HEAD:f.txt"]);
+    let repo = TestRepo::new();
     // Such a name cannot exist on a Mac's disk, but a commit made elsewhere can hold it.
-    let mut record = format!("100644 blob {blob}\tcaf").into_bytes();
-    record.extend(b"\xe9\0");
-    fs::write(repo.path().join(".git/record"), record).expect("write");
-    let tree = std::process::Command::new("git")
-        .current_dir(repo.path())
-        .args(["mktree", "-z"])
-        .stdin(fs::File::open(repo.path().join(".git/record")).expect("open"))
-        .output()
-        .expect("git");
-    let tree = String::from_utf8(tree.stdout).expect("utf-8");
-    let commit = repo.git(&["commit-tree", "-m", "odd", tree.trim()]);
-    repo.git(&["update-ref", "HEAD", &commit]);
-    repo.git(&["read-tree", "HEAD"]);
+    repo.commit_names(&[b"caf\xe9"]);
     assert_eq!(listed(&repo, "caf\u{fffd}"), (None, Some(0), Some(1)));
     let result = file_view(&git(), repo.path(), "HEAD", "caf\u{fffd}", None);
     assert!(result.is_err(), "{result:?}");

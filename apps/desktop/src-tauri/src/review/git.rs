@@ -110,6 +110,8 @@ const REDIRECTING_PREFIXES: [&str; 2] = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
 pub struct Git {
     bin: PathBuf,
     timeout: Duration,
+    /// Read instead of the repository's own index.
+    index: Option<PathBuf>,
 }
 
 /// The beginning of what a run printed.
@@ -139,7 +141,19 @@ impl Git {
     }
 
     pub fn new(bin: PathBuf, timeout: Duration) -> Git {
-        Git { bin, timeout }
+        Git {
+            bin,
+            timeout,
+            index: None,
+        }
+    }
+
+    /// The same git, reading the index in `file`.
+    pub(super) fn with_index(&self, file: &Path) -> Git {
+        Git {
+            index: Some(file.to_path_buf()),
+            ..self.clone()
+        }
     }
 
     pub fn bin(&self) -> &Path {
@@ -221,6 +235,9 @@ impl Git {
             if REDIRECTING_PREFIXES.iter().any(|p| text.starts_with(p)) {
                 command.env_remove(&name);
             }
+        }
+        if let Some(index) = &self.index {
+            command.env("GIT_INDEX_FILE", index);
         }
         let run = capture(
             &mut command,

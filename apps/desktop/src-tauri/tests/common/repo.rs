@@ -38,12 +38,18 @@ pub struct TestRepo {
 
 impl TestRepo {
     pub fn new() -> Self {
+        Self::with_format("sha1")
+    }
+
+    /// With the ids of `format`: `sha1` or `sha256`.
+    pub fn with_format(format: &str) -> Self {
         isolate();
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().join("repo");
         std::fs::create_dir(&root).expect("mkdir");
         let repo = TestRepo { tmp, root };
-        repo.git(&["init", "-q", "-b", "main"]);
+        let format = format!("--object-format={format}");
+        repo.git(&["init", "-q", "-b", "main", &format]);
         repo.git(&["config", "user.name", "Kyra Test"]);
         repo.git(&["config", "user.email", "kyra@example.invalid"]);
         repo
@@ -64,6 +70,27 @@ impl TestRepo {
     pub fn commit(&self, message: &str) {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", message]);
+    }
+
+    /// Commits a tree with one line in each of `names`, which need not be UTF-8, and puts it in the index.
+    pub fn commit_names(&self, names: &[&[u8]]) {
+        self.write(".git/blob", "a\n");
+        let blob = self.git(&["hash-object", "-w", ".git/blob"]);
+        let mut records = Vec::new();
+        for name in names {
+            records.extend(format!("100644 blob {blob}\t").bytes());
+            records.extend([name, &b"\0"[..]].concat());
+        }
+        self.write(".git/records", records);
+        let mktree = command(&self.root)
+            .args(["mktree", "-z"])
+            .stdin(std::fs::File::open(self.root.join(".git/records")).expect("open"))
+            .output()
+            .expect("run git");
+        let tree = String::from_utf8(mktree.stdout).expect("utf-8");
+        let commit = self.git(&["commit-tree", "-m", "names", tree.trim()]);
+        self.git(&["update-ref", "HEAD", &commit]);
+        self.git(&["read-tree", "HEAD"]);
     }
 
     /// Runs git in the repo and returns its trimmed stdout; a failure fails the test.
@@ -93,7 +120,8 @@ impl TestRepo {
     }
 }
 
-pub fn git_in(dir: &Path, args: &[&str]) -> String {
+/// A git that sees only `dir`'s repository and its config.
+pub fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
@@ -103,7 +131,11 @@ pub fn git_in(dir: &Path, args: &[&str]) -> String {
     for name in REDIRECTING {
         command.env_remove(name);
     }
-    let output = command.args(args).output().expect("run git");
+    command
+}
+
+pub fn git_in(dir: &Path, args: &[&str]) -> String {
+    let output = command(dir).args(args).output().expect("run git");
     assert!(
         output.status.success(),
         "git {args:?} failed: {}",
