@@ -1,5 +1,5 @@
 use kyra_protocol::{SessionInfo, SessionStatus, SpawnSpec};
-use kyra_sessiond::sessions::Registry;
+use kyra_sessiond::sessions::{Registry, RegistryError};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -128,4 +128,55 @@ fn a_listener_may_register_another_listener_without_deadlock() {
     std::thread::spawn(move || creator.create(spec(&["sleep", "30"])));
     rx.recv_timeout(Duration::from_secs(2))
         .expect("listener ran to completion");
+}
+
+/// Waits until `id` is listed as exited.
+fn wait_exited(registry: &Registry, id: &str) {
+    let start = std::time::Instant::now();
+    while !registry
+        .list()
+        .iter()
+        .any(|s| s.id == id && matches!(s.status, SessionStatus::Exited { .. }))
+    {
+        assert!(start.elapsed() < DEADLINE, "session {id} never exited");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn forgetting_an_exited_session_removes_exactly_it() {
+    let registry = Registry::new();
+    let done = registry
+        .create(spec(&["sh", "-c", "exit 0"]))
+        .expect("create");
+    let live = registry.create(spec(&["sleep", "30"])).expect("create");
+    wait_exited(&registry, &done.id);
+    assert_eq!(registry.list().len(), 2);
+    registry.forget(&done.id).expect("forget");
+    let left = registry.list();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left.iter().filter(|s| s.id == live.id).count(), 1);
+    registry.kill(&live.id).expect("kill");
+}
+
+#[test]
+fn forgetting_a_running_session_is_refused_and_keeps_it() {
+    let registry = Registry::new();
+    let live = registry.create(spec(&["sleep", "30"])).expect("create");
+    let error = registry
+        .forget(&live.id)
+        .expect_err("a running session is kept");
+    assert!(matches!(error, RegistryError::StillRunning(ref id) if *id == live.id));
+    assert_eq!(
+        registry.list().iter().filter(|s| s.id == live.id).count(),
+        1
+    );
+    registry.kill(&live.id).expect("kill");
+}
+
+#[test]
+fn forgetting_an_unknown_session_is_unknown_session() {
+    let registry = Registry::new();
+    let error = registry.forget("nope").expect_err("nothing to forget");
+    assert!(matches!(error, RegistryError::UnknownSession(ref id) if id == "nope"));
 }

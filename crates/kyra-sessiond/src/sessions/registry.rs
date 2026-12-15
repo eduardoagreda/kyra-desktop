@@ -1,7 +1,7 @@
 //! Live sessions by id, plus change notifications.
 
 use super::session::{Attachment, Session};
-use kyra_protocol::{SessionId, SessionInfo, SpawnSpec};
+use kyra_protocol::{SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
@@ -17,6 +17,7 @@ pub enum RegistryError {
     Io(io::Error),
     Kill(anyhow::Error),
     Resize(anyhow::Error),
+    StillRunning(SessionId),
 }
 
 impl fmt::Display for RegistryError {
@@ -27,6 +28,7 @@ impl fmt::Display for RegistryError {
             Self::Io(e) => write!(f, "session I/O failed: {e}"),
             Self::Kill(e) => write!(f, "cannot kill session: {e:#}"),
             Self::Resize(e) => write!(f, "cannot resize session: {e:#}"),
+            Self::StillRunning(id) => write!(f, "session {id} is still running"),
         }
     }
 }
@@ -49,7 +51,7 @@ impl Registry {
         })
     }
 
-    /// `f` receives the full session list after every create, exit and kill.
+    /// `f` receives the full session list after every create, exit, kill and forget.
     pub fn on_change(&self, f: ChangeListener) {
         relock(&self.listeners).push(Arc::from(f));
     }
@@ -110,6 +112,22 @@ impl Registry {
 
     pub fn kill(&self, id: &str) -> Result<(), RegistryError> {
         self.get(id)?.kill().map_err(RegistryError::Kill)?;
+        self.notify();
+        Ok(())
+    }
+
+    /// Drops an exited session; a running one is refused so its process is never orphaned.
+    pub fn forget(&self, id: &str) -> Result<(), RegistryError> {
+        {
+            let mut sessions = relock(&self.sessions);
+            let session = sessions
+                .get(id)
+                .ok_or_else(|| RegistryError::UnknownSession(id.to_string()))?;
+            if session.info().status == SessionStatus::Running {
+                return Err(RegistryError::StillRunning(id.to_string()));
+            }
+            sessions.remove(id);
+        }
         self.notify();
         Ok(())
     }

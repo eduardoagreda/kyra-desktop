@@ -136,6 +136,7 @@ impl Connection {
                 registry.resize(&id, cols, rows).map(|()| Message::Ok)
             }
             Request::Kill { id } => registry.kill(&id).map(|()| Message::Ok),
+            Request::Forget { id } => registry.forget(&id).map(|()| Message::Ok),
         };
         self.send(&reply.unwrap_or_else(|error| error_message(&error)))
     }
@@ -198,6 +199,7 @@ fn error_message(error: &RegistryError) -> Message {
         RegistryError::Io(_) => "io_error",
         RegistryError::Kill(_) => "kill_failed",
         RegistryError::Resize(_) => "resize_failed",
+        RegistryError::StillRunning(_) => "still_running",
     };
     Message::Error {
         code: code.into(),
