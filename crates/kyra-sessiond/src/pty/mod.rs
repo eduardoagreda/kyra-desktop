@@ -7,6 +7,16 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+/// How a child's environment differs from the daemon's, applied in field order around `spec.env`.
+pub struct ChildEnv<'a> {
+    /// Inherited variables the child must not see.
+    pub unset: &'a [&'a str],
+    /// Set before `spec.env`, so an explicit spec value wins.
+    pub defaults: &'a [(&'a str, &'a str)],
+    /// Set after `spec.env`; the spec cannot change them.
+    pub forced: &'a [(&'a str, &'a str)],
+}
+
 pub struct PtyProcess {
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
@@ -16,8 +26,8 @@ pub struct PtyProcess {
 }
 
 impl PtyProcess {
-    /// Starts `spec.command` on a fresh PTY with `extra_env` on top of `spec.env`.
-    pub fn spawn(spec: &SpawnSpec, extra_env: &[(&str, &str)]) -> Result<Self> {
+    /// Starts `spec.command` on a fresh PTY; `env` shapes what it inherits around `spec.env`.
+    pub fn spawn(spec: &SpawnSpec, env: &ChildEnv) -> Result<Self> {
         let (program, args) = spec
             .command
             .split_first()
@@ -28,10 +38,16 @@ impl PtyProcess {
         let mut command = CommandBuilder::new(program);
         command.args(args);
         command.cwd(&spec.cwd);
+        for key in env.unset {
+            command.env_remove(key);
+        }
+        for (key, value) in env.defaults {
+            command.env(key, value);
+        }
         for (key, value) in &spec.env {
             command.env(key, value);
         }
-        for (key, value) in extra_env {
+        for (key, value) in env.forced {
             command.env(key, value);
         }
         let child = pair
