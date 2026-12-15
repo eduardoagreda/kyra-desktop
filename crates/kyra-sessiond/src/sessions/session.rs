@@ -159,7 +159,8 @@ impl Session {
     /// Read fresh on every call; an exited session, or anything unreadable, leaves those fields `None`.
     pub fn located_info(&self) -> SessionInfo {
         let mut info = self.info();
-        if info.status != SessionStatus::Running {
+        // `has_exited` is set at reap, before `status` changes: the pid may already be someone else's.
+        if info.status != SessionStatus::Running || self.process.has_exited() {
             return info;
         }
         let Some(shell) = self.process.pid() else {

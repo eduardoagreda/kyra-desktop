@@ -835,3 +835,22 @@ fn an_exited_session_has_no_place() {
         (None, None, None)
     );
 }
+
+#[test]
+fn a_program_run_through_a_symlink_is_named_after_the_symlink() {
+    let daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let bin = short_tmp();
+    let link = bin.path().join("kyratool");
+    std::os::unix::fs::symlink("/bin/sleep", &link).expect("symlink");
+    let info = client.create(&SHELL);
+    list_until(&mut client, "located", |s| s.live_cwd.is_some());
+    input(&mut client, &info.id, &format!("{} 30\n", link.display()));
+    let busy = list_until(&mut client, "running the tool", |s| s.foreground.is_some());
+    assert_eq!(
+        busy.foreground.as_deref(),
+        Some("kyratool"),
+        "the name typed, not the target's"
+    );
+    assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
+}
