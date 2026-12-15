@@ -9,7 +9,8 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const base64 = (text: string) => btoa(text);
 
 /** A terminal that parses writes only when told to, answering queries the way xterm does: as input. */
-function harness(options: { alreadyExited?: boolean } = {}) {
+function harness(options: { alreadyExited?: boolean; inputFails?: boolean } = {}) {
+  const failInput: ((error: Error) => void)[] = [];
   const writes: { data: Uint8Array | string; parsed?: () => void }[] = [];
   const written: string[] = [];
   const inputs: string[] = [];
@@ -29,7 +30,10 @@ function harness(options: { alreadyExited?: boolean } = {}) {
     backend: {
       attach: async (onEvent) => void streams.push(onEvent),
       detach: async () => {},
-      input: async (bytes) => void inputs.push(new TextDecoder().decode(bytes)),
+      input: (bytes) => {
+        inputs.push(new TextDecoder().decode(bytes));
+        return options.inputFails ? new Promise<void>((_, reject) => failInput.push(reject)) : Promise.resolve();
+      },
       resize: async (cols, rows) => void resizes.push(`${cols}x${rows}`),
       exists: async () => true,
     },
@@ -63,7 +67,7 @@ function harness(options: { alreadyExited?: boolean } = {}) {
   function exit(code: number | null) {
     streams[streams.length - 1]({ event: "Message", data: { Exited: { id: "s", code } } });
   }
-  return { session, type, parse, replay, exit, inputs, resizes, problems, written, restoring, timers, streams };
+  return { session, type, parse, replay, exit, failInput, inputs, resizes, problems, written, restoring, timers, streams };
 }
 
 test("answers to a replayed query never reach the PTY; typing works once the replay is parsed", async () => {
@@ -144,4 +148,37 @@ test("a session already listed as exited replays, shows its exit, and never send
   expect(h.resizes).toHaveLength(0);
   expect(h.written.filter((w) => w.includes("[Process exited ?]"))).toHaveLength(1);
   expect(h.restoring).toEqual([true, false]);
+});
+
+const shown = (problems: (string | null)[]) => problems[problems.length - 1] ?? null;
+
+test("a key that fails after the process died raises no banner once Exited has arrived", async () => {
+  const h = harness({ inputFails: true });
+  h.session.start();
+  await tick();
+  h.replay();
+  h.parse();
+  h.type("\r"); // typed while the process was dying, before Exited
+  await tick();
+  expect(h.failInput).toHaveLength(1);
+  h.exit(0);
+  h.failInput[0](new Error("daemon error io_error: session I/O failed"));
+  await tick();
+  expect(h.problems.filter((p) => p?.startsWith("input")).length).toBe(0);
+  expect(shown(h.problems)).toBeNull();
+});
+
+test("an input error shown before Exited is cleared when the session exits", async () => {
+  const h = harness({ inputFails: true });
+  h.session.start();
+  await tick();
+  h.replay();
+  h.parse();
+  h.type("\r");
+  await tick();
+  h.failInput[0](new Error("daemon error io_error: session I/O failed"));
+  await tick();
+  expect(h.problems.filter((p) => p?.startsWith("input")).length).toBe(1);
+  h.exit(0);
+  expect(shown(h.problems)).toBeNull();
 });
