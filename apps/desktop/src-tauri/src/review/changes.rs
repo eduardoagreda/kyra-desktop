@@ -515,12 +515,12 @@ fn untracked_paths(git: &Git, root: &Path) -> Result<BTreeSet<Vec<u8>>> {
         .collect())
 }
 
-/// Lines in an untracked file: a symlink is one line and is never followed; a binary, a file over `WHOLE_FILE_LIMIT`
+/// Lines in an untracked file: a symlink is its target path and is never followed; a binary, a file over `WHOLE_FILE_LIMIT`
 /// or past what is left of `budget`, or anything that is not a regular file has no count.
 fn untracked_lines(path: &Path, budget: &mut u64) -> io::Result<Option<u32>> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
-        return Ok(Some(1));
+        return Ok(count_lines(fs::read_link(path)?.as_os_str().as_bytes()));
     }
     if !meta.is_file() || meta.len() > WHOLE_FILE_LIMIT {
         return Ok(None);
@@ -538,9 +538,13 @@ fn untracked_lines(path: &Path, budget: &mut u64) -> io::Result<Option<u32>> {
     if bytes.len() as u64 > WHOLE_FILE_LIMIT || is_binary(&bytes) {
         return Ok(None);
     }
+    Ok(count_lines(&bytes))
+}
+
+fn count_lines(bytes: &[u8]) -> Option<u32> {
     let newlines = bytes.iter().filter(|b| **b == b'\n').count();
     let unterminated = bytes.last().is_some_and(|last| *last != b'\n');
-    Ok(u32::try_from(newlines + usize::from(unterminated)).ok())
+    u32::try_from(newlines + usize::from(unterminated)).ok()
 }
 
 /// "<mtime ns>:<size>" of the entry itself (a link is not followed), or "gone".

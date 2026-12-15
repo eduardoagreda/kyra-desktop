@@ -531,19 +531,20 @@ fn one_sided(kind: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Is `entry` untracked, with more before it than the list reads in all?
-fn is_past_budget(repo: &TestRepo, list: &Changes, entry: &ChangedFile) -> bool {
+/// Is `entry` untracked and either too big to count or past what the list reads in all?
+fn is_uncounted(repo: &TestRepo, list: &Changes, entry: &ChangedFile) -> bool {
     let untracked = repo.git(&["ls-files", "-o", "--exclude-standard"]);
     let is_untracked = |path: &str| untracked.lines().any(|name| name == path);
-    let read = list.files.iter().filter(|f| is_untracked(&f.path));
-    let sizes = read
-        .filter(|f| f.path <= entry.path)
-        .map(|f| repo.path().join(&f.path).metadata().expect("stat").len());
-    is_untracked(&entry.path) && sizes.sum::<u64>() > UNTRACKED_BUDGET
+    let size = |path: &str| repo.path().join(path).metadata().expect("stat").len();
+    let read = list.files.iter().map(|f| f.path.as_str()).filter(|path| {
+        *path <= entry.path.as_str() && is_untracked(path) && size(path) <= WHOLE_FILE_LIMIT
+    });
+    let read: u64 = read.map(size).sum();
+    is_untracked(&entry.path) && (size(&entry.path) > WHOLE_FILE_LIMIT || read > UNTRACKED_BUDGET)
 }
 
-/// Every listed file, read both ways: the view has the list's counts, or is binary where the list has none. Untracked
-/// files past the list's budget are the one kind it lists without counts and the view still reads.
+/// Every listed file, read both ways: the view has the list's counts, or is binary where the list has none. Some
+/// untracked files are the one kind it lists without counts and the view still reads.
 fn assert_view_agrees_with_list(repo: &TestRepo) {
     let git = git();
     let list = changes(&git, repo.path()).expect("changes");
@@ -577,7 +578,7 @@ fn assert_view_agrees_with_list(repo: &TestRepo) {
             // Too big to count here: what matters is that git calls it text.
             (Some(_), Some(_), FileView::Text { partial: true, .. }) => {}
             (None, None, FileView::Binary) => {}
-            (None, None, FileView::Text { .. }) if is_past_budget(repo, &list, entry) => {}
+            (None, None, FileView::Text { .. }) if is_uncounted(repo, &list, entry) => {}
             // The one exception: an empty file has nothing to show, even where git calls its kind binary.
             (
                 _,
@@ -1058,6 +1059,176 @@ fn a_view_never_goes_past_the_limit_in_text() {
         assert!(bytes as u64 <= WHOLE_FILE_LIMIT, "{name}: {bytes}");
         assert!(kept.len() > 100_000, "{name}: {}", kept.len());
     }
+}
+
+/// The text of a view as the limit counts it, and whether a gap ends it.
+fn size_and_end(view: &FileView) -> (u64, bool) {
+    let FileView::Text { lines, .. } = view else {
+        panic!("not text: {view:?}");
+    };
+    let bytes: usize = lines.iter().map(|l| l.text.len() + 1).sum();
+    let ends_in_gap = lines.last().is_some_and(|l| l.kind == LineKind::Gap);
+    (bytes as u64, ends_in_gap)
+}
+
+#[test]
+fn git_is_not_read_past_what_a_big_file_can_show() {
+    let repo = committed("a\n");
+    // About 40 MB.
+    let huge = numbered(3_400_000);
+    for name in ["gone.txt", "chmod.txt"] {
+        repo.write(name, &huge);
+    }
+    repo.commit("huge");
+    fs::remove_file(repo.path().join("gone.txt")).expect("rm");
+    let chmod = repo.path().join("chmod.txt");
+    fs::set_permissions(&chmod, fs::Permissions::from_mode(0o755)).expect("chmod");
+    // A git that keeps a copy of every patch it printed.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (bin, log) = (tmp.path().join("git"), tmp.path().join("printed"));
+    let real = git();
+    let real = real.bin().display();
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *' -U'*) '{real}' \"$@\" | tee -a '{}';; *) exec '{real}' \"$@\";; esac\n",
+        log.display()
+    );
+    fs::write(&bin, body).expect("write");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let copying = Git::new(bin, std::time::Duration::from_secs(30));
+    for (name, kind) in [("gone.txt", LineKind::Del), ("chmod.txt", LineKind::Same)] {
+        fs::write(&log, "").expect("write");
+        let view = file_view(&copying, repo.path(), "HEAD", name, None).expect("file_view");
+        let printed = fs::metadata(&log).expect("log").len();
+        assert!(printed < 5 * WHOLE_FILE_LIMIT, "{name}: {printed}");
+        let (bytes, ends_in_gap) = size_and_end(&view);
+        assert!(partial(&view) && ends_in_gap, "{name}");
+        // As full as whole lines allow.
+        assert!(bytes <= WHOLE_FILE_LIMIT + 1, "{name}: {bytes}");
+        assert!(bytes > WHOLE_FILE_LIMIT - 100, "{name}: {bytes}");
+        let FileView::Text { lines, .. } = view else {
+            panic!("not text")
+        };
+        assert_eq!((lines[0].kind, lines[0].text.as_str()), (kind, "row 1"));
+    }
+}
+
+#[test]
+fn text_that_grows_when_it_is_not_utf8_stays_within_the_limit() {
+    let repo = committed("a\n");
+    // Each of these bytes is shown as three.
+    let line = [&[0xe9; 99][..], b"\n"].concat();
+    let under = line.repeat(WHOLE_FILE_LIMIT as usize / 100 - 1);
+    repo.write("under.txt", &under);
+    repo.write("over.txt", line.repeat(WHOLE_FILE_LIMIT as usize / 100 + 1));
+    repo.write("staged.txt", &under);
+    repo.write("same.txt", &under);
+    repo.git(&["add", "staged.txt", "same.txt"]);
+    repo.git(&["commit", "-q", "-m", "same", "same.txt"]);
+    let same = repo.path().join("same.txt");
+    fs::set_permissions(&same, fs::Permissions::from_mode(0o755)).expect("chmod");
+    for name in ["under.txt", "over.txt", "staged.txt", "same.txt"] {
+        let view = view_of(&repo, name, None);
+        let (bytes, ends_in_gap) = size_and_end(&view);
+        assert!(partial(&view) && ends_in_gap, "{name}");
+        assert!(bytes <= WHOLE_FILE_LIMIT + 1, "{name}: {bytes}");
+    }
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn a_name_replaced_by_a_big_folder_still_shows_only_itself() {
+    let repo = committed("a\n");
+    repo.write("d", "dd\n");
+    repo.commit("d");
+    fs::remove_file(repo.path().join("d")).expect("rm");
+    for name in ["d/1", "d/2"] {
+        repo.write(name, numbered(500_000));
+    }
+    repo.git(&["add", "d"]);
+    assert_eq!(lines(&view_of(&repo, "d", None)), ["del 1 - dd"]);
+}
+
+#[test]
+fn another_spelling_of_a_path_is_refused() {
+    let repo = committed("a\n");
+    repo.write("d/f.txt", "a\n");
+    repo.commit("d");
+    repo.write("f.txt", "b\n");
+    let base = base_of(&repo);
+    for path in ["./f.txt", "d//f.txt", "d/./f.txt", "d/", "f.txt/", ".", "/"] {
+        assert!(inside(repo.path(), path).is_err(), "{path:?}");
+        let view = |path, old| file_view(&git(), repo.path(), &base, path, old);
+        assert!(view(path, None).is_err(), "{path:?}");
+        assert!(view("f.txt", Some(path)).is_err(), "{path:?}");
+    }
+}
+
+#[test]
+fn a_file_that_holds_the_line_of_the_submodule_it_replaced_shares_it() {
+    let repo = TestRepo::new();
+    let inner = add_submodule(&repo);
+    let line = format!(
+        "Subproject commit {}",
+        git_in(&inner, &["rev-parse", "HEAD"])
+    );
+    repo.git(&["rm", "-q", "--cached", "sub"]);
+    fs::remove_dir_all(repo.path().join("sub")).expect("rm");
+    repo.write("sub", format!("before\n{line}\nafter\n"));
+    for staged in [false, true] {
+        if staged {
+            repo.git(&["add", "sub"]);
+        }
+        assert_eq!(listed(&repo, "sub"), (None, Some(2), Some(0)), "{staged}");
+        let expected = [
+            "add - 1 before".to_owned(),
+            format!("same 1 2 {line}"),
+            "add - 3 after".to_owned(),
+        ];
+        assert_eq!(lines(&view_of(&repo, "sub", None)), expected, "{staged}");
+    }
+    // And back: the file is in the base, the submodule replaces it.
+    repo.git(&["commit", "-q", "-m", "file"]);
+    fs::remove_file(repo.path().join("sub")).expect("rm");
+    repo.git(&["rm", "-q", "--cached", "sub"]);
+    let id = line.rsplit(' ').next().expect("id");
+    repo.git(&["update-index", "--add", "--cacheinfo", "160000", id, "sub"]);
+    fs::create_dir(repo.path().join("sub")).expect("mkdir");
+    assert_eq!(listed(&repo, "sub"), (None, Some(0), Some(2)));
+    assert_eq!(
+        lines(&view_of(&repo, "sub", None)),
+        [
+            "del 1 - before".to_owned(),
+            format!("same 2 1 {line}"),
+            "del 3 - after".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_link_to_a_name_with_newlines_that_shares_a_line_with_its_file_is_refused() {
+    let repo = TestRepo::new();
+    for name in ["shares", "differs"] {
+        repo.write(name, "a\nb\nc\n");
+    }
+    repo.commit("base");
+    for (name, target) in [("shares", "b\nx"), ("differs", "y\nx")] {
+        fs::remove_file(repo.path().join(name)).expect("rm");
+        symlink(target, repo.path().join(name)).expect("symlink");
+    }
+    let result = file_view(&git(), repo.path(), "HEAD", "shares", None);
+    let error = result.expect_err("refused").to_string();
+    assert!(error.contains("which lines"), "{error}");
+    assert_eq!(listed(&repo, "differs"), (None, Some(2), Some(3)));
+    assert_eq!(
+        lines(&view_of(&repo, "differs", None)),
+        [
+            "del 1 - a",
+            "del 2 - b",
+            "del 3 - c",
+            "add - 1 y",
+            "add - 2 x"
+        ]
+    );
 }
 
 #[test]
