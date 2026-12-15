@@ -1,10 +1,10 @@
 //! One changed file as lines to draw: the whole file with what was added and removed in its place, or, past
-//! 1 MB, only the changes with their context. The list and this view are two readings of one diff: a tracked
+//! 2 MiB, only the changes with their context. The list and this view are two readings of one diff: a tracked
 //! file is whatever `git diff <base>` prints (so filters, encodings, attributes, binaries, type changes and
 //! submodules come out as the list counted them), an untracked file is its bytes on disk, and a file the
 //! index no longer knows but the base has is compared with the base content on stdin, as the list does.
 
-use super::changes::{base_against_disk, DIFF_FLAGS};
+use super::changes::{base_against_disk, empty_tree, DIFF_FLAGS};
 use super::git::Git;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -15,13 +15,16 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 /// Files above this size (on disk or in the base) are shown as changes with context only.
-pub const WHOLE_FILE_LIMIT: u64 = 1_048_576;
+pub const WHOLE_FILE_LIMIT: u64 = 2_097_152;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
 /// Context lines around a change when the file is too big to show whole.
 const CONTEXT: u32 = 3;
-/// More context than the most lines a file within `WHOLE_FILE_LIMIT` can have (one per byte): one hunk.
-const EVERYTHING: &str = "-U2000000";
+
+/// Context that reaches every line of a file within `WHOLE_FILE_LIMIT` (at most one line per byte): one hunk.
+fn everything() -> String {
+    format!("-U{WHOLE_FILE_LIMIT}")
+}
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -115,16 +118,26 @@ pub fn file_view(
     let context = if big {
         format!("-U{CONTEXT}")
     } else {
-        EVERYTHING.to_owned()
+        everything()
     };
-    let tracked = |context: &str| -> Result<Vec<u8>> {
-        let mut args = vec!["diff", context, "-M"];
+    // Only this entry: a folder that had (or has) the same name is not part of it. Magic pathspecs are off in
+    // the runner, so they are switched on for this one command and every path is spelled `literal`.
+    let mut specs = Vec::new();
+    for name in std::iter::once(path).chain(old_path) {
+        specs.push(format!(":(literal){name}"));
+        // A submodule is a folder on disk but one entry for git, and `name/` would exclude it too.
+        if !is_submodule(git, root, base, name)? {
+            specs.push(format!(":(exclude,literal){name}/"));
+        }
+    }
+    let against = |commit: &str, format: &str| -> Result<Vec<u8>> {
+        let mut args = vec!["--no-literal-pathspecs", "diff", format, "-M"];
         args.extend(DIFF_FLAGS);
-        args.extend([base, "--"]);
-        args.extend(old_path);
-        args.push(path);
+        args.extend([commit, "--"]);
+        args.extend(specs.iter().map(String::as_str));
         git.run(root, &args)
     };
+    let tracked = |context: &str| against(base, context);
     let out = tracked(&context)?;
     // A deletion of a file that is on disk and untracked: the index lost it, the checkout has it again.
     if has_line(&out, b"deleted file mode")
@@ -137,20 +150,60 @@ pub fn file_view(
     if has_line(&out, b"@@ ") || has_line(&out, b"Binary files ") {
         return from_diff(out, &disk, big, &tracked);
     }
-    // Git has nothing to print: a file it does not track, or one that only changed mode.
-    Ok(match disk {
-        Disk::Missing => FileView::Gone,
-        disk => {
-            let kind = if is_untracked(git, root, path)? {
-                LineKind::Add
-            } else {
-                LineKind::Same
-            };
-            match disk.bytes() {
-                (bytes, _) if is_binary(bytes) => FileView::Binary,
-                (bytes, truncated) => whole(kind, bytes, truncated),
-            }
-        }
+    let empty = FileView::Text {
+        lines: Vec::new(),
+        partial: false,
+    };
+    // An empty file that went away: nothing to show, but not nothing at all.
+    if has_line(&out, b"deleted file mode") {
+        return Ok(empty);
+    }
+    if matches!(disk, Disk::Missing) {
+        return Ok(if has_line(&out, b"new file mode") {
+            empty
+        } else {
+            FileView::Gone
+        });
+    }
+    // Git has nothing to print: a file it does not track, or one whose content did not change (a new mode, a
+    // new name).
+    let raw = |kind| match disk.bytes() {
+        (bytes, _) if is_binary(bytes) => FileView::Binary,
+        (bytes, truncated) => whole(kind, bytes, truncated),
+    };
+    if is_untracked(git, root, path)? {
+        return Ok(raw(LineKind::Add));
+    }
+    // What git makes of the file (filters, encoding, attributes) is what it prints against the empty tree.
+    let nothing = empty_tree(git, root)?;
+    if big {
+        // Not the whole file: only whether git calls it binary.
+        let counts = against(&nothing, "--numstat")?;
+        return Ok(if counts.starts_with(b"-\t-\t") {
+            FileView::Binary
+        } else {
+            raw(LineKind::Same)
+        });
+    }
+    let content = against(&nothing, &everything())?;
+    if !has_line(&content, b"diff ") {
+        // Not in the index, not untracked: ignored.
+        return Ok(raw(LineKind::Same));
+    }
+    if has_line(&content, b"Binary files ") {
+        return Ok(FileView::Binary);
+    }
+    let lines = hunks(&content)
+        .into_iter()
+        .map(|line| Line {
+            kind: LineKind::Same,
+            old: line.new,
+            ..line
+        })
+        .collect();
+    Ok(FileView::Text {
+        lines,
+        partial: false,
     })
 }
 
@@ -172,6 +225,28 @@ fn base_size(
         std::str::from_utf8(size).ok()?.parse::<u64>().ok()
     });
     Ok(sizes.max().unwrap_or(0))
+}
+
+/// Is `path` a submodule, in the base or in the index?
+fn is_submodule(git: &Git, root: &Path, base: &str, path: &str) -> Result<bool> {
+    let lists = [
+        vec!["ls-tree", "-z", base, "--", path],
+        vec!["ls-files", "-s", "-z", "--", path],
+    ];
+    for args in lists {
+        let out = git.run(root, &args)?;
+        let found = out.split(|b| *b == 0).any(|record| {
+            let mut parts = record.splitn(2, |b| *b == b'\t');
+            parts
+                .next()
+                .is_some_and(|meta| meta.starts_with(b"160000 "))
+                && parts.next() == Some(path.as_bytes())
+        });
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Is `path` a file git does not track and does not ignore?
@@ -211,10 +286,28 @@ fn from_diff(
             lines.push(gap());
         }
     }
+    if big {
+        lines = cap(lines);
+    }
     Ok(FileView::Text {
         lines,
         partial: big,
     })
+}
+
+/// Stops at the last whole line that keeps the text within `WHOLE_FILE_LIMIT`, and says lines follow.
+fn cap(mut lines: Vec<Line>) -> Vec<Line> {
+    let mut bytes = 0;
+    let over = lines.iter().position(|line| {
+        bytes += line.text.len() + 1;
+        bytes as u64 > WHOLE_FILE_LIMIT
+    });
+    if let Some(at) = over {
+        lines.truncate(at);
+        lines.pop_if(|last| last.kind == LineKind::Gap);
+        lines.push(gap());
+    }
+    lines
 }
 
 fn trailing_context(lines: &[Line]) -> usize {

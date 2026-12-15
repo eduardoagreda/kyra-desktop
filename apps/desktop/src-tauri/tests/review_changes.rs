@@ -385,11 +385,16 @@ fn an_untracked_symlink_counts_one_line_and_is_not_followed() {
 #[test]
 fn a_large_untracked_file_has_no_counts_and_text_counts_its_last_line() {
     let repo = branch_repo();
-    repo.write("big.txt", "x\n".repeat(600_000));
+    let limit = kyra_desktop_lib::review::WHOLE_FILE_LIMIT as usize;
+    repo.write("big.txt", "x\n".repeat(limit / 2 + 1));
+    repo.write("just-over.txt", format!("{}y", "x\n".repeat(limit / 2)));
+    repo.write("just-under.txt", "x\n".repeat(limit / 2));
     repo.write("no-newline.txt", "a\nb");
     repo.write("empty.txt", "");
     let list = changes_of(&repo);
     assert_eq!(file(&list, "big.txt").added, None);
+    assert_eq!(file(&list, "just-over.txt").added, None);
+    assert_eq!(file(&list, "just-under.txt").added, Some(limit as u32 / 2));
     assert_eq!(file(&list, "no-newline.txt").added, Some(2));
     assert_eq!(file(&list, "empty.txt").added, Some(0));
 }
