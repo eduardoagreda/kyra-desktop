@@ -23,6 +23,8 @@ pub(super) const DIFF_FLAGS: [&str; 5] = [
     IGNORE_DIRTY,
     "--diff-algorithm=myers",
 ];
+/// The renames the list finds: git's own defaults, whatever the config says.
+const RENAMES: [&str; 2] = ["-M", "-l1000"];
 /// Uncommitted work inside a submodule is not a change of this repo; a new commit checked out in it is.
 const IGNORE_DIRTY: &str = "--ignore-submodules=dirty";
 /// The main-branch candidates after `origin/HEAD`, best first.
@@ -32,6 +34,9 @@ const MAIN_REFS: [&str; 4] = [
     "refs/heads/main",
     "refs/heads/master",
 ];
+
+/// The most one listing reads of untracked files, in path order; the files after that have no counts.
+pub const UNTRACKED_BUDGET: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +62,8 @@ pub struct ChangedFile {
     pub old_path: Option<String>,
     pub kind: ChangeKind,
     pub uncommitted: bool,
-    /// `None` for a binary, a file that cannot be read, or an untracked file over `WHOLE_FILE_LIMIT`.
+    /// `None` for a binary, a file that cannot be read, or an untracked file over `WHOLE_FILE_LIMIT` or past
+    /// `UNTRACKED_BUDGET`.
     pub added: Option<u32>,
     pub removed: Option<u32>,
     /// Changes whenever the file on disk does: "<mtime ns>:<size>", or "gone".
@@ -148,7 +154,7 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
     let base = base(git, root)?;
     let loose = uncommitted_paths(git, root)?;
     let untracked = untracked_paths(git, root)?;
-    let entries = diff_entries(git, root, &["-M", &base.commit, "--"])?;
+    let entries = diff_entries(git, root, &[RENAMES[0], RENAMES[1], &base.commit, "--"])?;
     // Deleted from the index but present on disk: a modification, or nothing if the file is the base's.
     let lost: Vec<&Entry> = entries
         .iter()
@@ -176,9 +182,10 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
             stamp: stamp(&on_disk(root, &entry.path)),
         });
     }
+    let mut budget = UNTRACKED_BUDGET;
     for path in untracked.iter().filter(|path| !known.contains(*path)) {
         let abs = on_disk(root, path);
-        let added = match untracked_lines(&abs) {
+        let added = match untracked_lines(&abs, &mut budget) {
             Ok(lines) => lines,
             // Gone since git listed it: nothing left to show.
             Err(error) if is_gone(&error) => continue,
@@ -301,7 +308,8 @@ fn diff_entries(git: &Git, root: &Path, what: &[&str]) -> Result<Vec<Entry>> {
 pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &[u8]) -> Result<bool> {
     let mut args = vec!["diff", "--raw", "--no-abbrev", "-z"];
     args.extend(DIFF_FLAGS);
-    args.extend(["-M", commit, "--"]);
+    args.extend(RENAMES);
+    args.extend([commit, "--"]);
     let out = git.run(root, &args)?;
     let (entries, _) = raw_entries(&out);
     Ok(entries
@@ -508,13 +516,19 @@ fn untracked_paths(git: &Git, root: &Path) -> Result<BTreeSet<Vec<u8>>> {
 }
 
 /// Lines in an untracked file: a symlink is one line and is never followed; a binary, a file over `WHOLE_FILE_LIMIT`
-/// or anything that is not a regular file has no count.
-fn untracked_lines(path: &Path) -> io::Result<Option<u32>> {
+/// or past what is left of `budget`, or anything that is not a regular file has no count.
+fn untracked_lines(path: &Path, budget: &mut u64) -> io::Result<Option<u32>> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
         return Ok(Some(1));
     }
     if !meta.is_file() || meta.len() > WHOLE_FILE_LIMIT {
+        return Ok(None);
+    }
+    // The first file that does not fit ends it, so that which files have counts follows from their order alone.
+    let left = budget.checked_sub(meta.len());
+    *budget = left.unwrap_or(0);
+    if left.is_none() {
         return Ok(None);
     }
     let mut bytes = Vec::new();

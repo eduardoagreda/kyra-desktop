@@ -5,8 +5,9 @@
 //! nothing is ever paired here, an untracked file is its bytes on disk, and a file the index no longer knows but the
 //! base has is read through an index that holds it as the base does, as the list does.
 //!
-//! They differ in one place: an empty file is text with no lines, even where git calls its kind binary and the list
-//! has no counts.
+//! They differ in two places. An empty file is text with no lines, even where git calls its kind binary and the list
+//! has no counts. And the list stops counting untracked files past its budget, while the view reads the one it is
+//! asked for.
 
 use super::changes::{
     empty_tree, is_deleted, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,
