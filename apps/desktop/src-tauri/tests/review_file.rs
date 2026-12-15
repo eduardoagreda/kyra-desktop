@@ -1,7 +1,9 @@
 //! One changed file as whole-file diff lines, against real repositories.
 
 use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
-use kyra_desktop_lib::review::file::{file_view, inside, FileView, LineKind, WHOLE_FILE_LIMIT};
+use kyra_desktop_lib::review::file::{
+    file_view, inside, FileView, Line, LineKind, WHOLE_FILE_LIMIT,
+};
 use kyra_desktop_lib::review::{ChangedFile, Changes, Git};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -575,8 +577,22 @@ fn assert_view_agrees_with_list(repo: &TestRepo) {
                     entry.path
                 );
             }
-            // Too big to count here: what matters is that git calls it text.
-            (Some(_), Some(_), FileView::Text { partial: true, .. }) => {}
+            // Too big to count here, but a change is never left out altogether.
+            (
+                Some(added),
+                Some(removed),
+                FileView::Text {
+                    lines,
+                    partial: true,
+                },
+            ) => {
+                let changed = |l: &Line| matches!(l.kind, LineKind::Add | LineKind::Del);
+                assert!(
+                    added + removed == 0 || lines.iter().any(changed),
+                    "{}: +{added} -{removed}, and none of it is shown",
+                    entry.path
+                );
+            }
             (None, None, FileView::Binary) => {}
             (None, None, FileView::Text { .. }) if is_uncounted(repo, &list, entry) => {}
             // The one exception: an empty file has nothing to show, even where git calls its kind binary.
@@ -1130,6 +1146,101 @@ fn text_that_grows_when_it_is_not_utf8_stays_within_the_limit() {
         let view = view_of(&repo, name, None);
         let (bytes, ends_in_gap) = size_and_end(&view);
         assert!(partial(&view) && ends_in_gap, "{name}");
+        assert!(bytes <= WHOLE_FILE_LIMIT + 1, "{name}: {bytes}");
+    }
+    assert_view_agrees_with_list(&repo);
+}
+
+/// The kind and numbers of each line, without its text.
+fn outline(view: &FileView) -> Vec<String> {
+    let first_three = |line: String| line.splitn(4, ' ').take(3).collect::<Vec<_>>().join(" ");
+    lines(view).into_iter().map(first_three).collect()
+}
+
+#[test]
+fn a_change_in_a_file_whose_text_outgrows_the_limit_is_shown_with_its_context() {
+    let repo = TestRepo::new();
+    // 1.95 MB on disk, and almost three times that as text.
+    let rows = |name: &str| -> Vec<u8> {
+        let row = |n: u32| [name.as_bytes(), &[0xe9; 90], format!("{n:06}\n").as_bytes()].concat();
+        (1..=19_500).flat_map(row).collect()
+    };
+    for name in ["edit", "old1", "lost"] {
+        let content = rows(name);
+        assert!((content.len() as u64) < WHOLE_FILE_LIMIT);
+        repo.write(name, content);
+    }
+    repo.commit("base");
+    repo.git(&["mv", "old1", "new1"]);
+    repo.git(&["rm", "-q", "--cached", "lost"]);
+    for (name, old) in [("edit", None), ("new1", Some("old1")), ("lost", None)] {
+        repo.write(
+            name,
+            [rows(old.unwrap_or(name)), b"last\n".to_vec()].concat(),
+        );
+        let counts = (old.map(str::to_owned), Some(1), Some(0));
+        assert_eq!(listed(&repo, name), counts, "{name}");
+        let view = view_of(&repo, name, old);
+        assert!(partial(&view), "{name}");
+        assert_eq!(
+            outline(&view),
+            [
+                "gap - -",
+                "same 19498 19498",
+                "same 19499 19499",
+                "same 19500 19500",
+                "add - 19501"
+            ],
+            "{name}"
+        );
+    }
+    // With lines after the change, a gap says so.
+    let mut edited = rows("edit");
+    edited.splice(0..0, *b"first\n");
+    repo.write("edit", edited);
+    assert_eq!(
+        outline(&view_of(&repo, "edit", None)),
+        ["add - 1", "same 1 2", "same 2 3", "same 3 4", "gap - -"]
+    );
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn a_change_among_lines_too_long_to_fit_around_it_is_still_shown() {
+    let repo = TestRepo::new();
+    let long = |n: u32| format!("{n}{}\n", "x".repeat(900_000));
+    let wide: String = (1..=4).map(long).collect();
+    repo.write("wide.txt", format!("{wide}old\n{wide}"));
+    repo.write("one-line.txt", "a".repeat(3_000_000));
+    repo.write("end.txt", &wide);
+    repo.commit("base");
+    repo.write("wide.txt", format!("{wide}new\n{wide}"));
+    repo.write("one-line.txt", "b".repeat(9_000_000));
+    repo.write("end.txt", format!("{wide}end\n"));
+    // Small enough to count, and too long as text.
+    repo.write("latin.txt", vec![0xe9; 1_900_000]);
+    repo.write("staged.txt", vec![0xe8; 1_900_000]);
+    repo.write("huge.txt", "h".repeat(9_000_000));
+    repo.git(&["add", "staged.txt", "huge.txt"]);
+    repo.write("bundle.js", "b".repeat(3_000_000));
+    for (name, expected) in [
+        (
+            "wide.txt",
+            &["gap - -", "del 5 -", "add - 5", "gap - -"][..],
+        ),
+        ("end.txt", &["gap - -", "add - 5"]),
+        // The first part of a change that is too long itself.
+        ("one-line.txt", &["del 1 -", "gap - -"]),
+        ("latin.txt", &["add - 1", "gap - -"]),
+        ("staged.txt", &["add - 1", "gap - -"]),
+        // Longer than what is read of a patch, and than what is read of a file.
+        ("huge.txt", &["add - 1", "gap - -"]),
+        ("bundle.js", &["add - 1", "gap - -"]),
+    ] {
+        let view = view_of(&repo, name, None);
+        assert!(partial(&view), "{name}");
+        assert_eq!(outline(&view), expected, "{name}");
+        let (bytes, _) = size_and_end(&view);
         assert!(bytes <= WHOLE_FILE_LIMIT + 1, "{name}: {bytes}");
     }
     assert_view_agrees_with_list(&repo);
