@@ -13,8 +13,15 @@ use std::path::Path;
 const COUNT_LIMIT: u64 = 1024 * 1024;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
-/// Keeps a diff to plain text: no user-configured external tool, no filter, no color.
-pub(super) const DIFF_FLAGS: [&str; 3] = ["--no-ext-diff", "--no-textconv", "--no-color"];
+/// Keeps a diff to what the list reads: no user-configured external tool, no filter, no color, whole paths,
+/// and a submodule as its two commit ids.
+pub(super) const DIFF_FLAGS: [&str; 5] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-relative",
+    "--submodule=short",
+];
 /// The main-branch candidates after `origin/HEAD`, best first.
 const MAIN_REFS: [&str; 4] = [
     "refs/remotes/origin/main",
@@ -211,7 +218,7 @@ struct Entry {
 fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
     let mut args = vec!["diff", "--raw", "--numstat", "-z"];
     args.extend(DIFF_FLAGS);
-    args.extend(["--no-relative", "--submodule=short", "-M", commit, "--"]);
+    args.extend(["-M", commit, "--"]);
     let out = git.run(root, &args)?;
     let mut tokens = out.split(|b| *b == 0).filter(|t| !t.is_empty());
     let mut next = tokens.next();
@@ -276,17 +283,33 @@ fn recreated_counts(
     commit: &str,
     path: &str,
 ) -> Result<Option<(Option<u32>, Option<u32>)>> {
-    let blob = git.run(root, &["cat-file", "blob", &format!("{commit}:{path}")])?;
-    // `-` reads one side from stdin: the base content never touches the disk.
-    let mut args = vec!["diff", "--no-index", "--numstat", "-z"];
-    args.extend(DIFF_FLAGS);
-    args.extend(["--", "-", path]);
-    let out = git.run_with(root, &args, &blob, &[0, 1])?;
+    let out = base_against_disk(git, root, commit, path, &["--numstat", "-z"])?;
     let Some(record) = out.split(|b| *b == 0).find(|t| !t.is_empty()) else {
         return Ok(None);
     };
     let mut fields = record.split(|b| *b == b'\t');
     Ok(Some((count(fields.next()), count(fields.next()))))
+}
+
+/// `path` at `commit` against the file on disk, printed as `format` says. A path the index no longer knows
+/// (deleted in a commit, then recreated) is read this way by the list and by the file view alike. Empty
+/// when the content is the same. `-` reads one side from stdin: the base content never touches the disk.
+pub(super) fn base_against_disk(
+    git: &Git,
+    root: &Path,
+    commit: &str,
+    path: &str,
+    format: &[&str],
+) -> Result<Vec<u8>> {
+    let blob = git.run(root, &["cat-file", "blob", &format!("{commit}:{path}")])?;
+    // A lone `-` would read as stdin.
+    let disk = if path == "-" { "./-" } else { path };
+    let mut args = vec!["diff", "--no-index"];
+    args.extend(format);
+    args.extend(DIFF_FLAGS);
+    args.extend(["--", "-", disk]);
+    // Exit 1 means "there are differences".
+    git.run_with(root, &args, &blob, &[0, 1])
 }
 
 /// `-` is git's "binary".

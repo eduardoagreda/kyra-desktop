@@ -1,9 +1,10 @@
 //! One changed file as lines to draw: the whole file with what was added and removed in its place, or, past
-//! 1 MB, only the changes with their context. Every comparison runs through `git diff --no-index` against the
-//! base content on stdin, so a file the index no longer knows (deleted in a commit, then recreated) reads the
-//! same as any other, and nothing here depends on the state of the index.
+//! 1 MB, only the changes with their context. The list and this view are two readings of one diff: a tracked
+//! file is whatever `git diff <base>` prints (so filters, encodings, attributes, binaries, type changes and
+//! submodules come out as the list counted them), an untracked file is its bytes on disk, and a file the
+//! index no longer knows but the base has is compared with the base content on stdin, as the list does.
 
-use super::changes::DIFF_FLAGS;
+use super::changes::{base_against_disk, DIFF_FLAGS};
 use super::git::Git;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -18,9 +19,9 @@ pub const WHOLE_FILE_LIMIT: u64 = 1_048_576;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
 /// Context lines around a change when the file is too big to show whole.
-const CONTEXT: &str = "-U3";
-/// More context than any file has lines that fit in `WHOLE_FILE_LIMIT`: one hunk with everything.
-const EVERYTHING: &str = "-U1000000";
+const CONTEXT: u32 = 3;
+/// More context than the most lines a file within `WHOLE_FILE_LIMIT` can have (one per byte): one hunk.
+const EVERYTHING: &str = "-U2000000";
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -56,21 +57,10 @@ pub enum FileView {
     Gone,
 }
 
-/// `path` under `root`; refuses absolute paths and any `..`, and a parent folder that leads out of `root`
-/// through a symlink. The last component is never followed.
+/// `path` under `root`; refuses absolute paths and any `..`.
 pub fn inside(root: &Path, path: &str) -> Result<PathBuf> {
     relative(path)?;
-    let joined = root.join(path);
-    let real_root = root
-        .canonicalize()
-        .with_context(|| format!("could not resolve {}", root.display()))?;
-    // A parent that does not exist leads nowhere: the file is simply not there.
-    if let Some(Ok(real_parent)) = joined.parent().map(Path::canonicalize) {
-        if !real_parent.starts_with(&real_root) {
-            bail!("{path} leads outside the checkout");
-        }
-    }
-    Ok(joined)
+    Ok(root.join(path))
 }
 
 /// Only a plain relative path with no `..`.
@@ -84,20 +74,11 @@ fn relative(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Anything starting with `-` could be an option, and so could "main" be a branch moved under us: only a
-/// commit or tree id, or `HEAD`, names the base.
+/// Only a commit or tree id, or `HEAD`, names the base: nothing git could read as an option or a range.
 fn check_base(base: &str) -> Result<()> {
     let id = !base.is_empty() && base.len() <= 64 && base.bytes().all(|b| b.is_ascii_hexdigit());
     if base != "HEAD" && !id {
         bail!("the base must be a commit or tree id, or HEAD");
-    }
-    Ok(())
-}
-
-fn check_name(path: &str) -> Result<()> {
-    relative(path)?;
-    if path.starts_with('-') {
-        bail!("{path:?} could be read as an option");
     }
     Ok(())
 }
@@ -111,35 +92,137 @@ pub fn file_view(
     old_path: Option<&str>,
 ) -> Result<FileView> {
     check_base(base)?;
-    check_name(path)?;
-    if let Some(old) = old_path {
-        check_name(old)?;
-    }
     let abs = inside(root, path)?;
-    let before = base_blob(git, root, base, old_path.unwrap_or(path))?;
-    let now = read_disk(&abs).with_context(|| format!("could not read {path}"))?;
-    Ok(match (before, now) {
-        (None, Disk::Missing) => FileView::Gone,
-        (Some(old), Disk::Missing) => removed(&old),
-        (None, disk) => match disk.bytes() {
-            (bytes, _) if is_binary(bytes) => FileView::Binary,
-            (bytes, truncated) => whole(LineKind::Add, bytes, truncated),
-        },
-        (Some(old), disk) => {
-            if is_binary(&old) || is_binary(disk.bytes().0) {
-                return Ok(FileView::Binary);
-            }
-            if let Disk::Link(target) = &disk {
-                return Ok(replaced(&old, target));
-            }
-            match compare(git, root, path, &old, &disk) {
-                Ok(view) => view,
-                // The file went away while git was reading it: the base is all that is left to say.
-                Err(_) if matches!(read_disk(&abs), Ok(Disk::Missing)) => removed(&old),
-                Err(error) => return Err(error),
+    if let Some(old) = old_path {
+        relative(old)?;
+    }
+    let found = git.run_with(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{base}^{{tree}}"),
+        ],
+        &[],
+        &[0, 1],
+    )?;
+    if found.trim_ascii().is_empty() {
+        bail!("the base {base} does not exist");
+    }
+    let disk = read_disk(root, &abs).with_context(|| format!("could not read {path}"))?;
+    let big = base_size(git, root, base, path, old_path)?.max(disk.size()) > WHOLE_FILE_LIMIT;
+    let context = if big {
+        format!("-U{CONTEXT}")
+    } else {
+        EVERYTHING.to_owned()
+    };
+    let tracked = |context: &str| -> Result<Vec<u8>> {
+        let mut args = vec!["diff", context, "-M"];
+        args.extend(DIFF_FLAGS);
+        args.extend([base, "--"]);
+        args.extend(old_path);
+        args.push(path);
+        git.run(root, &args)
+    };
+    let out = tracked(&context)?;
+    // A deletion of a file that is on disk and untracked: the index lost it, the checkout has it again.
+    if has_line(&out, b"deleted file mode")
+        && !matches!(disk, Disk::Missing)
+        && is_untracked(git, root, path)?
+    {
+        let compared = |context: &str| base_against_disk(git, root, base, path, &[context]);
+        return from_diff(compared(&context)?, &disk, big, &compared);
+    }
+    if has_line(&out, b"@@ ") || has_line(&out, b"Binary files ") {
+        return from_diff(out, &disk, big, &tracked);
+    }
+    // Git has nothing to print: a file it does not track, or one that only changed mode.
+    Ok(match disk {
+        Disk::Missing => FileView::Gone,
+        disk => {
+            let kind = if is_untracked(git, root, path)? {
+                LineKind::Add
+            } else {
+                LineKind::Same
+            };
+            match disk.bytes() {
+                (bytes, _) if is_binary(bytes) => FileView::Binary,
+                (bytes, truncated) => whole(kind, bytes, truncated),
             }
         }
     })
+}
+
+/// The size of the biggest of `path` and `old_path` in the base; 0 for what it does not have.
+fn base_size(
+    git: &Git,
+    root: &Path,
+    base: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<u64> {
+    let mut args = vec!["ls-tree", "-l", "-z", base, "--", path];
+    args.extend(old_path);
+    let out = git.run(root, &args)?;
+    // `<mode> <type> <id> <size>\t<name>`; the size is `-` for anything that is not a blob.
+    let sizes = out.split(|b| *b == 0).filter_map(|record| {
+        let meta = record.split(|b| *b == b'\t').next()?;
+        let size = meta.rsplit(|b| *b == b' ').next()?;
+        std::str::from_utf8(size).ok()?.parse::<u64>().ok()
+    });
+    Ok(sizes.max().unwrap_or(0))
+}
+
+/// Is `path` a file git does not track and does not ignore?
+fn is_untracked(git: &Git, root: &Path, path: &str) -> Result<bool> {
+    let out = git.run(
+        root,
+        &["ls-files", "-o", "--exclude-standard", "-z", "--", path],
+    )?;
+    Ok(out.split(|b| *b == 0).any(|name| name == path.as_bytes()))
+}
+
+fn has_line(out: &[u8], prefix: &[u8]) -> bool {
+    out.split(|b| *b == b'\n')
+        .any(|line| line.starts_with(prefix))
+}
+
+/// The lines of a diff `git` printed. `rerun` prints it again with another amount of context.
+fn from_diff(
+    out: Vec<u8>,
+    disk: &Disk,
+    big: bool,
+    rerun: &dyn Fn(&str) -> Result<Vec<u8>>,
+) -> Result<FileView> {
+    if has_line(&out, b"Binary files ") {
+        return Ok(FileView::Binary);
+    }
+    if !has_line(&out, b"@@ ") {
+        // The same content.
+        let (bytes, truncated) = disk.bytes();
+        return Ok(whole(LineKind::Same, bytes, truncated));
+    }
+    let mut lines = hunks(&out);
+    // The context after the last change fills up exactly when lines may follow it: one more line tells.
+    if big && trailing_context(&lines) == CONTEXT as usize {
+        let wider = hunks(&rerun(&format!("-U{}", CONTEXT + 1))?);
+        if trailing_context(&wider) > CONTEXT as usize {
+            lines.push(gap());
+        }
+    }
+    Ok(FileView::Text {
+        lines,
+        partial: big,
+    })
+}
+
+fn trailing_context(lines: &[Line]) -> usize {
+    lines
+        .iter()
+        .rev()
+        .take_while(|l| l.kind == LineKind::Same)
+        .count()
 }
 
 /// What the entry itself holds, never what it points to.
@@ -176,8 +259,21 @@ impl Disk {
     }
 }
 
-/// A file that is not there, or is not a file (a folder, a nested repo), is missing.
-fn read_disk(path: &Path) -> io::Result<Disk> {
+/// A file that is not there, or is not a file (a folder, a nested repo), is missing. So is one behind a parent
+/// that is not a real folder (a link, as git sees it, or a file): nothing is ever read through a link.
+fn read_disk(root: &Path, abs: &Path) -> io::Result<Disk> {
+    let rel = abs.strip_prefix(root).unwrap_or(abs);
+    let mut dir = root.to_path_buf();
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(Disk::Missing),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Disk::Missing),
+            Err(error) => return Err(error),
+        }
+    }
+    let path = abs;
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Disk::Missing),
@@ -211,59 +307,8 @@ fn read_disk(path: &Path) -> io::Result<Disk> {
     })
 }
 
-/// The blob `path` has at `base`; `None` when the base has no such file (or has a folder or a nested repo there).
-fn base_blob(git: &Git, root: &Path, base: &str, path: &str) -> Result<Option<Vec<u8>>> {
-    let spec = format!("{base}:{path}");
-    let id = git.run_with(
-        root,
-        &["rev-parse", "--verify", "--quiet", &spec],
-        &[],
-        &[0, 1],
-    )?;
-    let id = String::from_utf8_lossy(&id).trim().to_owned();
-    if id.is_empty() {
-        return Ok(None);
-    }
-    let kind = git.run(root, &["cat-file", "-t", &id])?;
-    if kind.trim_ascii() != b"blob" {
-        return Ok(None);
-    }
-    Ok(Some(git.run(root, &["cat-file", "blob", &id])?))
-}
-
 fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_SNIFF)].contains(&0)
-}
-
-/// A file that only the base has: all of it removed.
-fn removed(old: &[u8]) -> FileView {
-    if is_binary(old) {
-        return FileView::Binary;
-    }
-    let limit = WHOLE_FILE_LIMIT as usize;
-    whole(
-        LineKind::Del,
-        &old[..old.len().min(limit)],
-        old.len() > limit,
-    )
-}
-
-/// A link against a base file: git would call it a type change and print a deletion and an addition, so the two
-/// sides are laid out here. A link is one line, its target.
-fn replaced(old: &[u8], target: &[u8]) -> FileView {
-    if old == target {
-        return whole(LineKind::Same, target, false);
-    }
-    let (FileView::Text { mut lines, partial }, FileView::Text { lines: added, .. }) =
-        (removed(old), whole(LineKind::Add, target, false))
-    else {
-        return FileView::Binary;
-    };
-    // A cut base ends in a gap, which belongs after the new line.
-    let cut = lines.pop_if(|last| last.kind == LineKind::Gap);
-    lines.extend(added);
-    lines.extend(cut);
-    FileView::Text { lines, partial }
 }
 
 /// Every line of `bytes` as `kind`. When the content was cut, only its whole lines count and a gap follows.
@@ -325,71 +370,16 @@ fn gap() -> Line {
     }
 }
 
-/// The base content on stdin against what is on disk.
-fn compare(git: &Git, root: &Path, path: &str, old: &[u8], disk: &Disk) -> Result<FileView> {
-    let big = old.len() as u64 > WHOLE_FILE_LIMIT || disk.size() > WHOLE_FILE_LIMIT;
-    let mut args = vec!["diff", "--no-index", if big { CONTEXT } else { EVERYTHING }];
-    args.extend(DIFF_FLAGS);
-    args.extend(["--", "-", path]);
-    // Exit 1 means "there are differences".
-    let out = git.run_with(root, &args, old, &[0, 1])?;
-    if !contains(&out, b"\n@@ ") && !out.starts_with(b"@@ ") {
-        if out.starts_with(b"Binary files ") || contains(&out, b"\nBinary files ") {
-            return Ok(FileView::Binary);
-        }
-        // Same content, maybe another mode: the file as it is.
-        let (bytes, truncated) = disk.bytes();
-        return Ok(whole(LineKind::Same, bytes, truncated));
-    }
-    let total = big.then(|| count_lines(disk, root, path));
-    Ok(FileView::Text {
-        lines: hunks(&out, total.transpose()?),
-        partial: big,
-    })
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
-/// Lines on disk, counted without holding the file in memory.
-fn count_lines(disk: &Disk, root: &Path, path: &str) -> Result<u32> {
-    let count = match disk {
-        Disk::Missing => 0,
-        Disk::Link(_) => 1,
-        Disk::File { .. } => {
-            let file = File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(root.join(path))
-                .with_context(|| format!("could not read {path}"))?;
-            let (mut reader, mut buffer) = (file, [0u8; 64 * 1024]);
-            let (mut lines, mut last) = (0u64, b'\n');
-            loop {
-                let read = reader
-                    .read(&mut buffer)
-                    .with_context(|| format!("could not read {path}"))?;
-                if read == 0 {
-                    break;
-                }
-                lines += buffer[..read].iter().filter(|b| **b == b'\n').count() as u64;
-                last = buffer[read - 1];
-            }
-            lines + u64::from(last != b'\n')
-        }
-    };
-    Ok(u32::try_from(count).unwrap_or(u32::MAX))
-}
-
-/// The lines of every hunk after the first `@@`, with a gap wherever lines were left out. `total` is the number
-/// of lines on disk, needed to tell whether lines follow the last hunk.
-fn hunks(out: &[u8], total: Option<u32>) -> Vec<Line> {
+/// The lines of every hunk, with a gap before the first and between hunks when lines were left out there (the
+/// one after the last is the caller's to tell). Anything before the first `@@` is a header.
+fn hunks(out: &[u8]) -> Vec<Line> {
     let mut lines = Vec::new();
     let (mut old, mut new) = (1u32, 1u32);
     let mut started = false;
-    for raw in out.split(|b| *b == b'\n') {
+    let mut pieces: Vec<&[u8]> = out.split(|b| *b == b'\n').collect();
+    // What follows the last newline.
+    pieces.pop();
+    for raw in pieces {
         if raw.starts_with(b"@@ ") {
             let (start_old, start_new) = header(raw).unwrap_or((old, new));
             let hidden = if started {
@@ -403,12 +393,15 @@ fn hunks(out: &[u8], total: Option<u32>) -> Vec<Line> {
             (old, new, started) = (start_old, start_new, true);
             continue;
         }
+        // A type change prints two files: the next one starts with its own header.
+        if raw.starts_with(b"diff ") {
+            started = false;
+        }
         if !started {
             continue;
         }
-        let Some((&marker, text)) = raw.split_first() else {
-            continue;
-        };
+        // An empty line is a blank context line git was told to print without its space.
+        let (marker, text) = raw.split_first().map_or((b' ', raw), |(m, t)| (*m, t));
         match marker {
             b' ' => {
                 lines.push(Line {
@@ -440,9 +433,6 @@ fn hunks(out: &[u8], total: Option<u32>) -> Vec<Line> {
             // `\ No newline at end of file`.
             _ => {}
         }
-    }
-    if total.is_some_and(|total| new <= total) {
-        lines.push(gap());
     }
     lines
 }
