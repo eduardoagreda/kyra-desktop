@@ -25,6 +25,8 @@ export const sessionDetach = (id: string) => call<void>("session_detach", { id }
 export const sessionKill = (id: string) => call<void>("session_kill", { id });
 /** Drops an exited session from the daemon for good; the daemon refuses a running one. */
 export const sessionForget = (id: string) => call<void>("session_forget", { id });
+/** Folders that complete what was typed, as the text the field should become; never rejects for a bad path. */
+export const folderSuggestions = (input: string) => call<string[]>("folder_suggestions", { input });
 export const sessionResize = (id: string, cols: number, rows: number) =>
   call<void>("session_resize", { id, cols, rows });
 
