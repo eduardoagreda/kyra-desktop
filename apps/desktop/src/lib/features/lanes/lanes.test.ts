@@ -41,3 +41,24 @@ test("exiting one lane leaves the others running", () => {
   const s = lanesReducer(listed, { kind: "exited", id: "b", code: 0 });
   expect(s.map((l) => l.status)).toEqual(["running", "exited", "running"]);
 });
+
+test("a lane created after the list request started survives the late listing", () => {
+  const requested = lanesReducer([], { kind: "listed", sessions: [info("a")] });
+  const withNew = lanesReducer(requested, { kind: "created", info: info("n") });
+  const s = lanesReducer(withNew, { kind: "listed", sessions: [info("a")] });
+  expect(s.map((l) => l.id)).toEqual(["a", "n"]);
+});
+
+test("a late listing does not turn an exited lane back into running", () => {
+  let s = lanesReducer([], { kind: "listed", sessions: [info("a"), info("b")] });
+  s = lanesReducer(s, { kind: "exited", id: "a", code: 2 });
+  s = lanesReducer(s, { kind: "listed", sessions: [info("a"), info("b")] });
+  expect(s[0]).toMatchObject({ id: "a", status: "exited", exitCode: 2 });
+  expect(s[1]).toMatchObject({ id: "b", status: "running" });
+});
+
+test("a listing still refreshes the daemon's view of a lane it knows", () => {
+  let s = lanesReducer([], { kind: "listed", sessions: [info("a")] });
+  s = lanesReducer(s, { kind: "listed", sessions: [info("a", { Exited: { code: 5 } })] });
+  expect(s[0]).toMatchObject({ status: "exited", exitCode: 5 });
+});
