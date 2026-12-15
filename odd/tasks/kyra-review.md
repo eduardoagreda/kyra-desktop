@@ -37,7 +37,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 |---|---|---|---|---|---|---|
 | T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | delegada | hecha | `bc7af35` |
 | T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | hecha; revisión nativa pendiente | `965d9e4`, `6fe6759` |
-| T3 | S2 | Task 3: un archivo completo | none | delegada | pendiente | |
+| T3 | S2 | Task 3: un archivo completo | none | delegada | hecha; revisión nativa pendiente | `c325440`, `335a575`, `d75c888`, `f166172`, `0dc0a7e`, `9b39256` |
 | T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | pendiente | |
 | T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | pendiente | |
 | T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | pendiente | |
@@ -68,4 +68,5 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L13 (2026-12-15, autor, verbatim):** "Si, hay qye hacerlo" (actualizar Gentle AI, con copia previa de la configuración). Hecho; la revisión nativa quedó destrabada y se hará sobre T2 y T3 juntas, porque las correcciones de T3 cambian código de T2.
 - **L14 (2026-12-15, autor, verbatim):** "Si vamos por muchas líneas de código, lo mejor será no revisar todo en una sóla pasada y ver la forma de dividir el commit para que no afecte en las revisiones nativas, RDD sólo acepta un máximo de 400 líneas en revision si se pasa a más tendríamos que hacer revisiones escalonadas". La revisión nativa se hace por tramos de hasta unas 400 líneas, pruebas incluidas. T2 y T3 suman 2,851 líneas en `f166172`. Desde T4, cada tarea se entrega en commits de ese tamaño. Comprobado: no aparece un tope fijo de líneas en la ayuda ni en las capacidades de Gentle AI, y ya ofreció iniciar una revisión más grande; el límite se adopta por decisión del autor.
 - **L15 (2026-12-15, autor, verbatim):** "Sin problemas, las puedo confirmar el deber ser es que hagamos bien las peticiones. Incluso podemos hacer revisiones de un máximo de 800 líneas si las implementaciones no se cortan". El tope por tramo sube de 400 a 800 líneas cuando hace falta para no partir una implementación; cada tramo va completo, con sus pruebas.
-- **Siguiente paso:** cerrar las correcciones de T3, armar los tramos y pedir el permiso del primero.
+- **L16 (2026-12-15):** T3 hecha tras cuatro rondas de corrección. La vista usa el emparejamiento que decide la lista y ya no detecta renombres por su cuenta. 269 pruebas de Rust en verde; 22,008 entradas al azar sin diferencias entre lista y vista. Aceptado: si `git diff` falla en el repo entero (por ejemplo, un filtro obligatorio sin instalar), vale §5.5: se conserva lo último leído y se avisa.
+- **Siguiente paso:** armar los tramos de T2 y T3 y pedir el permiso del primero.
