@@ -10,6 +10,8 @@
 
 **Spec:** `docs/specs/2026-12-15-kyra-plan-2-review.md`. Section numbers below (§) refer to it.
 
+**Tracking:** `odd/tasks/kyra-review.md` holds the requirements (`S#`), each task's status and commit, and the log. Task N here is `TN` there.
+
 ## Global Constraints
 
 - macOS only. Kyra never writes in a repo: no `fetch`, no index refresh, no copied documents.

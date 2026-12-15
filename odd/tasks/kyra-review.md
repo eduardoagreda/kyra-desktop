@@ -1,0 +1,63 @@
+# kyra-review
+
+Objetivo: ver en vivo, por carril, los cambios de la rama junto al `.md` donde se decidieron (Plan 2, diseño v1 §9 paso 2).
+Rama: `FEATURE-Kyra_review` · Entrega: **solo local**, merge a `main` con aprobación del autor · Runner: `cargo test --workspace` + `pnpm vitest run` + `pnpm check` (en `apps/desktop`).
+Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) · Detalle técnico por tarea: `odd/tasks/kyra-review/plan.md`.
+
+## Specs
+
+- **S1 — Código y decisión juntos.** "en una vea el código y en otra el .md en lectura bien para ir guiandome de que se hizo en el código y de donde se tomo como decisión"
+  Aceptación: §5.1. Cmd+R abre y cierra la revisión del carril; la terminal sigue viva y recibe lo que se teclea.
+- **S2 — Toda la rama, en archivo completo.** "De hecho si voy con A, porque así veo los cambios completos en el script y puedo analizar si lo que se hace es lo mejor"
+  Aceptación: §5.3. Contra la rama principal del repo; lo que no tiene commit va arriba; archivo completo con lo cambiado resaltado.
+- **S3 — Dos acomodos.** "Me gusta la B, también la C. Podríamos dejar ambas y activarlas en la configuración de Kyra. Por defecto la B"
+  Aceptación: §5.1 y §5.6. B = "Side by side" (por defecto); C = "One at a time".
+- **S4 — Configuración en el menú de Kyra.** "También podemos añadir el espacio de configuración a nivel opciones en Kyra (sobre la barra de estados)"
+  Aceptación: §5.6. Kyra → Settings… en la barra de menús de macOS, con Cmd+,.
+- **S5 — El worktree correcto.** "En el checkout principal y el agente crea el worktree, después de eso todo lo que tengo que hacer es dentro del worktree para revisar los cambios"
+  Aceptación: §5.2. Kyra lo sigue sola si no hay duda; si la hay, avisa y el autor elige.
+- **S6 — Documentos de los dos checkouts.** "podemos tenerlo en el worktree pero hay que pasarlo siempre a main por eso es que quedó en el checkout principal y los cambios en el worktree ya que los documentos no se envían al repositorio"
+  Aceptación: §5.4. Se leen del disco aunque git los ignore; un documento, una entrada; marca "Not in main checkout yet"; Kyra no copia nada.
+- **S7 — En vivo sin mover la lectura.** (diseño §5.5, aprobado por el autor; sin cita propia)
+  Aceptación: se actualiza solo; la vista nunca salta; no estorba al `git` del agente; solo vigila con la revisión abierta.
+- **S8 — La app usa el git instalado.** "Sí, vamos con la app usando el git instalado"
+  Aceptación: §4 y §5.5. Kyra es de solo lectura sobre los repos.
+- **S9 — Sesiones perdidas en gris.** "Lo dejamos así de momento y lo generamos para el plan 2. Esto por que es una forma de retomar la información"
+  Aceptación: §5.7. Solo lectura, con su carpeta y ×; se quedan hasta que el autor las quite.
+- **S10 — Ligera.** "no quieero sobre saturar mi mac que sólo tiene 8 gb en ram"
+  Aceptación: §3. Casos 1 y 3 de `docs/perf/ram-baseline.md` dentro de +15 % sin abrir la revisión; la revisión abierta se mide y registra.
+- **S11 — Pendientes menores del Plan 1.** (`kyra-foundation` L73)
+  Aceptación: §5.8. Reiniciar el proceso de sesiones solo con permiso del autor: cierra sus terminales.
+
+Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (paso 5), choques entre carriles (paso 4), eventos del agente (paso 3), ramas apiladas.
+
+## Tasks
+
+| ID | Specs | Plan | Riesgo | Ruta | Estado | Commit |
+|---|---|---|---|---|---|---|
+| T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | por elegir | pendiente | |
+| T2 | S2, S8 | Task 2: git y lista de cambios | none | por elegir | pendiente | |
+| T3 | S2 | Task 3: un archivo completo | none | por elegir | pendiente | |
+| T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | por elegir | pendiente | |
+| T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | por elegir | pendiente | |
+| T6 | S1, S2 | Task 6: revisión en pantalla | none | por elegir | pendiente | |
+| T7 | S6 | Task 7: documentos de ambos checkouts | none | por elegir | pendiente | |
+| T8 | S1, S6 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | por elegir | pendiente | |
+| T9 | S5 | Task 9: seguir el worktree | none | por elegir | pendiente | |
+| T10 | S3, S4 | Task 10: Settings y "One at a time" | item 1 (formato de preferencias guardadas) | por elegir | pendiente | |
+| T11 | S9 | Task 11: sesiones perdidas | none | por elegir | pendiente | |
+| T12 | S11 | Task 12: pendientes del Plan 1 | item 4 (matar y revivir procesos) | por elegir | pendiente | |
+| T13 | S10 | Task 13: RAM y prueba a mano | none | con el autor | pendiente | |
+
+Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un merge local a `main`.
+
+## Log
+
+- **L1 (2026-12-15, pedido original, verbatim):** "continuemos con el plan 2".
+- **L2 (2026-12-15):** diseño acordado con el autor, con mockups. Elegido: toda la rama contra la principal (S2), acomodos B y C (S3), git instalado desde la app (S8). Descartados: panel a la derecha, librería de git en Rust, leer desde el proceso de sesiones.
+- **L3 (2026-12-15):** medido: `icarus-api` tiene 22 worktrees, `simpli-2-router` 12 y `agents_worker` 6. En los tres git ignora `odd/`, y casi todos sus `.md` están en el checkout principal. Por eso los documentos se leen del disco y no de git (S6).
+- **L4 (2026-12-15):** un revisor independiente encontró 8 ambigüedades en el diseño, resueltas en el documento. La principal: qué `.md` le toca a cada carril; se busca por número de SOL o por mención de la rama.
+- **L5 (2026-12-15, autor, verbatim):** "Si, vamos con eso" (aprueba el diseño). Commit `ec6d573`.
+- **L6 (2026-12-15):** plan escrito (`8e3cb5f`). Hallazgos al leer el código: Kyra abierta desde Finder no ve el git de Homebrew; una terminal oculta recibiría tamaño 0; `quit.ts` guarda solo sus dos campos y borraría preferencias nuevas. Los tres tienen prueba en el plan.
+- **L7 (2026-12-15, autor, verbatim):** "Digo, nos falta que avancemos con el ODD, el paln como tal debería de convivir ahí". Se crea este documento y el plan pasa de `docs/superpowers/plans/` a `odd/tasks/kyra-review/plan.md`.
+- **Siguiente paso:** el autor elige cómo se ejecuta (subagentes o directo) y empieza T1.
