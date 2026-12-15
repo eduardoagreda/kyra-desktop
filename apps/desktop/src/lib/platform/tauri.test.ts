@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const { CLOSE_VIEW_EVENT, onCloseView } = await import("./tauri");
+const { CLOSE_VIEW_EVENT, CommandRefused, onCloseView, sessionCreate } = await import("./tauri");
 
 describe("onCloseView", () => {
   beforeEach(() => {
@@ -32,5 +32,15 @@ describe("onCloseView", () => {
     const stop = await onCloseView(() => {});
     stop();
     expect(listeners.size).toBe(0);
+  });
+});
+
+describe("call", () => {
+  it("a refusal from the backend rejects with only its human message", async () => {
+    invoke.mockRejectedValueOnce({ code: "bad_cwd", message: "Folder must be a full path: tmp" });
+    const spec = { command: ["/bin/zsh"], cwd: "tmp", env: {}, cols: 80, rows: 24 };
+    const error = await sessionCreate(spec).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CommandRefused);
+    expect((error as Error).message).toBe("Folder must be a full path: tmp");
   });
 });

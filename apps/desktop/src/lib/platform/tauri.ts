@@ -2,26 +2,17 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { commandError } from "./errors";
 import type { AttachEvent, Defaults, SessionInfo, SpawnSpec } from "./protocol";
 
+export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
-
-/** A command the backend rejected; `detail` is the full cause chain it returned. */
-export class CommandFailed extends Error {
-  constructor(
-    readonly command: string,
-    readonly detail: string,
-  ) {
-    super(`${command}: ${detail}`);
-    this.name = "CommandFailed";
-  }
-}
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(command, args);
   } catch (error) {
-    throw new CommandFailed(command, typeof error === "string" ? error : String(error));
+    throw commandError(command, error);
   }
 }
 
