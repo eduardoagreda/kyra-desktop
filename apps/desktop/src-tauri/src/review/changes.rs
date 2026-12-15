@@ -13,14 +13,17 @@ use std::path::Path;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
 /// Keeps a diff to what the list reads: no user-configured external tool, no filter, no color, whole paths,
-/// and a submodule as its two commit ids.
-pub(super) const DIFF_FLAGS: [&str; 5] = [
+/// and a submodule as its two commit ids, whatever uncommitted work it holds.
+pub(super) const DIFF_FLAGS: [&str; 6] = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
     "--no-relative",
     "--submodule=short",
+    IGNORE_DIRTY,
 ];
+/// Uncommitted work inside a submodule is not a change of this repo; a new commit checked out in it is.
+const IGNORE_DIRTY: &str = "--ignore-submodules=dirty";
 /// The main-branch candidates after `origin/HEAD`, best first.
 const MAIN_REFS: [&str; 4] = [
     "refs/remotes/origin/main",
@@ -208,8 +211,11 @@ pub(super) struct Entry {
     pub(super) path: String,
     pub(super) old_path: Option<String>,
     pub(super) kind: ChangeKind,
-    /// Git's own letter: `T` is a type change, which prints two patch sections.
-    pub(super) status: u8,
+    /// The new side is a submodule.
+    pub(super) is_submodule: bool,
+    /// The new side is the file on disk; otherwise the index answers for it (nothing changed since, or git was
+    /// told not to look).
+    pub(super) on_disk: bool,
     added: Option<u32>,
     removed: Option<u32>,
 }
@@ -234,6 +240,12 @@ pub(super) fn raw_entries(out: &[u8]) -> (Vec<Entry>, &[u8]) {
             .and_then(|s| s.first())
             .copied()
             .unwrap_or(b'M');
+        // `:<old mode> <new mode> <old id> <new id> <status>`; an id of zeros is content git has not stored.
+        let mut fields = record.split(|b| *b == b' ').skip(1);
+        let is_submodule = fields.next() == Some(b"160000");
+        let on_disk = fields
+            .nth(1)
+            .is_some_and(|id| id.iter().all(|b| *b == b'0'));
         let first = lossy(token(&mut rest));
         let (path, old_path) = match status {
             b'R' | b'C' => (lossy(token(&mut rest)), Some(first)),
@@ -249,7 +261,8 @@ pub(super) fn raw_entries(out: &[u8]) -> (Vec<Entry>, &[u8]) {
             path,
             old_path,
             kind,
-            status,
+            is_submodule,
+            on_disk,
             added: None,
             removed: None,
         });
@@ -290,6 +303,19 @@ fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
         None => false,
     });
     Ok(entries)
+}
+
+/// Does the list see `path` as deleted? Not when git paired it with the new name of a rename: then whatever is at
+/// `path` now is a file of its own. Only the whole diff knows.
+pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &str) -> Result<bool> {
+    let mut args = vec!["diff", "--raw", "-z"];
+    args.extend(DIFF_FLAGS);
+    args.extend(["-M", commit, "--"]);
+    let out = git.run(root, &args)?;
+    let (entries, _) = raw_entries(&out);
+    Ok(entries
+        .iter()
+        .any(|entry| entry.kind == ChangeKind::Deleted && entry.path == path))
 }
 
 /// Counts of the file on disk against its content at `commit`; `None` when they are the same.
@@ -347,6 +373,7 @@ fn uncommitted_paths(git: &Git, root: &Path) -> Result<HashSet<String>> {
             "-z",
             "--untracked-files=all",
             "--no-renames",
+            IGNORE_DIRTY,
         ],
     )?;
     // With `--no-renames` every record is one token: `1 <XY> ...` and `u <XY> ...` end in the path, `? <path>`.
