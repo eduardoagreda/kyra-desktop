@@ -1,11 +1,14 @@
 //! One changed file as lines to draw: the whole file with what was added and removed in its place, or, past
 //! 2 MiB, only the changes with their context. The list and this view are two readings of one diff: a tracked
 //! file is whatever `git diff <base>` prints (so filters, encodings, attributes, binaries, type changes and
-//! submodules come out as the list counted them), an untracked file is its bytes on disk, and a file the
+//! submodules come out as the list counted them), a renamed one is compared with the old name the list gives and
+//! nothing is ever paired here, an untracked file is its bytes on disk, and a file the
 //! index no longer knows but the base has is compared with the base content on stdin, as the list does.
 
-use super::changes::{base_against_disk, empty_tree, raw_entries, Entry, DIFF_FLAGS};
-use super::git::Git;
+use super::changes::{
+    base_against_disk, empty_tree, is_deleted, raw_entries, ChangeKind, Entry, DIFF_FLAGS,
+};
+use super::git::{Git, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::fs::{self, File};
@@ -120,20 +123,58 @@ pub fn file_view(
     } else {
         everything()
     };
-    let against =
-        |commit: &str, context: &str| entry_patch(git, root, commit, context, path, old_path);
-    let tracked = |context: &str| against(base, context);
-    let out = tracked(&context)?;
+    let pair = match old_path {
+        Some(old) => Pair::find(git, root, base, path, old)?,
+        None => None,
+    };
+    let tracked = |context: &str| match &pair {
+        Some(pair) => pair.patch(git, root, base, context),
+        None => entry_patch(git, root, base, context, path),
+    };
+    let out = tracked(&context);
+    // Git was given the name to open: it fails if the file went away since, and would follow a parent that
+    // became a link.
+    if pair
+        .as_ref()
+        .is_some_and(|p| p.new.on_disk && !p.new.is_submodule)
+        && matches!(read_disk(root, &abs), Ok(Disk::Missing))
+    {
+        return Ok(FileView::Gone);
+    }
+    let out = out?;
+    let raw = |kind| match disk.bytes() {
+        (bytes, _) if is_binary(bytes) => FileView::Binary,
+        (bytes, truncated) => whole(kind, bytes, truncated),
+    };
     // A deletion of a file that is on disk and untracked: the index lost it, the checkout has it again.
     if has_line(&out, b"deleted file mode")
         && !matches!(disk, Disk::Missing)
         && is_untracked(git, root, path)?
     {
-        let compared = |context: &str| base_against_disk(git, root, base, path, &[context]);
-        return from_diff(compared(&context)?, &disk, big, &compared);
+        if !is_deleted(git, root, base, path)? {
+            return Ok(raw(LineKind::Add));
+        }
+        let compared = |format: &[&str]| base_against_disk(git, root, base, path, format);
+        if has_no_counts(&compared(&["--numstat", "-z"])?) {
+            return Ok(FileView::Binary);
+        }
+        let changed = compared(&[&context])?;
+        if !has_line(&changed, b"@@ ") {
+            // The same content: what git printed as deleted.
+            return Ok(if has_line(&out, b"Binary files ") {
+                FileView::Binary
+            } else {
+                unchanged(hunks(&out), big)
+            });
+        }
+        return from_diff(changed, big, &|context| compared(&[context]));
+    }
+    // A type change prints each side on its own, and an empty one prints nothing even when git calls it binary.
+    if sections(&out).len() == 2 && has_no_counts(&numstat(git, root, &[base, "--", path])?) {
+        return Ok(FileView::Binary);
     }
     if has_line(&out, b"@@ ") || has_line(&out, b"Binary files ") {
-        return from_diff(out, &disk, big, &tracked);
+        return from_diff(out, big, &tracked);
     }
     let empty = FileView::Text {
         lines: Vec::new(),
@@ -145,89 +186,162 @@ pub fn file_view(
     }
     // Git has nothing to print: a file it does not track, or one whose content did not change (a new mode, a
     // new name).
-    let raw = |kind| match disk.bytes() {
-        (bytes, _) if is_binary(bytes) => FileView::Binary,
-        (bytes, truncated) => whole(kind, bytes, truncated),
-    };
     if !matches!(disk, Disk::Missing) && is_untracked(git, root, path)? {
         return Ok(raw(LineKind::Add));
     }
     // What git makes of the file (filters, encoding, attributes) is what it prints against the empty tree.
-    let content = against(&empty_tree(git, root)?, &everything())?;
+    let content = entry_patch(git, root, &empty_tree(git, root)?, &everything(), path)?;
     if content.is_empty() {
         // Git has no entry for it: not on disk, or ignored.
-        return Ok(match disk {
-            Disk::Missing => FileView::Gone,
-            _ => raw(LineKind::Same),
-        });
+        return match disk {
+            // The list's stand-in for bytes that are not UTF-8: the name it came from cannot be asked for.
+            Disk::Missing if path.contains(char::REPLACEMENT_CHARACTER) => {
+                bail!("{path} is not the file's exact name")
+            }
+            Disk::Missing => Ok(FileView::Gone),
+            _ => Ok(raw(LineKind::Same)),
+        };
     }
     if has_line(&content, b"Binary files ") {
         return Ok(FileView::Binary);
     }
-    let lines = hunks(&content)
+    // The same as the old name held, whose attributes also have a say in what is binary. Read from there: git may
+    // take the new name's content from the disk, where a filter it no longer has leaves it different.
+    let content = match &pair {
+        Some(pair) => pair.old_content(git, root, base)?,
+        None => content,
+    };
+    if has_line(&content, b"Binary files ") {
+        return Ok(FileView::Binary);
+    }
+    Ok(unchanged(hunks(&content), big))
+}
+
+/// A file git printed as all of one side, when the other side is the same.
+fn unchanged(lines: Vec<Line>, big: bool) -> FileView {
+    let lines = lines
         .into_iter()
         .map(|line| Line {
             kind: LineKind::Same,
-            old: line.new,
+            old: line.old.or(line.new),
+            new: line.new.or(line.old),
             ..line
         })
         .collect();
-    Ok(FileView::Text {
+    FileView::Text {
         lines: if big { cap(lines) } else { lines },
         partial: big,
-    })
+    }
 }
 
-/// The patch of the one entry `path` in `git diff <commit>`, whole file or with `context`, or nothing when git
-/// prints none for it. The diff is limited to `path` and `old_path`, which still matches whatever lies beneath
-/// them, so the entries are read from the raw records and the patch sections that belong to them taken in turn.
-fn entry_patch(
-    git: &Git,
-    root: &Path,
-    commit: &str,
-    context: &str,
-    path: &str,
-    old_path: Option<&str>,
-) -> Result<Vec<u8>> {
-    let mut args = vec!["diff", "--patch-with-raw", "-z", context, "-M"];
+/// What the list compares a renamed file with: `old` in the base. The pairing is the list's, made over the whole
+/// repo; here it is only read, never made again.
+struct Pair<'a> {
+    old: &'a str,
+    new: Entry,
+}
+
+impl<'a> Pair<'a> {
+    /// `None` when `path` is not a new name in the base any more: it is then compared with itself.
+    fn find(
+        git: &Git,
+        root: &Path,
+        base: &str,
+        path: &str,
+        old: &'a str,
+    ) -> Result<Option<Pair<'a>>> {
+        let mut args = EXACT_NAMES.to_vec();
+        args.extend(["diff", "--raw", "--no-abbrev", "-z", "--no-renames"]);
+        args.extend(DIFF_FLAGS);
+        args.extend([base, "--", path]);
+        let out = git.run(root, &args)?;
+        let (entries, _) = raw_entries(&out);
+        let new = entries
+            .into_iter()
+            .find(|entry| entry.path == path && entry.kind == ChangeKind::Added);
+        Ok(new.map(|new| Pair { old, new }))
+    }
+
+    /// The patch between the two, nothing when they hold the same.
+    fn patch(&self, git: &Git, root: &Path, base: &str, context: &str) -> Result<Vec<u8>> {
+        let old = format!("{base}:{}", self.old);
+        if self.new.is_submodule {
+            // Git only pairs a submodule with the same commit, which is not an object of this repo to compare.
+            let id = git.run(
+                root,
+                &[&EXACT_NAMES[..], &["rev-parse", "--verify", &old]].concat(),
+            )?;
+            let line = [b"+Subproject commit ", id.trim_ascii()].concat();
+            if !has_line(
+                &entry_patch(git, root, base, context, &self.new.path)?,
+                &line,
+            ) {
+                bail!("{} is not the submodule it was paired with", self.new.path);
+            }
+            return Ok(Vec::new());
+        }
+        // Both sides keep their names, and with them their attributes.
+        let staged = format!(":0:{}", self.new.path);
+        let mut args = EXACT_NAMES.to_vec();
+        args.extend(["diff", context]);
+        args.extend(DIFF_FLAGS);
+        if self.new.on_disk {
+            args.extend([&old, "--", &self.new.path]);
+        } else {
+            args.extend([&old, &staged, "--"]);
+        }
+        git.run(root, &args)
+    }
+
+    /// The old content, printed whole as an addition.
+    fn old_content(&self, git: &Git, root: &Path, base: &str) -> Result<Vec<u8>> {
+        let (empty, context) = (empty_tree(git, root)?, everything());
+        let mut args = EXACT_NAMES.to_vec();
+        args.extend(["diff", &context, "--no-renames"]);
+        args.extend(DIFF_FLAGS);
+        args.extend([&empty, base, "--", self.old]);
+        git.run(root, &args)
+    }
+}
+
+/// The counts git gives for a diff of one name, as the list reads them.
+fn numstat(git: &Git, root: &Path, what: &[&str]) -> Result<Vec<u8>> {
+    let mut args = EXACT_NAMES.to_vec();
+    args.extend(["diff", "--numstat", "-z", "--no-renames"]);
+    args.extend(DIFF_FLAGS);
+    args.extend(what);
+    git.run(root, &args)
+}
+
+/// `-` instead of a number is git's "binary".
+fn has_no_counts(numstat: &[u8]) -> bool {
+    numstat.starts_with(b"-\t-\t")
+}
+
+/// The patch of the one entry `path` in `git diff <commit>`, or nothing when git prints none for it. Limiting the
+/// diff to `path` still matches whatever lies beneath it, so the raw records tell which part of the patch is its.
+fn entry_patch(git: &Git, root: &Path, commit: &str, context: &str, path: &str) -> Result<Vec<u8>> {
+    let mut args = EXACT_NAMES.to_vec();
+    args.extend(["diff", "--patch-with-raw", "-z", context, "--no-renames"]);
     args.extend(DIFF_FLAGS);
     args.extend([commit, "--", path]);
-    args.extend(old_path);
     let out = git.run(root, &args)?;
     let (entries, rest) = raw_entries(&out);
+    let Some(at) = entries.iter().position(|entry| entry.path == path) else {
+        return Ok(Vec::new());
+    };
     // An empty record ends the raw part.
     let patch = rest.strip_prefix(b"\0").unwrap_or(rest);
+    if entries.len() == 1 {
+        return Ok(patch.to_vec());
+    }
+    // A name with others beneath it is on one side and they are on the other: additions and deletions, which
+    // print one section each.
     let sections = sections(patch);
-    // A type change prints two files. An entry git lists but has nothing to print for (a file only touched)
-    // makes the counts differ; that is only safe to read when it is the one entry there is.
-    let wanted: usize = entries.iter().map(sections_of).sum();
-    if sections.len() != wanted && !(entries.len() == 1 && sections.is_empty()) {
+    if sections.len() != entries.len() {
         bail!("could not tell which part of git's diff belongs to {path}");
     }
-    let mut next = 0;
-    let mut mine = Vec::new();
-    for entry in &entries {
-        let count = if sections.is_empty() {
-            0
-        } else {
-            sections_of(entry)
-        };
-        if entry.path == path {
-            sections[next..next + count]
-                .iter()
-                .for_each(|part| mine.extend_from_slice(part));
-        }
-        next += count;
-    }
-    Ok(mine)
-}
-
-fn sections_of(entry: &Entry) -> usize {
-    if entry.status == b'T' {
-        2
-    } else {
-        1
-    }
+    Ok(sections[at].to_vec())
 }
 
 /// A patch cut at each `diff ` line. A line of a hunk starts with a space, `+`, `-` or `\`, never with `diff`.
@@ -257,7 +371,8 @@ fn base_size(
     path: &str,
     old_path: Option<&str>,
 ) -> Result<u64> {
-    let mut args = vec!["ls-tree", "-l", "-z", base, "--", path];
+    let mut args = EXACT_NAMES.to_vec();
+    args.extend(["ls-tree", "-l", "-z", base, "--", path]);
     args.extend(old_path);
     let out = git.run(root, &args)?;
     // `<mode> <type> <id> <size>\t<name>`; the size is `-` for anything that is not a blob.
@@ -284,21 +399,14 @@ fn has_line(out: &[u8], prefix: &[u8]) -> bool {
 }
 
 /// The lines of a diff `git` printed. `rerun` prints it again with another amount of context.
-fn from_diff(
-    out: Vec<u8>,
-    disk: &Disk,
-    big: bool,
-    rerun: &dyn Fn(&str) -> Result<Vec<u8>>,
-) -> Result<FileView> {
+fn from_diff(out: Vec<u8>, big: bool, rerun: &dyn Fn(&str) -> Result<Vec<u8>>) -> Result<FileView> {
     if has_line(&out, b"Binary files ") {
         return Ok(FileView::Binary);
     }
-    if !has_line(&out, b"@@ ") {
-        // The same content.
-        let (bytes, truncated) = disk.bytes();
-        return Ok(whole(LineKind::Same, bytes, truncated));
-    }
     let mut lines = hunks(&out);
+    if let [old, new] = sections(&out)[..] {
+        join_type_change(&mut lines, old, new)?;
+    }
     // The context after the last change fills up exactly when lines may follow it: one more line tells.
     if big && trailing_context(&lines) == CONTEXT as usize {
         let wider = hunks(&rerun(&format!("-U{}", CONTEXT + 1))?);
@@ -313,6 +421,52 @@ fn from_diff(
         lines,
         partial: big,
     })
+}
+
+/// A file that became a link, or the reverse, prints as all of one removed and then all of the other added, but
+/// the list counts a line both have as unchanged. A link is one line with no newline after it, so that can only be
+/// the last one.
+fn join_type_change(lines: &mut Vec<Line>, old: &[u8], new: &[u8]) -> Result<()> {
+    let (old, new) = (side(old), side(new));
+    let (olds, news): (Vec<_>, Vec<_>) = (
+        old.split_inclusive(|b| *b == b'\n').collect(),
+        new.split_inclusive(|b| *b == b'\n').collect(),
+    );
+    let (few, many) = if olds.len() < news.len() {
+        (&olds, &news)
+    } else {
+        (&news, &olds)
+    };
+    if few.len() > 1 && few.iter().any(|line| many.contains(line)) {
+        bail!("could not tell which lines a file and its link share");
+    }
+    if few.len() == 1 && few.last() == many.last() {
+        let added = lines.pop();
+        let removed = lines.remove(olds.len() - 1);
+        lines.extend(added.map(|line| Line {
+            kind: LineKind::Same,
+            old: removed.old,
+            ..line
+        }));
+    }
+    Ok(())
+}
+
+/// The content of the only side a patch section has.
+fn side(section: &[u8]) -> Vec<u8> {
+    let mut content = Vec::new();
+    let body = section
+        .split_inclusive(|b| *b == b'\n')
+        .skip_while(|line| !line.starts_with(b"@@ "))
+        .skip(1);
+    for line in body {
+        if line.starts_with(b"\\") {
+            content.pop();
+        } else {
+            content.extend_from_slice(&line[1..]);
+        }
+    }
+    content
 }
 
 /// Stops at the last whole line that keeps the text within `WHOLE_FILE_LIMIT`, and says lines follow.

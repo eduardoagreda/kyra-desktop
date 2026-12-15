@@ -315,8 +315,12 @@ fn names_that_start_with_a_dash_open() {
     }
     // Renamed, and recreated untracked.
     repo.git(&["mv", "--", "-x", "-y"]);
-    // Not similar enough to be a rename: git lists the new name as added.
-    assert_eq!(lines(&view_of(&repo, "-y", Some("-x"))), ["add - 1 two"]);
+    // The pairing is the caller's: with no old name the file is new, with one it is compared with it.
+    assert_eq!(lines(&view_of(&repo, "-y", None)), ["add - 1 two"]);
+    assert_eq!(
+        lines(&view_of(&repo, "-y", Some("-x"))),
+        ["del 1 - one", "add - 1 two"]
+    );
     repo.git(&["rm", "-q", "--cached", "--", "-"]);
     assert_eq!(
         lines(&view_of(&repo, "-", None)),
@@ -420,7 +424,8 @@ fn encode_utf16(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// A repository with one commit, to be a submodule.
+/// A repository with one commit, to be a submodule. Its content is its own, and so is its commit id: two with the
+/// same id would pair as a rename.
 fn inner_repo() -> std::path::PathBuf {
     let inner = tempfile::tempdir().expect("tempdir").keep();
     git_in(&inner, &["init", "-q", "-b", "main"]);
@@ -430,7 +435,7 @@ fn inner_repo() -> std::path::PathBuf {
     ] {
         git_in(&inner, &["config", key, value]);
     }
-    fs::write(inner.join("s.txt"), "1\n").expect("write");
+    fs::write(inner.join("s.txt"), format!("{}\n", inner.display())).expect("write");
     git_in(&inner, &["add", "-A"]);
     git_in(&inner, &["commit", "-q", "-m", "one"]);
     inner
@@ -456,6 +461,67 @@ fn add_submodule(outer: &TestRepo) -> std::path::PathBuf {
     stage_submodule(outer, &inner, "sub");
     outer.commit("add submodule");
     inner
+}
+
+/// The lines `<name> <n>` of `range`.
+fn rows(name: &str, range: std::ops::RangeInclusive<u32>) -> String {
+    range.map(|n| format!("{name} {n}\n")).collect()
+}
+
+/// Three names that a diff limited to one of them pairs differently from the whole one; `change_pairing` moves them.
+fn write_pairing_base(repo: &TestRepo, dir: &str) {
+    repo.write(&format!("{dir}d"), rows("one", 1..=20));
+    repo.write(
+        &format!("{dir}c"),
+        rows("one", 1..=19) + &rows("other", 1..=1),
+    );
+    repo.write(&format!("{dir}e/f"), rows("two", 1..=20));
+    repo.write(&format!("{dir}g/f"), rows("three", 1..=20));
+    repo.write(
+        &format!("{dir}g/g"),
+        rows("three", 1..=17) + &rows("more", 1..=3),
+    );
+}
+
+fn change_pairing(repo: &TestRepo, dir: &str) {
+    let at = |name: &str| format!("{dir}{name}");
+    let path = |name: &str| repo.path().join(at(name));
+    // `c` moves unchanged beneath the deleted `d`, which it resembles.
+    fs::remove_file(path("d")).expect("rm");
+    fs::create_dir(path("d")).expect("mkdir");
+    repo.git(&["mv", &at("c"), &at("d/x")]);
+    // `e/f` moves away unchanged, and a new file `e` resembles it.
+    repo.git(&["mv", &at("e/f"), &at("other")]);
+    let _ = fs::remove_dir(path("e"));
+    repo.write(&at("e"), rows("two", 1..=19) + &rows("fresh", 1..=1));
+    // `g/g` moves away unchanged, and `g/f` becomes `g` with edits that bring it closer to `g/g`.
+    repo.git(&["mv", &at("g/g"), &at("other2")]);
+    repo.git(&["rm", "-q", "--cached", &at("g/f")]);
+    fs::remove_dir_all(path("g")).expect("rm");
+    repo.write(
+        &at("g"),
+        rows("three", 1..=17) + &rows("more", 1..=2) + &rows("last", 1..=1),
+    );
+    repo.git(&["add", &at("d"), &at("e"), &at("g")]);
+}
+
+/// How the list describes `path`: its old name and its counts.
+fn listed(repo: &TestRepo, path: &str) -> (Option<String>, Option<u32>, Option<u32>) {
+    let list = changes(&git(), repo.path()).expect("changes");
+    let entry = list.files.into_iter().find(|f| f.path == path);
+    let entry = entry.unwrap_or_else(|| panic!("{path} is not listed"));
+    (entry.old_path, entry.added, entry.removed)
+}
+
+/// `rows`, as the lines of a view in which only one side has them.
+fn one_sided(kind: &str, text: &str) -> Vec<String> {
+    let numbered = text.lines().zip(1..);
+    numbered
+        .map(|(line, n)| match kind {
+            "add" => format!("add - {n} {line}"),
+            _ => format!("del {n} - {line}"),
+        })
+        .collect()
 }
 
 /// Every listed file, read both ways: the view has the list's counts, or is binary where the list has none.
@@ -562,9 +628,18 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     repo.write("big.dat", dat);
     repo.write("big.nod", numbered(250_000));
     symlink("m.txt", repo.path().join("link")).expect("symlink");
+    // Renamed with an edit through a filter and an encoding, and renamed as is to a name with other attributes.
+    repo.write("ren.drop", format!("drop\n{}", rows("rd", 1..=9)));
+    repo.write("ren.u16", encode_utf16(&rows("ru", 1..=9)));
+    repo.write("attr.nod", "at1\nat2\n");
+    // The old name of a rename, written again.
+    repo.write("src.txt", rows("sr", 1..=9));
+    // A file that holds, as its last line, the target of the link that replaces it.
+    repo.write("f2same.txt", "first\nm.txt");
+    write_pairing_base(&repo, "pair/");
     repo.commit("base");
     let inner = add_submodule(&repo);
-    for name in ["sub2", "sub3", "subr"] {
+    for name in ["sub2", "sub3", "subr", "sub-dirty"] {
         stage_submodule(&repo, &inner_repo(), name);
     }
     repo.commit("more submodules");
@@ -649,6 +724,19 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
     repo.git(&["mv", "lfs.size", "lfs2.size"]);
+    repo.git(&["mv", "ren.drop", "ren2.drop"]);
+    repo.write(
+        "ren2.drop",
+        format!("drop\n{}drop\nnew\n", rows("rd", 1..=9)),
+    );
+    repo.git(&["mv", "ren.u16", "ren2.u16"]);
+    repo.write("ren2.u16", encode_utf16(&rows("ru", 1..=10)));
+    repo.git(&["mv", "attr.nod", "attr.txt"]);
+    repo.git(&["mv", "src.txt", "dst.txt"]);
+    repo.write("src.txt", rows("sr", 1..=8));
+    fs::remove_file(repo.path().join("f2same.txt")).expect("rm");
+    symlink("m.txt", repo.path().join("f2same.txt")).expect("symlink");
+    change_pairing(&repo, "pair/");
     // Staged, new.
     repo.write("s.drop", "keep\ndrop\nkeep2\ndrop2\n");
     repo.write("n.size", b"\x00\x01\x02\x03");
@@ -662,7 +750,12 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
     git_in(&inner, &["commit", "-q", "-a", "-m", "two"]);
     repo.git(&["-C", "sub", "fetch", "-q"]);
     repo.git(&["-C", "sub", "checkout", "-q", "origin/main"]);
+    // Uncommitted work inside a submodule: on top of the moved commit, and alone.
+    repo.write("sub/s.txt", "loose\n");
+    repo.write("sub-dirty/s.txt", "loose\n");
+    repo.write("sub-dirty/new.txt", "loose\n");
     let listed = changes(&git(), repo.path()).expect("changes");
+    assert!(listed.files.iter().all(|f| f.path != "sub-dirty"));
     for path in [
         "sub",
         "b.size",
@@ -697,6 +790,16 @@ fn the_view_agrees_with_the_list_on_every_kind_of_entry() {
         "big.nod",
         "lfs2.size",
         "empty.nod",
+        "ren2.drop",
+        "ren2.u16",
+        "attr.txt",
+        "src.txt",
+        "dst.txt",
+        "f2same.txt",
+        "pair/d",
+        "pair/d/x",
+        "pair/e",
+        "pair/g",
     ] {
         assert!(
             listed.files.iter().any(|f| f.path == path),
@@ -1014,4 +1117,318 @@ fn a_big_file_git_prints_no_hunk_for_is_read_as_git_does() {
     let view = view_of(&repo, "a.size", None);
     assert_eq!(lines(&view).len(), 1, "{view:?}");
     assert!(lines(&view)[0].starts_with("same 1 1 "));
+}
+
+fn pairing_repo() -> TestRepo {
+    let repo = TestRepo::new();
+    write_pairing_base(&repo, "");
+    repo.commit("base");
+    change_pairing(&repo, "");
+    repo
+}
+
+#[test]
+fn a_deletion_is_not_paired_with_a_lookalike_beneath_it_that_came_from_elsewhere() {
+    let repo = pairing_repo();
+    assert_eq!(listed(&repo, "d"), (None, Some(0), Some(20)));
+    assert_eq!(
+        lines(&view_of(&repo, "d", None)),
+        one_sided("del", &rows("one", 1..=20))
+    );
+}
+
+#[test]
+fn a_new_file_is_not_paired_with_a_lookalike_that_went_elsewhere() {
+    let repo = pairing_repo();
+    assert_eq!(listed(&repo, "e"), (None, Some(20), Some(0)));
+    assert_eq!(
+        lines(&view_of(&repo, "e", None)),
+        one_sided("add", &(rows("two", 1..=19) + &rows("fresh", 1..=1)))
+    );
+}
+
+#[test]
+fn a_rename_is_compared_with_the_old_name_the_list_gives_not_a_closer_one() {
+    let repo = pairing_repo();
+    assert_eq!(
+        listed(&repo, "g"),
+        (Some("g/f".to_owned()), Some(3), Some(3))
+    );
+    let mut expected: Vec<String> = (1..=17)
+        .map(|n| format!("same {n} {n} three {n}"))
+        .collect();
+    expected.extend((18..=20).map(|n| format!("del {n} - three {n}")));
+    expected.extend(["add - 18 more 1", "add - 19 more 2", "add - 20 last 1"].map(str::to_owned));
+    assert_eq!(lines(&view_of(&repo, "g", Some("g/f"))), expected);
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn a_deletion_the_list_could_not_pair_for_its_rename_limit_shows_its_lines() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "diff.renameLimit", "1"]);
+    repo.write("d", rows("one", 1..=20));
+    repo.write("z", rows("zed", 1..=20));
+    repo.commit("base");
+    fs::remove_file(repo.path().join("d")).expect("rm");
+    fs::remove_file(repo.path().join("z")).expect("rm");
+    repo.write("d/x", rows("one", 1..=19));
+    repo.write("y", rows("zed", 1..=19));
+    repo.git(&["add", "d", "y"]);
+    assert_eq!(listed(&repo, "d"), (None, Some(0), Some(20)));
+    assert_eq!(
+        lines(&view_of(&repo, "d", None)),
+        one_sided("del", &rows("one", 1..=20))
+    );
+    assert_view_agrees_with_list(&repo);
+}
+
+#[test]
+fn the_old_name_of_a_rename_written_again_is_a_new_file() {
+    let repo = committed(&rows("a", 1..=9));
+    repo.git(&["mv", "f.txt", "g.txt"]);
+    repo.write("f.txt", rows("a", 1..=8));
+    assert_eq!(listed(&repo, "f.txt"), (None, Some(8), Some(0)));
+    assert_eq!(
+        lines(&view_of(&repo, "f.txt", None)),
+        one_sided("add", &rows("a", 1..=8))
+    );
+}
+
+#[test]
+fn a_rename_is_read_where_the_list_reads_it_disk_or_index() {
+    let repo = TestRepo::new();
+    for name in ["sparse", "assumed", "intent", "routes/[...slug]"] {
+        repo.write(name, rows(name, 1..=9));
+    }
+    repo.commit("base");
+    for name in ["sparse", "assumed", "routes/[...slug]"] {
+        let new = format!("{name}2");
+        repo.git(&["mv", name, &new]);
+        repo.write(&new, rows(name, 1..=10));
+        repo.git(&["add", &new]);
+    }
+    // Not on disk by the sparse checkout's choice, and edited behind the index's back.
+    repo.git(&["update-index", "--skip-worktree", "sparse2"]);
+    fs::remove_file(repo.path().join("sparse2")).expect("rm");
+    repo.git(&["update-index", "--assume-unchanged", "assumed2"]);
+    repo.write("assumed2", "something else\n");
+    fs::remove_file(repo.path().join("intent")).expect("rm");
+    repo.write("intent2", rows("intent", 1..=10));
+    repo.git(&["add", "-N", "intent2"]);
+    for name in ["sparse", "assumed", "intent", "routes/[...slug]"] {
+        let new = format!("{name}2");
+        assert_eq!(
+            listed(&repo, &new),
+            (Some(name.to_owned()), Some(1), Some(0))
+        );
+        let mut expected: Vec<String> = (1..=9)
+            .map(|n| format!("same {n} {n} {name} {n}"))
+            .collect();
+        expected.push(format!("add - 10 {name} 10"));
+        assert_eq!(lines(&view_of(&repo, &new, Some(name))), expected);
+    }
+}
+
+#[test]
+fn an_old_name_that_is_not_in_the_base_is_an_error() {
+    let repo = committed("a\n");
+    repo.write("new.txt", "a\n");
+    repo.git(&["add", "new.txt"]);
+    let base = base_of(&repo);
+    let result = file_view(&git(), repo.path(), &base, "new.txt", Some("never.txt"));
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn a_file_and_a_link_that_replaced_it_share_a_line_the_way_the_list_counts_it() {
+    let repo = TestRepo::new();
+    repo.write("plain", "target");
+    repo.write("longer", "a\ntarget");
+    symlink("target", repo.path().join("link")).expect("symlink");
+    repo.commit("base");
+    for name in ["plain", "longer", "link"] {
+        fs::remove_file(repo.path().join(name)).expect("rm");
+    }
+    symlink("target", repo.path().join("plain")).expect("symlink");
+    symlink("target", repo.path().join("longer")).expect("symlink");
+    repo.write("link", "b\ntarget");
+    assert_eq!(listed(&repo, "plain"), (None, Some(0), Some(0)));
+    assert_eq!(lines(&view_of(&repo, "plain", None)), ["same 1 1 target"]);
+    assert_eq!(listed(&repo, "longer"), (None, Some(0), Some(1)));
+    assert_eq!(
+        lines(&view_of(&repo, "longer", None)),
+        ["del 1 - a", "same 2 1 target"]
+    );
+    assert_eq!(listed(&repo, "link"), (None, Some(1), Some(0)));
+    assert_eq!(
+        lines(&view_of(&repo, "link", None)),
+        ["add - 1 b", "same 1 2 target"]
+    );
+}
+
+#[test]
+fn a_binary_the_list_has_no_counts_for_is_binary_even_when_git_prints_no_sign_of_it() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", "*.nod -diff\n");
+    repo.write("a.nod", "one\ntwo\n");
+    for name in ["link.nod", "again.nod"] {
+        symlink("target", repo.path().join(name)).expect("symlink");
+    }
+    repo.commit("base");
+    // Renamed as is: only the old name says binary.
+    repo.git(&["mv", "a.nod", "b.txt"]);
+    // Links that became empty files, one of them no longer in the index.
+    repo.git(&["rm", "-q", "--cached", "again.nod"]);
+    for name in ["link.nod", "again.nod"] {
+        fs::remove_file(repo.path().join(name)).expect("rm");
+        repo.write(name, "");
+    }
+    for (name, old) in [
+        ("b.txt", Some("a.nod")),
+        ("link.nod", None),
+        ("again.nod", None),
+    ] {
+        assert_eq!(listed(&repo, name), (old.map(str::to_owned), None, None));
+        assert_eq!(view_of(&repo, name, old), FileView::Binary, "{name}");
+    }
+}
+
+#[test]
+fn a_recreated_file_with_only_a_new_mode_is_read_as_git_does() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "filter.drop.clean", "sed /drop/d"]);
+    repo.write(".gitattributes", "*.drop filter=drop\n*.nod -diff\n");
+    repo.write("a.drop", "keep\ndrop\nkeep2\n");
+    repo.write("a.nod", "one\n");
+    repo.commit("base");
+    for name in ["a.drop", "a.nod"] {
+        repo.git(&["rm", "-q", "--cached", name]);
+        fs::set_permissions(repo.path().join(name), fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+    }
+    assert_eq!(listed(&repo, "a.drop"), (None, Some(0), Some(0)));
+    assert_eq!(
+        lines(&view_of(&repo, "a.drop", None)),
+        ["same 1 1 keep", "same 2 2 keep2"]
+    );
+    assert_eq!(listed(&repo, "a.nod"), (None, None, None));
+    assert_eq!(view_of(&repo, "a.nod", None), FileView::Binary);
+    // A link has no attributes, so the list counts it even here.
+    fs::remove_file(repo.path().join("a.nod")).expect("rm");
+    symlink("target", repo.path().join("a.nod")).expect("symlink");
+    assert_eq!(listed(&repo, "a.nod"), (None, Some(1), Some(1)));
+    assert_eq!(
+        lines(&view_of(&repo, "a.nod", None)),
+        ["del 1 - one", "add - 1 target"]
+    );
+}
+
+#[test]
+fn a_file_renamed_out_of_a_filter_shows_what_the_base_holds() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "filter.drop.clean", "sed /drop/d"]);
+    repo.write(".gitattributes", "*.drop filter=drop\n");
+    repo.write("a.drop", "keep\ndrop\nkeep2\n");
+    repo.commit("base");
+    // Git takes the renamed file for untouched: it is older than the index, and only its inode time moved.
+    repo.git(&["config", "core.trustctime", "false"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    repo.write("other.txt", "o\n");
+    repo.git(&["add", "other.txt"]);
+    repo.git(&["mv", "a.drop", "b.txt"]);
+    assert_eq!(
+        listed(&repo, "b.txt"),
+        (Some("a.drop".to_owned()), Some(0), Some(0))
+    );
+    assert_eq!(
+        lines(&view_of(&repo, "b.txt", Some("a.drop"))),
+        ["same 1 1 keep", "same 2 2 keep2"]
+    );
+}
+
+#[test]
+fn an_accent_stored_apart_from_its_letter_opens() {
+    let repo = TestRepo::new();
+    let (name, renamed) = ("cafe\u{301}.txt", "the\u{301}.txt");
+    repo.git(&["config", "core.precomposeunicode", "false"]);
+    repo.write(name, rows("a", 1..=9));
+    repo.commit("base");
+    repo.git(&["config", "core.precomposeunicode", "true"]);
+    repo.write(name, rows("a", 1..=10));
+    assert_eq!(listed(&repo, name), (None, Some(1), Some(0)));
+    assert_eq!(
+        lines(&view_of(&repo, name, None)).last().expect("last"),
+        "add - 10 a 10"
+    );
+    repo.git(&["config", "core.precomposeunicode", "false"]);
+    repo.git(&["mv", name, renamed]);
+    repo.git(&["config", "core.precomposeunicode", "true"]);
+    assert_eq!(
+        listed(&repo, renamed),
+        (Some(name.to_owned()), Some(1), Some(0))
+    );
+    assert_eq!(lines(&view_of(&repo, renamed, Some(name))).len(), 10);
+}
+
+#[test]
+fn work_inside_a_submodule_is_not_a_change_of_this_repo_but_its_commit_is() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", "a\n");
+    let inner = add_submodule(&repo);
+    let old = git_in(&inner, &["rev-parse", "HEAD"]);
+    repo.write("sub/s.txt", "loose\n");
+    repo.write("sub/new.txt", "loose\n");
+    assert_eq!(changes(&git(), repo.path()).expect("changes").files, []);
+    assert_eq!(
+        lines(&view_of(&repo, "sub", None)),
+        [format!("same 1 1 Subproject commit {old}")]
+    );
+    // A commit inside it, with loose work left on top.
+    repo.git(&["-C", "sub", "add", "s.txt"]);
+    repo.git(&[
+        "-C",
+        "sub",
+        "-c",
+        "user.name=Kyra Test",
+        "-c",
+        "user.email=kyra@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "two",
+    ]);
+    let new = repo.git(&["-C", "sub", "rev-parse", "HEAD"]);
+    repo.write("sub/s.txt", "more\n");
+    assert_eq!(listed(&repo, "sub"), (None, Some(1), Some(1)));
+    assert_eq!(
+        lines(&view_of(&repo, "sub", None)),
+        [
+            format!("del 1 - Subproject commit {old}"),
+            format!("add - 1 Subproject commit {new}")
+        ]
+    );
+}
+
+#[test]
+fn a_name_that_is_not_utf8_is_an_error_rather_than_gone() {
+    let repo = committed("a\n");
+    let blob = repo.git(&["rev-parse", "HEAD:f.txt"]);
+    // Such a name cannot exist on a Mac's disk, but a commit made elsewhere can hold it.
+    let mut record = format!("100644 blob {blob}\tcaf").into_bytes();
+    record.extend(b"\xe9\0");
+    fs::write(repo.path().join(".git/record"), record).expect("write");
+    let tree = std::process::Command::new("git")
+        .current_dir(repo.path())
+        .args(["mktree", "-z"])
+        .stdin(fs::File::open(repo.path().join(".git/record")).expect("open"))
+        .output()
+        .expect("git");
+    let tree = String::from_utf8(tree.stdout).expect("utf-8");
+    let commit = repo.git(&["commit-tree", "-m", "odd", tree.trim()]);
+    repo.git(&["update-ref", "HEAD", &commit]);
+    repo.git(&["read-tree", "HEAD"]);
+    assert_eq!(listed(&repo, "caf\u{fffd}"), (None, Some(0), Some(1)));
+    let result = file_view(&git(), repo.path(), "HEAD", "caf\u{fffd}", None);
+    assert!(result.is_err(), "{result:?}");
 }

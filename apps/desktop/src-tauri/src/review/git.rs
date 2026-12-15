@@ -38,6 +38,10 @@ const GLOBAL_ARGS: [&str; 11] = [
     "diff.suppressBlankEmpty=false",
 ];
 
+/// Goes before the subcommand when an argument is a name git printed. On a Mac git recomposes the accents of its
+/// arguments, and a name stored with them apart would no longer match itself.
+pub const EXACT_NAMES: [&str; 2] = ["-c", "core.precomposeunicode=false"];
+
 /// Variables that would send git to another repository or change what a diff prints.
 const REDIRECTING: [&str; 12] = [
     "GIT_DIR",
@@ -108,7 +112,10 @@ impl Git {
 
     /// `run` with stdin, accepting the listed exit codes as success.
     pub fn run_with(&self, dir: &Path, args: &[&str], stdin: &[u8], ok: &[i32]) -> Result<Vec<u8>> {
-        let sub = args.first().copied().unwrap_or("(none)");
+        let sub = match args {
+            ["-c", _, sub, ..] | [sub, ..] => sub,
+            [] => "(none)",
+        };
         let mut command = Command::new(&self.bin);
         command
             .args(GLOBAL_ARGS)
