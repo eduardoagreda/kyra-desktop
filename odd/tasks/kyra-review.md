@@ -36,8 +36,9 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | ID | Specs | Plan | Riesgo | Ruta | Estado | Commit |
 |---|---|---|---|---|---|---|
 | T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | delegada | hecha | `bc7af35` |
-| T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | hecha; revisión nativa pendiente | `965d9e4`, `6fe6759` |
-| T3 | S2 | Task 3: un archivo completo | none | delegada | hecha; revisión nativa pendiente | `c325440`, `335a575`, `d75c888`, `f166172`, `0dc0a7e`, `9b39256` |
+| T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | hecha; revisión nativa aprobada | `965d9e4`, `6fe6759` |
+| T3 | S2 | Task 3: un archivo completo | none | delegada | hecha; revisión nativa aprobada | `c325440`, `335a575`, `d75c888`, `f166172`, `0dc0a7e`, `9b39256` |
+| T3b | S2, S8 | Corregir los avisos de la revisión nativa y los menores de T2 y T3 | item 4 (procesos y esperas) | delegada | en curso | |
 | T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | pendiente | |
 | T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | pendiente | |
 | T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | pendiente | |
@@ -72,4 +73,5 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L17 (2026-12-15):** tramo 1 (ejecutar git, 305 líneas, `5015977` en la rama local `REVIEW-Kyra_review_slices`). Gentle AI lo evaluó de riesgo medio y no exigía revisión; se hace por pedido del autor, que la autorizó. En curso, con los enfoques de fallas y de lógica.
 - **L18 (2026-12-15):** revisión nativa de T2 y T3 en 6 tramos (`5015977`, `df490d2`, `2aa524a`, `03d3abb`, `d48b213`, `3a5e2fe`), cada uno autorizado por el autor. Los tramos 1 a 5 quedaron aprobados, sin hallazgos que obliguen a corregir y con 30 avisos (algunos repetidos o ya cubiertos por otro tramo); el 6 está en revisión. El último tramo es idéntico a `9b39256` en `apps/desktop/src-tauri`.
 - **L19 (2026-12-15, autor, verbatim):** "Que terminemos los 6 tramos vamos a implmentar todas las correcciones". Los avisos se corrigen antes de T4, no en la revisión final.
-- **Siguiente paso:** cerrar el tramo 6 e implementar las correcciones de los avisos.
+- **L20 (2026-12-15):** el tramo 6 quedó aprobado, con 2 avisos. Cerrada la revisión nativa de T2 y T3. Las correcciones van como T3b; el detalle, en `.superpowers/sdd/plan/task-3b-brief.md`.
+- **Siguiente paso:** T3b, y la revisión nativa de sus tramos.
