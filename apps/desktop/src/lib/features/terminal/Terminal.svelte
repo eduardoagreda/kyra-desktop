@@ -1,0 +1,132 @@
+<script lang="ts">
+  import { FitAddon } from "@xterm/addon-fit";
+  import { Terminal } from "@xterm/xterm";
+  import "@xterm/xterm/css/xterm.css";
+  import { onMount } from "svelte";
+  import { terminalFont, terminalTheme } from "../../platform/theme";
+  import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
+  import { encodeBinary, encodeInput } from "./input";
+  import { lineJump, wordJump } from "./keys";
+  import { createTerminalSession } from "./session";
+  import { useShellWidths, WIDTH_OPTIONS } from "./widths";
+
+  let {
+    sessionId,
+    exited,
+    onExited,
+  }: { sessionId: string; exited: boolean; onExited: (code: number | null) => void } = $props();
+
+  let host: HTMLDivElement;
+  let problem = $state<string | null>(null);
+  let finished = $state<string | null>(null);
+  let restoring = $state(false);
+
+  onMount(() => {
+    const term = new Terminal({ scrollback: 10000, theme: terminalTheme, ...terminalFont, ...WIDTH_OPTIONS });
+    useShellWidths(term);
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(host);
+    fit.fit();
+
+    const session = createTerminalSession({
+      terminal: {
+        write: (data, parsed) => term.write(data, parsed),
+        size: () => ({ cols: term.cols, rows: term.rows }),
+      },
+      backend: {
+        attach: (onEvent) => sessionAttach(sessionId, onEvent),
+        detach: () => sessionDetach(sessionId),
+        input: (bytes) => sessionInput(sessionId, bytes),
+        resize: (cols, rows) => sessionResize(sessionId, cols, rows),
+        exists: async () => (await sessionList()).some((s) => s.id === sessionId),
+      },
+      view: {
+        problem: (text) => (problem = text),
+        finished: (text) => (finished = text),
+        restoring: (on) => (restoring = on),
+        exited: onExited,
+      },
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      alreadyExited: exited,
+    });
+
+    term.attachCustomKeyEventHandler((ev) => {
+      const sequence = wordJump(ev) ?? lineJump(ev);
+      if (sequence === null) return true;
+      ev.preventDefault();
+      session.type(encodeInput(sequence));
+      return false;
+    });
+    const input = term.onData((data) => session.type(encodeInput(data)));
+    const binary = term.onBinary((data) => session.type(encodeBinary(data)));
+    const resize = term.onResize(({ cols, rows }) => session.resize(cols, rows));
+    const observer = new ResizeObserver(() => fit.fit());
+    observer.observe(host);
+
+    session.start();
+    term.focus();
+
+    return () => {
+      session.dispose();
+      observer.disconnect();
+      input.dispose();
+      binary.dispose();
+      resize.dispose();
+      term.dispose();
+    };
+  });
+</script>
+
+<div class="terminal">
+  <div class="screen" bind:this={host}></div>
+  {#if restoring && !finished}
+    <p class="status" role="status">Restoring…</p>
+  {/if}
+  {#if finished}
+    <p class="banner error" role="alert">{finished}</p>
+  {:else if problem}
+    <p class="banner error" role="alert">{problem}</p>
+  {/if}
+</div>
+
+<style>
+  .terminal {
+    position: relative;
+    height: 100%;
+    min-width: 0;
+    background: var(--k-canvas);
+  }
+  .screen {
+    height: 100%;
+    padding: 4px;
+    box-sizing: border-box;
+  }
+  /* Bottom-left: toasts own the window's bottom-right corner. */
+  .banner {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    margin: 0;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font: 12px ui-monospace, monospace;
+  }
+  .status {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    margin: 0;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font: 12px ui-monospace, monospace;
+    background: var(--k-raised);
+    color: var(--k-text);
+    pointer-events: none;
+  }
+  .error {
+    background: var(--k-danger);
+    color: var(--k-text);
+  }
+</style>

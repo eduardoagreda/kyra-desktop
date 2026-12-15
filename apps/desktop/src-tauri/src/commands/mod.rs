@@ -1,0 +1,9 @@
+//! Thin Tauri adapters over `DaemonClient`.
+
+pub mod agents;
+pub mod defaults;
+pub mod folder;
+pub mod preferences;
+pub mod quit;
+pub mod session;
+pub mod suggest;

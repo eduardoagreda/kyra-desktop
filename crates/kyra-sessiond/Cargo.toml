@@ -1,0 +1,18 @@
+[package]
+name = "kyra-sessiond"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kyra-protocol = { path = "../kyra-protocol" }
+portable-pty.workspace = true
+anyhow.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+time = { workspace = true, features = ["parsing"] }
