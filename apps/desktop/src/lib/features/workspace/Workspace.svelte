@@ -1,15 +1,24 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
+    agentStop,
+    agentSummary,
     appDefaults,
+    appQuit,
     folderSuggestions,
     onCloseView,
+    onQuitRequested,
+    preferencesLoad,
+    preferencesSave,
     sessionCreate,
     sessionForget,
     sessionList,
     sessionRestore,
   } from "../../platform/tauri";
   import LaneList from "../lanes/LaneList.svelte";
+  import { laneTitle } from "../lanes/place";
+  import QuitDialog from "../quit/QuitDialog.svelte";
+  import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import FolderInput from "./FolderInput.svelte";
@@ -49,6 +58,21 @@
   };
 
   const lanes = $derived(current.lanes.lanes);
+
+  let quitDialog = $state<QuitDialogState | null>(null);
+  const quit = createQuitFlow({
+    agents: agentSummary,
+    stop: agentStop,
+    exit: appQuit,
+    load: preferencesLoad,
+    save: preferencesSave,
+    show: (dialog) => (quitDialog = dialog),
+    notify: toasts.push,
+  });
+  const titleOf = (sessionId: string) => {
+    const lane = lanes.find((l) => l.id === sessionId);
+    return lane ? laneTitle(lane, home) : "terminal";
+  };
   const shown = $derived(current.view.shown);
 
   onMount(() => {
@@ -66,10 +90,15 @@
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
     const stopListening = workspace.listenForClose(onCloseView);
+    const stopQuitListening = onQuitRequested(() => void quit.requested()).catch((cause) => {
+      toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
     return () => {
       window.removeEventListener("focus", refresh);
       stopAutoRefresh();
       stopListening.then((stop) => stop());
+      stopQuitListening.then((stop) => stop());
     };
   });
 </script>
@@ -100,6 +129,15 @@
     {/each}
   </section>
 </div>
+
+{#if quitDialog}
+  <QuitDialog
+    agents={quitDialog.agents}
+    {titleOf}
+    onConfirm={(choice) => void quit.confirm(choice)}
+    onCancel={quit.cancel}
+  />
+{/if}
 
 <Toasts toasts={toastList} onDismiss={toasts.dismiss} onHover={toasts.hover} />
 

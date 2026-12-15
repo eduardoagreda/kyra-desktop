@@ -24,6 +24,9 @@ export type SessionInfo = {
   git?: GitPlace | null;
 };
 
+/** An agent in front of a running session and what it and its processes weigh. */
+export type AgentInfo = { session_id: string; name: string; footprint_kib: number };
+
 export type SpawnSpec = {
   command: string[];
   cwd: string;
@@ -47,3 +50,6 @@ export type AttachEvent =
   | { event: "Ended"; data: { reason: string } };
 
 export type Defaults = { shell: string; home: string };
+
+/** What Cmd+Q does, from the app's own preferences file. */
+export type Preferences = { confirmQuit: boolean; stopAgents: boolean };
