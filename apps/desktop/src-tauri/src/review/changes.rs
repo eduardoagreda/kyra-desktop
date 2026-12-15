@@ -13,6 +13,8 @@ use std::path::Path;
 const COUNT_LIMIT: u64 = 1024 * 1024;
 /// Git's own test for binary: a NUL in the first 8000 bytes.
 const BINARY_SNIFF: usize = 8000;
+/// Keeps a diff to plain text: no user-configured external tool, no filter, no color.
+pub(super) const DIFF_FLAGS: [&str; 3] = ["--no-ext-diff", "--no-textconv", "--no-color"];
 /// The main-branch candidates after `origin/HEAD`, best first.
 const MAIN_REFS: [&str; 4] = [
     "refs/remotes/origin/main",
@@ -207,20 +209,9 @@ struct Entry {
 /// `diff --raw --numstat -z` against `commit`: raw records (`:<modes> <ids> <status>` then the path, or two for
 /// a rename), followed by numstat records (`<added>\t<removed>\t<path>`, or an empty path then two for a rename).
 fn diff_entries(git: &Git, root: &Path, commit: &str) -> Result<Vec<Entry>> {
-    let args = [
-        "diff",
-        "--raw",
-        "--numstat",
-        "-z",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--no-relative",
-        "--submodule=short",
-        "-M",
-        commit,
-        "--",
-    ];
+    let mut args = vec!["diff", "--raw", "--numstat", "-z"];
+    args.extend(DIFF_FLAGS);
+    args.extend(["--no-relative", "--submodule=short", "-M", commit, "--"]);
     let out = git.run(root, &args)?;
     let mut tokens = out.split(|b| *b == 0).filter(|t| !t.is_empty());
     let mut next = tokens.next();
@@ -287,18 +278,9 @@ fn recreated_counts(
 ) -> Result<Option<(Option<u32>, Option<u32>)>> {
     let blob = git.run(root, &["cat-file", "blob", &format!("{commit}:{path}")])?;
     // `-` reads one side from stdin: the base content never touches the disk.
-    let args = [
-        "diff",
-        "--no-index",
-        "--numstat",
-        "-z",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--",
-        "-",
-        path,
-    ];
+    let mut args = vec!["diff", "--no-index", "--numstat", "-z"];
+    args.extend(DIFF_FLAGS);
+    args.extend(["--", "-", path]);
     let out = git.run_with(root, &args, &blob, &[0, 1])?;
     let Some(record) = out.split(|b| *b == 0).find(|t| !t.is_empty()) else {
         return Ok(None);
