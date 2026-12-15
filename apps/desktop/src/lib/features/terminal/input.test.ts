@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createInputGate, encodeBinary, encodeInput } from "./input";
+import { createInputGate, createInputQueue, encodeBinary, encodeInput } from "./input";
 
 test("encodeInput passes control and multibyte input through untouched", () => {
   expect(Array.from(encodeInput("\x03\x1b[A€"))).toEqual([0x03, 0x1b, 0x5b, 0x41, 0xe2, 0x82, 0xac]);
@@ -24,4 +24,47 @@ test("the input gate drops xterm's replies to a replay and forwards input once o
   gate.open();
   gate.forward("\x03");
   expect(sent).toEqual(["ls\r", "\x03"]);
+});
+
+test("the input queue sends one input at a time, in the order typed", async () => {
+  const sent: string[] = [];
+  const pending: (() => void)[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const push = createInputQueue(
+    (data: string) =>
+      new Promise<void>((resolve) => {
+        sent.push(data);
+        maxInFlight = Math.max(maxInFlight, ++inFlight);
+        pending.push(() => {
+          inFlight--;
+          resolve();
+        });
+      }),
+    () => {},
+  );
+  const typed = Array.from({ length: 200 }, (_, i) => `k${i}`);
+  typed.forEach(push);
+  while (sent.length < typed.length || pending.length > 0) {
+    await Promise.resolve();
+    pending.shift()?.();
+  }
+  expect(sent).toEqual(typed);
+  expect(maxInFlight).toBe(1);
+});
+
+test("a failed input is reported and the inputs after it still go out", async () => {
+  const sent: string[] = [];
+  const errors: unknown[] = [];
+  const push = createInputQueue(
+    async (data: string) => {
+      sent.push(data);
+      if (data === "b") throw new Error("broken pipe");
+    },
+    (error) => errors.push(error),
+  );
+  ["a", "b", "c"].forEach(push);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(sent).toEqual(["a", "b", "c"]);
+  expect(errors.map(String)).toEqual(["Error: broken pipe"]);
 });
