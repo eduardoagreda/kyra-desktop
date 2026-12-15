@@ -51,7 +51,7 @@ impl std::fmt::Display for DaemonRefusal {
 impl std::error::Error for DaemonRefusal {}
 
 /// Runs a blocking daemon call off the async runtime.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T, CommandError> {
     tauri::async_runtime::spawn_blocking(work)
@@ -61,7 +61,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Turns the daemon's `Error` reply into a Rust error.
-fn reply(message: Message) -> Result<Message> {
+pub(super) fn reply(message: Message) -> Result<Message> {
     match message {
         Message::Error { code, message } => Err(DaemonRefusal { code, message }.into()),
         other => Ok(other),

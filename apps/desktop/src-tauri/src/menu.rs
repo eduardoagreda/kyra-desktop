@@ -1,4 +1,5 @@
-//! The app menu: the standard macOS items, except that Cmd+W closes the shown view instead of the window.
+//! The app menu: the standard macOS items, except that Cmd+W closes the shown view instead of the window
+//! and Cmd+Q asks the frontend to confirm instead of quitting.
 
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Runtime};
@@ -8,6 +9,11 @@ pub const CLOSE_VIEW_ID: &str = "close-view";
 pub const CLOSE_VIEW_EVENT: &str = "close-view";
 pub const CLOSE_VIEW_ACCELERATOR: &str = "CmdOrCtrl+W";
 
+/// Menu id of Quit; the frontend listens for `QUIT_REQUESTED_EVENT`, confirms, then exits the app itself.
+pub const QUIT_REQUESTED_ID: &str = "quit-requested";
+pub const QUIT_REQUESTED_EVENT: &str = "quit-requested";
+pub const QUIT_ACCELERATOR: &str = "CmdOrCtrl+Q";
+
 /// One menu entry. There is deliberately no Close Window: on Kyra's single window it quits the app.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Entry {
@@ -15,6 +21,7 @@ pub enum Entry {
     Hide,
     HideOthers,
     ShowAll,
+    /// Emits `QUIT_REQUESTED_EVENT` on `QUIT_ACCELERATOR`; Dock Quit and logout still quit natively.
     Quit,
     Undo,
     Redo,
@@ -48,8 +55,9 @@ pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
 
 /// Builds `layout` with Tauri's items; needs a running app, so only `layout` is unit-tested.
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let app_name = app.package_info().name.clone();
     let mut menu = MenuBuilder::new(app);
-    for (title, entries) in layout(&app.package_info().name) {
+    for (title, entries) in layout(&app_name) {
         let mut submenu = SubmenuBuilder::new(app, title);
         for entry in entries {
             submenu = match entry {
@@ -57,7 +65,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 Entry::Hide => submenu.hide(),
                 Entry::HideOthers => submenu.hide_others(),
                 Entry::ShowAll => submenu.show_all(),
-                Entry::Quit => submenu.quit(),
+                Entry::Quit => submenu.item(
+                    &MenuItemBuilder::with_id(QUIT_REQUESTED_ID, format!("Quit {app_name}"))
+                        .accelerator(QUIT_ACCELERATOR)
+                        .build(app)?,
+                ),
                 Entry::Undo => submenu.undo(),
                 Entry::Redo => submenu.redo(),
                 Entry::Cut => submenu.cut(),
@@ -79,11 +91,20 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     menu.build()
 }
 
-/// Forwards the Close item to the frontend; every other item is handled natively.
+/// The frontend event a menu item forwards to; `None` for the items handled natively.
+pub fn forwarded_event(id: &str) -> Option<&'static str> {
+    match id {
+        CLOSE_VIEW_ID => Some(CLOSE_VIEW_EVENT),
+        QUIT_REQUESTED_ID => Some(QUIT_REQUESTED_EVENT),
+        _ => None,
+    }
+}
+
+/// Forwards Close and Quit to the frontend; every other item is handled natively.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    if id == CLOSE_VIEW_ID {
-        if let Err(error) = app.emit(CLOSE_VIEW_EVENT, ()) {
-            eprintln!("kyra: cannot forward Close to the window: {error}");
+    if let Some(event) = forwarded_event(id) {
+        if let Err(error) = app.emit(event, ()) {
+            eprintln!("kyra: cannot forward {id} to the window: {error}");
         }
     }
 }
@@ -102,6 +123,16 @@ mod tests {
         assert_eq!(CLOSE_VIEW_ACCELERATOR, "CmdOrCtrl+W");
         assert_eq!(CLOSE_VIEW_ID, "close-view");
         assert_eq!(CLOSE_VIEW_EVENT, "close-view");
+    }
+
+    #[test]
+    fn exactly_one_quit_item_is_bound_to_cmd_q_and_asks_the_frontend() {
+        assert_eq!(entries().iter().filter(|e| **e == Entry::Quit).count(), 1);
+        assert_eq!(QUIT_ACCELERATOR, "CmdOrCtrl+Q");
+        assert_eq!(forwarded_event(QUIT_REQUESTED_ID), Some("quit-requested"));
+        assert_eq!(forwarded_event(CLOSE_VIEW_ID), Some("close-view"));
+        let native = ["about", "hide", "copy", "paste", ""];
+        assert_eq!(native.iter().filter(|id| forwarded_event(id).is_some()).count(), 0);
     }
 
     #[test]
