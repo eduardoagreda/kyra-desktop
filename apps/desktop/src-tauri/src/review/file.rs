@@ -8,6 +8,10 @@
 //! They differ in two places. An empty file is text with no lines, even where git calls its kind binary and the list
 //! has no counts. And the list does not count an untracked file that is too big or past its budget, while the view
 //! shows what it can of the one it is asked for.
+//!
+//! A file git cannot compare (it may not read it, its required filter fails, or its old content is not on this computer)
+//! is listed without counts as a binary is, but its view is an error that says why. In a repo with many of those, the
+//! list may stop looking before it has counted every other file; the view still shows them.
 
 use super::changes::{
     empty_tree, is_deleted, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,

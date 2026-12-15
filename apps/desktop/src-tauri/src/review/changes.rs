@@ -1,10 +1,14 @@
 //! What a branch changed: from where it left the main branch up to what is on disk, untracked files included.
+//!
+//! Git fails as a whole for one file it cannot compare: one it may not read, whose required filter fails, or whose old
+//! content is not on this computer. Then the files are asked for in parts (`Comparison::in_parts`), so that only those
+//! are listed without counts.
 
 use super::file::{is_binary, open_regular, WHOLE_FILE_LIMIT};
-use super::git::Git;
+use super::git::{Failed, Git, EXACT_NAMES};
 use anyhow::{Context, Result};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -25,8 +29,14 @@ pub(super) const DIFF_FLAGS: [&str; 5] = [
 ];
 /// The renames the list finds: git's own defaults, whatever the config says.
 const RENAMES: [&str; 2] = ["-M", "-l1000"];
+/// The most runs of git one comparison spends on finding the files it cannot compare. What is left then has no counts.
+const PARTS: usize = 32;
+/// The most bytes of names one run is given. A Mac takes 1 MiB of arguments and environment.
+const NAMES_LIMIT: usize = 400 * 1024;
 /// Uncommitted work inside a submodule is not a change of this repo; a new commit checked out in it is.
 const IGNORE_DIRTY: &str = "--ignore-submodules=dirty";
+/// The mode of a submodule.
+const SUBMODULE: u32 = 0o160000;
 /// The main-branch candidates after `origin/HEAD`, best first.
 const MAIN_REFS: [&str; 4] = [
     "refs/remotes/origin/main",
@@ -63,8 +73,8 @@ pub struct ChangedFile {
     pub old_path: Option<String>,
     pub kind: ChangeKind,
     pub uncommitted: bool,
-    /// `None` for a binary, a file that cannot be read, or an untracked file over `WHOLE_FILE_LIMIT` or past
-    /// `UNTRACKED_BUDGET`.
+    /// `None` for a binary, a file git could not compare, or an untracked file that cannot be read, is over
+    /// `WHOLE_FILE_LIMIT` or is past `UNTRACKED_BUDGET`.
     pub added: Option<u32>,
     pub removed: Option<u32>,
     /// Changes whenever the file on disk does: "<mtime ns>:<size>", or "gone".
@@ -153,9 +163,9 @@ pub fn base(git: &Git, root: &Path) -> Result<Base> {
 
 pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
     let base = base(git, root)?;
-    let loose = uncommitted_paths(git, root)?;
     let untracked = untracked_paths(git, root)?;
-    let entries = diff_entries(git, root, &[RENAMES[0], RENAMES[1], &base.commit, "--"])?;
+    let loose = uncommitted_paths(git, root, &untracked)?;
+    let entries = Comparison::with(git, root, &base.commit).entries()?;
     // Deleted from the index but present on disk: a modification, or nothing if the file is the base's.
     let lost: Vec<&Entry> = entries
         .iter()
@@ -222,6 +232,10 @@ pub(super) struct Entry {
     /// The new side is the file on disk; otherwise the index answers for it (nothing changed since, or git was
     /// told not to look).
     pub(super) on_disk: bool,
+    /// Both sides are the same content: only the mode or the name changed.
+    same_content: bool,
+    /// Git compared it. Without counts it is then a binary.
+    compared: bool,
     counts: Counts,
 }
 
@@ -258,27 +272,22 @@ pub(super) fn raw_entries(out: &[u8]) -> (Vec<Entry>, &[u8]) {
             path,
             old_path,
             kind,
-            old_mode: std::str::from_utf8(field(0))
-                .ok()
-                .and_then(|mode| u32::from_str_radix(mode, 8).ok())
-                .unwrap_or(0),
+            old_mode: mode(field(0)),
             old_id: field(2).to_vec(),
-            is_submodule: field(1) == b"160000",
+            is_submodule: mode(field(1)) == SUBMODULE,
             on_disk: field(3).iter().all(|b| *b == b'0'),
+            same_content: field(2) == field(3),
+            compared: true,
             counts: (None, None),
         });
     }
     (entries, rest)
 }
 
-/// The entries of `diff --raw --numstat -z <what>`: raw records, followed by numstat records
-/// (`<added>\t<removed>\t<path>`, or an empty path then two for a rename).
-fn diff_entries(git: &Git, root: &Path, what: &[&str]) -> Result<Vec<Entry>> {
-    let mut args = vec!["diff", "--raw", "--no-abbrev", "--numstat", "-z"];
-    args.extend(DIFF_FLAGS);
-    args.extend(what);
-    let out = git.run(root, &args)?;
-    let (mut entries, rest) = raw_entries(&out);
+/// What `diff --raw --numstat -z` prints: raw records, followed by numstat records (`<added>\t<removed>\t<path>`, or an
+/// empty path then two for a rename), by the (new) path.
+fn counted(out: &[u8]) -> (Vec<Entry>, HashMap<Vec<u8>, Counts>) {
+    let (entries, rest) = raw_entries(out);
     let mut tokens = rest.split(|b| *b == 0).filter(|t| !t.is_empty());
     let mut counts = HashMap::new();
     while let Some(record) = tokens.next() {
@@ -290,29 +299,233 @@ fn diff_entries(git: &Git, root: &Path, what: &[&str]) -> Result<Vec<Entry>> {
         } else {
             path
         };
-        counts.insert(path, (count(added), count(removed)));
+        counts.insert(path.to_vec(), (count(added), count(removed)));
     }
-    // Without a numstat record the content is the base's and only the timestamp differs (`diff` still lists it
-    // when it may not refresh the index): not a change.
-    entries.retain_mut(|entry| match counts.get(entry.path.as_slice()) {
+    (entries, counts)
+}
+
+/// Gives each entry its counts. Without a numstat record the content is the base's and only the timestamp differs
+/// (`diff` still lists it when it may not refresh the index): not a change.
+fn keep_counted(entries: &mut Vec<Entry>, counts: &HashMap<Vec<u8>, Counts>) {
+    entries.retain_mut(|entry| match counts.get(&entry.path) {
         Some(found) => {
             entry.counts = *found;
             true
         }
         None => false,
     });
-    Ok(entries)
+}
+
+/// `None` when git ran and failed; any other error is still one.
+fn unless_failed<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is::<Failed>() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// A `git diff` of what is on disk with a commit, renames included, or with the index, without them.
+struct Comparison<'a> {
+    git: &'a Git,
+    root: &'a Path,
+    commit: Option<&'a str>,
+}
+
+impl<'a> Comparison<'a> {
+    fn with(git: &'a Git, root: &'a Path, commit: &'a str) -> Self {
+        Comparison {
+            git,
+            root,
+            commit: Some(commit),
+        }
+    }
+
+    fn with_index(git: &'a Git, root: &'a Path) -> Self {
+        Comparison {
+            git,
+            root,
+            commit: None,
+        }
+    }
+
+    /// `settings` go before `diff`. No `paths` is all of them.
+    fn diff(&self, settings: &[&str], what: &[&str], paths: &[&[u8]]) -> Result<Vec<u8>> {
+        let mut args = settings.to_vec();
+        args.extend(["diff", "--raw", "--no-abbrev", "-z"]);
+        args.extend(DIFF_FLAGS);
+        args.extend(what);
+        args.extend(self.commit);
+        args.push("--");
+        self.git.run_on(self.root, &args, paths)
+    }
+
+    fn entries(&self) -> Result<Vec<Entry>> {
+        let what: &[&str] = match self.commit {
+            Some(_) => &["--numstat", RENAMES[0], RENAMES[1]],
+            None => &["--numstat", "--no-renames"],
+        };
+        let out = match self.diff(&[], what, &[]) {
+            Ok(out) => out,
+            // Not even in parts: the first answer says why.
+            Err(error) if error.is::<Failed>() => {
+                return unless_failed(self.in_parts())?.ok_or(error)
+            }
+            Err(error) => return Err(error),
+        };
+        let (mut entries, counts) = counted(&out);
+        keep_counted(&mut entries, &counts);
+        Ok(entries)
+    }
+
+    /// The same entries when git cannot compare them all. The names come first and take no content; then the counts,
+    /// halving each group git fails for; then the renames among the files it can read. A file it cannot read has no
+    /// counts and is never part of a rename.
+    fn in_parts(&self) -> Result<Vec<Entry>> {
+        let mut entries = self.names()?;
+        let mut unknown = self.unreadable(&entries)?;
+        let paths = entries.iter().map(|entry| &entry.path[..]);
+        let paths: Vec<&[u8]> = paths.filter(|path| !unknown.contains(path)).collect();
+        let mut groups = self.groups(&paths)?;
+        let mut counts = HashMap::new();
+        for _ in 0..PARTS {
+            let Some(mut group) = groups.pop_front() else {
+                break;
+            };
+            match unless_failed(self.diff(&EXACT_NAMES, &["--numstat", "--no-renames"], &group))? {
+                Some(out) => counts.extend(counted(&out).1),
+                None if group.len() == 1 => unknown.extend(group),
+                None => {
+                    let half = group.split_off(group.len() / 2);
+                    groups.extend([group, half]);
+                }
+            }
+        }
+        unknown.extend(groups.into_iter().flatten());
+        let unknown: HashSet<Vec<u8>> = unknown.into_iter().map(<[u8]>::to_vec).collect();
+        for path in &unknown {
+            counts.insert(path.clone(), (None, None));
+        }
+        keep_counted(&mut entries, &counts);
+        for entry in &mut entries {
+            entry.compared = !unknown.contains(&entry.path);
+        }
+        if self.commit.is_some() {
+            self.pair(&mut entries, &unknown)?;
+        }
+        Ok(entries)
+    }
+
+    /// Every entry, without counts or renames. To name what changed git can still need the filters, for a file written
+    /// in the same second as the index: they are off here.
+    fn names(&self) -> Result<Vec<Entry>> {
+        let list = ["config", "--name-only", "-z", "--get-regexp", "^filter\\."];
+        let keys = self.git.run_with(self.root, &list, &[], &[0, 1])?;
+        let drivers: BTreeSet<&str> = keys
+            .split(|b| *b == 0)
+            .filter_map(|key| std::str::from_utf8(key).ok()?.rsplit_once('.'))
+            .map(|(driver, _)| driver)
+            .collect();
+        let off: Vec<String> = drivers
+            .iter()
+            .flat_map(|driver| {
+                ["clean=", "process=", "required=false"].map(|set| format!("{driver}.{set}"))
+            })
+            .collect();
+        let off: Vec<&str> = off.iter().flat_map(|set| ["-c", set.as_str()]).collect();
+        Ok(raw_entries(&self.diff(&off, &["--no-renames"], &[])?).0)
+    }
+
+    /// The paths git is sure to fail for: files it may not read, and those whose old content is not here.
+    fn unreadable<'e>(&self, entries: &'e [Entry]) -> Result<HashSet<&'e [u8]>> {
+        let on_disk: Vec<&Entry> = entries.iter().filter(|entry| entry.on_disk).collect();
+        let (_, mut found) = readable(self.root, &on_disk);
+        let ids = lines(entries.iter().map(|entry| &entry.old_id[..]), b'\n');
+        let objects = ["cat-file", "--batch-check"];
+        let objects = self.git.run_with(self.root, &objects, &ids, &[0])?;
+        let missing: HashSet<&[u8]> = objects
+            .split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_suffix(b" missing"))
+            .collect();
+        found.extend(entries.iter().filter(|entry| {
+            // An addition has no old content, and a submodule's commit is never here.
+            let is_needed = entry.kind != ChangeKind::Added && entry.old_mode != SUBMODULE;
+            is_needed && !entry.same_content && missing.contains(&entry.old_id[..])
+        }));
+        Ok(found.into_iter().map(|entry| &entry.path[..]).collect())
+    }
+
+    /// `paths` to count together: those with a filter, which may fail, apart from the rest.
+    fn groups<'e>(&self, paths: &[&'e [u8]]) -> Result<VecDeque<Vec<&'e [u8]>>> {
+        let names = lines(paths.iter().copied(), 0);
+        let filters = ["check-attr", "-z", "--stdin", "filter"];
+        let filters = self.git.run_with(self.root, &filters, &names, &[0])?;
+        // `<path>`, `filter`, `<value>`.
+        let fields: Vec<&[u8]> = filters.split(|b| *b == 0).collect();
+        let filtered: HashSet<&[u8]> = fields
+            .chunks(3)
+            .filter(|f| f.len() == 3 && !matches!(f[2], b"unspecified" | b"unset"))
+            .map(|f| f[0])
+            .collect();
+        let (last, first): (Vec<_>, Vec<_>) = paths
+            .iter()
+            .copied()
+            .partition(|path| filtered.contains(path));
+        let mut groups = VecDeque::new();
+        for paths in [first, last] {
+            let mut size = NAMES_LIMIT;
+            for path in paths {
+                size += path.len() + 1;
+                if size > NAMES_LIMIT {
+                    groups.push_back(Vec::new());
+                    size = path.len() + 1;
+                }
+                groups.back_mut().expect("just added").push(path);
+            }
+        }
+        Ok(groups)
+    }
+
+    /// Joins the deletions and additions that are renames. When git cannot tell, they stay apart.
+    fn pair(&self, entries: &mut Vec<Entry>, unknown: &HashSet<Vec<u8>>) -> Result<()> {
+        let is_side = |entry: &&Entry| {
+            matches!(entry.kind, ChangeKind::Added | ChangeKind::Deleted)
+                && !unknown.contains(&entry.path)
+        };
+        let sides: Vec<&[u8]> = entries
+            .iter()
+            .filter(is_side)
+            .map(|entry| &entry.path[..])
+            .collect();
+        if sides.is_empty() || size_of(&sides) > NAMES_LIMIT {
+            return Ok(());
+        }
+        let what = ["--numstat", RENAMES[0], RENAMES[1]];
+        let Some(out) = unless_failed(self.diff(&EXACT_NAMES, &what, &sides))? else {
+            return Ok(());
+        };
+        let (mut pairs, counts) = counted(&out);
+        keep_counted(&mut pairs, &counts);
+        pairs.retain(|entry| entry.kind == ChangeKind::Renamed);
+        let joined: HashSet<&[u8]> = pairs
+            .iter()
+            .flat_map(|pair| [Some(&pair.path[..]), pair.old_path.as_deref()])
+            .flatten()
+            .collect();
+        entries.retain(|entry| !joined.contains(&entry.path[..]));
+        entries.extend(pairs);
+        Ok(())
+    }
 }
 
 /// Does the list see `path` as deleted? Not when git paired it with the new name of a rename: then whatever is at
 /// `path` now is a file of its own. Only the whole diff knows.
 pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &[u8]) -> Result<bool> {
-    let mut args = vec!["diff", "--raw", "--no-abbrev", "-z"];
-    args.extend(DIFF_FLAGS);
-    args.extend(RENAMES);
-    args.extend([commit, "--"]);
-    let out = git.run(root, &args)?;
-    let (entries, _) = raw_entries(&out);
+    let whole = Comparison::with(git, root, commit);
+    let entries = match unless_failed(whole.diff(&[], &RENAMES, &[]))? {
+        Some(out) => raw_entries(&out).0,
+        None => whole.in_parts()?,
+    };
     Ok(entries
         .iter()
         .any(|entry| entry.kind == ChangeKind::Deleted && entry.path == path))
@@ -324,19 +537,11 @@ enum Recreated {
     Changed(Counts),
 }
 
-/// The `lost` entries that are on disk, compared with the base in a single run. One that went away since has no
+/// The `lost` entries that are on disk, compared with the base all together. One that went away since has no
 /// answer here.
 fn recreated(git: &Git, root: &Path, lost: &[&Entry]) -> Result<HashMap<Vec<u8>, Recreated>> {
-    let (mut readable, mut closed) = readable(root, lost);
-    let compared = compare(git, root, &readable).or_else(|error| {
-        // Git fails as a whole for one file it cannot read: did one go away, or close, since it was looked at?
-        let before = readable.len();
-        (readable, closed) = self::readable(root, lost);
-        if readable.len() == before {
-            return Err(error);
-        }
-        compare(git, root, &readable)
-    })?;
+    let (readable, closed) = readable(root, lost);
+    let compared = compare(git, root, &readable)?;
     let mut found = HashMap::new();
     for entry in readable {
         found.insert(entry.path.clone(), Recreated::Same);
@@ -360,7 +565,7 @@ fn compare(git: &Git, root: &Path, files: &[&Entry]) -> Result<Vec<Entry>> {
         return Ok(Vec::new());
     }
     let index = BaseIndex::new(git, files)?;
-    diff_entries(&index.git, root, &["--no-renames", "--"])
+    Comparison::with_index(&index.git, root).entries()
 }
 
 /// Splits `entries` into those git will be able to read on disk and those it will not; one that is gone is in
@@ -456,6 +661,21 @@ fn index_of(files: &[&Entry]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// What `paths` take as arguments.
+fn size_of(paths: &[&[u8]]) -> usize {
+    paths.iter().map(|path| path.len() + 1).sum()
+}
+
+/// Each of `items` followed by `end`.
+fn lines<'a>(items: impl Iterator<Item = &'a [u8]>, end: u8) -> Vec<u8> {
+    items.flat_map(|item| [item, &[end]].concat()).collect()
+}
+
+fn mode(octal: &[u8]) -> u32 {
+    let text = std::str::from_utf8(octal).unwrap_or_default();
+    u32::from_str_radix(text, 8).unwrap_or(0)
+}
+
 /// `-` is git's "binary".
 fn count(field: Option<&[u8]>) -> Option<u32> {
     std::str::from_utf8(field?).ok()?.parse().ok()
@@ -478,18 +698,48 @@ fn is_gone(error: &io::Error) -> bool {
 }
 
 /// Every path with a change that is not committed: staged, unstaged or untracked.
-fn uncommitted_paths(git: &Git, root: &Path) -> Result<HashSet<Vec<u8>>> {
-    let out = git.run(
-        root,
-        &[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-            IGNORE_DIRTY,
-        ],
-    )?;
+fn uncommitted_paths(
+    git: &Git,
+    root: &Path,
+    untracked: &BTreeSet<Vec<u8>>,
+) -> Result<HashSet<Vec<u8>>> {
+    if let Some(paths) = unless_failed(status(git, root, &[]))? {
+        return Ok(paths);
+    }
+    // The same from its two halves, which can leave out the content git cannot read.
+    let head = match resolves(git, root, "HEAD")? {
+        true => "HEAD".to_owned(),
+        false => empty_tree(git, root)?,
+    };
+    let staged = ["--cached", "--no-renames"];
+    let staged = Comparison::with(git, root, &head).diff(&[], &staged, &[])?;
+    let unstaged = Comparison::with_index(git, root).entries()?;
+    // A diff also lists a binary of which only the timestamp changed.
+    let (binary, unstaged): (Vec<_>, Vec<_>) = unstaged
+        .into_iter()
+        .partition(|entry| entry.compared && entry.counts.0.is_none());
+    let binary: Vec<&[u8]> = binary.iter().map(|entry| &entry.path[..]).collect();
+    let mut paths = untracked.clone();
+    if !binary.is_empty() {
+        let changed = match size_of(&binary) <= NAMES_LIMIT {
+            true => unless_failed(status(git, root, &binary))?,
+            false => None,
+        };
+        // Better one too many than one that hides.
+        paths.extend(changed.unwrap_or_else(|| binary.iter().map(|path| path.to_vec()).collect()));
+    }
+    let tracked = raw_entries(&staged).0.into_iter().chain(unstaged);
+    paths.extend(tracked.map(|entry| entry.path));
+    Ok(paths.into_iter().collect())
+}
+
+/// What `git status` says of `paths`, or of everything.
+fn status(git: &Git, root: &Path, paths: &[&[u8]]) -> Result<HashSet<Vec<u8>>> {
+    let settings: &[&str] = if paths.is_empty() { &[] } else { &EXACT_NAMES };
+    let mut args = settings.to_vec();
+    args.extend(["status", "--porcelain=v2", "-z", "--untracked-files=all"]);
+    args.extend(["--no-renames", IGNORE_DIRTY, "--"]);
+    let out = git.run_on(root, &args, paths)?;
     // With `--no-renames` every record is one token: `1 <XY> ...` and `u <XY> ...` end in the path, `? <path>`.
     let paths = out.split(|b| *b == 0).filter_map(|record| {
         let fields = match record.first()? {
