@@ -66,6 +66,7 @@
     font: 12px ui-monospace, monospace;
   }
   li {
+    position: relative;
     display: flex;
     border-bottom: 1px solid var(--k-border);
   }
@@ -74,21 +75,31 @@
     grid-template-columns: auto 1fr;
     gap: 0 6px;
     width: 100%;
-    padding: 6px 8px;
+    padding: 6px 28px 6px 8px;
     border: 0;
     background: transparent;
     color: inherit;
     text-align: left;
     cursor: pointer;
   }
+  /* Small, top-right and red on hover: it removes something, so it must not look like the lane itself. */
   button.forget {
-    display: block;
-    width: auto;
-    padding: 6px 10px;
-    opacity: 0.65;
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 4px;
+    color: var(--k-muted);
+    font: 14px/1 system-ui, sans-serif;
   }
-  button.forget:hover {
-    opacity: 1;
+  button.forget:hover,
+  button.forget:focus-visible {
+    background: var(--k-danger);
+    color: var(--k-text);
   }
   button.active {
     background: var(--k-selection);
