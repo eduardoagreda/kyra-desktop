@@ -199,7 +199,10 @@ fn notifications_within(rx: &Receiver<Vec<SessionInfo>>, window: Duration) -> us
 
 fn assert_bad_cwd(error: RegistryError, cwd: &std::path::Path) {
     assert!(matches!(error, RegistryError::BadCwd(ref path) if path == cwd));
-    assert_eq!(error.to_string(), format!("Folder not found: {}", cwd.display()));
+    assert_eq!(
+        error.to_string(),
+        format!("Folder not found: {}", cwd.display())
+    );
 }
 
 #[test]
@@ -268,7 +271,10 @@ fn an_existing_folder_is_where_the_shell_starts() {
 
 #[test]
 fn a_relative_folder_is_refused_even_when_it_exists_from_the_daemons_cwd() {
-    assert!(std::path::Path::new("src").is_dir(), "the test needs a relative folder that exists");
+    assert!(
+        std::path::Path::new("src").is_dir(),
+        "the test needs a relative folder that exists"
+    );
     let registry = Registry::new();
     let rx = subscribe(&registry);
     let relative = std::path::Path::new("src");

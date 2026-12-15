@@ -289,7 +289,9 @@ fn a_bracketed_utf8_paste_reaches_a_real_session_byte_for_byte() {
         .attach(&client, id.clone(), |_| true)
         .expect("attach");
     let channel = attachments.input_channel(&client, &id).expect("channel");
-    let paste = "\u{1b}[200~Hola Claude, cómo estás? 🐺\u{1b}[201~".as_bytes().to_vec();
+    let paste = "\u{1b}[200~Hola Claude, cómo estás? 🐺\u{1b}[201~"
+        .as_bytes()
+        .to_vec();
     channel.send(paste.clone()).expect("input acknowledged");
     wait_for("cat to write the paste", || {
         std::fs::read(&out).is_ok_and(|bytes| bytes.len() >= paste.len())
