@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cssVariables, palette, terminalTheme } from "./theme";
+import { cssVariables, palette, terminalFont, terminalTheme } from "./theme";
 
 const components = import.meta.glob("../../**/*.svelte", { query: "?raw", import: "default", eager: true }) as Record<
   string,
@@ -12,6 +12,11 @@ describe("theme", () => {
     expect(terminalTheme.background).toBe(palette.canvas);
     expect(terminalTheme.foreground).toBe(palette.text);
     expect(terminalTheme.cursor).toBe(palette.accent);
+  });
+
+  it("the terminal text is smaller than xterm's 15px default, in the macOS monospace font", () => {
+    expect(terminalFont.fontSize).toBe(13);
+    expect(terminalFont.fontFamily.split(",")[0]).toBe('"SF Mono"');
   });
 
   it("declares one CSS variable per palette color, with its value", () => {
