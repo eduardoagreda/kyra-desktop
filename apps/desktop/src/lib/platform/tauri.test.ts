@@ -10,7 +10,43 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-const { CLOSE_VIEW_EVENT, CommandRefused, folderSuggestions, onCloseView, sessionCreate } = await import("./tauri");
+const {
+  CLOSE_VIEW_EVENT,
+  CommandRefused,
+  QUIT_REQUESTED_EVENT,
+  agentStop,
+  folderSuggestions,
+  onCloseView,
+  onQuitRequested,
+  preferencesSave,
+  sessionCreate,
+} = await import("./tauri");
+
+describe("quit wiring", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+  });
+
+  it("Cmd+Q arrives as the menu's quit-requested event and sends no command of its own", async () => {
+    let asked = 0;
+    await onQuitRequested(() => asked++);
+    listeners.get(QUIT_REQUESTED_EVENT)!();
+    expect(QUIT_REQUESTED_EVENT).toBe("quit-requested");
+    expect(asked).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(0);
+  });
+
+  it("the agent and preference commands carry their arguments by the backend's names", async () => {
+    invoke.mockResolvedValue(undefined);
+    await agentStop("s1");
+    await preferencesSave({ confirmQuit: false, stopAgents: true });
+    expect(invoke.mock.calls).toEqual([
+      ["agent_stop", { id: "s1" }],
+      ["preferences_save", { preferences: { confirmQuit: false, stopAgents: true } }],
+    ]);
+  });
+});
 
 describe("onCloseView", () => {
   beforeEach(() => {

@@ -3,7 +3,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
-import type { AttachEvent, Defaults, SessionInfo, SpawnSpec } from "./protocol";
+import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -46,3 +46,19 @@ export const CLOSE_VIEW_EVENT = "close-view";
 
 /** Calls `handler` on every Cmd+W; resolves to the function that stops listening. */
 export const onCloseView = (handler: () => void): Promise<UnlistenFn> => listen(CLOSE_VIEW_EVENT, () => handler());
+
+/** Running sessions with an agent (`claude`, `codex`) in front, and what each weighs. */
+export const agentSummary = () => call<AgentInfo[]>("agent_summary");
+/** Stops the agent in front of `id` and its processes; the lane's shell keeps running. */
+export const agentStop = (id: string) => call<void>("agent_stop", { id });
+export const preferencesLoad = () => call<Preferences>("preferences_load");
+export const preferencesSave = (preferences: Preferences) => call<void>("preferences_save", { preferences });
+/** Exits the app; the sessions keep running in the daemon. */
+export const appQuit = () => call<void>("app_quit");
+
+/** The app menu's Quit item (Cmd+Q) emits this instead of quitting. */
+export const QUIT_REQUESTED_EVENT = "quit-requested";
+
+/** Calls `handler` on every Cmd+Q; resolves to the function that stops listening. */
+export const onQuitRequested = (handler: () => void): Promise<UnlistenFn> =>
+  listen(QUIT_REQUESTED_EVENT, () => handler());
