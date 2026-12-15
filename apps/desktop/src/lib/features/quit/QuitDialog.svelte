@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { AgentInfo } from "../../platform/protocol";
-  import { agentLine, stopLabel, type QuitChoice } from "./quit";
+  import { agentLine, dialogKey, stopLabel, type QuitChoice } from "./quit";
 
   let {
     agents,
@@ -22,15 +22,13 @@
 
   const confirm = () => onConfirm({ stopAgents, dontAsk });
 
-  // Esc cancels and Enter quits from anywhere in the dialog; the terminal behind never sees them.
+  // The terminal behind never sees Esc or Enter; a focused button keeps its own Enter.
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onCancel();
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      confirm();
-    }
+    const action = dialogKey(event.key, (event.target as HTMLElement).tagName);
+    if (action === "pass") return;
+    event.preventDefault();
+    if (action === "cancel") onCancel();
+    else confirm();
   }
 
   onMount(() => dialog.focus());
