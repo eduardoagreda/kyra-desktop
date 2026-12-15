@@ -275,8 +275,7 @@ fn a_relative_folder_is_refused_even_when_it_exists_from_the_daemons_cwd() {
     let error = registry
         .create(spec_in(relative, &["sleep", "30"]))
         .expect_err("a relative folder is refused");
-    assert!(matches!(error, RegistryError::RelativeCwd(ref path) if path == relative));
-    assert_eq!(error.to_string(), "Folder must be a full path: src");
+    assert_bad_cwd(error, relative);
     assert_eq!(registry.list().len(), 0);
     assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 0);
 }

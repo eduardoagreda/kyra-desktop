@@ -19,10 +19,8 @@ pub enum RegistryError {
     Kill(anyhow::Error),
     Resize(anyhow::Error),
     StillRunning(SessionId),
-    /// The spec's folder does not exist or is not a directory.
+    /// The spec's folder is relative (clients send absolute paths), missing, or not a directory.
     BadCwd(PathBuf),
-    /// The spec's folder is relative: it would resolve against the daemon's own cwd.
-    RelativeCwd(PathBuf),
 }
 
 impl fmt::Display for RegistryError {
@@ -35,7 +33,6 @@ impl fmt::Display for RegistryError {
             Self::Resize(e) => write!(f, "cannot resize session: {e:#}"),
             Self::StillRunning(id) => write!(f, "session {id} is still running"),
             Self::BadCwd(path) => write!(f, "Folder not found: {}", path.display()),
-            Self::RelativeCwd(path) => write!(f, "Folder must be a full path: {}", path.display()),
         }
     }
 }
@@ -65,10 +62,7 @@ impl Registry {
 
     /// Refuses a relative, missing or non-directory `cwd` before spawning: the PTY would open elsewhere silently.
     pub fn create(self: &Arc<Self>, spec: SpawnSpec) -> Result<SessionInfo, RegistryError> {
-        if spec.cwd.is_relative() {
-            return Err(RegistryError::RelativeCwd(spec.cwd));
-        }
-        if !spec.cwd.is_dir() {
+        if spec.cwd.is_relative() || !spec.cwd.is_dir() {
             return Err(RegistryError::BadCwd(spec.cwd));
         }
         let id = uuid::Uuid::new_v4().to_string();
