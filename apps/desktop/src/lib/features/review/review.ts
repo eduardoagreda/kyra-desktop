@@ -17,6 +17,8 @@ export type LaneReview = {
   root: string | null;
   changes: Changes | null;
   file: OpenFile | null;
+  /** Paths changed since they were last opened. */
+  unseen: string[];
   problem: string | null;
   /** Something asked for is not on screen yet. Refreshing what is already there doesn't count. */
   loading: boolean;
@@ -36,6 +38,7 @@ const UNREADABLE = "Could not read the changes. Kyra will try again when somethi
 
 /** What a lane remembers beyond what it shows. */
 type Memory = {
+  changed: Set<string>;
   /** The file the user picked and has not seen yet. */
   asked: string | null;
 };
@@ -49,7 +52,7 @@ type Session = {
   reading: boolean;
 };
 
-const freshMemory = (): Memory => ({ asked: null });
+const freshMemory = (): Memory => ({ changed: new Set(), asked: null });
 
 const nothingRead = (root: string | null) => ({
   root,
@@ -57,6 +60,11 @@ const nothingRead = (root: string | null) => ({
   file: null,
   problem: root === null ? NOT_A_REPO : null,
 });
+
+/** Committing a file changes nothing that has to be looked at again, so `uncommitted` doesn't count. */
+function sameChange(a: ChangedFile, b: ChangedFile): boolean {
+  return (Object.keys(b) as (keyof ChangedFile)[]).every((key) => key === "uncommitted" || a[key] === b[key]);
+}
 
 function sameView(a: FileView, b: FileView): boolean {
   if (a.kind !== "text" || b.kind !== "text") return a.kind === b.kind;
@@ -111,9 +119,12 @@ export function createReview(
     const before = state.lanes[laneId];
     if (!before) return;
     const lane = { ...before, ...patch };
-    const { asked } = memories.get(laneId)!;
+    const { changed, asked } = memories.get(laneId)!;
     const files = lane.changes?.files ?? [];
     const active = session?.laneId === laneId && busy(session) ? session : null;
+    // The file being read is about to be seen.
+    const arriving = active?.fileDue || active?.reading ? nextFile(lane, memories.get(laneId)!)?.path : undefined;
+    lane.unseen = files.filter(({ path }) => changed.has(path) && path !== arriving).map(({ path }) => path);
     const missing = lane.changes === null || asked !== null || (lane.file === null && files.length > 0);
     lane.loading = active !== null && missing;
     state = { lanes: { ...state.lanes, [laneId]: lane } };
@@ -141,7 +152,14 @@ export function createReview(
     s.reading = false;
 
     const before = state.lanes[s.laneId];
-    const now = new Set(changes.files.map((file) => file.path));
+    const now = new Map(changes.files.map((file) => [file.path, file]));
+    if (before.changes) {
+      const known = new Map(before.changes.files.map((file) => [file.path, file]));
+      for (const file of changes.files) {
+        const old = known.get(file.path);
+        if (!old || !sameChange(old, file)) memory.changed.add(file.path);
+      }
+    }
     if (memory.asked !== null && !now.has(memory.asked)) memory.asked = null;
     const file = before.file && { ...before.file, stale: !now.has(before.file.file.path) };
     // Always, though nothing in its entry changed: a submodule changes without telling, and the base may have moved.
@@ -173,6 +191,7 @@ export function createReview(
     s.reading = false;
     if (memory.asked !== asked) return;
     memory.asked = null;
+    memory.changed.delete(file.path);
     const { file: open } = state.lanes[s.laneId];
     update(s.laneId, { file: shown(open, file, view), problem: null });
   }
@@ -246,7 +265,7 @@ export function createReview(
         const here = onScreen?.laneId === laneId;
         const read = here ? nothingRead(onScreen!.root) : { root: null, changes: null, file: null, problem: null };
         memories.set(laneId, freshMemory());
-        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, loading: false } } };
+        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], loading: false } } };
         onChange(state);
       }
       sync();
