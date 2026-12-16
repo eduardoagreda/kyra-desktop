@@ -1,0 +1,250 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Changes, Checkout, FileView, Repo } from "../../platform/review";
+import type { WorktreeMemory } from "./follow";
+import { createFollowing, type FollowSnapshot } from "./following";
+import { createOnScreen } from "./onscreen";
+import { createReview } from "./review";
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const checkout = (root: string, name: string | null = null): Checkout => ({
+  root, name, branch: name ?? "main", detached: null, activityMs: 0,
+});
+const repoOf = (...linked: string[]): Repo => {
+  const checkouts = [checkout("/r"), ...linked.map((root) => checkout(root, root.slice(3)))];
+  return { mainRoot: "/r", current: checkouts[0], checkouts };
+};
+const empty: WorktreeMemory = { known: {}, choices: {} };
+const known: WorktreeMemory = { known: { "/r": ["/r"] }, choices: {} };
+const snap = (lanes: Record<string, string | null>, listed = true): FollowSnapshot => ({
+  lanes: Object.entries(lanes).map(([id, foreground]) => ({ id, folder: "/r", running: true, foreground })),
+  listed,
+});
+
+/** Every answer is the test's to give. */
+function harness(options: { load?: WorktreeMemory | Error; offers?: boolean } = {}) {
+  const loads: { resolve: (m: WorktreeMemory) => void; reject: (e: Error) => void }[] = [];
+  const asked: { folders: string[]; resolve: (r: (Repo | null)[]) => void; reject: (e: Error) => void }[] = [];
+  const saves: WorktreeMemory[] = [];
+  const toasts: string[] = [];
+  const removed: [string, string][] = [];
+  const offers: [string, Checkout | null][] = [];
+  const hooks = {
+    offer: (id: string, c: Checkout | null) => (offers.push([id, c]), options.offers ?? false),
+    seen: vi.fn(),
+    refresh: vi.fn(),
+    toast: (m: string) => toasts.push(m),
+    removed: (id: string, m: string) => removed.push([id, m]),
+    changed: vi.fn(),
+  };
+  const following = createFollowing(
+    {
+      repos: (folders) => new Promise((resolve, reject) => asked.push({ folders, resolve, reject })),
+      load: () => new Promise((resolve, reject) => loads.push({ resolve, reject })),
+      save: async (m) => void saves.push(m),
+    },
+    hooks,
+  );
+  return { following, hooks, loads, asked, saves, toasts, removed, offers };
+}
+const answer = async (h: ReturnType<typeof harness>, repos: (Repo | null)[], index = h.asked.length - 1) => {
+  h.asked[index].resolve(repos);
+  await tick();
+};
+async function ready(memory: WorktreeMemory = known, over: Parameters<typeof harness>[0] = {}) {
+  const h = harness(over);
+  const started = h.following.start();
+  h.loads[0].resolve(memory);
+  await started;
+  await tick();
+  return h;
+}
+
+beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
+afterEach(() => vi.restoreAllMocks());
+
+test("nothing is planned or saved until the memory has loaded", async () => {
+  const h = harness();
+  const started = h.following.start();
+  h.following.update(snap({ a: "claude" }));
+  expect(h.asked).toHaveLength(0);
+  h.loads[0].resolve(known);
+  await started;
+  await tick();
+  expect(h.asked).toHaveLength(1);
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.saves).toHaveLength(1);
+});
+
+test("if the memory cannot be read it works in memory and never saves", async () => {
+  const h = harness();
+  const started = h.following.start();
+  h.loads[0].reject(new Error("damaged"));
+  await started;
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  // The first sight of the repo: noted, nobody moves.
+  expect(h.following.memory().known).toEqual({ "/r": ["/r", "/r-wt"] });
+  h.following.pick("a", "/r-wt");
+  await tick();
+  expect(h.saves).toEqual([]);
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r-wt");
+});
+
+test("one call asks for the folders of all running lanes, and nothing is asked while nobody looks", async () => {
+  const h = await ready();
+  h.following.visible(false);
+  h.following.update({
+    lanes: [
+      { id: "a", folder: "/r", running: true, foreground: null },
+      { id: "b", folder: "/s", running: true, foreground: null },
+      { id: "c", folder: "/t", running: false, foreground: null },
+    ],
+    listed: true,
+  });
+  expect(h.asked).toHaveLength(0);
+  h.following.visible(true);
+  expect(h.asked.map(({ folders }) => folders)).toEqual([["/r", "/s"]]);
+});
+
+test("a follow is saved, and a listing with nothing new saves nothing more", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.saves).toEqual([{ known: { "/r": ["/r", "/r-wt"] }, choices: { a: { "/r": { root: "/r-wt", by: "kyra" } } } }]);
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.saves).toHaveLength(1);
+  expect(h.following.reviewing()).toEqual({ a: "wt" });
+});
+
+test("an answer about an older listing is dropped", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude" }));
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")], 1);
+  expect(h.saves).toHaveLength(1);
+  await answer(h, [repoOf("/r-wt", "/r-other")], 0);
+  expect(h.saves).toHaveLength(1);
+  expect(h.following.memory().known["/r"]).toEqual(["/r", "/r-wt"]);
+});
+
+test("a listing that failed drops nothing", async () => {
+  const chosen: WorktreeMemory = { known: { "/r": ["/r", "/r-wt"] }, choices: { a: { "/r": { root: "/r-wt", by: "author" } } } };
+  const h = await ready(chosen);
+  h.following.update(snap({ a: "claude" }));
+  h.asked[0].reject(new Error("git"));
+  await tick();
+  expect(h.following.memory()).toBe(chosen);
+  expect(h.removed).toEqual([]);
+  // A repo that could not be read is null, not a repo without worktrees.
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [null]);
+  expect([h.following.memory(), h.saves]).toEqual([chosen, []]);
+});
+
+test("choices of a lane go when a listing no longer has it, never before one came", async () => {
+  const chosen: WorktreeMemory = { known: {}, choices: { a: { "/r": { root: "/r", by: "author" } } } };
+  const h = await ready(chosen);
+  h.following.update({ lanes: [], listed: false });
+  expect(h.following.memory()).toBe(chosen);
+  h.following.update({ lanes: [{ id: "b", folder: "/r", running: false, foreground: null }], listed: true });
+  expect(h.following.memory().choices).toEqual({});
+  expect(h.saves).toEqual([{ known: {}, choices: {} }]);
+});
+
+test("two agent lanes get the toast, and the worktree is marked", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude", b: "codex" }));
+  await answer(h, [repoOf("/r-wt"), repoOf("/r-wt")]);
+  expect(h.toasts).toEqual(["New worktrees in r. Choose which one each lane reviews."]);
+  expect(h.following.picker("a")).toMatchObject({ fresh: ["/r-wt"], reviewed: "/r" });
+  h.following.pick("a", "/r-wt");
+  expect(h.following.picker("a")).toMatchObject({ fresh: [], reviewed: "/r-wt", chosen: true });
+});
+
+test("a deleted worktree is reported with where the lane reviews now", async () => {
+  const chosen: WorktreeMemory = { known: { "/r": ["/r", "/r-wt"] }, choices: { a: { "/r": { root: "/r-wt", by: "author" } } } };
+  const h = await ready(chosen);
+  h.following.update(snap({ a: null }));
+  await answer(h, [repoOf()]);
+  expect(h.removed).toEqual([["a", "Worktree r-wt was removed. Reviewing main checkout."]]);
+  expect(h.following.memory().choices).toEqual({});
+});
+
+test("an offered follow waits for the author; accepting it switches the lane that is reading", async () => {
+  const changes: Changes = {
+    base: { commit: "c", label: "main", unusual: false }, head: "h", documents: [],
+    files: [{ path: "a.ts", oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1" }],
+  };
+  const view: FileView = { kind: "text", lines: [{ kind: "add", old: null, new: 1, text: "a" }], partial: false };
+  const asked: ((r: (Repo | null)[]) => void)[] = [];
+  const saves: WorktreeMemory[] = [];
+  let toAccept: (laneId: string, c: Checkout) => void = () => {};
+  const review = createReview(
+    {
+      changes: async () => changes, file: async () => view, mark: async () => {}, watch: async () => {},
+      unwatch: async () => {}, docs: async () => [], doc: async () => ({ text: "", before: null, against: null }),
+      forget: async () => {},
+    },
+    () => {},
+    { setTimer: () => 0, clearTimer: () => {} },
+    (id, c) => toAccept(id, c),
+  );
+  let following: ReturnType<typeof createFollowing>;
+  const onScreen = createOnScreen(async ([folder]) => [folder === "/r" ? repoOf() : null], review, () => {}, () => {}, (id, repo) =>
+    following.rootOf(id, repo),
+  );
+  following = createFollowing(
+    {
+      repos: () => new Promise((resolve) => asked.push(resolve)),
+      load: async () => known,
+      save: async (m) => void saves.push(m),
+    },
+    {
+      offer: (id, c) => review.offer(id, c),
+      seen: (found) => onScreen.seen(found),
+      refresh: () => onScreen.refresh(),
+      toast: () => {}, removed: () => {}, changed: () => {},
+    },
+  );
+  toAccept = (id, c) => following.accept(id, c);
+  await following.start();
+  const lanes = snap({ a: "claude" });
+  onScreen.update([{ id: "a", folder: "/r" }], "a");
+  await tick();
+  expect(review.state().lanes.a).toMatchObject({ root: "/r" });
+  await following.update(lanes);
+  asked[0]([repoOf("/r-wt")]);
+  await tick();
+  // Something is on screen: offered, not applied, and nothing saved for it but the known worktree.
+  expect(review.state().lanes.a).toMatchObject({ root: "/r", offered: { root: "/r-wt" } });
+  expect(saves.at(-1)!.choices).toEqual({});
+  review.acceptOffer();
+  await tick();
+  expect(review.state().lanes.a).toMatchObject({ root: "/r-wt", offered: null });
+  expect(saves.at(-1)!.choices).toEqual({ a: { "/r": { root: "/r-wt", by: "kyra" } } });
+});
+
+test("an offer goes with its worktree", async () => {
+  const h = await ready(known, { offers: true });
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.offers).toEqual([["a", expect.objectContaining({ root: "/r-wt" })]]);
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.offers).toHaveLength(1);
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf()]);
+  expect(h.offers.at(-1)).toEqual(["a", null]);
+});
+
+test("what was said of a removed worktree is taken back once the lane reviews another one", async () => {
+  const h = await ready({ known: { "/r": ["/r", "/r-old"] }, choices: { a: { "/r": { root: "/r-old", by: "kyra" } } } });
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf()]);
+  expect(h.removed).toEqual([["a", "Worktree r-old was removed. Reviewing main checkout."]]);
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-new")]);
+  expect(h.following.rootOf("a", repoOf("/r-new"))).toBe("/r-new");
+  expect(h.removed.at(-1)).toEqual(["a", null]);
+});
