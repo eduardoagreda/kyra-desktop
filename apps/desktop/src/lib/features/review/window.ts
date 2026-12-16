@@ -40,43 +40,85 @@ export function previousChange(starts: number[], row: number): number | null {
 
 const sameText = (a: Line, b: Line) => a.text === b.text && (a.kind === "gap") === (b.kind === "gap");
 
-/** The line number on disk at `row`; a removed line or a gap has that of the line above. */
-function numberAt(lines: Line[], row: number): number {
-  for (; row >= 0; row--) {
-    const number = lines[row].new;
-    if (number !== null) return number;
+type Pair = { old: number; new: number; previous?: Pair };
+
+/** Rows from `start` to `end` whose text appears once among them. Gaps are all alike and never count. */
+function uniqueRows(lines: Line[], start: number, end: number): Map<string, number> {
+  const rows = new Map<string, number>();
+  const repeated = new Set<string>();
+  for (let row = start; row < end; row++) {
+    const { kind, text } = lines[row];
+    if (kind === "gap" || repeated.has(text)) continue;
+    if (rows.delete(text)) repeated.add(text);
+    else rows.set(text, row);
   }
-  return 0;
+  return rows;
 }
 
+/** The longest series of pairs in which both rows grow, its last pair first. `pairs` come by old row. */
+function inOrder(pairs: Pair[]): Pair | undefined {
+  // The pair with the lowest new row that ends a series of each length.
+  const ends: Pair[] = [];
+  for (const pair of pairs) {
+    let [low, high] = [0, ends.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (ends[middle].new < pair.new) low = middle + 1;
+      else high = middle;
+    }
+    pair.previous = ends[low - 1];
+    ends[low] = pair;
+  }
+  return ends.at(-1);
+}
+
+/** Each round needs lines that only the one before told apart; real files take a few. */
+const MAX_ROUNDS = 32;
+
 /**
- * Where to scroll so the first visible line stays put when `before` becomes `after`.
+ * The row in `after` of the line at `row` in `before`: a patience diff that only follows the part `row` is in.
+ * Equal lines at both ends of the part are pairs, and so are the lines that appear once on each side; the nearest
+ * pairs around `row` are the next part. Text that repeats is never guessed at.
  *
- * What is equal at both ends of the file is the same lines, so a blank line or a `}` there can't be taken for
- * another. Only between the two ends is the line looked for by its text, the nearest to its old number.
+ * A line with no pair goes by the nearest one that has it, at the same distance. On a tie that is the one below,
+ * which is on screen.
  */
+function rowAfter(before: Line[], after: Line[], row: number): number {
+  let [oldStart, oldEnd, newStart, newEnd] = [0, before.length, 0, after.length];
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    while (oldStart < oldEnd && newStart < newEnd && sameText(before[oldStart], after[newStart])) {
+      if (oldStart === row) return newStart;
+      oldStart++;
+      newStart++;
+    }
+    while (oldStart < oldEnd && newStart < newEnd && sameText(before[oldEnd - 1], after[newEnd - 1])) {
+      oldEnd--;
+      newEnd--;
+      if (oldEnd === row) return newEnd;
+    }
+    const now = uniqueRows(after, newStart, newEnd);
+    const pairs: Pair[] = [];
+    for (const [text, old] of uniqueRows(before, oldStart, oldEnd)) {
+      const found = now.get(text);
+      if (found !== undefined) pairs.push({ old, new: found });
+    }
+    let pair = inOrder(pairs);
+    if (!pair) break;
+    for (; pair && pair.old >= row; pair = pair.previous) [oldEnd, newEnd] = [pair.old, pair.new];
+    if (oldEnd === row) return newEnd;
+    if (pair) [oldStart, newStart] = [pair.old + 1, pair.new + 1];
+  }
+  const above = oldStart > 0 ? row - oldStart + 1 : Infinity;
+  const below = oldEnd < before.length ? oldEnd - row : Infinity;
+  if (above === Infinity && below === Infinity) return row;
+  return above < below ? newStart - 1 + above : newEnd - below;
+}
+
+/** Where to scroll so the first visible line stays put when `before` becomes `after`. */
 export function keepPlace(before: Line[], after: Line[], scrollTop: number): number {
   if (before.length === 0 || after.length === 0) return 0;
   const top = Math.max(0, Math.min(scrollTop, before.length * ROW_PX - 1));
   const row = Math.floor(top / ROW_PX);
-  const at = (newRow: number) => newRow * ROW_PX + (top - row * ROW_PX);
-
-  const shorter = Math.min(before.length, after.length);
-  let head = 0;
-  while (head < shorter && sameText(before[head], after[head])) head++;
-  if (row < head) return at(row);
-  let tail = 0;
-  while (tail < shorter - head && sameText(before[before.length - 1 - tail], after[after.length - 1 - tail])) tail++;
-  if (row >= before.length - tail) return at(row + after.length - before.length);
-
-  const end = after.length - tail;
-  const wanted = numberAt(before, row);
-  let number = numberAt(after, head - 1);
-  let found = { row: Math.min(row, end, after.length - 1), distance: Infinity };
-  for (let candidate = head; candidate < end; candidate++) {
-    number = after[candidate].new ?? number;
-    const distance = Math.abs(number - wanted);
-    if (distance < found.distance && sameText(after[candidate], before[row])) found = { row: candidate, distance };
-  }
-  return at(found.row);
+  const kept = Math.max(0, Math.min(rowAfter(before, after, row), after.length - 1));
+  return kept * ROW_PX + (top - row * ROW_PX);
 }
