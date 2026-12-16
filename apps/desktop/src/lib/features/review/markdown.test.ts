@@ -90,6 +90,14 @@ test("only the edited list item is marked changed", () => {
   expect(changedText(draw(blocks))).toEqual(["two edited"]);
 });
 
+test("every cell of a table says which column it is of, as text", () => {
+  const root = render("| ID | **Next** `step` | <b>\"x\"</b> | |\n|---|--:|---|---|\n| T1 | go | a | b |\n| T2 | | c | d |\n\n| Other |\n|---|\n| z |\n");
+  const labels = [...root.querySelectorAll("td")].map((cell) => cell.getAttribute("data-label"));
+  const row = ["ID", "Next step", '<b>"x"</b>', ""];
+  expect(labels).toEqual([...row, ...row, "Other"]);
+  expect([...root.querySelectorAll("td > .value")].map((value) => value.textContent)).toEqual(["T1", "go", "a", "b", "T2", "", "c", "d", "z"]);
+});
+
 test("only the edited table row is marked changed, and a new row is", () => {
   const before = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n";
   const edited = draw(renderBlocks("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 5 |\n", before));
