@@ -93,6 +93,8 @@ pub struct Changes {
     pub head: Option<String>,
     /// Sorted by path.
     pub files: Vec<ChangedFile>,
+    /// What `docs::only_code` took out of `files`: it is read as a document, and a mark takes it too.
+    pub documents: Vec<ChangedFile>,
 }
 
 /// The id of the commit `reference` names. "Missing" is an answer; a git that cannot run is an error.
@@ -245,7 +247,12 @@ pub(super) fn list(git: &Git, root: &Path, base: Base, head: Option<String>) -> 
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Changes { base, head, files })
+    Ok(Changes {
+        base,
+        head,
+        files,
+        documents: Vec::new(),
+    })
 }
 
 /// Lines added and removed; `None` where git says binary.

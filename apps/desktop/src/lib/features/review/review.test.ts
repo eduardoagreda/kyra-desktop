@@ -11,7 +11,7 @@ function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
 }
 const list = (files: ChangedFile[], commit = "c1", unusual = false): Changes => ({
   base: { commit, label: "main", unusual },
-  head: "h1",
+  head: "h1", documents: [],
   files,
 });
 /** Lines of a file; a leading `+` marks an added one. */
@@ -1241,4 +1241,14 @@ test("what is being read in the document is kept with its scroll, also when its 
   await h.answerDoc(docText("# B"));
   await opening;
   expect(h.lane().doc).toMatchObject({ scrollTop: 0, place: null });
+});
+
+test("a mark takes the documents the branch changed, which are not among the files", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  await h.notify();
+  const documents = [entry("odd/a.md", { stamp: "7" }), entry("odd/committed.md", { uncommitted: false })];
+  await h.answerList({ ...list([entry("a.ts")]), documents });
+  void h.review.mark();
+  expect(h.marks.at(-1)!.files).toEqual([{ path: "a.ts", stamp: "1" }, { path: "odd/a.md", stamp: "7" }]);
 });

@@ -573,7 +573,7 @@ export function createReview(
       const shown = s && state.lanes[s.laneId]?.changes;
       if (!s || !shown) return;
       // Only the uncommitted files need a stamp: the base moves up to the commit shown, and that clears the rest.
-      const files = shown.files.filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
+      const files = [...shown.files, ...shown.documents].filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
       const memory = memories.get(s.laneId)!;
       try {
         await backend.mark(s.root, shown.head, files);

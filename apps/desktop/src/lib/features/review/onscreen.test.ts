@@ -10,7 +10,7 @@ const repo = (root: string): Repo => {
 };
 const changes: Changes = {
   base: { commit: "c", label: "main", unusual: false },
-  head: "h",
+  head: "h", documents: [],
   files: [{ path: "a.ts", oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1" }],
 };
 const file: FileView = { kind: "text", lines: [{ kind: "add", old: null, new: 1, text: "a" }], partial: false };

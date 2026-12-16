@@ -9,7 +9,7 @@ const entry = { path: "a", oldPath: null, kind: "modified", uncommitted: true, a
 const lane = (files: number | null, over: Partial<LaneReview> = {}): LaneReview => ({
   open: true, root: "/r", file: null, unseen: [], problem: null, loading: false, answered: true,
   docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true,
-  changes: files === null ? null : { base: { commit: "c", label: null, unusual: false }, head: "h", files: Array(files).fill(entry) },
+  changes: files === null ? null : { base: { commit: "c", label: null, unusual: false }, head: "h", documents: [], files: Array(files).fill(entry) },
   ...over,
 });
 const code = lane(1);
