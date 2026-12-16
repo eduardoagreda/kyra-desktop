@@ -10,13 +10,30 @@ use tauri::{AppHandle, Manager, Runtime};
 
 const FILE: &str = "preferences.json";
 
-/// What Cmd+Q does; a missing field keeps its default.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
+/// How the review and the terminal share the window.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewLayout {
+    /// Code and document side by side, the terminal in a strip below.
+    #[default]
+    SideBySide,
+    /// Terminal, Code and Docs take the whole space in turns.
+    OneAtATime,
+}
+
+/// What Cmd+Q does and how the review is laid out. A missing, unknown or damaged field keeps its default and
+/// never costs the others theirs.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Preferences {
     /// Show the quit dialog; false means Cmd+Q applies `stop_agents` and quits at once.
     pub confirm_quit: bool,
     pub stop_agents: bool,
+    pub review_layout: ReviewLayout,
+    /// The share of the review's width that the document has, beside the code.
+    pub docs_share: f64,
+    /// The height of the terminal's strip under the review, in px.
+    pub terminal_strip_px: u32,
 }
 
 impl Default for Preferences {
@@ -24,9 +41,42 @@ impl Default for Preferences {
         Self {
             confirm_quit: true,
             stop_agents: true,
+            review_layout: ReviewLayout::default(),
+            docs_share: 0.45,
+            terminal_strip_px: 144,
         }
     }
 }
+
+impl<'de> Deserialize<'de> for Preferences {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let serde_json::Value::Object(map) = serde_json::Value::deserialize(deserializer)? else {
+            return Err(D::Error::custom("the preferences are not an object"));
+        };
+        fn field<T: serde::de::DeserializeOwned>(
+            map: &serde_json::Map<String, serde_json::Value>,
+            key: &str,
+        ) -> Option<T> {
+            serde_json::from_value(map.get(key)?.clone()).ok()
+        }
+        let default = Self::default();
+        Ok(Self {
+            confirm_quit: field(&map, "confirmQuit").unwrap_or(default.confirm_quit),
+            stop_agents: field(&map, "stopAgents").unwrap_or(default.stop_agents),
+            review_layout: field(&map, "reviewLayout").unwrap_or(default.review_layout),
+            docs_share: field::<f64>(&map, "docsShare")
+                .filter(|share| *share > 0.0 && *share < 1.0)
+                .unwrap_or(default.docs_share),
+            terminal_strip_px: field::<u32>(&map, "terminalStripPx")
+                .filter(|px| *px <= MAX_STRIP_PX)
+                .unwrap_or(default.terminal_strip_px),
+        })
+    }
+}
+
+/// Beyond any screen: a larger number is a damaged field, not a choice.
+const MAX_STRIP_PX: u32 = 10_000;
 
 /// The saved preferences; a missing, unreadable or malformed file gives the defaults.
 pub fn load(dir: &Path) -> Preferences {
@@ -77,10 +127,7 @@ mod tests {
     #[test]
     fn a_missing_or_malformed_file_gives_the_defaults() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let defaults = Preferences {
-            confirm_quit: true,
-            stop_agents: true,
-        };
+        let defaults = Preferences::default();
         let mut loaded = vec![load(dir.path())];
         for body in ["{not json", "[]", r#"{"confirmQuit":"no"}"#] {
             fs::write(dir.path().join(FILE), body).expect("seed");
@@ -95,6 +142,9 @@ mod tests {
         let chosen = Preferences {
             confirm_quit: false,
             stop_agents: false,
+            review_layout: ReviewLayout::OneAtATime,
+            docs_share: 0.6,
+            terminal_strip_px: 200,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -103,9 +153,68 @@ mod tests {
             load(dir.path()),
             Preferences {
                 confirm_quit: false,
-                stop_agents: true
+                ..Preferences::default()
             }
         );
+    }
+
+    fn load_from(body: &str) -> Preferences {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join(FILE), body).expect("seed");
+        load(dir.path())
+    }
+
+    #[test]
+    fn an_old_preferences_file_keeps_its_values_and_gains_the_defaults() {
+        let loaded = load_from(r#"{"confirmQuit":false,"stopAgents":false}"#);
+        assert_eq!(
+            loaded,
+            Preferences {
+                confirm_quit: false,
+                stop_agents: false,
+                ..Preferences::default()
+            }
+        );
+        assert_eq!(loaded.review_layout, ReviewLayout::SideBySide);
+    }
+
+    #[test]
+    fn an_unknown_layout_keeps_the_other_fields() {
+        let loaded = load_from(r#"{"confirmQuit":false,"reviewLayout":"x","docsShare":0.6}"#);
+        assert!(!loaded.confirm_quit);
+        assert_eq!(loaded.review_layout, ReviewLayout::SideBySide);
+        assert_eq!(loaded.docs_share, 0.6);
+    }
+
+    #[test]
+    fn a_damaged_field_loses_only_itself() {
+        let loaded = load_from(
+            r#"{"confirmQuit":"no","stopAgents":false,"reviewLayout":"one-at-a-time","docsShare":7,"terminalStripPx":-3,"other":1}"#,
+        );
+        assert_eq!(
+            loaded,
+            Preferences {
+                stop_agents: false,
+                review_layout: ReviewLayout::OneAtATime,
+                ..Preferences::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_layout_is_written_as_the_frontend_names_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            review_layout: ReviewLayout::OneAtATime,
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(
+            text.contains(r#""reviewLayout": "one-at-a-time""#),
+            "{text}"
+        );
+        assert!(text.contains(r#""terminalStripPx": 144"#), "{text}");
     }
 
     #[test]
