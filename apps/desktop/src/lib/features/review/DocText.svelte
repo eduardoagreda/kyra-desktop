@@ -7,7 +7,7 @@
   import Diagram from "./Diagram.svelte";
   import { nearScreen, shiftAbove, watchImages } from "./images";
   import { linkTarget, pendingText, renderBlocks, samePlace, type Block } from "./markdown";
-  import type { OpenDoc } from "./review";
+  import type { OpenDoc, DocPlace } from "./review";
 
   let {
     doc,
@@ -20,7 +20,7 @@
     doc: OpenDoc;
     /** Every document the lane can read: where a link may open in place. */
     paths: string[];
-    onScrolled: (scrollTop: number) => void;
+    onScrolled: (scrollTop: number, place: DocPlace | null) => void;
     onOpen: (path: string) => void;
     onWeb: (url: string) => void;
     /** An image of this document as a data URL, or null when there is nothing to show. */
@@ -87,7 +87,9 @@
     });
   };
   onMount(() => {
-    pane!.scrollTop = untrack(() => doc.scrollTop);
+    const { scrollTop, place } = untrack(() => doc);
+    const index = place ? drawnKeys().indexOf(place.key) : -1;
+    pane!.scrollTop = index < 0 ? scrollTop : top(index) - place!.offset;
     images = watchImages(pane!, (href) => untrack(() => loadPicture(href)), (near) => nearScreen(pane!, near));
     return () => {
       images?.stop();
@@ -96,6 +98,24 @@
   });
 
   const top = (index: number) => pane!.children[index].getBoundingClientRect().top - pane!.getBoundingClientRect().top;
+  const drawnKeys = () => untrack(() => blocks).map((block) => block.key);
+  /** The block at the top of the pane, or -1. They are one below the other, and a scroll must not measure them all. */
+  function atTop(): number {
+    const { children } = pane!;
+    const edge = pane!.getBoundingClientRect().top;
+    let [from, to] = [0, children.length];
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      if (children[middle].getBoundingClientRect().bottom > edge) to = middle;
+      else from = middle + 1;
+    }
+    return from < children.length ? from : -1;
+  }
+  function scrolled() {
+    if (!pane) return;
+    const index = pane.scrollTop > 0 ? atTop() : -1;
+    onScrolled(Math.max(0, pane.scrollTop), index < 0 || !drawn[index] ? null : { key: drawn[index].key, offset: top(index) });
+  }
   /** The block at the top of the pane before the document is drawn again, and how far from the top it is. */
   let reading: { blocks: Block[]; index: number; offset: number } | null = null;
   let drawn: Block[] = [];
@@ -104,7 +124,7 @@
     reading = null;
     // From the start of the document there is no place to keep: what is new on top should be seen.
     if (!pane || pane.scrollTop <= 0) return;
-    const index = [...pane.children].findIndex((block) => block.getBoundingClientRect().bottom > pane!.getBoundingClientRect().top);
+    const index = atTop();
     if (index >= 0) reading = { blocks: drawn, index, offset: top(index) };
   });
   // Only the blocks that changed are drawn again; the images in the others are already there.
@@ -135,7 +155,7 @@
   aria-label={path}
   tabindex="0"
   bind:this={pane}
-  onscroll={() => pane && onScrolled(Math.max(0, pane.scrollTop))}
+  onscroll={scrolled}
   onclick={clicked}
   onauxclick={clicked}
   style:--mono={terminalFont.fontFamily}

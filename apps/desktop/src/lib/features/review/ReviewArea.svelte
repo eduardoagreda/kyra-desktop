@@ -8,7 +8,7 @@
   import DocPane from "./DocPane.svelte";
   import { hasCode, heading, problemOf, totals } from "./files";
   import { focusAfter, isHeld, type Place } from "./focus";
-  import type { LaneReview } from "./review";
+  import type { DocPlace, LaneReview } from "./review";
 
   let {
     review,
@@ -32,7 +32,7 @@
     /** Marks everything on screen as reviewed; resolves once the list was read again. */
     onMark: () => Promise<void>;
     onOpenDoc: (path: string) => void;
-    onDocScrolled: (path: string, scrollTop: number) => void;
+    onDocScrolled: (path: string, scrollTop: number, place: DocPlace | null) => void;
     /** An http or https address in a document was clicked. */
     onWeb: (url: string) => void;
     loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
