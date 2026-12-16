@@ -1,7 +1,7 @@
-// Whether the open review has an area beside the terminal (changes, or a document that belongs to the lane), and what
-// is said when it has nothing to show or is still looking. Every time the area comes or goes the terminal is resized, and its program redraws.
+// Whether the open review has an area beside the terminal, and what is said when it has nothing to show or is still
+// looking. Every time the area comes or goes the terminal is resized, and its program redraws.
 
-import { hasView, problemOf } from "./files";
+import { hasCode, problemOf } from "./files";
 import { realTimers, type LaneReview, type ReviewTimers } from "./review";
 
 /** How long the changes have to be gone before the area goes: an agent may be undoing one to make another. */
@@ -51,7 +51,7 @@ export function createSpace(
   }
 
   function sync() {
-    const code = review && hasView(review) ? review : null;
+    const code = review && hasCode(review) ? review : null;
     const isFirstAnswer = !answered && review?.answered;
     answered = review?.answered ?? false;
     let { area } = space;
