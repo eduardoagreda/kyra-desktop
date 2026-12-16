@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { terminalFont, terminalTheme } from "../../platform/theme";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
+  import { composeAtEnd } from "./composition";
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
   import { lineJump, wordJump } from "./keys";
@@ -32,6 +33,7 @@
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+    if (term.textarea) composeAtEnd(term.textarea);
     const fitToHost = () => {
       if (fitWhenVisible({ width: host.clientWidth, height: host.clientHeight })) fit.fit();
     };
