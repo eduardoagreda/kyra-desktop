@@ -66,3 +66,14 @@ fn a_read_error_that_is_not_missing_is_an_error_and_leaves_the_file_alone() {
     assert!(load(dir.path()).is_err());
     assert!(dir.path().join(FILE).is_dir(), "nothing replaced it");
 }
+
+#[test]
+fn a_damaged_memory_file_is_kept_aside() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join(FILE), "{not json").expect("seed");
+    load(dir.path()).expect("load");
+    save(dir.path(), &sample()).expect("save");
+    let kept = dir.path().join("worktrees.damaged.json");
+    assert_eq!(fs::read_to_string(kept).expect("kept"), "{not json");
+    assert_eq!(load(dir.path()).expect("load"), sample());
+}

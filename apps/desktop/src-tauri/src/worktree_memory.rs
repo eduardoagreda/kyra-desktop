@@ -10,6 +10,8 @@ use std::io;
 use std::path::Path;
 
 pub const FILE: &str = "worktrees.json";
+/// Where a damaged file goes, so that the next save does not erase the author's choices for good.
+const DAMAGED: &str = "worktrees.damaged.json";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -49,6 +51,9 @@ pub fn load(dir: &Path) -> Result<WorktreeMemory> {
             "kyra: {} is damaged, starting empty: {error}",
             path.display()
         );
+        if let Err(error) = fs::rename(&path, dir.join(DAMAGED)) {
+            eprintln!("kyra: cannot keep {} aside: {error}", path.display());
+        }
         WorktreeMemory::default()
     }))
 }

@@ -246,3 +246,34 @@ fn it_serializes_in_camel_case_without_the_git_dirs() {
     assert!(json.get("commonDir").is_none());
     assert!(json["current"].get("gitDir").is_none());
 }
+
+#[test]
+fn a_worktree_of_a_submodule_belongs_to_the_submodule() {
+    let (_tmp, library) = init();
+    let outer = library.parent().unwrap().join("outer");
+    fs::create_dir(&outer).unwrap();
+    git(&outer, &["init", "-q", "-b", "main"]);
+    git(
+        &outer,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    let sub = outer.join("sub");
+    let wt = library.parent().unwrap().join("sub-wt");
+    git(
+        &sub,
+        &["worktree", "add", "-q", "-b", "w", wt.to_str().unwrap()],
+    );
+
+    let repo = repo_at(&wt).unwrap();
+    assert_eq!(repo.current.root, wt);
+    assert_eq!(repo.main_root, sub);
+    assert_eq!(repo.checkouts, repo_at(&sub).unwrap().checkouts);
+}

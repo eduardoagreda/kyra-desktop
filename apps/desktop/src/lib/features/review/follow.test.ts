@@ -131,3 +131,16 @@ test("forgetting a lane drops its choices", () => {
   expect(after.known).toEqual(both.known);
   expect(forgetLane(after, "a")).toBe(after);
 });
+
+test("a new worktree an agent is already in has its lane: nobody is asked about it", () => {
+  const inside = lane("a", repoAt("/r", ["/r-wt"], "/r-wt"));
+  const plan = planFollow([inside, lane("b", repoAt("/r", ["/r-wt"]))], memory(seen));
+  expect(plan).toMatchObject({ follow: [], ask: [], fresh: [] });
+  expect(plan.memory.known["/r"]).toEqual(["/r", "/r-wt"]);
+});
+
+test("a shell without an agent in the new worktree does not keep it from the agent that made it", () => {
+  const shell = lane("s", repoAt("/r", ["/r-wt"], "/r-wt"), false);
+  const plan = planFollow([shell, lane("a", repoAt("/r", ["/r-wt"]))], memory(seen));
+  expect(plan.follow).toEqual([{ laneId: "a", root: "/r-wt" }]);
+});
