@@ -40,12 +40,13 @@ export function problemOf({ root, problem }: Pick<LaneReview, "root" | "problem"
 
 /**
  * Which of the `total` files of a group are drawn when the list is `scrollTop` below its first one. The one with the
- * focus (-1: none) always is, or it would lose it; and its neighbours, which are where Tab goes from it.
+ * focus always is, or it would lose it; and its neighbours, which are where Tab goes from it. `focused` counts from the
+ * first file of the group, so below 0 or from `total` on it is in another group; null: none.
  */
-export function drawnFiles(total: number, scrollTop: number, height: number, focused: number): number[] {
+export function drawnFiles(total: number, scrollTop: number, height: number, focused: number | null): number[] {
   const { from, to } = visibleRows(total, scrollTop, height, 20, LIST_ROW_PX);
   const rows = new Set(Array.from({ length: to - from }, (_, i) => from + i));
-  if (focused >= 0) {
+  if (focused !== null) {
     for (const row of [focused - 1, focused, focused + 1]) if (row >= 0 && row < total) rows.add(row);
   }
   return [...rows].sort((a, b) => a - b);
