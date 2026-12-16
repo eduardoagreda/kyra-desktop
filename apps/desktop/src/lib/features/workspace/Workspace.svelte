@@ -30,6 +30,8 @@
     sessionKill,
     sessionList,
     sessionRestore,
+    worktreeMemoryLoad,
+    worktreeMemorySave,
   } from "../../platform/tauri";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
@@ -37,8 +39,10 @@
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import { isHeld, returnsToTerminal } from "../review/focus";
+  import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
-  import { createReview } from "../review/review";
+  import { createReview, realTimers } from "../review/review";
+  import WorktreePicker from "../review/WorktreePicker.svelte";
   import ReviewArea from "../review/ReviewArea.svelte";
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
@@ -70,6 +74,8 @@
       reviews = next;
       arrange();
     },
+    realTimers,
+    (laneId, checkout) => following.accept(laneId, checkout),
   );
   // Raw: a file can have 50,000 lines, and every state is a new object.
   let reviews = $state.raw(review.state());
@@ -86,6 +92,22 @@
     (laneId) => {
       lookingLaneId = laneId;
       arrange();
+    },
+    (laneId, repo) => following.rootOf(laneId, repo),
+  );
+  /** Worktrees: what the picker, the offer and the lane list show changes when this does. */
+  let followVersion = $state(0);
+  /** By lane: what happened to the checkout it reviewed. */
+  let removedNotes = $state.raw<Record<string, string | null>>({});
+  const following = createFollowing(
+    { repos: reviewRepos, load: worktreeMemoryLoad, save: worktreeMemorySave },
+    {
+      offer: (laneId, checkout) => review.offer(laneId, checkout),
+      seen: (found) => onScreen.seen(found),
+      refresh: () => onScreen.refresh(),
+      toast: (message) => toasts.push(message),
+      removed: (laneId, message) => (removedNotes = { ...removedNotes, [laneId]: message }),
+      changed: () => followVersion++,
     },
   );
   let space = $state.raw<Space>({ area: null, notice: null });
@@ -111,10 +133,21 @@
       defaults: appDefaults,
     },
     (next) => {
+      const listing = next.lanes !== current?.lanes;
       current = next;
       const places = next.lanes.lanes.map((lane) => ({ id: lane.id, folder: lane.liveCwd ?? lane.cwd }));
       onScreen.update(places, next.view.shown);
       arrange();
+      if (!listing) return;
+      following.update({
+        lanes: next.lanes.lanes.map((lane) => ({
+          id: lane.id,
+          folder: lane.liveCwd ?? lane.cwd,
+          running: lane.status === "running",
+          foreground: lane.foreground,
+        })),
+        listed: next.lanes.listed,
+      });
     },
     toasts.push,
   );
@@ -162,12 +195,37 @@
     return lane ? laneTitle(lane, home) : "terminal";
   };
   const shown = $derived(current.view.shown);
+  const picker = $derived.by(() => {
+    void followVersion;
+    return shown === null ? null : following.picker(shown);
+  });
+  const reviewing = $derived.by(() => {
+    void followVersion;
+    return following.reviewing();
+  });
+  const offered = $derived(shown === null ? null : (reviews.lanes[shown]?.offered ?? null));
+  const note = $derived(shown === null ? null : (removedNotes[shown] ?? null));
 
   // One is enough: `mountedSessions` gives the lane on screen or nothing.
   let terminal = $state<Terminal>();
   function toggleReview() {
     if (onScreen.toggle(space.area !== null)) layout.announce();
     void recoverFocus();
+  }
+  /** The offer or the picker went and took the focus with it. */
+  async function recoverTerminalFocus() {
+    await tick();
+    const dialog = closeDialog !== null || quitDialog !== null;
+    if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
+  }
+  function pickCheckout(root: string | null) {
+    if (shown === null) return;
+    following.pick(shown, root);
+    void recoverTerminalFocus();
+  }
+  function acceptOffer() {
+    review.acceptOffer();
+    void recoverTerminalFocus();
   }
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
@@ -183,6 +241,7 @@
       folder = defaults.home;
       home = defaults.home;
     });
+    void following.start();
     workspace.restore();
     const refresh = () => workspace.refresh();
     window.addEventListener("focus", refresh);
@@ -190,7 +249,10 @@
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
-    const followVisibility = () => onScreen.visible(pageVisibility.isVisible());
+    const followVisibility = () => {
+      onScreen.visible(pageVisibility.isVisible());
+      following.visible(pageVisibility.isVisible());
+    };
     followVisibility();
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => void closeLane(id));
@@ -224,6 +286,7 @@
       stopReviewListening.then((stop) => stop());
       stopFollowingVisibility();
       onScreen.visible(false);
+      following.visible(false);
       stopAutoRefresh();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
@@ -242,7 +305,8 @@
       <FolderInput bind:this={folderInput} bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" {home} />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
-    <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onClose={closeLane} />
+    <LaneList {lanes} {home} shownId={shown} {reviewing} onSelect={workspace.select} onClose={closeLane} />
+    <WorktreePicker {picker} {offered} {note} onPick={pickCheckout} onAccept={acceptOffer} />
   </aside>
 
   <section>
