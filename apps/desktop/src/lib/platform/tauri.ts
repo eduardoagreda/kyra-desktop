@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
-import type { Changes, DocEntry, DocSource, DocView, FileView, Repo, ShownFile } from "./review";
+import type { Changes, DocEntry, DocSource, DocView, FileView, Repo, ShownFile, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -83,6 +83,10 @@ export const agentSummary = () => call<AgentInfo[]>("agent_summary");
 export const agentStop = (id: string) => call<void>("agent_stop", { id });
 export const preferencesLoad = () => call<Preferences>("preferences_load");
 export const preferencesSave = (preferences: Preferences) => call<void>("preferences_save", { preferences });
+
+/** What Kyra remembers about worktrees; an empty memory when there is none or it is damaged. */
+export const worktreeMemoryLoad = () => call<WorktreeMemory>("worktree_memory_load");
+export const worktreeMemorySave = (memory: WorktreeMemory) => call<void>("worktree_memory_save", { memory });
 
 /** The repo around each folder, in the same order; null where there is none. */
 export const reviewRepos = (folders: string[]) => call<(Repo | null)[]>("review_repos", { folders });
