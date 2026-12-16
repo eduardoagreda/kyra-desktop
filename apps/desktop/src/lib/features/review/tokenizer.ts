@@ -5,7 +5,7 @@ import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import theme from "shiki/themes/catppuccin-mocha.mjs";
 import type { Token } from "./highlight";
 
-/** `grammar` comes with the first request for its language. A `cancel` drops the request of that id. */
+/** `grammar` comes until a request for its language was answered. A `cancel` drops the request of that id. */
 export type Request =
   | { id: number; code: string; language: string; grammar: LanguageRegistration[] | null }
   | { id: number; cancel: true };
@@ -32,7 +32,11 @@ export function createTokenizer(answer: (answer: Answer) => void) {
     grammar: LanguageRegistration[] | null,
   ): Promise<Token[][] | null> {
     highlighter ??= createHighlighterCore({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine() });
-    const shiki = await highlighter;
+    const shiki = await highlighter.catch((error) => {
+      // The next request tries again.
+      highlighter = null;
+      throw error;
+    });
     if (grammar) await shiki.loadLanguage(grammar);
 
     const lines = code.split("\n");
