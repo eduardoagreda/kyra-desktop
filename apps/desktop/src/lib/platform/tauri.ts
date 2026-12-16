@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
-import type { Changes, FileView, Repo } from "./review";
+import type { Changes, DocEntry, DocSource, DocView, FileView, Repo } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -91,6 +91,22 @@ export const reviewChanges = (root: string) => call<Changes>("review_changes", {
 /** One file of `reviewChanges`, with the `base.commit`, `path` and `oldPath` it gave. */
 export const reviewFile = (root: string, base: string, path: string, oldPath: string | null) =>
   call<FileView>("review_file", { root, base, path, oldPath });
+/**
+ * The documents of a lane, the likeliest first. The first call for a lane remembers the unversioned ones as they are,
+ * until `reviewForget`. Uses the list `reviewChanges` just made for `root`.
+ */
+export const reviewDocs = (laneId: string, root: string) => call<DocEntry[]>("review_docs", { laneId, root });
+/** One document of `reviewDocs`, with the `base.commit`, `path`, `oldPath` and `source` it gave. */
+export const reviewDoc = (
+  laneId: string,
+  root: string,
+  base: string,
+  path: string,
+  oldPath: string | null,
+  source: DocSource,
+) => call<DocView>("review_doc", { laneId, root, base, path, oldPath, source });
+/** The lane is gone: drops what its first open remembered. */
+export const reviewForget = (laneId: string) => call<void>("review_forget", { laneId });
 
 let lastWatchCall: Promise<unknown> = Promise.resolve();
 let silenceWatch = () => {};
