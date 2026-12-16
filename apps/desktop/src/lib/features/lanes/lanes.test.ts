@@ -146,3 +146,24 @@ test("no listing has come until one does, and forgetting a lane does not undo it
   s = lanesReducer(s, { kind: "forgotten", id: "a" });
   expect(s.listed).toBe(true);
 });
+
+test("lost sessions are added as lost lanes after the ones already there, once each", () => {
+  let s = lanesReducer(initialLanes, { kind: "listed", sessions: [info("a"), info("b", { Exited: { code: 0 } })] });
+  s = lanesReducer(s, { kind: "lostListed", sessions: [info("l1"), info("l1"), info("l2")] });
+  expect(s.lanes.map((l) => [l.id, l.status])).toEqual([
+    ["a", "running"],
+    ["b", "exited"],
+    ["l1", "lost"],
+    ["l2", "lost"],
+  ]);
+  expect(s.lanes[2]).toMatchObject({ exitCode: null, foreground: null, liveCwd: null, cwd: "/tmp" });
+});
+
+test("a lost listing never changes a lane that is already there, nor revives a forgotten one", () => {
+  let s = lanesReducer(initialLanes, { kind: "listed", sessions: [info("a")] });
+  s = lanesReducer(s, { kind: "lost", ids: ["a"] });
+  s = lanesReducer(s, { kind: "listed", sessions: [info("c")] });
+  s = lanesReducer(s, { kind: "forgotten", id: "gone" });
+  s = lanesReducer(s, { kind: "lostListed", sessions: [info("a"), info("c"), info("gone")] });
+  expect(Object.fromEntries(s.lanes.map((l) => [l.id, l.status]))).toEqual({ a: "lost", c: "running" });
+});

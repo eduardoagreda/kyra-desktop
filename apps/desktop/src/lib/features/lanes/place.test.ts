@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GitPlace } from "../../platform/protocol";
 import type { Lane } from "./lanes";
-import { gitLine, laneHeading, lanePath, laneStatus, laneTitle } from "./place";
+import { gitLine, laneHeading, lanePath, laneStatus, laneTitle, reviewablePlaces } from "./place";
 
 const HOME = "/Users/x";
 
@@ -104,5 +104,15 @@ describe("laneStatus", () => {
     expect(laneStatus(lane())).toBe("running");
     expect(laneStatus(lane({ status: "exited", exitCode: 2 }))).toBe("exited 2");
     expect(laneStatus(lane({ status: "exited", exitCode: null }))).toBe("exited ?");
+  });
+});
+
+describe("reviewablePlaces", () => {
+  it("leaves out a lost lane: it has no live folder to review", () => {
+    const lanes = [lane({ id: "a" }), lane({ id: "l", status: "lost" }), lane({ id: "x", status: "exited", liveCwd: "/tmp" })];
+    expect(reviewablePlaces(lanes)).toEqual([
+      { id: "a", folder: "/Users/x/Documents/kyra" },
+      { id: "x", folder: "/tmp" },
+    ]);
   });
 });
