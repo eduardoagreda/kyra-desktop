@@ -11,8 +11,10 @@ use crate::review::{file_view, Changes, FileView, Git, ReviewWatcher};
 use anyhow::{bail, Context, Result};
 use kyra_gitdir::{repo_at, Repo};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -291,21 +293,43 @@ pub fn web_url(url: &str) -> Result<&str> {
     Ok(url)
 }
 
+/// Hands an address to the user's browser.
+const OPENER: &str = if cfg!(target_os = "macos") {
+    "/usr/bin/open"
+} else {
+    "xdg-open"
+};
+
 /// Opens a web address in the browser.
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), CommandError> {
     blocking(move || {
         let url = web_url(&url)?;
-        let status = std::process::Command::new("/usr/bin/open")
-            .arg(url)
-            .status()
-            .context("could not run open")?;
-        if !status.success() {
-            bail!("open could not open the address");
-        }
-        Ok(())
+        hand_over(OPENER, url.as_ref(), OPENING)
     })
     .await
+}
+
+/// A failure to open an address comes sooner than this. After it, what runs is the browser itself: without a desktop
+/// to ask, `xdg-open` stays until the browser is closed.
+const OPENING: Duration = Duration::from_secs(3);
+
+/// Runs `program` with `argument`, and fails if it does within `patience`. It is not stopped after that.
+fn hand_over(program: &str, argument: &OsStr, patience: Duration) -> anyhow::Result<()> {
+    let mut child = std::process::Command::new(program)
+        .arg(argument)
+        .spawn()
+        .with_context(|| format!("could not run {program}"))?;
+    let (ended, end) = std::sync::mpsc::channel();
+    // It also collects the process, whenever it ends.
+    std::thread::spawn(move || ended.send(child.wait()));
+    let Ok(status) = end.recv_timeout(patience) else {
+        return Ok(());
+    };
+    if !status.context("could not wait for the opener")?.success() {
+        bail!("{program} could not open the address");
+    }
+    Ok(())
 }
 
 /// The lane is gone: what its first open saw is no longer needed.
@@ -349,4 +373,21 @@ pub async fn review_unwatch(state: State<'_, ReviewState>) -> Result<(), Command
         Ok(())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn an_opener_that_stays_is_not_waited_for_and_one_that_fails_is_told() {
+        let patience = Duration::from_millis(300);
+        let started = Instant::now();
+        hand_over("sleep", OsStr::new("3"), patience).expect("still running is open");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        hand_over("true", OsStr::new("x"), Duration::from_secs(5)).expect("opened");
+        assert!(hand_over("false", OsStr::new("x"), Duration::from_secs(5)).is_err());
+        assert!(hand_over("/nonexistent", OsStr::new("x"), patience).is_err());
+    }
 }

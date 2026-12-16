@@ -8,4 +8,4 @@ if [ "$profile" = release ]; then flag=--release; else flag=; fi
 # shellcheck disable=SC2086
 cargo build -p kyra-sessiond $flag --manifest-path "$root/Cargo.toml"
 mkdir -p "$root/apps/desktop/src-tauri/binaries"
-cp "$root/target/$profile/kyra-sessiond" "$root/apps/desktop/src-tauri/binaries/kyra-sessiond-$triple"
+cp "${CARGO_TARGET_DIR:-$root/target}/$profile/kyra-sessiond" "$root/apps/desktop/src-tauri/binaries/kyra-sessiond-$triple"

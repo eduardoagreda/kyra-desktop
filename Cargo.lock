@@ -1593,6 +1593,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "unicode-normalization",
+ "webkit2gtk",
 ]
 
 [[package]]

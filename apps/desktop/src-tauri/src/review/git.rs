@@ -3,6 +3,7 @@
 //! fixed list, never git's output.
 
 use anyhow::{anyhow, bail, Context, Result};
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -15,9 +16,18 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-/// Where git lives on a Mac, in order of preference: Homebrew (Apple silicon, Intel), then the system's.
-const CANDIDATES: [&str; 3] = ["/opt/homebrew/bin/git", "/usr/local/bin/git", SYSTEM_GIT];
-/// Present on every Mac. Without the developer tools it is a placeholder that opens Apple's install dialog.
+/// Where git lives, in order of preference. On a Mac: Homebrew (Apple silicon, Intel), then the system's. Elsewhere:
+/// one built by hand, the system's, and NixOS's.
+const CANDIDATES: [&str; 3] = if cfg!(target_os = "macos") {
+    ["/opt/homebrew/bin/git", "/usr/local/bin/git", SYSTEM_GIT]
+} else {
+    [
+        "/usr/local/bin/git",
+        SYSTEM_GIT,
+        "/run/current-system/sw/bin/git",
+    ]
+};
+/// Present on every Mac, where without the developer tools it is a placeholder that opens Apple's install dialog.
 const SYSTEM_GIT: &str = "/usr/bin/git";
 /// `-p` prints the folder of the developer tools, and never opens the dialog.
 const XCODE_SELECT: &str = "/usr/bin/xcode-select";
@@ -149,7 +159,23 @@ impl Git {
     /// The first usable git among the usual places, with a 10 s limit per run.
     pub fn locate() -> Result<Git> {
         let candidates: Vec<PathBuf> = CANDIDATES.iter().map(PathBuf::from).collect();
+        if !cfg!(target_os = "macos") {
+            return Git::locate_in(candidates, env::var_os("PATH"));
+        }
         Git::locate_among(&candidates, Path::new(SYSTEM_GIT), Path::new(XCODE_SELECT))
+    }
+
+    /// The first of `candidates`, or else of the folders in `path`, as Nix and Linuxbrew leave it.
+    fn locate_in(candidates: Vec<PathBuf>, path: Option<OsString>) -> Result<Git> {
+        let path = path.unwrap_or_default();
+        // A relative folder would make what runs depend on where Kyra was started.
+        let folders = env::split_paths(&path).filter(|folder| folder.is_absolute());
+        let bin = candidates
+            .into_iter()
+            .chain(folders.map(|folder| folder.join("git")))
+            .find(|bin| is_executable(bin))
+            .context("git is not installed")?;
+        Ok(Git::new(bin, TIMEOUT))
     }
 
     /// `locate` over a given list, in order. `system` only counts when `xcode_select` knows where the real one is.
@@ -578,5 +604,40 @@ fn has_exited(pid: u32) -> io::Result<bool> {
             Err(error)
         };
     }
-    Ok(info.si_pid != 0)
+    // SAFETY: `waitid` filled `info` for a child, or left it all zero.
+    Ok(unsafe { info.si_pid() } != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_is_found_in_the_absolute_folders_of_path_after_the_usual_places() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let git_in = |name: &str| {
+            let folder = tmp.path().join(name);
+            fs::create_dir(&folder).expect("mkdir");
+            let bin = folder.join("git");
+            fs::write(&bin, "").expect("write");
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+            bin
+        };
+        let (usual, nix) = (git_in("usual"), git_in("nix"));
+        let missing = tmp.path().join("none/git");
+        let path = env::join_paths([Path::new("."), nix.parent().unwrap()]).expect("path");
+
+        let found = |candidates: &[&PathBuf], path: Option<OsString>| {
+            let candidates = candidates.iter().map(|bin| (*bin).clone()).collect();
+            Git::locate_in(candidates, path).map(|git| git.bin)
+        };
+        assert_eq!(
+            found(&[&missing, &usual], Some(path.clone())).unwrap(),
+            usual
+        );
+        assert_eq!(found(&[&missing], Some(path)).unwrap(), nix);
+        assert!(found(&[&missing], None).is_err());
+        // `cargo test` runs in the crate's folder, so `.` is a real one.
+        assert!(found(&[], Some(OsString::from("."))).is_err());
+    }
 }
