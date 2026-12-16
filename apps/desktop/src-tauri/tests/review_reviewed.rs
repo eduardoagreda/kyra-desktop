@@ -387,3 +387,17 @@ fn a_listing_that_started_before_a_mark_neither_undoes_it_nor_shows_what_it_mark
     let again = remembered_changes_between(&git(), repo.path(), &reopened, &mut || {}).unwrap();
     assert!(paths(&again).is_empty());
 }
+
+#[test]
+fn a_marked_file_that_becomes_executable_comes_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, repo) = (store(), feature());
+    let state = ReviewState::with_store(dir.path());
+    repo.write("run.sh", "echo\n");
+    let before = list(&state, &repo);
+    mark_all(&state, &repo, &before);
+    assert!(paths(&list(&state, &repo)).is_empty());
+    let file = repo.path().join("run.sh");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(paths(&list(&state, &repo)), ["run.sh"]);
+}

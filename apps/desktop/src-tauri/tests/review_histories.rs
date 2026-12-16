@@ -165,6 +165,47 @@ fn merging_a_moved_main_into_the_branch_shows_only_the_branch() {
     assert_eq!(paths(&list(&state, &repo)), ["a.ts"]);
 }
 
+#[test]
+fn a_visit_to_a_branch_without_commits_changes_nothing_on_the_way_back() {
+    let dir = store();
+    let state = ReviewState::with_store(dir.path());
+    let repo = unread_main(&state);
+    repo.git(&["checkout", "-q", "--orphan", "empty"]);
+    list(&state, &repo);
+    repo.git(&["checkout", "-q", "-f", "main"]);
+    assert_eq!(paths(&list(&state, &repo)), ["m1.ts", "m2.ts"]);
+}
+
+#[test]
+fn a_squashed_branch_stays_to_be_read_when_main_changes_the_same_file_again() {
+    let (dir, repo) = (store(), feature());
+    let state = ReviewState::with_store(dir.path());
+    assert_eq!(paths(&list(&state, &repo)), ["a.ts"]);
+    // All of it before Kyra looks again.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["merge", "-q", "--squash", "feature"]);
+    repo.commit("squashed");
+    repo.write("a.ts", "x\nand more\n");
+    repo.commit("again");
+    repo.git(&["checkout", "-q", "-b", "next"]);
+    add(&repo, "n1");
+    assert_eq!(paths(&list(&state, &repo)), ["a.ts", "n1.ts"]);
+}
+
+#[test]
+fn a_branch_made_from_a_moved_main_shows_only_itself_after_an_unread_one() {
+    let (dir, repo) = (store(), feature());
+    let state = ReviewState::with_store(dir.path());
+    list(&state, &repo);
+    repo.git(&["checkout", "-q", "main"]);
+    // The same file as the unread branch, with other content.
+    repo.write("a.ts", "from main\n");
+    repo.commit("main has its own a");
+    repo.git(&["checkout", "-q", "-b", "next"]);
+    add(&repo, "n1");
+    assert_eq!(paths(&list(&state, &repo)), ["n1.ts"]);
+}
+
 /// Whatever the branches go through, a file that was shown and not marked is shown while the checkout has it. Each
 /// commit adds one file of its own, so a file stands for its commit also after a rebase. The first commit of the repo is
 /// never rewritten: that leaves two histories with nothing in common, where the review starts over.

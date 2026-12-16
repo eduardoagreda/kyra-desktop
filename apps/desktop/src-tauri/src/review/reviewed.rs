@@ -10,7 +10,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 mod store;
@@ -108,6 +110,26 @@ fn differing(git: &Git, root: &Path, from: &str, to: &str) -> Result<HashSet<Vec
     Ok(names.map(<[u8]>::to_vec).collect())
 }
 
+/// A path and the content (git's id) a commit gave it.
+type Given = (Vec<u8>, Vec<u8>);
+
+/// What `--raw -z` says: each changed path with its new content.
+fn given(raw: &[u8]) -> HashSet<Given> {
+    let mut found = HashSet::new();
+    let mut parts = raw.split(|byte| *byte == 0);
+    while let Some(part) = parts.next() {
+        // ":<old mode> <new mode> <old id> <new id> <status>", then the path.
+        let Some(about) = part.trim_ascii_start().strip_prefix(b":") else {
+            continue;
+        };
+        let id = about.split(|byte| *byte == b' ').nth(3);
+        if let (Some(id), Some(path)) = (id, parts.next()) {
+            found.insert((path.to_vec(), id.to_vec()));
+        }
+    }
+    found
+}
+
 /// Whether moving the base from `kept` up to `usual` leaves out something this checkout showed and nobody marked: one
 /// of its commits, or what one of them did when it is now in another commit (an amend, a rebase, a squash).
 fn hides_unread(
@@ -138,17 +160,28 @@ fn hides_unread(
     let still_shown = differing(git, root, usual, head)?;
     let mut hidden = differing(git, root, kept, usual)?;
     hidden.retain(|path| !still_shown.contains(path));
+    if hidden.is_empty() {
+        return Ok(false);
+    }
+    const RAW: [&str; 4] = ["--raw", "-z", "--no-abbrev", "--no-renames"];
+    let range = format!("{kept}..{usual}");
+    let mut log = vec!["log", "--no-show-signature", "--format="];
+    log.extend(RAW);
+    log.extend([range.as_str(), "--"]);
+    let brought = given(&git.run(root, &log)?);
     for seen in heads {
         // What was listed last is unread from the remembered base on; what was left before, from `kept` at the latest.
         let from = match &record.head {
             Some(last) if *last == seen => &record.base,
             _ => kept,
         };
-        let changed = differing(git, root, from, &seen)?;
-        let moved_on = differing(git, root, &seen, usual)?;
-        if hidden
+        let mut diff = vec!["diff-tree", "-r"];
+        diff.extend(RAW);
+        diff.extend([from, seen.as_str()]);
+        let shown = given(&git.run(root, &diff)?);
+        if shown
             .iter()
-            .any(|path| changed.contains(path) && !moved_on.contains(path))
+            .any(|one| hidden.contains(&one.0) && brought.contains(one))
         {
             return Ok(true);
         }
@@ -217,9 +250,10 @@ pub(crate) fn remembered_listing(
         let (usual, head) = usual(git, root)?;
         let choice = match &head {
             Some(head) => choose(git, root, record.as_ref(), &usual, head)?,
+            // A branch without commits: what was unread elsewhere is kept for the way back.
             None => Choice {
                 base: usual.commit.clone(),
-                remember: Some(usual.commit.clone()),
+                remember: None,
             },
         };
         let shown = Base {
@@ -267,7 +301,8 @@ fn on_disk(root: &Path, path: &str) -> PathBuf {
     root.join(OsStr::from_bytes(path.as_bytes()))
 }
 
-/// A stable name of what `path` holds now: a hash of its content (a link is its target), "gone" when it is not there.
+/// A stable name of what `path` holds now: a hash of its content and whether it can be run (a link is its target),
+/// "gone" when it is not there.
 /// What is too big to be read whole is told apart by its stamp. Nothing is followed through a link.
 fn identity(root: &Path, path: &str) -> String {
     let abs = on_disk(root, path);
@@ -279,7 +314,10 @@ fn identity(root: &Path, path: &str) -> String {
     match read_disk(root, &abs) {
         Ok(Disk::Missing) => "gone".to_owned(),
         Ok(Disk::Link(target)) => hash("link", &target),
-        Ok(Disk::File { head, len }) if len <= WHOLE_FILE_LIMIT => hash("file", &head),
+        Ok(Disk::File { head, len }) if len <= WHOLE_FILE_LIMIT => {
+            let runs = fs::symlink_metadata(&abs).is_ok_and(|meta| meta.mode() & 0o111 != 0);
+            hash(if runs { "program" } else { "file" }, &head)
+        }
         _ => format!("stamp:{}", stamp(&abs)),
     }
 }
