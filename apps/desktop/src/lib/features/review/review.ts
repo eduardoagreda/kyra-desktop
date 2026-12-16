@@ -1,8 +1,8 @@
 // The review of each lane: what changed, the open file and the watch that keeps both fresh. No Svelte or Tauri
 // here; the app injects the backend, so every order of answers is testable.
 
-import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, Line, ShownFile } from "../../platform/review";
-import { hasCode, isOfLane } from "./files";
+import type { ChangedFile, Changes, Checkout, DocEntry, DocSource, DocView, FileView, Line, ShownFile } from "../../platform/review";
+import { hasCode, hasView, isOfLane } from "./files";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
 export type OpenFile = {
@@ -47,6 +47,8 @@ export type LaneReview = {
   docsProblem: string | null;
   /** The documents were listed, or could not be, since the lane came on screen. */
   docsAnswered: boolean;
+  /** A new worktree the agent made, waiting for the author to say yes: something is on screen, so it is never switched to by itself. */
+  offered: Checkout | null;
 };
 
 export type ReviewState = { lanes: Record<string, LaneReview> };
@@ -148,7 +150,11 @@ const nothingRead = (root: string | null) => ({
   docs: [],
   doc: null,
   docsProblem: null,
+  offered: null,
 });
+
+/** Something the reader may be in the middle of. A file can stay open with nothing to review, when no area is drawn. */
+const isBeingRead = (lane: LaneReview) => lane.open && hasView(lane) && (lane.file !== null || lane.doc !== null);
 
 /** Committing a file changes nothing that has to be looked at again, so `uncommitted` doesn't count. */
 function sameChange(a: ChangedFile, b: ChangedFile): boolean {
@@ -201,6 +207,8 @@ export function createReview(
   backend: ReviewBackend,
   onChange: (state: ReviewState) => void,
   timers: ReviewTimers = realTimers,
+  /** The author said yes to the offer of `checkout` for `laneId`, or nothing is on screen any more and it is as if they had. */
+  onAccepted: (laneId: string, checkout: Checkout) => void = () => {},
 ) {
   let state: ReviewState = { lanes: {} };
   const memories = new Map<string, Memory>();
@@ -233,6 +241,15 @@ export function createReview(
     lane.unseenDocs = lane.docs.map(({ path }) => path).filter((path) => docChanged.has(path));
     state = { lanes: { ...state.lanes, [laneId]: lane } };
     onChange(state);
+    // Nobody is reading any more, so there is nothing to wait for. Later: the callback changes the lane's checkout.
+    if (lane.offered && !isBeingRead(lane)) queueMicrotask(() => state.lanes[laneId]?.offered && !isBeingRead(state.lanes[laneId]) && accept(laneId));
+  }
+
+  function accept(laneId: string) {
+    const offered = state.lanes[laneId]?.offered;
+    if (!offered) return;
+    update(laneId, { offered: null });
+    onAccepted(laneId, offered);
   }
 
   function fail(s: Session, what: string, error: unknown) {
@@ -504,12 +521,33 @@ export function createReview(
         const here = onScreen?.laneId === laneId;
         const read = here
           ? nothingRead(onScreen!.root)
-          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null };
+          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null, offered: null };
         memories.set(laneId, freshMemory());
         state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], unseenDocs: [], loading: false, answered: false, docsAnswered: false } } };
         update(laneId, {});
       }
       sync();
+    },
+
+    /**
+     * A new worktree for `laneId`, or null to take the offer back. Returns true when it is kept as an offer, because
+     * something is on screen; false when the lane may switch at once, which is then the caller's to do.
+     */
+    offer(laneId: string, checkout: Checkout | null): boolean {
+      const lane = state.lanes[laneId];
+      if (!lane) return false;
+      if (checkout === null) {
+        if (lane.offered) update(laneId, { offered: null });
+        return false;
+      }
+      if (!isBeingRead(lane)) return false;
+      update(laneId, { offered: checkout });
+      return true;
+    },
+
+    /** The author took the offer of the lane on screen. */
+    acceptOffer() {
+      if (onScreen) accept(onScreen.laneId);
     },
 
     /** The lane on screen and the checkout it reviews; null root: not a git repository. */

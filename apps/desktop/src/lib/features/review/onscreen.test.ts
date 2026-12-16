@@ -16,7 +16,7 @@ const changes: Changes = {
 const file: FileView = { kind: "text", lines: [{ kind: "add", old: null, new: 1, text: "a" }], partial: false };
 
 /** The real review over a backend that answers at once; each question about a repo is answered by the test. */
-function harness(docs: DocEntry[] = []) {
+function harness(docs: DocEntry[] = [], rootOf?: (laneId: string, repo: Repo) => string) {
   const asked: { folder: string; resolve: (repo: Repo | null) => void; reject: (error: Error) => void }[] = [];
   const failures: (string | null)[] = [];
   const lookings: (string | null)[] = [];
@@ -41,6 +41,7 @@ function harness(docs: DocEntry[] = []) {
     review,
     (laneId) => failures.push(laneId),
     (laneId) => lookings.push(laneId),
+    rootOf,
   );
   async function answer(found: Repo | null, index = asked.length - 1) {
     asked[index].resolve(found);
@@ -286,4 +287,40 @@ test("the scroll of a document is kept for the lane and the document on screen o
   expect(h.lane().doc?.scrollTop).toBe(0);
   h.onScreen.docScrolled("a", "odd/a.md", 30);
   expect(h.lane().doc?.scrollTop).toBe(30);
+});
+
+test("the checkout a lane reviews is the one rootOf says of the repo around its folder", async () => {
+  const choices: Record<string, string> = { a: "/r-wt" };
+  const h = harness([], (id, found) => choices[id] ?? found.current.root);
+  h.update("a", { a: "/r" });
+  await h.answer(repo("/r"));
+  expect(h.lane()).toMatchObject({ root: "/r-wt" });
+  expect(h.watched).toEqual(["/r-wt"]);
+});
+
+test("a new choice moves the lane without asking git again", async () => {
+  const choices: Record<string, string> = {};
+  const h = harness([], (id, found) => choices[id] ?? found.current.root);
+  h.update("a", { a: "/r" });
+  await h.answer(repo("/r"));
+  choices.a = "/r-wt";
+  h.onScreen.refresh();
+  await tick();
+  expect(h.lane()).toMatchObject({ root: "/r-wt", changes });
+  expect(h.asked).toHaveLength(1);
+  delete choices.a;
+  h.onScreen.refresh();
+  await tick();
+  expect(h.lane()).toMatchObject({ root: "/r" });
+});
+
+test("a repo learned some other way stands for asking, and replaces an older one", async () => {
+  const h = harness();
+  h.onScreen.seen([{ id: "a", folder: "/r", repo: repo("/r") }]);
+  h.update("a", { a: "/r" });
+  await tick();
+  expect([h.asked.length, h.lane()]).toEqual([0, expect.objectContaining({ root: "/r" })]);
+  h.onScreen.seen([{ id: "a", folder: "/r", repo: repo("/moved") }]);
+  await tick();
+  expect(h.lane()).toMatchObject({ root: "/moved" });
 });
