@@ -1,9 +1,12 @@
-<!-- The review of one lane, above its terminal. Only for a review that `hasCode`. Another lane is another ReviewArea. -->
+<!-- The review of one lane, above its terminal: its changes and its documents, or its documents alone when nothing
+     changed. Only for a review that `hasView`. Another lane is another ReviewArea. -->
 <script lang="ts">
   import { untrack } from "svelte";
   import CodePane from "./CodePane.svelte";
   import FileList from "./FileList.svelte";
-  import { heading, problemOf, totals } from "./files";
+  import type { DocSource } from "../../platform/review";
+  import DocPane from "./DocPane.svelte";
+  import { hasCode, heading, problemOf, totals } from "./files";
   import { focusAfter, isHeld, type Place } from "./focus";
   import type { LaneReview } from "./review";
 
@@ -14,6 +17,10 @@
     onScrolled,
     onFocusLost,
     onMark,
+    onOpenDoc,
+    onDocScrolled,
+    onWeb,
+    loadImage,
   }: {
     review: LaneReview;
     /** The lane's checkout could not be looked for. */
@@ -24,14 +31,21 @@
     onFocusLost: () => void;
     /** Marks everything on screen as reviewed; resolves once the list was read again. */
     onMark: () => Promise<void>;
+    onOpenDoc: (path: string) => void;
+    onDocScrolled: (path: string, scrollTop: number) => void;
+    /** An http or https address in a document was clicked. */
+    onWeb: (url: string) => void;
+    loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
   } = $props();
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
-  const changes = $derived(review.changes!);
+  const changes = $derived(review.changes);
+  /** Without code the documents have the whole area, and there is nothing to mark. */
+  const withCode = $derived(hasCode(review));
   const openPath = $derived(review.file?.file.path ?? null);
   const unseenPaths = $derived(review.unseen.join("\0"));
   const unseen = $derived(new Set(unseenPaths.split("\0")));
-  const total = $derived(totals(changes.files));
+  const total = $derived(totals(changes?.files ?? []));
   const problem = $derived(problemOf(review, failed));
 
   let marking = $state(false);
@@ -48,13 +62,17 @@
     }
   }
 
-  let area: HTMLElement;
+  let area = $state<HTMLElement | null>();
+  let whole: HTMLElement;
   let fileList = $state<FileList>();
   /** What takes the focus for the code. */
-  const code = () => area.querySelector<HTMLElement>(".code .pane, .code .instead");
+  const code = () => area?.querySelector<HTMLElement>(".code .pane, .code .instead") ?? null;
+
+  const article = () => whole.querySelector<HTMLElement>("article.doc");
 
   function placeOfFocus(): Place | null {
     const active = document.activeElement;
+    if (active?.closest(".documents") && whole?.contains(active)) return { part: "doc" };
     if (!(active instanceof HTMLElement) || !area?.contains(active)) return null;
     const path = active.dataset.path;
     if (path !== undefined) return { part: "list", path };
@@ -70,37 +88,39 @@
     void review;
     const held = isHeld(document);
     if (!focused || held) return;
-    const paths = changes.files.map((file) => file.path);
-    const next = focusAfter(focused, held, { code: code() !== null, paths, openPath });
+    const paths = changes?.files.map((file) => file.path) ?? [];
+    const next = focusAfter(focused, held, { code: code() !== null, doc: article() !== null, paths, openPath });
     if (next === "terminal") onFocusLost();
     else if (next?.part === "list") void untrack(() => fileList)?.focus(next.path);
-    else code()?.focus({ preventScroll: true });
+    else (next?.part === "doc" ? article() : code())?.focus({ preventScroll: true });
   });
 </script>
 
-<div class="review">
-  <section class="changes" aria-label="Review" bind:this={area}>
-    <header>
-      <h1>{heading(changes.base)}</h1>
-      {#if review.loading}<span class="loading" role="status">Loading…</span>{/if}
-      {#if total.added + total.removed > 0}
-        <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
+<div class="review" class:solo={!withCode} bind:this={whole}>
+  {#if changes && withCode}
+    <section class="changes" aria-label="Review" bind:this={area}>
+      <header>
+        <h1>{heading(changes.base)}</h1>
+        {#if review.loading}<span class="loading" role="status">Loading…</span>{/if}
+        {#if total.added + total.removed > 0}
+          <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
+        {/if}
+        <!-- Not `disabled`: that would drop the keyboard while it marks. -->
+        <button type="button" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>
+      </header>
+      <div class="list">
+        {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+        <FileList bind:this={fileList} files={changes.files} unusual={changes.base.unusual} {openPath} {unseen} {onOpen} />
+      </div>
+      {#if review.file}
+        {#key openPath}
+          <CodePane file={review.file} onScrolled={(top) => openPath !== null && onScrolled(openPath, top)} />
+        {/key}
       {/if}
-      <!-- Not `disabled`: that would drop the keyboard while it marks. -->
-      <button type="button" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>
-    </header>
-    <div class="list">
-      {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-      <FileList bind:this={fileList} files={changes.files} unusual={changes.base.unusual} {openPath} {unseen} {onOpen} />
-    </div>
-    {#if review.file}
-      {#key openPath}
-        <CodePane file={review.file} onScrolled={(top) => openPath !== null && onScrolled(openPath, top)} />
-      {/key}
-    {/if}
-  </section>
-  <!-- The documents go here. -->
-  <div class="documents"></div>
+    </section>
+  {/if}
+  {#if !withCode && problem}<p class="problem solo-problem" role="alert">{problem}</p>{/if}
+  <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} />
 </div>
 
 <style>
@@ -109,6 +129,15 @@
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     min-width: 0;
     min-height: 0;
+  }
+  /* Nothing changed: the documents have the whole area. */
+  .review.solo {
+    display: flex;
+    flex-direction: column;
+  }
+  .review.solo :global(.documents) {
+    flex: 1;
+    border-left: 0;
   }
   /* The list has a fixed share: if it grew with its files, the code below would move while it is being read. */
   .changes {
@@ -173,9 +202,6 @@
     margin: 0;
     padding: 6px 10px;
     background: var(--k-removed-line);
-  }
-  .documents {
-    border-left: 1px solid var(--k-border);
   }
   /* Most answers come at once; the word would only blink. */
   .loading {
