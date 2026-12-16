@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
-import { groups, heading, nameParts, totals, problemOf } from "./files";
+import { drawnFiles, groups, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals } from "./files";
 
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
@@ -38,4 +38,19 @@ test("a checkout that could not be looked for is told over what was known of the
   expect(problemOf({ root: "/r", problem: null }, true)).toBe(retry);
   expect(problemOf({ root: "/r", problem: "Other" }, true)).toBe("Other");
   expect(problemOf({ root: "/r", problem: null }, false)).toBeNull();
+});
+
+test("of a long group only the files on screen are drawn, and the one with the focus with its neighbours", () => {
+  const drawn = drawnFiles(20_000, 1000 * LIST_ROW_PX, 10 * LIST_ROW_PX, 5);
+  expect(drawn.slice(0, 4)).toEqual([4, 5, 6, 980]);
+  expect([drawn.at(-1), drawn.length]).toEqual([1029, 53]);
+  expect(drawnFiles(3, 0, 100, 2)).toEqual([0, 1, 2]);
+  expect(drawnFiles(3, 0, 100, -1)).toEqual([0, 1, 2]);
+});
+
+test("the list scrolls no more than it takes to show a file", () => {
+  const at = (row: number) => row * LIST_ROW_PX;
+  expect(scrollToShow(at(5), at(3), at(4))).toBe(at(3));
+  expect(scrollToShow(at(1), at(3), at(4))).toBe(at(1));
+  expect(scrollToShow(at(9), at(3), at(4))).toBe(at(6));
 });

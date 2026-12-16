@@ -32,7 +32,7 @@
   const problem = $derived(problemOf(review, failed));
 
   let area: HTMLElement;
-  const files = () => Array.from(area.querySelectorAll<HTMLElement>("[data-path]"));
+  let fileList = $state<FileList>();
   /** What takes the focus for the code. */
   const code = () => area.querySelector<HTMLElement>(".code .pane, .code .instead");
 
@@ -51,13 +51,13 @@
   });
   $effect(() => {
     void review;
-    if (!focused || isHeld(document)) return;
-    const paths = files().map((file) => file.dataset.path!);
-    const next = focusAfter(focused, false, { code: code() !== null, paths, openPath: untrack(() => openPath) });
-    if (next === "terminal") return onFocusLost();
-    const taker = next?.part === "list" ? files().find((file) => file.dataset.path === next.path) : code();
-    taker?.focus({ preventScroll: true });
-    if (next?.part === "list") taker?.scrollIntoView({ block: "nearest" });
+    const held = isHeld(document);
+    if (!focused || held) return;
+    const paths = (changes?.files ?? []).map((file) => file.path);
+    const next = focusAfter(focused, held, { code: code() !== null, paths, openPath });
+    if (next === "terminal") onFocusLost();
+    else if (next?.part === "list") void untrack(() => fileList)?.focus(next.path);
+    else code()?.focus({ preventScroll: true });
   });
 </script>
 
@@ -71,13 +71,15 @@
           <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
         {/if}
       </header>
-      {#if changes.files.length === 0 && !review.file}
-        <p class="instead">{problem ?? "No changes"}</p>
-      {:else}
+      {#if changes.files.length > 0 || review.file}
         <div class="list">
           {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-          <FileList files={changes.files} {openPath} {unseen} {onOpen} />
+          <FileList bind:this={fileList} files={changes.files} {openPath} {unseen} {onOpen} />
         </div>
+      {:else if problem}
+        <p class="instead" role="alert">{problem}</p>
+      {:else}
+        <p class="instead">No changes</p>
       {/if}
       {#if review.file}
         {#key openPath}

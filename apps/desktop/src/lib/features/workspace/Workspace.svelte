@@ -54,8 +54,8 @@
   );
   // Raw: a file can have 50,000 lines, and every state is a new object.
   let reviews = $state.raw(review.state());
-  let reviewFailed = $state<string | null>(null);
-  const onScreen = createOnScreen(reviewRepos, review, (laneId) => (reviewFailed = laneId));
+  let failedLaneId = $state<string | null>(null);
+  const onScreen = createOnScreen(reviewRepos, review, (laneId) => (failedLaneId = laneId));
   const workspace = createWorkspace(
     {
       restore: sessionRestore,
@@ -119,6 +119,7 @@
   const shown = $derived(current.view.shown);
 
   const laneReview = $derived(shown === null ? undefined : reviews.lanes[shown]);
+  // One is enough: `mountedSessions` gives the lane on screen or nothing.
   let terminal = $state<Terminal>();
   /** The terminal keeps the focus; if nothing has it when the review closes, it goes back there. */
   async function toggleReview() {
@@ -203,7 +204,7 @@
         {#key shown}
           <ReviewArea
             review={laneReview}
-            failed={reviewFailed === shown}
+            failed={failedLaneId === shown}
             onOpen={(path) => void review.openFile(path)}
             onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
             onFocusLost={() => terminal?.focus()}
@@ -306,10 +307,11 @@
   .review {
     display: grid;
   }
-  /* 8 rows and the terminal's own padding. Only its height changes: it is the same terminal, still connected. */
+  /* 136 px of rows (8 of 17 px, or 9 of the 15 px they have now) and the 4 px around them in Terminal.svelte.
+     Only its height changes: it is the same terminal, still connected. */
   .review + :global(.terminal) {
     flex: none;
-    height: 144px;
+    height: calc(136px + 2 * 4px);
     border-top: 1px solid var(--k-border);
   }
   .empty {

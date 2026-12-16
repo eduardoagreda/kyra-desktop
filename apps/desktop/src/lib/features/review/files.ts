@@ -2,6 +2,10 @@
 
 import type { Base, ChangedFile } from "../../platform/review";
 import type { LaneReview } from "./review";
+import { visibleRows } from "./window";
+
+/** Height of each file in the list, and of each heading. */
+export const LIST_ROW_PX = 22;
 
 export const heading = (base: Base): string => (base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`);
 
@@ -29,3 +33,20 @@ export function problemOf({ root, problem }: Pick<LaneReview, "root" | "problem"
   // Without a checkout, the problem known is about the folder the lane was in before.
   return failed && (root === null || problem === null) ? "Could not read the changes. Kyra will try again." : problem;
 }
+
+/**
+ * Which of the `total` files of a group are drawn when the list is `scrollTop` below its first one. The one with the
+ * focus (-1: none) always is, or it would lose it; and its neighbours, which are where Tab goes from it.
+ */
+export function drawnFiles(total: number, scrollTop: number, height: number, focused: number): number[] {
+  const { from, to } = visibleRows(total, scrollTop, height, 20, LIST_ROW_PX);
+  const rows = new Set(Array.from({ length: to - from }, (_, i) => from + i));
+  if (focused >= 0) {
+    for (const row of [focused - 1, focused, focused + 1]) if (row >= 0 && row < total) rows.add(row);
+  }
+  return [...rows].sort((a, b) => a - b);
+}
+
+/** Where the list goes so that the file at `rowTop` is in view: no further than it takes. */
+export const scrollToShow = (rowTop: number, scrollTop: number, height: number): number =>
+  Math.min(rowTop, Math.max(scrollTop, rowTop + LIST_ROW_PX - height));
