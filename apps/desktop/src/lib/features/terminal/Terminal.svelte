@@ -18,6 +18,10 @@
   }: { sessionId: string; exited: boolean; onExited: (code: number | null) => void } = $props();
 
   let host: HTMLDivElement;
+  let focusTerminal = () => {};
+
+  export const focus = () => focusTerminal();
+
   let problem = $state<string | null>(null);
   let finished = $state<string | null>(null);
   let restoring = $state(false);
@@ -71,6 +75,7 @@
 
     session.start();
     term.focus();
+    focusTerminal = () => term.focus();
 
     return () => {
       session.dispose();
@@ -100,6 +105,8 @@
     position: relative;
     height: 100%;
     min-width: 0;
+    /* A shorter terminal leaves xterm's input where the cursor was, and typing would scroll the page down to it. */
+    overflow: clip;
     background: var(--k-canvas);
   }
   .screen {

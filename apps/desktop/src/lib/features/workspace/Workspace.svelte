@@ -11,8 +11,14 @@
     onFocusFolder,
     onDaemonRestarted,
     onQuitRequested,
+    onToggleReview,
     preferencesLoad,
     preferencesSave,
+    reviewChanges,
+    reviewFile,
+    reviewRepos,
+    reviewUnwatch,
+    reviewWatch,
     sessionCreate,
     sessionForget,
     sessionKill,
@@ -24,6 +30,9 @@
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
+  import { createOnScreen } from "../review/onscreen";
+  import { createReview } from "../review/review";
+  import ReviewArea from "../review/ReviewArea.svelte";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import FolderInput from "./FolderInput.svelte";
@@ -38,6 +47,14 @@
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     onChange: (list) => (toastList = list),
   });
+  const review = createReview(
+    { changes: reviewChanges, file: reviewFile, watch: reviewWatch, unwatch: reviewUnwatch },
+    (next) => (reviews = next),
+  );
+  // Raw: a file can have 50,000 lines, and every state is a new object.
+  let reviews = $state.raw(review.state());
+  let reviewFailed = $state<string | null>(null);
+  const onScreen = createOnScreen(reviewRepos, review, (laneId) => (reviewFailed = laneId));
   const workspace = createWorkspace(
     {
       restore: sessionRestore,
@@ -48,7 +65,11 @@
       agents: agentSummary,
       defaults: appDefaults,
     },
-    (next) => (current = next),
+    (next) => {
+      current = next;
+      const places = next.lanes.lanes.map((lane) => ({ id: lane.id, folder: lane.liveCwd ?? lane.cwd }));
+      onScreen.update(places, next.view.shown);
+    },
     toasts.push,
   );
   let current = $state(workspace.state());
@@ -96,6 +117,16 @@
   };
   const shown = $derived(current.view.shown);
 
+  const laneReview = $derived(shown === null ? undefined : reviews.lanes[shown]);
+  let terminal = $state<Terminal>();
+  let reviewArea = $state<HTMLElement>();
+  /** The terminal keeps the focus; if the review had it, it goes back when the review closes. */
+  function toggleReview() {
+    const reading = reviewArea?.contains(document.activeElement);
+    onScreen.toggle();
+    if (reading) terminal?.focus();
+  }
+
   onMount(() => {
     workspace.defaults().then((defaults) => {
       if (!defaults) return;
@@ -110,6 +141,9 @@
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
+    const followVisibility = () => review.visible(pageVisibility.isVisible());
+    followVisibility();
+    const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => void closeLane(id));
     const stopQuitListening = onQuitRequested(() => void quit.requested()).catch((cause) => {
       toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -125,6 +159,10 @@
       toasts.push(`listening for Cmd+L: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
+    const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
+      toasts.push(`listening for Cmd+R: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
     const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
       toasts.push(`listening for session service restarts: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
@@ -134,6 +172,9 @@
       stopRestartListening.then((stop) => stop());
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());
+      stopReviewListening.then((stop) => stop());
+      stopFollowingVisibility();
+      review.visible(false);
       stopAutoRefresh();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
@@ -156,8 +197,21 @@
   </aside>
 
   <section>
+    {#if shown !== null && laneReview?.open}
+      <div class="review" bind:this={reviewArea}>
+        {#key shown}
+          <ReviewArea
+            review={laneReview}
+            failed={reviewFailed === shown}
+            onOpen={(path) => void review.openFile(path)}
+            onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
+          />
+        {/key}
+      </div>
+    {/if}
     {#each mountedSessions(current.view) as sessionId (sessionId)}
       <Terminal
+        bind:this={terminal}
         {sessionId}
         exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
         onExited={(code) => workspace.exited(sessionId, code)}
@@ -239,11 +293,22 @@
   }
   section {
     display: flex;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
   }
   section > :global(*) {
     flex: 1;
+    min-height: 0;
+  }
+  .review {
+    display: grid;
+  }
+  /* 8 rows and the terminal's own padding. Only its height changes: it is the same terminal, still connected. */
+  .review + :global(.terminal) {
+    flex: none;
+    height: 144px;
+    border-top: 1px solid var(--k-border);
   }
   .empty {
     padding: 16px;
