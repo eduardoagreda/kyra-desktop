@@ -21,7 +21,7 @@
 - `docs/perf/ram-baseline.md`: cases 1 and 3 stay within the recorded value plus 15 %, measured without opening a review.
 - Only `platform/tauri.ts` imports `@tauri-apps/api`. Rust commands run blocking work through the existing `blocking` helper in `commands/session.rs`.
 - Rust tests create repos in `tempfile` directories with `git init -b main` and a local `user.name`/`user.email`, never touching the author's global config.
-- Commits: conventional, no AI attribution. Work on `FEATURE-Kyra_review`, local only.
+- Commits: conventional, no AI attribution. Local only, in small integrations: Tasks 1-4 on `FEATURE-Kyra_review`, then each task on its own branch from `main`, merged with `--no-ff` once its review and native review are closed. The trial `Kyra.app` is built from `main` after Task 9.
 - Each commit is a reviewable slice: one complete piece of behaviour with its tests, which compiles and passes. Aim for about 400 changed lines, and go up to 800 rather than cut a piece in half. A larger task is several commits.
 - Checks: `cargo test --workspace`; in `apps/desktop`: `pnpm vitest run` and `pnpm check`.
 
@@ -331,7 +331,8 @@ export function keepPlace(before: Line[], after: Line[], scrollTop: number): num
 ```
 
 - [ ] **Step 2:** Run `pnpm vitest run src/lib/features/review`. Expected: FAIL, module not found.
-- [ ] **Step 3:** Implement. `stamp` decides whether a file changed. `problem` is `Could not read the changes. Kyra will try again when something changes.`; the cause is not shown.
+- Also test: `"a commit that moves the base re-reads the open file though its stamp is the same"`, `"an open submodule is always read again"`, `"a change made before the watch began is seen: it reads once more when watch resolves"`, `"a watch that fails is tried again on its own"`, `"the old content stays on screen while the watch switches"`.
+- [ ] **Step 3:** Implement. A file changed when `base.commit` or any field of its `ChangedFile` differs; `stamp` alone is not enough. In `commands/session.rs`, make the panic message of `blocking` fit review commands too (today: "daemon call panicked"). `problem` is `Could not read the changes. Kyra will try again when something changes.`; the cause is not shown.
 - [ ] **Step 4:** Run it again. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(review): keep each lane's review state`
 
@@ -378,7 +379,7 @@ fn exactly_one_review_item_is_bound_to_cmd_r_and_asks_the_frontend()     // as i
 #[serde(rename_all = "lowercase")] pub enum DocSource { Worktree, Main }
 #[serde(rename_all = "camelCase")]
 pub struct DocEntry {
-    pub path: String, pub source: DocSource,
+    pub path: String, pub old_path: Option<String>, pub source: DocSource,
     /// Names this branch or worktree, or shares its SOL number.
     pub matches: bool,
     /// ms since the epoch; `None` for a versioned document the branch did not touch.
@@ -390,13 +391,17 @@ pub struct DocView { pub text: String, pub before: Option<String>, pub against: 
 /// Text of every unversioned document when a lane's review first opened; at most 8 MiB per lane.
 #[derive(Default)] pub struct Baselines;
 pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>>;   // best default first
-pub fn doc_view(git: &Git, repo: &Repo, base: &str, entry_path: &str, source: DocSource, opened: Option<&str>) -> Result<DocView>;
+/// `old_path`: a renamed document compares with its old text instead of showing as all new.
+pub fn doc_view(git: &Git, repo: &Repo, base: &str, entry_path: &str, old_path: Option<&str>, source: DocSource, opened: Option<&str>) -> Result<DocView>;
 pub fn sol_numbers(text: &str) -> BTreeSet<String>;
-// Commands: review_docs(lane_id, root) -> Vec<DocEntry>; review_doc(lane_id, root, base, path, source) -> DocView;
+// Commands: review_docs(lane_id, root) -> Vec<DocEntry>; review_doc(lane_id, root, base, path, old_path, source) -> DocView;
 //           review_forget(lane_id)
 ```
 
 Rules (§5.4):
+- A refresh lists the changes once: `review_docs` reuses the list `review_changes` just made instead of making another.
+- Documents are read through `read_disk` in `file.rs` (made visible to the module), because `inside` does not stop a linked parent folder.
+- Paths are paired in composed Unicode form: git gives `diseño.md` composed and the disk may hold it apart.
 - Sources are `**/*.md` under `odd/` and `docs/` of both checkouts (no hidden folders, no `node_modules`, no symlinks, at most 2,000), plus changed `.md` files.
 - A versioned document is read only from the reviewed checkout. An unversioned one is paired by relative path: equal contents give one `Main` entry; different contents give the newest.
 - `not_in_main`: git ignores it in the worktree, and main lacks it or holds an older, different copy.
@@ -421,6 +426,9 @@ fn a_versioned_doc_compares_with_the_base_and_an_ignored_one_with_its_other_copy
 fn without_another_copy_it_compares_with_the_text_seen_at_first_open()
 fn a_document_born_after_the_first_open_is_all_new()           // before == Some("")
 fn a_document_path_outside_the_checkout_is_refused()
+fn a_renamed_document_compares_with_its_old_text()
+fn a_document_under_a_linked_folder_is_not_read()
+fn an_accented_document_is_paired_in_both_unicode_forms()
 ```
 
 - [ ] **Step 2:** Run `cargo test -p kyra-desktop --test review_docs`. Expected: FAIL to compile.
@@ -504,6 +512,8 @@ export function choose(memory: WorktreeMemory, laneId: string, mainRoot: string,
 ```
 
 - `LaneReview` gains `offered: Checkout | null`; the controller gains `offer(laneId, checkout)`, `acceptOffer()`.
+
+- First, in `crates/kyra-gitdir` (with tests that ignore the global git config): worktree links written as relative paths (`worktree.useRelativePaths=true`) are resolved against their git dir; worktrees of a bare repo get their `Repo`; an inner `.git` without a readable `HEAD` is not a checkout. The session service uses this crate, so its own suite must stay green.
 
 - [ ] **Step 1: Write the failing tests**, one per rule of §5.2:
 

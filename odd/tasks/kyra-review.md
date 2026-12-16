@@ -1,7 +1,7 @@
 # kyra-review
 
 Objetivo: ver en vivo, por carril, los cambios de la rama junto al `.md` donde se decidieron (Plan 2, diseño v1 §9 paso 2).
-Rama: `FEATURE-Kyra_review` · Entrega: **solo local**, merge a `main` con aprobación del autor · Runner: `cargo test --workspace` + `pnpm vitest run` + `pnpm check` (en `apps/desktop`).
+Ramas: T1–T4 en `FEATURE-Kyra_review`; desde T5, una rama por tarea creada desde `main` (L27) · Entrega: **solo local**, merge a `main` con aprobación del autor · Runner: `cargo test --workspace` + `pnpm vitest run` + `pnpm check` (en `apps/desktop`).
 Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) · Detalle técnico por tarea: `odd/tasks/kyra-review/plan.md`.
 
 ## Specs
@@ -39,7 +39,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | hecha; revisión nativa aprobada | `965d9e4`, `6fe6759` |
 | T3 | S2 | Task 3: un archivo completo | none | delegada | hecha; revisión nativa aprobada | `c325440`, `335a575`, `d75c888`, `f166172`, `0dc0a7e`, `9b39256` |
 | T3b | S2, S8 | Corregir los avisos de la revisión nativa y los menores de T2 y T3 | item 4 (procesos y esperas) | delegada | hecha; revisión nativa aprobada | `68a0873`, `e064507`, `0f0e8eb`, `eafed71`, `4e1cef2`, `5c5b08e`, `0b9b841`, `8ddd85a`, `75004de`, `7f5d0dc`, `373755e`, `b0b4eea` |
-| T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | en curso | |
+| T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | hecha; revisión nativa aprobada | `0d017fe`, `5da1284`, `996b57f`, `3378f10`, `cbca8bf` |
 | T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | pendiente | |
 | T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | pendiente | |
 | T7 | S6 | Task 7: documentos de ambos checkouts | none | delegada | pendiente | |
@@ -50,7 +50,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T12 | S11 | Task 12: pendientes del Plan 1 | item 4 (matar y revivir procesos) | delegada | pendiente | |
 | T13 | S10 | Task 13: RAM y prueba a mano | none | con el autor | pendiente | |
 
-Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un merge local a `main`.
+Pronóstico: ~3,500 líneas escritas. La integración es un merge local a `main` por partes: T1–T4 juntas y después una por tarea (L27).
 
 ## Log
 
@@ -80,4 +80,7 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L24 (2026-12-15, autor, verbatim):** "Perdón en la 9...". Corrige L23: el `Kyra.app` de prueba se genera al cerrar T9, para probar el flujo completo con el worktree que crea el agente.
 - **L25 (2026-12-15, autor, verbatim):** "Si, me parece bien las notificaciones en el plan 3". Acordado para el Plan 3, fuera de este: cuando un agente espera respuesta, marca en su carril siempre; si Kyra no está al frente, notificación de macOS y número en el ícono del Dock; sin sonido por defecto, activable en la configuración.
 - **L26 (2026-12-15):** T3b cerrada. La última tanda (`8ddd85a` a `b0b4eea`) fue aprobada por su revisor y por la revisión nativa en 3 tramos (`63f0187`, `3831803`, `31fbd57`), cada uno autorizado por el autor. 321 pruebas de Rust en verde. Para la revisión final quedan menores: un `git reset` en medio de una lectura puede omitir un binario hasta la siguiente, y los dos avisos del último tramo sobre los límites de tiempo.
-- **Siguiente paso:** T4. Al cerrar T9, el `Kyra.app` de prueba.
+- **L27 (2026-12-15, autor, verbatim):** "Que terminemos dicha tarea, vamos a hacer la integración de las tareas 1-4 a main, y abriremos la tarea 5 desde una nueva rama en main para que no sean integraciones grandes o pesadas por tarea". El `Kyra.app` de prueba se genera desde `main` al integrar T9: "eso se hace hasta que integremos la tarea 9 en main".
+- **L28 (2026-12-15):** T4 cerrada. Su revisor encontró que los archivos exceptuados dentro de una carpeta `dir/*` del `.gitignore` nunca avisaban; corregido en `3378f10`. La revisión del conjunto T1–T4 confirmó que el Kyra actual no cambia y pidió un arreglo antes de integrar: la base de la comparación era la palabra `HEAD` en lugar de un commit, y un archivo abierto no podía saber que quedó desactualizado. Se corrigió en `cbca8bf` junto con los avisos de la revisión nativa y la lectura de `.git/config`, que ahora se rechaza. Revisión nativa aprobada en 4 tramos (`47e0b97`, `ac264af`, `84b2d4a`, `dc21703`), cada uno autorizado por el autor. 360 pruebas de Rust en verde.
+- **L29 (2026-12-15):** la misma revisión señaló ajustes para T5, T7 y T9, ya escritos en el plan; T8 hereda los de T7. Pasan a T9 los enlaces relativos de worktrees, los worktrees de un repo bare y un `.git` interno roto.
+- **Siguiente paso:** T5, en una rama nueva desde `main`. Al integrar T9, el `Kyra.app` de prueba.
