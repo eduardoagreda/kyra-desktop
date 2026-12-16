@@ -24,7 +24,7 @@ function text(...rows: string[]): FileView {
 }
 const body = Array.from({ length: 40 }, (_, i) => `line ${i}`);
 
-type Pending<T> = { root: string; resolve: (value: T) => void; reject: (error: Error) => void };
+type Pending<T> = { root: string; whole?: boolean; resolve: (value: T) => void; reject: (error: Error) => void };
 
 /** A backend whose every answer the test gives, in the order it wants. */
 function harness() {
@@ -58,7 +58,7 @@ function harness() {
 
   const review = createReview(
     {
-      changes: (root) => read<Changes>(root, (pending) => lists.push(pending)),
+      changes: (root, whole) => read<Changes>(root, (pending) => lists.push({ ...pending, whole })),
       file: (root, base, path, oldPath) =>
         read<FileView>(root, (pending) => files.push({ ...pending, base, path, oldPath })),
       mark: (root, head, files) =>
@@ -1251,4 +1251,90 @@ test("a mark takes the documents the branch changed, which are not among the fil
   await h.answerList({ ...list([entry("a.ts")]), documents });
   void h.review.mark();
   expect(h.marks.at(-1)!.files).toEqual([{ path: "a.ts", stamp: "1" }, { path: "odd/a.md", stamp: "7" }]);
+});
+
+test("the whole branch is asked for and back, and neither way marks a file as unseen", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  expect(h.lists[0].whole).toBe(false);
+  h.review.toggleWhole();
+  expect(h.lane()).toMatchObject({ whole: true, answered: false });
+  expect(h.lists.at(-1)!.whole).toBe(true);
+  await h.answerList(list([entry("a.ts"), entry("read.ts", { uncommitted: false })], "c0"));
+  await h.answerFile(text(...body));
+  expect(h.files.at(-1)).toMatchObject({ path: "a.ts", base: "c0" });
+  expect(h.lane()).toMatchObject({ unseen: [], answered: true });
+  // A refresh keeps the mode, and what changes there is news.
+  await h.notify();
+  expect(h.lists.at(-1)!.whole).toBe(true);
+  await h.answerList(list([entry("a.ts"), entry("read.ts", { uncommitted: false, stamp: "2" })], "c0"));
+  await h.answerFile(text(...body));
+  expect(h.lane().unseen).toEqual(["read.ts"]);
+
+  h.review.toggleWhole();
+  expect(h.lists.at(-1)!.whole).toBe(false);
+  await h.answerList(list([entry("a.ts")]));
+  await h.answerFile(text(...body));
+  expect(h.lane()).toMatchObject({ whole: false, unseen: [] });
+});
+
+test("a list asked for before the switch is not taken for the other one", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  await h.notify();
+  const late = h.lists.at(-1)!;
+  h.review.toggleWhole();
+  late.resolve(list([]));
+  await tick();
+  expect(h.lane().changes!.files).toHaveLength(1);
+  expect(h.lane().answered).toBe(false);
+  expect(h.lists.at(-1)).toMatchObject({ whole: true });
+  await h.answerList(list([entry("a.ts"), entry("b.ts")]));
+  expect(h.lane().changes!.files).toHaveLength(2);
+});
+
+test("a late failure from before the switch is not told", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  await h.notify();
+  const late = h.lists.at(-1)!;
+  h.review.toggleWhole();
+  late.reject(new Error("no"));
+  await tick();
+  expect(h.lane().problem).toBeNull();
+  expect(h.lists.at(-1)).toMatchObject({ whole: true });
+});
+
+test("a file only the whole branch has gives way to one that is still to be read", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  h.review.toggleWhole();
+  await h.answerList(list([entry("a.ts"), entry("read.ts")], "c0"));
+  await h.answerFile(text(...body));
+  const opening = h.review.openFile("read.ts");
+  await h.answerFile(text("+x"));
+  await opening;
+  expect(h.lane().file!.file.path).toBe("read.ts");
+  h.review.toggleWhole();
+  await h.answerList(list([entry("a.ts")]));
+  await h.answerFile(text(...body));
+  expect(h.lane().file).toMatchObject({ file: { path: "a.ts" }, stale: false });
+});
+
+test("nothing is marked from the whole branch, and another checkout starts with what is to be read", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  h.review.toggleWhole();
+  await h.answerList(list([entry("a.ts")]));
+  await h.review.mark();
+  expect(h.marks).toHaveLength(0);
+  h.review.show("a", "/other");
+  expect(h.lane().whole).toBe(false);
+  expect(h.lists.at(-1)).toMatchObject({ root: "/other", whole: false });
+});
+
+test("without an open review on screen the whole branch is not asked for", () => {
+  const h = harness();
+  h.review.toggleWhole();
+  expect(h.lists).toHaveLength(0);
 });
