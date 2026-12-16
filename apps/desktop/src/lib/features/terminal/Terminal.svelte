@@ -107,6 +107,7 @@
     position: relative;
     height: 100%;
     min-width: 0;
+    min-height: 0;
     /* A shorter terminal leaves xterm's input where the cursor was, and typing would scroll the page down to it. */
     overflow: clip;
     background: var(--k-canvas);
