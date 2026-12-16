@@ -11,7 +11,7 @@
 use super::git::Git;
 use anyhow::{Context, Result};
 use kyra_gitdir::Repo;
-use notify::event::{CreateKind, RemoveKind};
+use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{Config, Event, EventKind, PathOp, RecommendedWatcher, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -22,14 +22,16 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
+use unicode_normalization::{is_nfc, UnicodeNormalization};
 
 /// It notifies this long after the last event.
 const QUIET: Duration = Duration::from_millis(300);
 /// Or this long after the first one, if they do not stop.
 const LONGEST: Duration = Duration::from_secs(2);
 /// With this many paths to ask about, git is asked without waiting for the pause: it bounds the memory, and the sooner
-/// an ignored folder is known, the sooner its events are dropped.
-const ASK_AT: usize = 1000;
+/// an ignored folder is known, the sooner its events are dropped. Git compares each one with the whole index, so in a
+/// very large repo many at once would pass its time limit.
+const ASK_AT: usize = 200;
 /// The most paths kept while git is busy. Past it the answer is taken to be "not ignored".
 const MOST: usize = 20_000;
 /// For how long git's answers are believed. What else could change them without an event here (the global ignore list,
@@ -186,18 +188,40 @@ fn moves_submodule(rest: &Path) -> bool {
 /// What git said it ignores, as absolute paths.
 #[derive(Default)]
 struct Ignored {
-    /// With everything in them. Git never says this of a folder that holds a tracked file.
+    /// Ignored themselves, not only what is in them now: then git never looks inside, so no exception can bring a file
+    /// back. Git does not say it of a folder that holds a tracked file.
     folders: HashSet<PathBuf>,
     files: HashSet<PathBuf>,
     since: Option<Instant>,
 }
 
 impl Ignored {
-    fn holds(&self, path: &Path, is_folder: bool) -> bool {
-        (!is_folder && self.files.contains(path))
-            || (!self.folders.is_empty()
-                && path.ancestors().skip(1).any(|a| self.folders.contains(a)))
+    /// `replaced`: something else may be at `path` now, which has to be asked again.
+    fn holds(&self, path: &Path, replaced: bool) -> bool {
+        (!replaced && self.files.contains(path)) || self.holds_around(path)
     }
+
+    fn holds_around(&self, path: &Path) -> bool {
+        !self.folders.is_empty() && path.ancestors().skip(1).any(|a| self.folders.contains(a))
+    }
+}
+
+/// What the events said of a path.
+#[derive(Default, Clone, Copy)]
+struct Said {
+    removed_folder: bool,
+    moved: bool,
+}
+
+/// How git is asked about a path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    File,
+    Folder,
+    /// Git is told that it was a folder, as a rule like `target/` wants. It then also says "ignored" for `target/*`,
+    /// whatever exceptions follow. The files that were in it have their own events, so nothing is lost, but nothing is
+    /// learned from it either.
+    RemovedFolder,
 }
 
 #[derive(Default)]
@@ -206,8 +230,8 @@ struct Pending {
     span: Option<(Instant, Instant)>,
     /// One of them counts: there is nothing to ask.
     counts: bool,
-    /// To ask about, and whether an event said it is a folder.
-    unknown: HashMap<PathBuf, bool>,
+    /// To ask about.
+    unknown: HashMap<PathBuf, Said>,
     ignored: Ignored,
     stopped: bool,
 }
@@ -216,7 +240,7 @@ struct Pending {
 struct Batch {
     span: (Instant, Instant),
     counts: bool,
-    unknown: HashMap<PathBuf, bool>,
+    unknown: HashMap<PathBuf, Said>,
     /// Their moment to be told has come.
     due: bool,
 }
@@ -248,15 +272,18 @@ impl Inbox {
             Err(_) => self.add(&mut pending, now, None),
             Ok(event) if event.need_rescan() => self.add(&mut pending, now, None),
             Ok(event) => {
-                let is_folder = matches!(
-                    event.kind,
-                    EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
-                );
+                let said = Said {
+                    removed_folder: event.kind == EventKind::Remove(RemoveKind::Folder),
+                    moved: matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))),
+                };
+                let replaced = said.removed_folder
+                    || said.moved
+                    || event.kind == EventKind::Create(CreateKind::Folder);
                 for path in event.paths {
                     match self.places.judge(&path) {
                         Verdict::Counts => self.add(&mut pending, now, None),
-                        Verdict::Ask if !pending.ignored.holds(&path, is_folder) => {
-                            self.add(&mut pending, now, Some((path, is_folder)));
+                        Verdict::Ask if !pending.ignored.holds(&path, replaced) => {
+                            self.add(&mut pending, now, Some((path, said)));
                         }
                         _ => {}
                     }
@@ -266,13 +293,15 @@ impl Inbox {
     }
 
     /// `unknown` is what to ask about; without it, the event counts.
-    fn add(&self, pending: &mut Pending, now: Instant, unknown: Option<(PathBuf, bool)>) {
+    fn add(&self, pending: &mut Pending, now: Instant, unknown: Option<(PathBuf, Said)>) {
         let first = pending.span.map_or(now, |(first, _)| first);
         let opens = pending.span.is_none();
         pending.span = Some((first, now));
         match unknown {
-            Some((path, is_folder)) if !pending.counts && pending.unknown.len() < MOST => {
-                *pending.unknown.entry(path).or_default() |= is_folder;
+            Some((path, said)) if !pending.counts && pending.unknown.len() < MOST => {
+                let known = pending.unknown.entry(path).or_default();
+                known.removed_folder |= said.removed_folder;
+                known.moved |= said.moved;
             }
             _ => {
                 pending.counts = true;
@@ -344,74 +373,95 @@ impl Inbox {
         }
     }
 
-    /// Is any of `unknown` a change? Learns what git ignores on the way.
-    fn any_counts(&self, git: &Git, unknown: &HashMap<PathBuf, bool>) -> bool {
-        let root = &self.places.root;
-        let mut asked: HashSet<(&Path, bool)> = HashSet::new();
-        let mut targets = Vec::new();
-        let mut repositories = HashMap::new();
-        for (path, was_folder) in unknown {
-            // A removed folder is only known to have been one by its event, and not all of its events say so.
-            let is_folder = fs::symlink_metadata(path).map_or(*was_folder, |meta| meta.is_dir());
-            let Some(target) = target(root, path, is_folder, &mut repositories) else {
-                continue;
-            };
-            targets.push(target);
-            asked.insert(target);
-            // Its folders too: one that is ignored answers for all that will be written in it.
-            let folders = target.0.ancestors().skip(1).filter(|f| *f != Path::new(""));
-            asked.extend(folders.map(|folder| (folder, true)));
-        }
-        if targets.is_empty() {
-            return false;
-        }
-        let asked: Vec<(&Path, bool)> = asked.into_iter().collect();
-        let ignored = match check_ignore(git, root, &asked) {
-            Ok(ignored) => ignored,
+    /// Is any of `unknown` a change?
+    fn any_counts(&self, git: &Git, unknown: &HashMap<PathBuf, Said>) -> bool {
+        match self.not_ignored(git, unknown) {
+            Ok(found) => !found.is_empty(),
             Err(error) => {
                 eprintln!("kyra: could not ask git what it ignores: {error:#}");
-                return true;
+                true
             }
-        };
+        }
+    }
+
+    /// Those of `unknown` that are a change, relative to the checkout. Learns what git ignores on the way.
+    fn not_ignored<'a>(
+        &self,
+        git: &Git,
+        unknown: &'a HashMap<PathBuf, Said>,
+    ) -> Result<Vec<&'a Path>> {
+        let root = &self.places.root;
+        let is_folder = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.is_dir());
+        let mut asked = HashMap::new();
+        let mut targets = Vec::new();
+        let mut repositories = HashMap::new();
+        for (path, said) in unknown {
+            let Some(target) = target(root, path, &mut repositories) else {
+                continue;
+            };
+            let kind = match is_folder(&root.join(target)) {
+                Ok(true) => Kind::Folder,
+                // One that was moved away took its files with it without a word about them.
+                Err(_) if said.removed_folder && !said.moved => Kind::RemovedFolder,
+                _ => Kind::File,
+            };
+            targets.push(target);
+            asked.insert(target, kind);
+            // Its folders too: one that is ignored answers for all that will be written in it.
+            for folder in target.ancestors().skip(1).filter(|f| *f != Path::new("")) {
+                if !asked.contains_key(folder) && is_folder(&root.join(folder)).unwrap_or(false) {
+                    asked.insert(folder, Kind::Folder);
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Ok(targets);
+        }
+        let ignored = check_ignore(git, root, &asked)?;
         let mut pending = self.pending();
-        for (path, is_folder) in &ignored {
+        let Pending {
+            ignored: known,
+            unknown: waiting,
+            ..
+        } = &mut *pending;
+        for path in &ignored {
             // Only the outermost folder is needed.
-            if path.parent().is_some_and(|p| ignored.contains(&(p, true))) {
+            if path.parent().is_some_and(|parent| ignored.contains(parent)) {
                 continue;
             }
-            let known = &mut pending.ignored;
             known.since.get_or_insert_with(Instant::now);
-            let set = if *is_folder {
-                &mut known.folders
-            } else {
-                &mut known.files
+            match asked[path] {
+                Kind::Folder => known.folders.insert(root.join(path)),
+                Kind::File => known.files.insert(root.join(path)),
+                Kind::RemovedFolder => continue,
             };
-            set.insert(root.join(path));
         }
-        targets.iter().any(|target| !ignored.contains(target))
+        // What came while git worked is mostly more of the same.
+        waiting.retain(|path, _| !known.holds_around(path));
+        targets.retain(|target| !ignored.contains(target));
+        Ok(targets)
     }
 }
 
-/// What to ask git about `path`, relative to `root`, and whether it is a folder. `None` when it is inside another
+/// What to ask git about `path`, relative to `root`. `None` when it is inside another
 /// repository (a submodule, a nested worktree) and does not move its commit: this one does not look in there, and git
 /// refuses to answer.
 fn target<'a>(
     root: &Path,
     path: &'a Path,
-    is_folder: bool,
     repositories: &mut HashMap<&'a Path, bool>,
-) -> Option<(&'a Path, bool)> {
+) -> Option<&'a Path> {
     let rest = path.strip_prefix(root).ok()?;
     let is_git = |part: Component| part.as_os_str() == ".git";
     let target = match rest.components().position(is_git) {
-        None => (rest, is_folder),
+        None => rest,
         Some(at) => {
             let repository = rest.ancestors().nth(rest.components().count() - at)?;
             let inner = rest.strip_prefix(repository.join(".git")).ok()?;
             if !inner.as_os_str().is_empty() && !moves_submodule(inner) {
                 return None;
             }
-            (repository, true)
+            repository
         }
     };
     let is_repository = |folder: &'a Path| {
@@ -419,7 +469,7 @@ fn target<'a>(
             .entry(folder)
             .or_insert_with(|| root.join(folder).join(".git").exists())
     };
-    let mut outside = target.0.ancestors().skip(1).filter(|f| *f != Path::new(""));
+    let mut outside = target.ancestors().skip(1).filter(|f| *f != Path::new(""));
     (!outside.any(is_repository)).then_some(target)
 }
 
@@ -427,18 +477,33 @@ fn target<'a>(
 fn check_ignore<'a>(
     git: &Git,
     root: &Path,
-    asked: &[(&'a Path, bool)],
-) -> Result<HashSet<(&'a Path, bool)>> {
+    asked: &HashMap<&'a Path, Kind>,
+) -> Result<HashSet<&'a Path>> {
+    let mut composes = None;
     let mut input = Vec::new();
     let mut names = HashMap::new();
-    for (path, is_folder) in asked {
-        // `./`, or a name that starts with `:` would be read as an option. With `/` at the end it is a folder even
-        // when it is already gone, as `target/` in an ignore list wants.
-        let end: &[u8] = if *is_folder { b"/" } else { b"" };
-        let name = [b"./", path.as_os_str().as_bytes(), end].concat();
+    for (path, kind) in asked {
+        let mut text = path.as_os_str().as_bytes().to_vec();
+        if let Some(name) = path.to_str().filter(|name| !is_nfc(name)) {
+            // Git knows this file by the composed form of its accents, unless the repo says otherwise.
+            let composes = match composes {
+                Some(known) => known,
+                None => *composes.insert(composes_names(git, root)?),
+            };
+            if composes {
+                text = name.nfc().collect::<String>().into_bytes();
+            }
+        }
+        // `./`, or a name that starts with `:` would be read as an option.
+        let end: &[u8] = if *kind == Kind::RemovedFolder {
+            b"/"
+        } else {
+            b""
+        };
+        let name = [b"./", &text[..], end].concat();
         input.extend_from_slice(&name);
         input.push(0);
-        names.insert(name, (*path, *is_folder));
+        names.insert(name, *path);
     }
     // 1: none is ignored.
     let out = git.run_with(root, &["check-ignore", "-z", "--stdin"], &input, &[0, 1])?;
@@ -446,6 +511,13 @@ fn check_ignore<'a>(
         .split(|byte| *byte == 0)
         .filter_map(|name| names.get(name).copied())
         .collect())
+}
+
+/// Does git compose the accents of the names it reads from the disk? A repo made on a Mac says so.
+fn composes_names(git: &Git, root: &Path) -> Result<bool> {
+    let key = ["config", "--type=bool", "--get", "core.precomposeunicode"];
+    // 1: it does not say.
+    Ok(git.run_with(root, &key, &[], &[0, 1])?.trim_ascii() == b"true")
 }
 
 #[cfg(test)]
@@ -580,6 +652,171 @@ mod tests {
             inbox.changed.notify_one();
             assert!(at.expect("told").duration_since(last) > QUIET / 2);
         });
+    }
+
+    /// Runs git in `dir` and returns what it printed.
+    fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
+        let git = Git::locate().expect("git is installed");
+        git.run(dir, args).expect("git runs")
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_silent_only_if_it_was_removed_and_ignored() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().canonicalize().expect("canonical");
+        run(&root, &["init", "-q"]);
+        fs::write(root.join(".gitignore"), "out/\nup/*\n!up/keep.txt\n").expect("write");
+        let git = Git::locate().expect("git is installed");
+        let mut inbox = inbox();
+        inbox.places.root = root.clone();
+        let counts = |folder: &str, moved: bool| {
+            let said = Said {
+                removed_folder: true,
+                moved,
+            };
+            inbox.any_counts(&git, &[(root.join(folder), said)].into())
+        };
+        assert!(!counts("out", false));
+        assert!(!counts("up", false));
+        assert!(inbox.pending().ignored.folders.is_empty());
+        // Nothing tells what it took with it.
+        assert!(counts("up", true));
+        assert!(counts("src", false));
+    }
+
+    #[test]
+    fn it_counts_what_git_status_lists_whatever_the_ignore_rules() {
+        const RULES: [&str; 31] = [
+            "up/",
+            "up",
+            "/up",
+            "up/*",
+            "up/**",
+            "**/up",
+            "up/*/",
+            "up/sub/*",
+            "sub/",
+            "*",
+            "*/",
+            "*.txt",
+            "b[ui]ild/",
+            "build/",
+            ".claude/*",
+            "x",
+            "!up/",
+            "!up/keep.txt",
+            "!keep.txt",
+            "!*/",
+            "!*.txt",
+            "!up/sub/",
+            "!up/sub/keep.txt",
+            "!.claude/settings.json",
+            "!up/**",
+            "!x",
+            // Exceptions that work, which a blind draw seldom makes.
+            "up/*\n!up/keep.txt",
+            ".claude/*\n!.claude/settings.json",
+            "*\n!*/\n!*.txt",
+            "up/*\n!up/sub/\nup/sub/*\n!up/sub/keep.txt",
+            "build/*\n!build/x",
+        ];
+        const OWN: [&str; 6] = [
+            "",
+            "*\n!keep.txt\n",
+            "*\n",
+            "sub/\n",
+            "*\n!*/\n!*.txt\n",
+            "!x\n",
+        ];
+        const FILES: [&str; 15] = [
+            "keep.txt",
+            "x",
+            "up/keep.txt",
+            "up/x",
+            "up/sub/keep.txt",
+            "up/sub/x",
+            "up/sub/deep/a.txt",
+            "a/up/x",
+            "a/keep.txt",
+            "build/x",
+            "a/build/up/x",
+            ".claude/settings.json",
+            ".claude/x",
+            "[b]/x",
+            ":k",
+        ];
+        const TRACKED: [&str; 3] = ["up/sub/tracked", "a/build/tracked", "build/deep/tracked"];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().canonicalize().expect("canonical");
+        run(&root, &["init", "-q"]);
+        run(&root, &["config", "core.excludesFile", "/dev/null"]);
+        for file in FILES.iter().chain(&TRACKED) {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            fs::write(path, "one\n").expect("write");
+        }
+        run(&root, &[&["add", "-f"][..], &TRACKED].concat());
+        for file in TRACKED {
+            fs::write(root.join(file), "changed\n").expect("write");
+        }
+        let git = Git::locate().expect("git is installed");
+        // The same rules on every run: a fixed sequence that looks random.
+        let mut seed = 7u32;
+        let mut pick = |below: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % below
+        };
+        for _ in 0..250 {
+            let rules: Vec<&str> = (0..=pick(4)).map(|_| RULES[pick(RULES.len())]).collect();
+            let own = OWN[pick(OWN.len())];
+            fs::write(root.join(".gitignore"), rules.join("\n")).expect("write");
+            fs::write(root.join("up/.gitignore"), own).expect("write");
+            let case = format!("rules {rules:?}, in up/ {own:?}");
+            let status = run(
+                &root,
+                &["status", "--porcelain", "-z", "--untracked-files=all"],
+            );
+            // Every record is `XY <path>`: nothing here is renamed.
+            let listed: HashSet<PathBuf> = status
+                .split(|byte| *byte == 0)
+                .filter_map(|record| Some(OsStr::from_bytes(record.get(3..)?).into()))
+                .filter(|path: &PathBuf| !TRACKED.iter().any(|t| path == Path::new(t)))
+                .collect();
+            let every = || FILES.iter().chain(&["up/.gitignore"]).map(Path::new);
+            let mut inbox = inbox();
+            inbox.places.root = root.clone();
+            let ask = |inbox: &Inbox, paths: Vec<&Path>| -> HashSet<PathBuf> {
+                let said = |path: &Path| (root.join(path), Said::default());
+                let unknown = paths.into_iter().map(said).collect();
+                let found = inbox.not_ignored(&git, &unknown).expect("git answers");
+                found.into_iter().map(Path::to_path_buf).collect()
+            };
+            let expected = |path: &&Path| listed.contains(*path);
+            let found = ask(&inbox, every().collect());
+            assert_eq!(
+                found,
+                every().filter(expected).map(Into::into).collect(),
+                "{case}"
+            );
+            // What was learned agrees: it holds no file git lists, nor a tracked one.
+            let tracked = TRACKED.iter().map(Path::new);
+            for path in every().filter(expected).chain(tracked.clone()) {
+                let holds = inbox.pending().ignored.holds(&root.join(path), false);
+                assert!(!holds, "{path:?} would be dropped with {case}");
+            }
+            // A folder that is moved in has no events for what it holds.
+            let folders: HashSet<&Path> = every()
+                .flat_map(|path| path.ancestors().skip(1))
+                .filter(|folder| *folder != Path::new(""))
+                .collect();
+            let found = ask(&inbox, folders.iter().copied().collect());
+            for folder in folders {
+                let changed = listed.iter().map(PathBuf::as_path).chain(tracked.clone());
+                if changed.into_iter().any(|path| path.starts_with(folder)) {
+                    assert!(found.contains(folder), "{folder:?} is silent with {case}");
+                }
+            }
+        }
     }
 
     #[test]
