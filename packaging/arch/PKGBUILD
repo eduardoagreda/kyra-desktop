@@ -1,0 +1,40 @@
+# Builds Kyra from the branch checked out in this repository and packages it for Arch and its derivatives:
+#   cd packaging/arch && makepkg -si
+pkgname=kyra
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Terminals for coding agents, with the review of what they change beside them'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'git' 'xdg-utils' 'hicolor-icon-theme')
+makedepends=('rust' 'nodejs' 'pnpm')
+options=('!debug')
+source=("kyra::git+file://$(git -C "${startdir:-.}" rev-parse --show-toplevel)")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd kyra
+  printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd kyra
+  export CARGO_TARGET_DIR="$srcdir/target"
+  sh apps/desktop/scripts/prepare-sidecar.sh release
+  cd apps/desktop
+  pnpm install --frozen-lockfile
+  pnpm tauri build --no-bundle
+}
+
+package() {
+  # The app looks for the session service beside itself.
+  install -Dm755 -t "$pkgdir/usr/lib/kyra" target/release/kyra-desktop target/release/kyra-sessiond
+  install -d "$pkgdir/usr/bin"
+  ln -s ../lib/kyra/kyra-desktop "$pkgdir/usr/bin/kyra"
+  cd kyra
+  install -Dm644 packaging/linux/kyra.desktop "$pkgdir/usr/share/applications/kyra.desktop"
+  local size
+  for size in 32x32 128x128; do
+    install -Dm644 "apps/desktop/src-tauri/icons/$size.png" "$pkgdir/usr/share/icons/hicolor/$size/apps/kyra.png"
+  done
+}
