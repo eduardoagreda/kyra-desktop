@@ -300,3 +300,27 @@ test("a lane that left the repo has no picker of it, and one whose repo could no
   await answer(h, [null]);
   expect(h.following.picker("a")).toBeNull();
 });
+
+test("an offer goes when its lane leaves the repo", async () => {
+  const h = await ready(known, { offers: true });
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  h.following.update({ lanes: [{ id: "a", folder: "/elsewhere", running: true, foreground: "claude" }], listed: true });
+  await answer(h, [null]);
+  expect(h.offers.at(-1)).toEqual(["a", null]);
+});
+
+test("a call that never answers is given up, and its answer does not count if it comes after all", async () => {
+  const h = await ready();
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  h.following.update(snap({ a: "claude" }));
+  now.mockReturnValue(20_000);
+  h.following.update(snap({ a: "claude" }));
+  expect(h.asked).toHaveLength(1);
+  now.mockReturnValue(32_000);
+  h.following.update(snap({ a: "claude" }));
+  expect(h.asked).toHaveLength(2);
+  await answer(h, [repoOf("/r-wt")], 1);
+  await answer(h, [repoOf("/r-wt", "/r-late")], 0);
+  expect(h.following.memory().known["/r"]).toEqual(["/r", "/r-wt"]);
+});
