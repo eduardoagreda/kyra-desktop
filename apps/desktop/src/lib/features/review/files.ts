@@ -11,6 +11,13 @@ export const LIST_ROW_PX = 22;
 export const hasCode = ({ changes }: Pick<LaneReview, "changes">): boolean =>
   changes !== null && changes.files.length > 0;
 
+/**
+ * Whether the review has anything to take space for: changes, or a document that belongs to the lane. A document that
+ * does not belong to it never makes the review appear by itself.
+ */
+export const hasView = ({ changes, docs }: Pick<LaneReview, "changes" | "docs">): boolean =>
+  hasCode({ changes }) || docs.some((doc) => doc.matches);
+
 export const heading = (base: Base): string => {
   if (base.unusual) return "Changes to review";
   return base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`;
