@@ -194,6 +194,96 @@ fn a_folder_that_stops_being_ignored_is_told_again() {
 }
 
 #[test]
+fn an_exception_to_an_ignored_folders_content_notifies() {
+    // The rules of the repo, those of the folder itself, the folder and its exception.
+    let cases = [
+        ("uploads/*\n!uploads/keep.txt\n", "", "uploads", "keep.txt"),
+        (
+            ".claude/*\n!.claude/settings.json\n",
+            "",
+            ".claude",
+            "settings.json",
+        ),
+        ("", "*\n!.gitignore\n!keep.txt\n", "own", "keep.txt"),
+    ];
+    for (rules, own, folder, exception) in cases {
+        let repo = ignoring(rules);
+        if !own.is_empty() {
+            repo.write(&format!("{folder}/.gitignore"), own);
+        }
+        repo.write(&format!("{folder}/first"), "x\n");
+        let watched = Watched::new(repo.path());
+        repo.write(&format!("{folder}/x"), "x\n");
+        // Not `is_silent`: its write to `HEAD` would make the watcher forget what it has just learned.
+        assert!(watched.calls.recv_timeout(SILENCE).is_err(), "ignored");
+        for (what, text) in [("created", "one\n"), ("edited", "two\n")] {
+            repo.write(&format!("{folder}/{exception}"), text);
+            watched.hears(&format!("{folder}/{exception}, {what},"));
+            watched.settle();
+        }
+    }
+}
+
+#[test]
+fn a_folder_moved_in_or_out_with_an_exception_notifies() {
+    let repo = ignoring("uploads/*\n!uploads/keep.txt\n");
+    let outside = tempfile::tempdir_in(repo.path().parent().expect("parent")).expect("tempdir");
+    let (away, here) = (outside.path().join("up"), repo.path().join("uploads"));
+    fs::create_dir(&away).expect("mkdir");
+    fs::write(away.join("keep.txt"), "one\n").expect("write");
+    let watched = Watched::new(repo.path());
+    fs::rename(&away, &here).expect("move in");
+    watched.hears("a folder moved in");
+    watched.settle();
+    fs::rename(&here, &away).expect("move out");
+    watched.hears("a folder moved out");
+}
+
+#[test]
+fn a_removed_folder_comes_back_with_its_exception() {
+    let repo = ignoring("uploads/*\n!uploads/keep.txt\n");
+    repo.write("uploads/x", "x\n");
+    let watched = Watched::new(repo.path());
+    fs::remove_dir_all(repo.path().join("uploads")).expect("remove");
+    assert!(watched.calls.recv_timeout(SILENCE).is_err(), "ignored");
+    repo.write("uploads/keep.txt", "one\n");
+    watched.hears("the exception, back");
+}
+
+#[test]
+fn a_file_in_the_place_of_an_ignored_folder_notifies() {
+    let repo = ignoring("out/\n");
+    let watched = Watched::new(repo.path());
+    repo.write("out/a", "x\n");
+    assert!(watched.calls.recv_timeout(SILENCE).is_err(), "ignored");
+    fs::remove_dir_all(repo.path().join("out")).expect("remove");
+    repo.write("out", "now a file\n");
+    watched.hears("a file where the folder was");
+}
+
+#[test]
+fn an_ignored_folder_with_an_accent_is_silent_in_both_unicode_forms() {
+    let repo = ignoring("caf\u{e9}/\n*.txt\n");
+    repo.write("ma\u{f1}ana.txt", "one\n");
+    repo.git(&["add", "-f", "ma\u{f1}ana.txt"]);
+    repo.commit("tracked");
+    let watched = Watched::new(repo.path());
+    repo.write("cafe\u{301}/a", "x\n");
+    watched.is_silent("a folder stored with its accent apart");
+    // Tracked under the other form, so it counts although its pattern ignores it.
+    fs::remove_file(repo.path().join("ma\u{f1}ana.txt")).expect("remove");
+    watched.hears("a removal");
+    watched.settle();
+    repo.write("man\u{303}ana.txt", "two\n");
+    watched.hears("a tracked file stored with its accent apart");
+    // A repo that tells both forms apart ignores only the one in its list.
+    repo.git(&["config", "core.precomposeunicode", "false"]);
+    watched.fence();
+    repo.write("cafe\u{301}/b", "x\n");
+    watched.hears("a folder that is another one to this repo");
+}
+
+#[test]
 fn a_tracked_file_in_an_ignored_folder_notifies() {
     let repo = ignoring("out/\n");
     repo.write("out/kept", "x\n");
