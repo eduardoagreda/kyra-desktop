@@ -287,6 +287,40 @@ fn a_symlink_shows_its_target_path_not_the_file_behind_it() {
 }
 
 #[test]
+fn gits_own_folder_is_refused_and_its_neighbours_are_not() {
+    let repo = committed("one\n");
+    repo.write("sub/.git/config", "secret\n");
+    for path in [
+        ".git/config",
+        ".GIT/config",
+        ".Git",
+        "sub/.git/config",
+        // A Mac's disk may take these for `.git`.
+        ".g\u{200c}it/config",
+        "\u{feff}.git/config",
+        ".gi\u{202e}t\u{206f}/config",
+    ] {
+        let direct = file_view(&git(), repo.path(), "HEAD", path, None);
+        let renamed = file_view(&git(), repo.path(), "HEAD", "new.ts", Some(path));
+        for result in [direct, renamed] {
+            let error = result.expect_err(path).to_string();
+            assert!(error.contains("git's own folder"), "{error}");
+        }
+    }
+    for path in [
+        ".gitignore",
+        ".gitattributes",
+        ".github/a.yml",
+        "a.git/b",
+        "git/b",
+    ] {
+        repo.write(path, "# text\n");
+        let view = file_view(&git(), repo.path(), "HEAD", path, None).expect(path);
+        assert_eq!(lines(&view).len(), 1, "{path}: {view:?}");
+    }
+}
+
+#[test]
 fn a_base_or_path_git_could_read_as_an_option_is_refused() {
     let repo = committed("a\n");
     let target = repo.path().join("pwned");

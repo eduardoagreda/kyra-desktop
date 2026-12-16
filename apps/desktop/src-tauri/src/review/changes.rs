@@ -53,6 +53,8 @@ pub const UNTRACKED_BUDGET: u64 = 64 * 1024 * 1024;
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Base {
+    /// The id of a commit, or of the empty tree in a repo without commits. Never a name such as `HEAD`: a commit has to
+    /// change it, as it changes what is shown of a file that stays the same on disk.
     pub commit: String,
     /// `None`: only uncommitted changes are shown.
     pub label: Option<String>,
@@ -89,8 +91,8 @@ pub struct Changes {
     pub files: Vec<ChangedFile>,
 }
 
-/// Does `reference` name a commit? "Missing" is an answer; a git that cannot run is an error.
-fn resolves(git: &Git, root: &Path, reference: &str) -> Result<bool> {
+/// The id of the commit `reference` names. "Missing" is an answer; a git that cannot run is an error.
+fn commit_id(git: &Git, root: &Path, reference: &str) -> Result<Option<String>> {
     let spec = format!("{reference}^{{commit}}");
     let out = git.run_with(
         root,
@@ -98,7 +100,7 @@ fn resolves(git: &Git, root: &Path, reference: &str) -> Result<bool> {
         &[],
         &[0, 1],
     )?;
-    Ok(!out.is_empty())
+    Ok(text(out))
 }
 
 fn text(bytes: Vec<u8>) -> Option<String> {
@@ -123,7 +125,7 @@ fn main_ref(git: &Git, root: &Path) -> Result<Option<String>> {
     // A dangling `origin/HEAD` (its target is gone) falls through to the next candidate.
     let target = text(origin_head).filter(|t| t.starts_with("refs/remotes/"));
     for candidate in target.iter().map(String::as_str).chain(MAIN_REFS) {
-        if resolves(git, root, candidate)? {
+        if commit_id(git, root, candidate)?.is_some() {
             return Ok(Some(candidate.to_owned()));
         }
     }
@@ -131,14 +133,14 @@ fn main_ref(git: &Git, root: &Path) -> Result<Option<String>> {
 }
 
 pub fn base(git: &Git, root: &Path) -> Result<Base> {
-    if !resolves(git, root, "HEAD")? {
+    let Some(head) = commit_id(git, root, "HEAD")? else {
         return Ok(Base {
             commit: empty_tree(git, root)?,
             label: None,
         });
-    }
+    };
     let only_loose = || Base {
-        commit: "HEAD".to_owned(),
+        commit: head.clone(),
         label: None,
     };
     let Some(main) = main_ref(git, root)? else {
@@ -148,7 +150,7 @@ pub fn base(git: &Git, root: &Path) -> Result<Base> {
     if current.as_deref() == Some(main.as_str()) {
         return Ok(only_loose());
     }
-    let merge_base = git.run_with(root, &["merge-base", "HEAD", &main], &[], &[0, 1])?;
+    let merge_base = git.run_with(root, &["merge-base", &head, &main], &[], &[0, 1])?;
     let Some(commit) = text(merge_base) else {
         return Ok(only_loose());
     };
@@ -794,9 +796,9 @@ fn uncommitted_paths(
         return Ok(paths);
     }
     // The same from its two halves, which can leave out the content git cannot read.
-    let head = match resolves(git, root, "HEAD")? {
-        true => "HEAD".to_owned(),
-        false => empty_tree(git, root)?,
+    let head = match commit_id(git, root, "HEAD")? {
+        Some(id) => id,
+        None => empty_tree(git, root)?,
     };
     let staged = ["--cached", "--no-renames"];
     let staged = Comparison::with(git, root, &head).diff(&[], &staged, &[])?;
