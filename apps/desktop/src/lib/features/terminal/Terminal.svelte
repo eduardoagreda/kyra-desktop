@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { terminalFont, terminalTheme } from "../../platform/theme";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
+  import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
   import { lineJump, wordJump } from "./keys";
   import { createTerminalSession } from "./session";
@@ -27,7 +28,10 @@
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    fit.fit();
+    const fitToHost = () => {
+      if (fitWhenVisible({ width: host.clientWidth, height: host.clientHeight })) fit.fit();
+    };
+    fitToHost();
 
     const session = createTerminalSession({
       terminal: {
@@ -62,7 +66,7 @@
     const input = term.onData((data) => session.type(encodeInput(data)));
     const binary = term.onBinary((data) => session.type(encodeBinary(data)));
     const resize = term.onResize(({ cols, rows }) => session.resize(cols, rows));
-    const observer = new ResizeObserver(() => fit.fit());
+    const observer = new ResizeObserver(fitToHost);
     observer.observe(host);
 
     session.start();
