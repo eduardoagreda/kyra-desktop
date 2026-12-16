@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod common;
-use common::repo::{git_in, TestRepo};
+use common::repo::{command, git_in, TestRepo};
 use common::{alive, wait_for};
 
 fn git() -> Git {
@@ -1043,6 +1043,7 @@ fn repo_with_good_changes(more: &[&str]) -> TestRepo {
         repo.write(name, long(name));
     }
     repo.write("image", "\0old");
+    repo.write("lost-same", "\0same");
     repo.commit("base");
     repo.git(&["checkout", "-q", "-b", "feature"]);
     repo.git(&["mv", "old", "new"]);
@@ -1088,6 +1089,7 @@ fn a_failing_filter_costs_only_its_own_files_their_counts() {
         repo.git(&["rm", "-q", "--cached", name]);
         repo.write(name, "l\n");
     }
+    repo.git(&["rm", "-q", "--cached", "lost-same"]);
     let before = fs::read(repo.path().join("tracked.x")).expect("read");
     break_filter(&repo);
     // Of another size, and of the same one in the second the index was written: git then runs the filter just to
@@ -1117,6 +1119,7 @@ fn a_failing_filter_costs_only_its_own_files_their_counts() {
         assert_eq!(counts(&list, "committed.x"), (Some(1), Some(20)));
         assert!(!file(&list, "committed.x").uncommitted);
         assert_eq!(counts(&list, "lost.txt"), (Some(1), Some(20)));
+        assert!(!paths(&list).contains(&"lost-same"));
     }
 }
 
@@ -1236,12 +1239,109 @@ fn a_binary_that_was_only_touched_is_not_a_change() {
         assert_eq!(file(&list, name).kind, ChangeKind::Modified);
         assert_eq!(file(&list, name).uncommitted, name != "committed", "{name}");
     }
-    // One more run, and only while there are such files. Losing files costs one more too.
+    // One more run, and only while there are such files. Files the index lost have theirs, besides their own diff.
     repo.git(&["add", "-A"]);
     repo.git(&["commit", "-q", "-m", "all"]);
     let (list, without) = runs();
     assert_eq!(paths(&list), expected);
-    assert_eq!(with_binaries, without + 2);
+    assert_eq!(with_binaries, without + 3);
+}
+
+/// On a branch that committed a change to `image`, seen as binary, which was touched since.
+fn assert_touched_stays_listed(repo: &TestRepo) {
+    age(repo, "image");
+    let list = changes_of(repo);
+    assert_eq!(paths(&list), ["image"]);
+    assert_eq!(counts(&list, "image"), (None, None));
+}
+
+#[test]
+fn a_binary_whose_mode_only_the_index_knows_is_still_a_change_once_touched() {
+    let repo = TestRepo::new();
+    repo.write("image", "\0old");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.git(&["config", "core.fileMode", "false"]);
+    repo.git(&["update-index", "--chmod=+x", "image"]);
+    assert_touched_stays_listed(&repo);
+    repo.git(&["commit", "-q", "-m", "mode"]);
+    assert_touched_stays_listed(&repo);
+    // Also when git status fails, for a file of the same size whose filter does.
+    repo.write("bad.x", "one\n");
+    repo.git(&["add", "bad.x"]);
+    repo.git(&["commit", "-q", "-m", "bad"]);
+    repo.write("same", "\0same");
+    break_filter(&repo);
+    age(&repo, "image");
+    // The index and the file in the same second: git then looks at the content.
+    let off = [
+        "-c",
+        "filter.gone.clean=",
+        "-c",
+        "filter.gone.required=false",
+    ];
+    repo.git(&[&off[..], &["update-index", "--add", "same"]].concat());
+    repo.write("bad.x", "two\n");
+    let status = command(repo.path())
+        .args(["status", "--no-renames"])
+        .output();
+    assert!(!status.expect("status").status.success());
+    let list = changes_of(&repo);
+    assert_eq!(paths(&list), ["bad.x", "image", "same"]);
+    assert!(!file(&list, "image").uncommitted);
+}
+
+#[test]
+fn a_file_whose_line_ends_only_the_index_knows_is_still_a_change_once_touched() {
+    let repo = TestRepo::new();
+    repo.write(".git/info/attributes", "image -diff\n");
+    repo.write("image", "a\nb\n");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("image", "a\r\nb\r\n");
+    repo.commit("line ends");
+    repo.git(&["config", "core.autocrlf", "input"]);
+    assert_touched_stays_listed(&repo);
+}
+
+#[test]
+fn a_binary_in_conflict_stays_listed_whatever_is_on_disk() {
+    let repo = TestRepo::new();
+    repo.write("image", "\0old");
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("image", "\0ours");
+    repo.commit("ours");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("image", "\0theirs");
+    repo.commit("theirs");
+    repo.git(&["checkout", "-q", "feature"]);
+    let merge = command(repo.path()).args(["merge", "-q", "main"]).output();
+    assert!(!merge.expect("merge").status.success(), "a conflict");
+    // The base is now what main has: put that, and what both had, on disk.
+    for content in ["\0theirs", "\0old"] {
+        repo.write("image", content);
+        age(&repo, "image");
+        let list = changes_of(&repo);
+        assert!(paths(&list).contains(&"image"), "{content:?}");
+        assert!(file(&list, "image").uncommitted);
+    }
+}
+
+#[test]
+fn a_binary_rewritten_after_git_status_looked_is_still_a_change() {
+    let repo = TestRepo::new();
+    repo.write("image", "\0old");
+    repo.commit("base");
+    age(&repo, "image");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let image = repo.path().join("image");
+    let body = format!(
+        "case \"$*\" in *--numstat*) printf 'new' > '{0}'; printf '\\0new' > '{0}';; esac",
+        image.display()
+    );
+    let list = changes(&git_after(tmp.path(), &body), repo.path()).expect("changes");
+    assert_eq!(paths(&list), ["image"]);
 }
 
 #[test]
@@ -1249,7 +1349,7 @@ fn a_binary_too_slow_to_compare_stays_in_the_list() {
     let repo = TestRepo::new();
     repo.write("image", "\0old");
     repo.commit("base");
-    age(&repo, "image");
+    repo.git(&["rm", "-q", "--cached", "image"]);
     assert!(changes_of(&repo).files.is_empty());
     let tmp = tempfile::tempdir().expect("tempdir");
     let body = "case \"$*\" in *'ls-files -m'*) exec sleep 300;; esac";
