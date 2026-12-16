@@ -65,6 +65,7 @@ type Job = {
   reject: (error: Error) => void;
 };
 
+/** `grammars`: the languages the worker is known to have. */
 let shiki: { worker: Worker; grammars: Set<string> } | null = null;
 /** One job at a time is in the worker, so that when it gets stuck it is known on what. */
 let working: { id: number; job: Job } | null = null;
@@ -90,17 +91,25 @@ function start() {
   worker.onmessage = ({ data }: MessageEvent<Answer>) => {
     if (data.id !== working?.id) return;
     const { job } = working;
-    if ("error" in data) job.reject(new Error(data.error));
-    else job.resolve(data.tokens);
+    if ("error" in data) {
+      job.reject(new Error(data.error));
+    } else {
+      shiki?.grammars.add(job.language);
+      job.resolve(data.tokens);
+    }
     next();
   };
   worker.onerror = (event) => {
-    if (worker !== shiki?.worker) return;
-    stop();
-    working?.job.reject(new Error(event.message || "the worker did not start"));
-    next();
+    if (worker === shiki?.worker) workerFailed(new Error(event.message || "the worker did not start"));
   };
   return { worker, grammars: new Set<string>() };
+}
+
+/** Ends what it was working on; the next job starts another one. */
+function workerFailed(error: Error) {
+  stop();
+  working?.job.reject(error);
+  next();
 }
 
 function tookTooLong() {
@@ -124,11 +133,14 @@ function next() {
     return;
   }
   timer = setTimeout(tookTooLong, shiki ? LIMIT_MS : START_MS + LIMIT_MS);
-  const { worker, grammars } = (shiki ??= start());
-  const { code, language } = job;
-  const grammar = grammars.has(language) ? null : job.grammar;
-  grammars.add(language);
-  worker.postMessage({ id: working.id, code, language, grammar } satisfies Request);
+  try {
+    const { worker, grammars } = (shiki ??= start());
+    const { code, language } = job;
+    const grammar = grammars.has(language) ? null : job.grammar;
+    worker.postMessage({ id: working.id, code, language, grammar } satisfies Request);
+  } catch (error) {
+    workerFailed(error as Error);
+  }
 }
 
 /**
