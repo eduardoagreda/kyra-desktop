@@ -141,6 +141,19 @@ test("a question that fails erases nothing, is told and is asked again", async (
   expect(h.asked).toHaveLength(4);
 });
 
+test("a failed lookup is forgotten when the lane goes back to a folder whose checkout is known", async () => {
+  const h = harness();
+  h.update("a", { a: "/r" });
+  h.onScreen.toggle();
+  await h.answer(repo("/r"));
+  h.update("a", { a: "/r/sub" });
+  h.asked[1].reject(new Error("x"));
+  await tick();
+  expect(h.failures.at(-1)).toBe("a");
+  h.update("a", { a: "/r" });
+  expect([h.failures.at(-1), h.asked.length]).toEqual([null, 2]);
+});
+
 test("going to another lane stops the first, and coming back shows it at once without asking", async () => {
   const h = harness();
   const lanes = { a: "/r", b: "/x" };
