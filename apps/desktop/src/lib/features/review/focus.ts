@@ -10,7 +10,7 @@ export type Takers = { code: boolean; paths: string[]; openPath: string | null }
 export const isHeld = ({ activeElement, body }: Pick<Document, "activeElement" | "body">): boolean =>
   activeElement !== null && activeElement !== body;
 
-/** After the review was opened or closed. An open dialog counts even if a click beside it took its focus. */
+/** After the review came or went. An open dialog counts even if a click beside it took its focus. */
 export const returnsToTerminal = (now: { open: boolean; held: boolean; dialog: boolean }): boolean =>
   !now.open && !now.held && !now.dialog;
 

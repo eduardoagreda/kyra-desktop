@@ -19,10 +19,10 @@ pub const FOCUS_FOLDER_ID: &str = "focus-folder";
 pub const FOCUS_FOLDER_EVENT: &str = "focus-folder";
 pub const FOCUS_FOLDER_ACCELERATOR: &str = "CmdOrCtrl+L";
 
-/// Menu id of Review; the frontend opens or closes the shown lane's review on `TOGGLE_REVIEW_EVENT`.
+/// Menu id of Review; the frontend shows or hides the shown lane's review on `TOGGLE_REVIEW_EVENT`.
 pub const TOGGLE_REVIEW_ID: &str = "toggle-review";
 pub const TOGGLE_REVIEW_EVENT: &str = "toggle-review";
-pub const TOGGLE_REVIEW_ACCELERATOR: &str = "CmdOrCtrl+R";
+pub const TOGGLE_REVIEW_ACCELERATOR: &str = "CmdOrCtrl+D";
 
 /// Menu id of Quit; the frontend listens for `QUIT_REQUESTED_EVENT`, confirms, then exits the app itself.
 pub const QUIT_REQUESTED_ID: &str = "quit-requested";
@@ -204,9 +204,9 @@ mod tests {
     }
 
     #[test]
-    fn exactly_one_review_item_is_bound_to_cmd_r_and_asks_the_frontend() {
+    fn exactly_one_review_item_is_bound_to_cmd_d_and_asks_the_frontend() {
         assert_eq!(entries().iter().filter(|e| **e == Entry::Review).count(), 1);
-        assert_eq!(TOGGLE_REVIEW_ACCELERATOR, "CmdOrCtrl+R");
+        assert_eq!(TOGGLE_REVIEW_ACCELERATOR, "CmdOrCtrl+D");
         assert_eq!(forwarded_event(TOGGLE_REVIEW_ID), Some("toggle-review"));
         let titles: Vec<String> = layout("Kyra").into_iter().map(|(title, _)| title).collect();
         assert_eq!(titles, ["Kyra", "File", "Edit", "View", "Window"]);
