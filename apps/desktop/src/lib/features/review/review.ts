@@ -22,6 +22,8 @@ export type LaneReview = {
   problem: string | null;
   /** Something asked for is not on screen yet. Refreshing what is already there doesn't count. */
   loading: boolean;
+  /** Git answered, or could not, since the lane came on screen. Until then, what it shows is from before. */
+  answered: boolean;
 };
 
 export type ReviewState = { lanes: Record<string, LaneReview> };
@@ -55,6 +57,8 @@ type Memory = {
   /** The file the user picked and has not seen yet. */
   asked: string | null;
   listFailed: boolean;
+  /** The review went off screen since it last had changes. */
+  left: boolean;
   /** Where the open file was when its text went missing. */
   place: { lines: Line[]; scrollTop: number } | null;
 };
@@ -66,11 +70,12 @@ type Session = {
   listDue: boolean;
   fileDue: boolean;
   reading: boolean;
+  answered: boolean;
   watchFailures: number;
   retry: unknown;
 };
 
-const freshMemory = (): Memory => ({ changed: new Set(), asked: null, listFailed: false, place: null });
+const freshMemory = (): Memory => ({ changed: new Set(), asked: null, listFailed: false, left: false, place: null });
 
 const nothingRead = (root: string | null) => ({
   root,
@@ -150,6 +155,8 @@ export function createReview(
       .filter((path) => changed.has(path) && (path !== arriving || before.unseen.includes(path)));
     const missing = lane.changes === null || asked !== null || (lane.file === null && files.length > 0);
     lane.loading = active !== null && missing;
+    const isOutside = onScreen?.laneId === laneId && onScreen.root === null && lane.problem !== null;
+    lane.answered = lane.root === null ? isOutside : session?.laneId === laneId && session.answered;
     state = { lanes: { ...state.lanes, [laneId]: lane } };
     onChange(state);
   }
@@ -169,11 +176,13 @@ export function createReview(
     } catch (error) {
       if (s !== session) return;
       s.reading = false;
+      s.answered = true;
       memory.listFailed = true;
       return fail(s, "review_changes", error);
     }
     if (s !== session) return;
     s.reading = false;
+    s.answered = true;
     memory.listFailed = false;
 
     const before = state.lanes[s.laneId];
@@ -187,8 +196,10 @@ export function createReview(
     }
     if (memory.asked !== null && !now.has(memory.asked)) memory.asked = null;
     const stale = before.file !== null && !now.has(before.file.file.path);
-    // Without changes the file is not on screen, only remembered: when others come back without it, nobody is reading it.
-    const forgotten = stale && before.changes?.files.length === 0 && changes.files.length > 0;
+    // Without changes the area goes, and the file is only remembered: if others come back without it, nobody is reading it.
+    const hasFiles = changes.files.length > 0;
+    const forgotten = stale && memory.left && before.changes?.files.length === 0 && hasFiles;
+    if (hasFiles) memory.left = false;
     const file = before.file && !forgotten ? { ...before.file, stale } : null;
     // Always, though nothing in its entry changed: a submodule changes without telling, and the base may have moved.
     s.fileDue = nextFile({ ...before, changes, file }, memory) !== undefined;
@@ -283,7 +294,7 @@ export function createReview(
     if (!wanted) return;
     const { laneId } = onScreen!;
     const fileDue = memories.get(laneId)!.asked !== null;
-    const s: Session = { laneId, root, listDue: true, fileDue, reading: false, watchFailures: 0, retry: undefined };
+    const s: Session = { laneId, root, listDue: true, fileDue, reading: false, answered: false, watchFailures: 0, retry: undefined };
     session = s;
     watch(s);
     void read(s);
@@ -301,8 +312,8 @@ export function createReview(
         const here = onScreen?.laneId === laneId;
         const read = here ? nothingRead(onScreen!.root) : { root: null, changes: null, file: null, problem: null };
         memories.set(laneId, freshMemory());
-        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], loading: false } } };
-        onChange(state);
+        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], loading: false, answered: false } } };
+        update(laneId, {});
       }
       sync();
     },
@@ -312,12 +323,18 @@ export function createReview(
       onScreen = laneId === null ? null : { laneId, root };
       const lane = laneId === null ? undefined : state.lanes[laneId];
       // What was read in another checkout says nothing about this one.
-      if (lane && (lane.root !== root || (root === null && lane.problem === null))) {
+      if (lane && (lane.root !== root || (root === null && !lane.answered))) {
         if (session?.laneId === laneId) stop(session!);
         memories.set(laneId!, freshMemory());
         update(laneId!, nothingRead(root));
       }
       sync();
+    },
+
+    /** The review of `laneId` is not on screen any more. */
+    left(laneId: string) {
+      const memory = memories.get(laneId);
+      if (memory) memory.left = true;
     },
 
     visible(value: boolean) {

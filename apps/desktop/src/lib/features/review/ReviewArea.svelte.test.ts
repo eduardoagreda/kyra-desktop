@@ -24,7 +24,7 @@ beforeEach(() => {
   lost = 0;
   review = {
     open: true, root: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
-    unseen: [], problem: null, loading: false,
+    unseen: [], problem: null, loading: false, answered: true,
   };
   app = mount(ReviewArea, {
     target: document.body,

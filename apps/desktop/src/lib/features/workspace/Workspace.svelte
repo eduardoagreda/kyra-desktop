@@ -64,11 +64,13 @@
     arrange();
   });
   let space = $state.raw<Space>({ area: null, notice: null });
-  const layout = createSpace((next) => {
-    const gone = space.area !== null && next.area === null;
-    space = next;
-    if (gone) void recoverFocus();
-  });
+  const layout = createSpace(
+    (next) => (space = next),
+    (laneId) => {
+      review.left(laneId);
+      void recoverFocus();
+    },
+  );
   function arrange() {
     const id = current.view.shown;
     layout.update(id, id === null ? undefined : reviews.lanes[id], failedLaneId === id);

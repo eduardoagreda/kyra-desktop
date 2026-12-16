@@ -104,8 +104,6 @@
         </li>
       {/each}
     </ul>
-  {:else}
-    <p class="empty">No changes</p>
   {/each}
 </nav>
 
@@ -210,11 +208,5 @@
   }
   .removed {
     color: var(--k-removed-text);
-  }
-  .empty {
-    margin: 0;
-    padding: 10px;
-    color: var(--k-muted);
-    font: 13px system-ui, sans-serif;
   }
 </style>

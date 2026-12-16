@@ -289,16 +289,47 @@ test("when changes come back, the file that was open is at its place if it is am
   expect(h.lane()).toMatchObject({ file: { file: { path: "b.ts" }, stale: false, scrollTop: 31 * ROW_PX }, unseen: ["a.ts"] });
 });
 
-test("when only other changes come back, the first of them opens", async () => {
+test("when only other changes come back, the open file stays if it is still on screen, else the first of them opens", async () => {
   const h = harness();
   await h.opened([entry("a.ts")]);
   await h.notify();
   await h.answerList(list([]));
   await h.notify();
+  await h.answerList(list([entry("b.ts")]));
+  expect(h.lane()).toMatchObject({ file: { file: { path: "a.ts" }, stale: true }, unseen: ["b.ts"] });
+
+  await h.notify();
+  await h.answerList(list([]));
+  h.review.left("a");
+  await h.notify();
   await h.answerList(list([entry("b.ts"), entry("c.ts")]));
   expect(h.lane()).toMatchObject({ file: null, loading: true });
   await h.answerFile(text("x"));
   expect(h.lane()).toMatchObject({ file: { file: { path: "b.ts" }, stale: false }, unseen: ["c.ts"] });
+});
+
+test("a lane is answered once git has, or could not, since it came on screen", async () => {
+  const h = harness();
+  h.review.toggle("a");
+  expect(h.lane().answered).toBe(false);
+  h.review.show("a", null);
+  expect(h.lane().answered).toBe(true);
+  h.review.show("a", "/r");
+  expect(h.lane().answered).toBe(false);
+  await h.answerList(list([]));
+  expect(h.lane().answered).toBe(true);
+  h.review.toggle("b");
+  h.review.show("b", "/x");
+  expect(h.states.some(({ lanes }) => lanes.b?.answered)).toBe(false);
+  h.review.show("a", "/r");
+  expect(h.lane()).toMatchObject({ changes: { files: [] }, answered: false });
+  h.lists.at(-1)!.reject(new Error("x"));
+  await tick();
+  expect(h.lane().answered).toBe(true);
+  h.review.toggle("a");
+  h.review.show(null, null);
+  h.review.toggle("a");
+  expect(h.lane().answered).toBe(false);
 });
 
 test("a file missing for a moment comes back at the same place", async () => {
