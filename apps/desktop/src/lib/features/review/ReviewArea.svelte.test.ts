@@ -29,7 +29,7 @@ beforeEach(() => {
   review = {
     open: true, root: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
-    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false,
+    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
   };
   app = mount(ReviewArea, {
     target: document.body,
@@ -250,4 +250,12 @@ test("the header says how many files changed, and each group how many of them ar
   // Without a line to count, as with an image, the files still are.
   await change({ whole: false, changes: changes({ ...entry("a.png"), added: null, removed: null }) });
   expect(count()).toBe("1 file");
+});
+
+test("the header says whether the branch is in main once it is known", async () => {
+  const tag = () => document.querySelector<HTMLElement>(".changes header .in-main");
+  expect(tag()).toBeNull();
+  await change({ inMain: { files: 1, total: 2, asOfMs: null } });
+  expect(tag()?.textContent).toBe("1 of 2 in main");
+  expect(tag()?.title).toBe("The whole branch compared with main");
 });

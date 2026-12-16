@@ -46,6 +46,12 @@ export type ChangedFile = {
  */
 export type Changes = { base: Base; head: string | null; files: ChangedFile[]; documents: ChangedFile[] };
 
+/**
+ * How many of the `total` files the whole branch changed have their content in the main branch already. `asOfMs`: when
+ * that branch was last fetched, ms since the epoch; null for a local one.
+ */
+export type InMain = { files: number; total: number; asOfMs: number | null };
+
 /** A file as the screen showed it when the author marked the review as read. */
 export type ShownFile = { path: string; stamp: string };
 

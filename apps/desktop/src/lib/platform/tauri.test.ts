@@ -30,6 +30,7 @@ const {
   onToggleReview,
   preferencesSave,
   reviewChanges,
+  reviewInMain,
   reviewDoc,
   reviewDocs,
   reviewFile,
@@ -219,6 +220,7 @@ describe("review commands", () => {
     await reviewRepos(["/r", "/s"]);
     await reviewChanges("/r", false);
     await reviewChanges("/r", true);
+    await reviewInMain("/r");
     await reviewFile("/r", "HEAD", "b.ts", "a.ts");
     await reviewFile("/r", "HEAD", "b.ts", null);
     await reviewDocs("l1", "/r");
@@ -230,6 +232,7 @@ describe("review commands", () => {
       ["review_repos", { folders: ["/r", "/s"] }],
       ["review_changes", { root: "/r", whole: false }],
       ["review_changes", { root: "/r", whole: true }],
+      ["review_in_main", { root: "/r" }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: "a.ts" }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: null }],
       ["review_docs", { laneId: "l1", root: "/r" }],

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
-import { drawnFiles, groups, hasCode, hasView, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals, wholeLabel } from "./files";
+import { drawnFiles, groups, hasCode, hasView, heading, inMainText, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals, wholeLabel } from "./files";
 
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
@@ -95,4 +95,19 @@ test("the switch says what it shows: without a main branch to compare with, only
   expect(wholeLabel(base(null), false)).toBe("Show all uncommitted");
   expect(heading(base("origin/main"), true)).toBe("Whole branch vs origin/main");
   expect(heading(base(null), true)).toBe("All uncommitted changes");
+});
+
+test("the tag says how much of the branch is in main, and as of when", () => {
+  const base = { commit: "c", label: "origin/main", unusual: false };
+  const date = (ms: number) => `at ${ms}`;
+  const text = (files: number, total: number, asOfMs: number | null = 5, label: string | null = "origin/main") =>
+    inMainText({ ...base, label }, { files, total, asOfMs }, date);
+  expect(text(27, 27)?.text).toBe("In main");
+  expect(text(21, 32)?.text).toBe("21 of 32 in main");
+  expect(text(0, 5)?.text).toBe("Not in main");
+  expect(text(0, 5, 5, "origin/master")?.text).toBe("Not in master");
+  expect(text(0, 5, null, "main")).toEqual({ text: "Not in main", title: "The whole branch compared with main" });
+  expect(text(1, 1)?.title).toBe("The whole branch compared with origin/main, last fetched at 5");
+  expect(inMainText(base, null, date)).toBeNull();
+  expect(text(1, 1, 5, null)).toBeNull();
 });

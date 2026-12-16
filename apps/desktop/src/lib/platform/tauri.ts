@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
-import type { Changes, DocEntry, DocSource, DocView, FileView, Repo, ShownFile, WorktreeMemory } from "./review";
+import type { Changes, DocEntry, DocSource, DocView, FileView, InMain, Repo, ShownFile, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -104,6 +104,8 @@ export const reviewRepos = (folders: string[]) => call<(Repo | null)[]>("review_
 /** What the checkout changed since it left the main branch; `root` must be its top folder. */
 /** What is left to review in `root`; `whole`: every change of its branch, marked as reviewed or not. */
 export const reviewChanges = (root: string, whole: boolean) => call<Changes>("review_changes", { root, whole });
+/** How much of the branch of `root` is in the main branch, or null when there is nothing to say. */
+export const reviewInMain = (root: string) => call<InMain | null>("review_in_main", { root });
 /**
  * Marks as reviewed what `reviewChanges` gave and the screen showed: `head` and the uncommitted `files` as shown. Only
  * what was shown is marked; what changed or came after stays to be read. Rejects a `head` that is not `HEAD` or one of
