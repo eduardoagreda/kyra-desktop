@@ -74,4 +74,4 @@ jobs:
       - name: Build the session service
         run: sh apps/desktop/scripts/prepare-sidecar.sh
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
