@@ -30,6 +30,7 @@
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
+  import { hasCode } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import { createOnScreen } from "../review/onscreen";
   import { createReview } from "../review/review";
@@ -198,7 +199,7 @@
     <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onClose={closeLane} />
   </aside>
 
-  <section>
+  <section class:plain={laneReview?.open && !hasCode(laneReview)}>
     {#if shown !== null && laneReview?.open}
       <div class="review">
         {#key shown}
@@ -295,10 +296,16 @@
     cursor: default;
   }
   section {
+    --divider: var(--k-border);
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+  }
+  /* Nothing to divide: the review and the terminal look like one area. The lines keep their place, so nothing moves. */
+  .plain {
+    --divider: transparent;
+    background: var(--k-canvas);
   }
   section > :global(*) {
     flex: 1;
@@ -312,7 +319,7 @@
   .review + :global(.terminal) {
     flex: none;
     height: calc(136px + 2 * 4px);
-    border-top: 1px solid var(--k-border);
+    border-top: 1px solid var(--divider);
   }
   .empty {
     padding: 16px;

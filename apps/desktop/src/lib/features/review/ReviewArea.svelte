@@ -1,9 +1,9 @@
-<!-- The review of one lane, above its terminal. Another lane is another ReviewArea. -->
+<!-- The review of one lane, above its terminal. Another lane is another ReviewArea. `--divider` colors its lines. -->
 <script lang="ts">
   import { untrack } from "svelte";
   import CodePane from "./CodePane.svelte";
   import FileList from "./FileList.svelte";
-  import { heading, problemOf, totals } from "./files";
+  import { hasCode, heading, problemOf, totals } from "./files";
   import { focusAfter, isHeld, type Place } from "./focus";
   import type { LaneReview } from "./review";
 
@@ -71,7 +71,7 @@
           <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
         {/if}
       </header>
-      {#if changes.files.length > 0 || review.file}
+      {#if hasCode(review)}
         <div class="list">
           {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
           <FileList bind:this={fileList} files={changes.files} {openPath} {unseen} {onOpen} />
@@ -117,7 +117,7 @@
     gap: 8px;
     height: 30px;
     padding: 0 10px;
-    border-bottom: 1px solid var(--k-border);
+    border-bottom: 1px solid var(--divider);
     font-variant-numeric: tabular-nums;
   }
   h1 {
@@ -152,7 +152,7 @@
     background: var(--k-removed-line);
   }
   .documents {
-    border-left: 1px solid var(--k-border);
+    border-left: 1px solid var(--divider);
   }
   .instead {
     grid-row: 2 / -1;
