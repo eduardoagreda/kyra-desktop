@@ -53,6 +53,9 @@ pub fn run() {
             review_commands::review_repos,
             review_commands::review_changes,
             review_commands::review_file,
+            review_commands::review_docs,
+            review_commands::review_doc,
+            review_commands::review_forget,
             review_commands::review_watch,
             review_commands::review_unwatch,
         ])

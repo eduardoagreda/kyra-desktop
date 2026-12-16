@@ -105,7 +105,7 @@ fn is_git_dir(name: &str) -> bool {
 }
 
 /// Only a commit or tree id, or `HEAD`, names the base: nothing git could read as an option or a range.
-fn check_base(base: &str) -> Result<()> {
+pub(super) fn check_base(base: &str) -> Result<()> {
     let id = !base.is_empty() && base.len() <= 64 && base.bytes().all(|b| b.is_ascii_hexdigit());
     if base != "HEAD" && !id {
         bail!("the base must be a commit or tree id, or HEAD");
@@ -570,7 +570,7 @@ fn trailing_context(lines: &[Line]) -> usize {
 }
 
 /// What the entry itself holds, never what it points to.
-enum Disk {
+pub(super) enum Disk {
     Missing,
     /// A link is its target path.
     Link(Vec<u8>),
@@ -583,7 +583,7 @@ enum Disk {
 
 impl Disk {
     /// The content to show, and whether the file has more than that.
-    fn bytes(&self) -> (&[u8], bool) {
+    pub(super) fn bytes(&self) -> (&[u8], bool) {
         match self {
             Disk::Missing => (&[], false),
             Disk::Link(target) => (target, false),
@@ -605,7 +605,7 @@ impl Disk {
 
 /// A file that is not there, or is not a file (a folder, a nested repo), is missing. So is one behind a parent
 /// that is not a real folder (a link, as git sees it, or a file): nothing is ever read through a link.
-fn read_disk(root: &Path, abs: &Path) -> io::Result<Disk> {
+pub(super) fn read_disk(root: &Path, abs: &Path) -> io::Result<Disk> {
     let rel = abs.strip_prefix(root).unwrap_or(abs);
     let mut dir = root.to_path_buf();
     for part in rel.parent().into_iter().flat_map(Path::components) {
