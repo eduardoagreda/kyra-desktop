@@ -235,12 +235,62 @@ test("the first file opens at its first change", async () => {
   const h = harness();
   await h.opened([entry("a.ts"), entry("b.ts")], text("1", "2", "3", "+4", "+5"));
   expect(h.lane().file!.scrollTop).toBe(3 * ROW_PX);
+  void h.review.openFile("b.ts");
+  await h.answerFile(text("1", "+2"));
+  expect(h.lane().file!.scrollTop).toBe(ROW_PX);
 });
 
 test("a file without text opens at the top", async () => {
   const h = harness();
   await h.opened([entry("a.png"), entry("b.ts")], { kind: "binary" });
   expect(h.lane().file).toMatchObject({ view: { kind: "binary" }, scrollTop: 0 });
+});
+
+test("opening two files quickly ends on the last one", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts"), entry("c.ts"), entry("d.ts")]);
+  let opened = false;
+  void h.review.openFile("b.ts");
+  void h.review.openFile("c.ts");
+  void h.review.openFile("d.ts").then(() => (opened = true));
+  expect(h.lane()).toMatchObject({ file: { file: { path: "a.ts" } }, loading: true });
+  await h.answerFile(text("b"));
+  expect(h.lane().file!.file.path).toBe("a.ts");
+  expect(opened).toBe(false);
+  await h.answerFile(text("d"));
+  expect(h.files.map((f) => f.path)).toEqual(["a.ts", "b.ts", "d.ts"]);
+  expect(h.lane()).toMatchObject({ file: { file: { path: "d.ts" }, view: text("d") }, loading: false });
+  expect(opened).toBe(true);
+  expect(h.mostAtOnce()).toBe(1);
+});
+
+test("going back to the file on screen drops the one asked for before", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  h.review.scrolled(180);
+  void h.review.openFile("b.ts");
+  void h.review.openFile("a.ts");
+  await h.answerFile(text("b"));
+  await h.answerFile(text(...body));
+  expect(h.lane().file).toMatchObject({ file: { path: "a.ts" }, scrollTop: 180 });
+});
+
+test("a file asked for that the new list no longer has is not read", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  await h.notify();
+  void h.review.openFile("b.ts");
+  await h.answerList(list([entry("a.ts")]));
+  expect(h.files.map((f) => f.path)).toEqual(["a.ts", "a.ts"]);
+  await h.answerFile(text(...body));
+  expect(h.lane()).toMatchObject({ file: { file: { path: "a.ts" } }, loading: false });
+});
+
+test("a path that is not among the changes opens nothing", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  await h.review.openFile("nope.ts");
+  expect(h.files).toHaveLength(1);
 });
 
 test("closing, hiding or switching lanes stops watching", async () => {
@@ -309,6 +359,7 @@ test("the old content stays on screen while the watch switches", async () => {
 test("a lane that moves to another checkout starts over there", async () => {
   const h = harness();
   await h.opened([entry("a.ts"), entry("b.ts")]);
+  void h.review.openFile("b.ts");
   h.review.show("a", "/wt");
   expect(h.lane()).toMatchObject({ open: true, root: "/wt", changes: null, file: null, loading: true });
   expect(h.watches.at(-1)!.root).toBe("/wt");
@@ -339,6 +390,18 @@ test("hiding during a read stops there", async () => {
   h.review.visible(false);
   await h.answerList(list([entry("a.ts")]));
   expect([h.lists.length, h.files.length]).toEqual([1, 0]);
+});
+
+test("a file asked for before hiding opens on the way back", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  void h.review.openFile("b.ts");
+  h.review.visible(false);
+  await h.answerFile(text("b, late"));
+  expect(h.lane().file!.file.path).toBe("a.ts");
+  h.review.visible(true);
+  await h.answerFile(text("b"));
+  expect(h.lane().file).toMatchObject({ file: { path: "b.ts" }, view: text("b") });
 });
 
 test("a late answer for another lane or root is dropped", async () => {
@@ -416,6 +479,18 @@ test("a file that can't be read keeps the new list and the old file", async () =
   expect(h.lane()).toMatchObject({ file: { view: text("a2") }, problem: null });
 });
 
+test("a file that could not be opened does not open later by itself", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  void h.review.openFile("b.ts");
+  h.files.at(-1)!.reject(new Error("x"));
+  await tick();
+  expect(h.lane()).toMatchObject({ file: { file: { path: "a.ts" } }, problem: PROBLEM, loading: false });
+  await h.notify();
+  await h.answerList(list([entry("a.ts"), entry("b.ts")]));
+  expect(h.files.at(-1)!.path).toBe("a.ts");
+});
+
 test("a listener that hides the review at once doesn't leave it stuck", async () => {
   const h = harness();
   h.review.show("a", "/r");
@@ -434,6 +509,7 @@ test("a listener that hides the review at once doesn't leave it stuck", async ()
 test("forgetting a lane drops its review", async () => {
   const h = harness();
   await h.opened([entry("a.ts"), entry("b.ts")]);
+  void h.review.openFile("b.ts");
   h.review.forget("a");
   expect(h.review.state().lanes).toEqual({});
   expect(h.unwatches()).toBe(1);
