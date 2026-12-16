@@ -112,6 +112,15 @@ export const reviewDoc = (
   oldPath: string | null,
   source: DocSource,
 ) => call<DocView>("review_doc", { laneId, root, base, path, oldPath, source });
+/**
+ * An image a document refers to, as a data URL. `href` is as the document wrote it; it is read from the folder of
+ * `docPath` in the checkout `source` names, and null means there is nothing to show (missing, too big, not an image,
+ * or outside that checkout).
+ */
+export const reviewImage = (root: string, source: DocSource, docPath: string, href: string) =>
+  call<string | null>("review_image", { root, source, docPath, href });
+/** Opens an `http` or `https` address in the browser; the backend refuses any other. */
+export const openUrl = (url: string) => call<void>("open_url", { url });
 /** The lane is gone: drops what its first open remembered. */
 export const reviewForget = (laneId: string) => call<void>("review_forget", { laneId });
 

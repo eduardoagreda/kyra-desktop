@@ -471,7 +471,8 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
     Ok(entries)
 }
 
-fn root_of(repo: &Repo, source: DocSource) -> PathBuf {
+/// The top folder of the checkout `source` names.
+pub fn root_of(repo: &Repo, source: DocSource) -> PathBuf {
     match source {
         DocSource::Worktree => repo.current.root.clone(),
         DocSource::Main => repo.main_root.clone(),
