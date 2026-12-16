@@ -36,6 +36,12 @@ Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) 
   4. Se recuerda por checkout, en un archivo de Kyra; nunca se escribe en el repo.
   5. Reescribir la rama (rebase) no llena la revisión con los commits que ya estaban en la principal.
   6. La primera vez que se ve un checkout, la base es la de siempre (S2).
+- **S13 — El documento de la SOL, siempre a la vista.** "podemos mantener siempre el nuevo documento o el artefacto en específico que estemos trabajando y esté asociado a la SOL que estamos trabajando. Porque si vamos con el flujo ODD es un sólo documento, pero si estamos con los gates de Apu, es un documento por gate" (L45)
+  Aceptación:
+  1. Si el carril tiene un documento que le corresponde (S6: nombra la rama o el worktree, o comparte la SOL), la revisión lo muestra siempre, haya o no cambios de código, y sigue ahí después de "Mark as reviewed". Cmd+D la oculta como hoy. Un documento que no corresponde no hace aparecer la revisión.
+  2. ODD: un documento. Apu: uno por gate, en el orden del flujo: `ticket.md`, `research.md`, `spec.md`, `plan.md`, `design.md`, `test_plan.md`, `findings-ledger.md`, `review-N.md` (por número).
+  3. Los de Apu se leen de `<instalación de Apu>/.aw/artifacts/<repo>/SOL-<n>/`, fuera del repo revisado. Supuesto: la instalación es una carpeta hermana del checkout principal (hoy `agents_worker`), y `<repo>` es el nombre de la carpeta del checkout principal. Kyra nunca lee la carpeta de estado local de Apu.
+  4. Se abre el más reciente. Si llega el documento de otro gate, se muestra solo si el autor no eligió ni desplazó el que está leyendo; si no, queda señalado en la lista (S7). (supuesto)
 
 Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (paso 5), choques entre carriles (paso 4), eventos del agente (paso 3), ramas apiladas.
 
@@ -52,7 +58,8 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | hecha; revisión nativa aprobada | `8e8a5a4`, `b2be33d`, `b5a33ca`, `b6cfc8b`, `7b546a1`, `ffcf730`, `e37dbf2`, `414f70a`, `b84fd55`, `3b8df5d`, `48b738d`, `36c5339`, `4352dce`, `5e72dd8`, `5365cd3`, `70af9b9`, `8448721` |
 | T7 | S6 | Task 7: documentos de ambos checkouts | none | delegada (sesión larga: contexto del padre) | hecha; sin integrar a `main` hasta que el autor la lea | `8e51885`, `692183f` |
 | T7b | S12 | La revisión se queda hasta marcarla como leída (L43) | none | delegada (sesión larga: contexto del padre) | en curso | |
-| T8 | S1, S6 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
+| T7c | S13 | Documentos de los gates de Apu como tercera fuente, y su vigilancia | none | por decidir al empezar | pendiente | |
+| T8 | S1, S6, S13 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
 | T9 | S5 | Task 9: seguir el worktree | none | delegada | pendiente | |
 | T10 | S3, S4 | Task 10: Settings y "One at a time" | item 1 (formato de preferencias guardadas) | delegada | pendiente | |
 | T11 | S9 | Task 11: sesiones perdidas | none | delegada | pendiente | |
@@ -106,4 +113,6 @@ Pronóstico: ~3,500 líneas escritas. La integración es un merge local a `main`
 - **L41 (2026-12-16, autor, verbatim):** "No, vamos con la tarea 7, lo que si veo es que no me da espacio el agente a terminar de leer el código que generó porque si se aprueba se hace el commit y como ya se hizo el commit se quita el espacio de lectura de código y documentación. Avancemos por favor". Causa en el código: con el carril en la rama principal la base es `HEAD` (`changes.rs`, `base`), y una rama ya integrada tampoco tiene diferencias; en una rama sin integrar los commits siguen a la vista. Toca S1 y S2; falta que el autor decida hasta cuándo se queda lo leído. No bloquea T7.
 - **L42 (2026-12-16):** T7 hecha: 22 tests propios, `cargo test --workspace` y 352 de vitest en verde. La revisión del padre encontró dos huecos, corregidos con test en rojo antes: un `.md` que solo `main` versiona se colaba como reciente, y se listaban los documentos de un repo anidado. No se integra a `main` todavía: con la app instalada, integrar vacía la revisión (L41).
 - **L43 (2026-12-16, autor, verbatim):** "Si, me parece algo bien, pero que no sólo se marque archivo por archivo, sino que se marque todo de una vez". Responde a la propuesta de L41: la revisión se queda hasta marcarla como leída. Agrega S12 y T7b, antes de T8, en `FEATURE-Kyra_review_until_read`, creada desde la rama de T7.
-- **Siguiente paso:** T7b. Antes de T8, preguntar al autor si la revisión también aparece cuando hay un `.md` para leer y todavía no cambió código. Al integrar T9, el `Kyra.app` de prueba.
+- **L44 (2026-12-16, autor, verbatim):** "cuando termine, avancemos con la tarea 8 (esto implica hacer la implementación de la tarea 7 en main)". Autoriza integrar T7 a `main` local cuando T7b esté revisada, y seguir con T8.
+- **L45 (2026-12-16, autor, verbatim):** "De hecho podemos mantener siempre el nuevo documento o el artefacto en específico que estemos trabajando y esté asociado a la SOL que estamos trabajando. Porque si vamos con el flujo ODD es un sólo documento, pero si estamos con los gates de Apu, es un documento por gate". Responde si la revisión aparece con un `.md` y sin código: sí, con el que corresponde al carril. Agrega S13 y T7c. Verificado en el código de Apu (`worker/artifacts.py`, `worker/config.py`, `worker/core.py` de `agents_worker`): sus documentos viven en la instalación de Apu, en una carpeta oculta, así que T7 no los encuentra.
+- **Siguiente paso:** revisar T7b; integrar T7 y T7b a `main`; T7c y T8 en ramas nuevas desde `main`. Al integrar T9, el `Kyra.app` de prueba.
