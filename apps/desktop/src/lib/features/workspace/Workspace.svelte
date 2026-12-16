@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import {
     agentStop,
     agentSummary,
@@ -11,8 +11,14 @@
     onFocusFolder,
     onDaemonRestarted,
     onQuitRequested,
+    onToggleReview,
     preferencesLoad,
     preferencesSave,
+    reviewChanges,
+    reviewFile,
+    reviewRepos,
+    reviewUnwatch,
+    reviewWatch,
     sessionCreate,
     sessionForget,
     sessionKill,
@@ -24,6 +30,11 @@
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
+  import { isHeld, returnsToTerminal } from "../review/focus";
+  import { createOnScreen } from "../review/onscreen";
+  import { createReview } from "../review/review";
+  import ReviewArea from "../review/ReviewArea.svelte";
+  import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import FolderInput from "./FolderInput.svelte";
@@ -38,6 +49,32 @@
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     onChange: (list) => (toastList = list),
   });
+  const review = createReview(
+    { changes: reviewChanges, file: reviewFile, watch: reviewWatch, unwatch: reviewUnwatch },
+    (next) => {
+      reviews = next;
+      arrange();
+    },
+  );
+  // Raw: a file can have 50,000 lines, and every state is a new object.
+  let reviews = $state.raw(review.state());
+  let failedLaneId = $state<string | null>(null);
+  const onScreen = createOnScreen(reviewRepos, review, (laneId) => {
+    failedLaneId = laneId;
+    arrange();
+  });
+  let space = $state.raw<Space>({ area: null, notice: null });
+  const layout = createSpace(
+    (next) => (space = next),
+    (laneId) => {
+      review.left(laneId);
+      void recoverFocus();
+    },
+  );
+  function arrange() {
+    const id = current.view.shown;
+    layout.update(id, id === null ? undefined : reviews.lanes[id], failedLaneId === id);
+  }
   const workspace = createWorkspace(
     {
       restore: sessionRestore,
@@ -48,7 +85,12 @@
       agents: agentSummary,
       defaults: appDefaults,
     },
-    (next) => (current = next),
+    (next) => {
+      current = next;
+      const places = next.lanes.lanes.map((lane) => ({ id: lane.id, folder: lane.liveCwd ?? lane.cwd }));
+      onScreen.update(places, next.view.shown);
+      arrange();
+    },
     toasts.push,
   );
   let current = $state(workspace.state());
@@ -96,6 +138,19 @@
   };
   const shown = $derived(current.view.shown);
 
+  // One is enough: `mountedSessions` gives the lane on screen or nothing.
+  let terminal = $state<Terminal>();
+  function toggleReview() {
+    if (onScreen.toggle(space.area !== null)) layout.announce();
+    void recoverFocus();
+  }
+  /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
+  async function recoverFocus() {
+    await tick();
+    const dialog = closeDialog !== null || quitDialog !== null;
+    if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
+  }
+
   onMount(() => {
     workspace.defaults().then((defaults) => {
       if (!defaults) return;
@@ -110,6 +165,9 @@
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
+    const followVisibility = () => onScreen.visible(pageVisibility.isVisible());
+    followVisibility();
+    const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => void closeLane(id));
     const stopQuitListening = onQuitRequested(() => void quit.requested()).catch((cause) => {
       toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -125,6 +183,10 @@
       toasts.push(`listening for Cmd+L: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
+    const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
+      toasts.push(`listening for Cmd+D: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
     const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
       toasts.push(`listening for session service restarts: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
@@ -134,6 +196,9 @@
       stopRestartListening.then((stop) => stop());
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());
+      stopReviewListening.then((stop) => stop());
+      stopFollowingVisibility();
+      onScreen.visible(false);
       stopAutoRefresh();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
@@ -156,8 +221,22 @@
   </aside>
 
   <section>
+    {#if shown !== null && space.area}
+      <div class="review">
+        {#key shown}
+          <ReviewArea
+            review={space.area}
+            failed={failedLaneId === shown}
+            onOpen={(path) => void review.openFile(path)}
+            onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
+            onFocusLost={() => terminal?.focus()}
+          />
+        {/key}
+      </div>
+    {/if}
     {#each mountedSessions(current.view) as sessionId (sessionId)}
       <Terminal
+        bind:this={terminal}
         {sessionId}
         exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
         onExited={(code) => workspace.exited(sessionId, code)}
@@ -165,6 +244,8 @@
     {:else}
       <p class="empty">Open a terminal, or pick a session from the list.</p>
     {/each}
+    <!-- Always there: a screen reader only tells what changes in it. -->
+    <div class="notice" role="status">{#if space.notice}<p>{space.notice}</p>{/if}</div>
   </section>
 </div>
 
@@ -238,12 +319,40 @@
     cursor: default;
   }
   section {
+    position: relative;
     display: flex;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
   }
   section > :global(*) {
     flex: 1;
+    min-height: 0;
+  }
+  .review {
+    display: grid;
+  }
+  /* 136 px of rows (8 of 17 px, or 9 of the 15 px they have now) and the 4 px around them in Terminal.svelte.
+     Only its height changes: it is the same terminal, still connected. */
+  .review + :global(.terminal) {
+    flex: none;
+    height: calc(136px + 2 * 4px);
+    border-top: 1px solid var(--k-border);
+  }
+  /* Over the terminal, and over the layers xterm has. */
+  .notice {
+    position: absolute;
+    top: 8px;
+    right: 20px;
+    z-index: 12;
+    pointer-events: none;
+  }
+  .notice p {
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--k-border);
+    border-radius: 6px;
+    background: var(--k-raised);
   }
   .empty {
     padding: 16px;

@@ -5,17 +5,18 @@ import type { Line } from "../../platform/review";
 /** Height of one line of code. */
 export const ROW_PX = 18;
 
-/** The rows to draw, `to` excluded: those on screen and `overscan` more on each side. */
+/** The rows of `rowPx` to draw, `to` excluded: those on screen and `overscan` more on each side. */
 export function visibleRows(
   total: number,
   scrollTop: number,
   height: number,
   overscan = 20,
+  rowPx = ROW_PX,
 ): { from: number; to: number } {
-  const top = Math.max(0, Math.min(scrollTop, total * ROW_PX - height));
+  const top = Math.max(0, Math.min(scrollTop, total * rowPx - height));
   return {
-    from: Math.max(0, Math.floor(top / ROW_PX) - overscan),
-    to: Math.min(total, Math.ceil((top + height) / ROW_PX) + overscan),
+    from: Math.max(0, Math.floor(top / rowPx) - overscan),
+    to: Math.min(total, Math.ceil((top + height) / rowPx) + overscan),
   };
 }
 

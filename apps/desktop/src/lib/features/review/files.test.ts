@@ -1,0 +1,66 @@
+import { expect, test } from "vitest";
+import type { ChangedFile } from "../../platform/review";
+import { drawnFiles, groups, hasCode, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals } from "./files";
+
+function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
+  return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
+}
+
+test("the heading says what the changes are compared with", () => {
+  expect(heading({ commit: "c", label: "origin/main" })).toBe("Changes vs origin/main");
+  expect(heading({ commit: "c", label: null })).toBe("Uncommitted changes");
+});
+
+test("uncommitted files go first and an empty group is not shown", () => {
+  const [a, b, c] = [entry("a", { uncommitted: false }), entry("b"), entry("c", { uncommitted: false })];
+  expect(groups([a, b, c])).toEqual([
+    { title: "Uncommitted", files: [b] },
+    { title: "Committed on this branch", files: [a, c] },
+  ]);
+  expect(groups([a]).map((group) => group.title)).toEqual(["Committed on this branch"]);
+  expect(groups([])).toEqual([]);
+});
+
+test("files whose lines were not counted add nothing to the totals", () => {
+  const files = [entry("a", { added: 3, removed: 2 }), entry("b.png", { added: null, removed: null }), entry("c")];
+  expect(totals(files)).toEqual({ added: 4, removed: 2 });
+});
+
+test("a path is its folder and its name", () => {
+  expect(nameParts("src/lib/a.ts")).toEqual({ folder: "src/lib/", name: "a.ts" });
+  expect(nameParts("README.md")).toEqual({ folder: "", name: "README.md" });
+});
+
+test("a checkout that could not be looked for is told over what was known of the folder before", () => {
+  const retry = "Could not read the changes. Kyra will try again.";
+  expect(problemOf({ root: null, problem: "Not a git repository" }, false)).toBe("Not a git repository");
+  expect(problemOf({ root: null, problem: "Not a git repository" }, true)).toBe(retry);
+  expect(problemOf({ root: "/r", problem: null }, true)).toBe(retry);
+  expect(problemOf({ root: "/r", problem: "Other" }, true)).toBe("Other");
+  expect(problemOf({ root: "/r", problem: null }, false)).toBeNull();
+});
+
+test("there is code to show while something changed", () => {
+  const base = { commit: "c", label: null };
+  expect(hasCode({ changes: { base, files: [entry("a")] } })).toBe(true);
+  expect(hasCode({ changes: { base, files: [] } })).toBe(false);
+  expect(hasCode({ changes: null })).toBe(false);
+});
+
+test("of a long group only the files on screen are drawn, and the one with the focus with its neighbours", () => {
+  const drawn = drawnFiles(20_000, 1000 * LIST_ROW_PX, 10 * LIST_ROW_PX, 5);
+  expect(drawn.slice(0, 4)).toEqual([4, 5, 6, 980]);
+  expect([drawn.at(-1), drawn.length]).toEqual([1029, 53]);
+  expect(drawnFiles(3, 0, 100, 2)).toEqual([0, 1, 2]);
+  expect(drawnFiles(3, 0, 100, null)).toEqual([0, 1, 2]);
+  // The focus is on the file just before this group, or just after it.
+  expect(drawnFiles(20_000, 1000 * LIST_ROW_PX, 10 * LIST_ROW_PX, -1)[0]).toBe(0);
+  expect(drawnFiles(20_000, 0, 10 * LIST_ROW_PX, 20_000).at(-1)).toBe(19_999);
+});
+
+test("the list scrolls no more than it takes to show a file", () => {
+  const at = (row: number) => row * LIST_ROW_PX;
+  expect(scrollToShow(at(5), at(3), at(4))).toBe(at(3));
+  expect(scrollToShow(at(1), at(3), at(4))).toBe(at(1));
+  expect(scrollToShow(at(9), at(3), at(4))).toBe(at(6));
+});

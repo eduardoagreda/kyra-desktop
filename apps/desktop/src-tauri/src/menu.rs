@@ -19,6 +19,11 @@ pub const FOCUS_FOLDER_ID: &str = "focus-folder";
 pub const FOCUS_FOLDER_EVENT: &str = "focus-folder";
 pub const FOCUS_FOLDER_ACCELERATOR: &str = "CmdOrCtrl+L";
 
+/// Menu id of Review; the frontend shows or hides the shown lane's review on `TOGGLE_REVIEW_EVENT`.
+pub const TOGGLE_REVIEW_ID: &str = "toggle-review";
+pub const TOGGLE_REVIEW_EVENT: &str = "toggle-review";
+pub const TOGGLE_REVIEW_ACCELERATOR: &str = "CmdOrCtrl+D";
+
 /// Menu id of Quit; the frontend listens for `QUIT_REQUESTED_EVENT`, confirms, then exits the app itself.
 pub const QUIT_REQUESTED_ID: &str = "quit-requested";
 pub const QUIT_REQUESTED_EVENT: &str = "quit-requested";
@@ -48,6 +53,8 @@ pub enum Entry {
     FocusFolder,
     /// Emits `CLOSE_VIEW_EVENT` on `CLOSE_VIEW_ACCELERATOR`.
     CloseView,
+    /// Emits `TOGGLE_REVIEW_EVENT` on `TOGGLE_REVIEW_ACCELERATOR`.
+    Review,
 }
 
 /// The menu as data: submenu titles and their entries, in order.
@@ -63,6 +70,7 @@ pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
             "Edit".into(),
             vec![Undo, Redo, Separator, Cut, Copy, Paste, SelectAll],
         ),
+        ("View".into(), vec![Review]),
         ("Window".into(), vec![Minimize, Zoom]),
     ]
 }
@@ -108,6 +116,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                         .accelerator(CLOSE_VIEW_ACCELERATOR)
                         .build(app)?,
                 ),
+                Entry::Review => submenu.item(
+                    &MenuItemBuilder::with_id(TOGGLE_REVIEW_ID, "Review")
+                        .accelerator(TOGGLE_REVIEW_ACCELERATOR)
+                        .build(app)?,
+                ),
             };
         }
         menu = menu.item(&submenu.build()?);
@@ -121,12 +134,13 @@ pub fn forwarded_event(id: &str) -> Option<&'static str> {
         NEW_TERMINAL_ID => Some(NEW_TERMINAL_EVENT),
         FOCUS_FOLDER_ID => Some(FOCUS_FOLDER_EVENT),
         CLOSE_VIEW_ID => Some(CLOSE_VIEW_EVENT),
+        TOGGLE_REVIEW_ID => Some(TOGGLE_REVIEW_EVENT),
         QUIT_REQUESTED_ID => Some(QUIT_REQUESTED_EVENT),
         _ => None,
     }
 }
 
-/// Forwards New Terminal, Go to Folder, Close and Quit to the frontend; every other item is handled natively.
+/// Forwards New Terminal, Go to Folder, Close, Review and Quit to the frontend; every other item is handled natively.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if let Some(event) = forwarded_event(id) {
         if let Err(error) = app.emit(event, ()) {
@@ -187,6 +201,16 @@ mod tests {
         );
         assert_eq!(FOCUS_FOLDER_ACCELERATOR, "CmdOrCtrl+L");
         assert_eq!(forwarded_event(FOCUS_FOLDER_ID), Some("focus-folder"));
+    }
+
+    #[test]
+    fn exactly_one_review_item_is_bound_to_cmd_d_and_asks_the_frontend() {
+        assert_eq!(entries().iter().filter(|e| **e == Entry::Review).count(), 1);
+        assert_eq!(TOGGLE_REVIEW_ACCELERATOR, "CmdOrCtrl+D");
+        assert_eq!(forwarded_event(TOGGLE_REVIEW_ID), Some("toggle-review"));
+        let titles: Vec<String> = layout("Kyra").into_iter().map(|(title, _)| title).collect();
+        assert_eq!(titles, ["Kyra", "File", "Edit", "View", "Window"]);
+        assert_eq!(layout("Kyra")[3].1, vec![Entry::Review]);
     }
 
     #[test]

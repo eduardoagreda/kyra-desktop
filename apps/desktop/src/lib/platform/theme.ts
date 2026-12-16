@@ -14,6 +14,10 @@ export const palette = {
   idle: "#8b8aa3",
   shadow: "rgb(8 7 16 / 55%)",
   selection: "rgb(135 103 237 / 35%)",
+  addedLine: "rgb(63 185 80 / 16%)",
+  addedText: "#6fdd8b",
+  removedLine: "rgb(221 89 97 / 18%)",
+  removedText: "#ff9aa2",
 } as const;
 
 export const terminalTheme = {
