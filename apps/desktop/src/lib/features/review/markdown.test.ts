@@ -166,6 +166,8 @@ test("the block being read is found again after others came above it", () => {
   const before = renderBlocks("one\n\ntwo\n\nthree", null);
   // Now marked as changed, which is not another text.
   expect(samePlace(before, renderBlocks("new\n\none\n\ntwo\n\nthree", "one"), 1)).toBe(2);
+  const task = "one\n\n- [x] done\n\nend";
+  expect(samePlace(renderBlocks(task, null), renderBlocks(`new\n\n${task}`, "one"), 1)).toBe(2);
   // Twice in the new text: the nearest one.
   expect(samePlace(before, renderBlocks("two\n\none\n\nx\n\ntwo", null), 2 - 1)).toBe(0);
   // Gone: the same number, or the last one.

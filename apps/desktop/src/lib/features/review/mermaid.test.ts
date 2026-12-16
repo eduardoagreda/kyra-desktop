@@ -73,3 +73,13 @@ test("a link in a diagram has no address the webview could follow", async () => 
   expect(drawn).toEqual({ svg: expect.not.stringContaining("x.test") });
   expect(drawn).toEqual({ svg: expect.stringContaining("#arrow") });
 });
+
+test("a library that could not be loaded is tried again by the next diagram", async () => {
+  vi.resetModules();
+  library.initialize.mockImplementationOnce(() => {
+    throw new Error("not loaded");
+  });
+  const { renderMermaid: draw } = await import("./mermaid");
+  expect(await draw("1", "g")).toEqual({ error: "not loaded" });
+  expect(await draw("2", "g")).toEqual({ svg: '<svg id="2"></svg>' });
+});
