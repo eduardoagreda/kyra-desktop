@@ -7,7 +7,7 @@ pub mod menu;
 pub mod review;
 
 use commands::session::{self, AppState};
-use commands::{agents, defaults, preferences, quit, suggest};
+use commands::{agents, defaults, preferences, quit, review as review_commands, suggest};
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent};
@@ -30,6 +30,7 @@ pub fn run() {
                 client: Arc::new(client),
                 attachments: Arc::new(Attachments::default()),
             });
+            app.manage(review_commands::ReviewState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -49,6 +50,11 @@ pub fn run() {
             preferences::preferences_load,
             preferences::preferences_save,
             quit::app_quit,
+            review_commands::review_repos,
+            review_commands::review_changes,
+            review_commands::review_file,
+            review_commands::review_watch,
+            review_commands::review_unwatch,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
