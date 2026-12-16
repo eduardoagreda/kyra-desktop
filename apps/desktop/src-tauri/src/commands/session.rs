@@ -56,7 +56,7 @@ impl std::fmt::Display for DaemonRefusal {
 
 impl std::error::Error for DaemonRefusal {}
 
-/// Runs a blocking daemon call off the async runtime.
+/// Runs blocking work off the async runtime.
 pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T, CommandError> {
