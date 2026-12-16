@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
-import { drawnFiles, groups, hasCode, hasView, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals } from "./files";
+import { drawnFiles, groups, hasCode, hasView, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals, wholeLabel } from "./files";
 
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
@@ -86,4 +86,13 @@ test("the review has something to show with changes, or with a document that mat
   // Changed by the branch, so it is not among the changes: without it here nobody would see it.
   expect(hasView({ changes: { ...changes, files: [] }, docs: [{ ...doc(false), changed: true }] })).toBe(true);
   expect(hasView({ changes: null, docs: [] })).toBe(false);
+});
+
+test("the switch says what it shows: without a main branch to compare with, only what has no commit", () => {
+  const base = (label: string | null) => ({ commit: "c", label, unusual: false });
+  expect(wholeLabel(base("origin/main"), false)).toBe("Show whole branch");
+  expect(wholeLabel(base("origin/main"), true)).toBe("Back to what is left to review");
+  expect(wholeLabel(base(null), false)).toBe("Show all uncommitted");
+  expect(heading(base("origin/main"), true)).toBe("Whole branch vs origin/main");
+  expect(heading(base(null), true)).toBe("All uncommitted changes");
 });

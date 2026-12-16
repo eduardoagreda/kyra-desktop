@@ -401,3 +401,41 @@ fn a_marked_file_that_becomes_executable_comes_back() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(paths(&list(&state, &repo)), ["run.sh"]);
 }
+
+#[test]
+fn the_whole_branch_can_be_seen_after_a_mark_and_seeing_it_marks_nothing() {
+    let (dir, repo) = (store(), feature());
+    let state = ReviewState::with_store(dir.path());
+    repo.write("loose.ts", "y\n");
+    let before = list(&state, &repo);
+    mark_all(&state, &repo, &before);
+    assert!(paths(&list(&state, &repo)).is_empty());
+    let saved = fs::read(dir.path().join("reviewed.json")).expect("saved");
+
+    let whole = state.whole_changes(text(&repo)).expect("whole branch");
+    assert_eq!(paths(&whole), ["a.ts", "loose.ts"]);
+    assert_eq!(whole.base.label.as_deref(), Some("main"));
+    assert!(!whole.base.unusual);
+    let after = fs::read(dir.path().join("reviewed.json")).expect("saved");
+    assert_eq!(after, saved);
+    assert!(paths(&list(&state, &repo)).is_empty());
+}
+
+#[test]
+fn a_document_of_the_branch_is_of_the_lane_again_in_the_whole_branch() {
+    let (dir, repo) = (store(), feature());
+    let state = ReviewState::with_store(dir.path());
+    repo.write("odd/plan.md", "# Plan\n");
+    repo.commit("plan");
+    mark_all(&state, &repo, &list(&state, &repo));
+    let changed = |state: &ReviewState| {
+        let docs = state.docs("lane", text(&repo)).expect("docs");
+        docs.iter()
+            .any(|doc| doc.path == "odd/plan.md" && doc.changed)
+    };
+    list(&state, &repo);
+    assert!(!changed(&state));
+    let whole = state.whole_changes(text(&repo)).expect("whole branch");
+    assert_eq!(paths(&whole), ["a.ts"]);
+    assert!(changed(&state));
+}

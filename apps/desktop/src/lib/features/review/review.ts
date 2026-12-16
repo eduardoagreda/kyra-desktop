@@ -49,12 +49,14 @@ export type LaneReview = {
   docsAnswered: boolean;
   /** A new worktree the agent made, waiting for the author to say yes: something is on screen, so it is never switched to by itself. */
   offered: Checkout | null;
+  /** Every change of the branch is wanted, marked as reviewed or not, instead of what is left to review. */
+  whole: boolean;
 };
 
 export type ReviewState = { lanes: Record<string, LaneReview> };
 
 export type ReviewBackend = {
-  changes(root: string): Promise<Changes>;
+  changes(root: string, whole: boolean): Promise<Changes>;
   file(root: string, base: string, path: string, oldPath: string | null): Promise<FileView>;
   mark(root: string, head: string | null, files: ShownFile[]): Promise<void>;
   docs(laneId: string, root: string): Promise<DocEntry[]>;
@@ -108,6 +110,8 @@ type Memory = {
   docMarks: number;
   /** Counts the reads of a document's text; an answer of another number is late. */
   docRead: number;
+  /** The changes on screen are those of the whole branch. */
+  listedWhole: boolean;
 };
 
 /** One stretch of a lane being on screen. An answer that finds another session in its place is late. */
@@ -140,6 +144,7 @@ const freshMemory = (): Memory => ({
   marks: 0,
   docMarks: 0,
   docRead: 0,
+  listedWhole: false,
 });
 
 const nothingRead = (root: string | null) => ({
@@ -151,6 +156,7 @@ const nothingRead = (root: string | null) => ({
   doc: null,
   docsProblem: null,
   offered: null,
+  whole: false,
 });
 
 /** Something the reader may be in the middle of. A file can stay open with nothing to review, when no area is drawn. */
@@ -262,11 +268,15 @@ export function createReview(
     s.reading = true;
     let changes: Changes;
     const memory = memories.get(s.laneId)!;
+    const { whole } = state.lanes[s.laneId];
+    /** The other list was asked for meanwhile, and its own read is due. */
+    const isLate = () => state.lanes[s.laneId].whole !== whole;
     try {
-      changes = await backend.changes(s.root);
+      changes = await backend.changes(s.root, whole);
     } catch (error) {
       if (s !== session) return;
       s.reading = false;
+      if (isLate()) return;
       s.answered = true;
       memory.listFailed = true;
       wakeDocs(s);
@@ -274,12 +284,16 @@ export function createReview(
     }
     if (s !== session) return;
     s.reading = false;
+    if (isLate()) return;
     s.answered = true;
     memory.listFailed = false;
+    const switched = memory.listedWhole !== whole;
+    memory.listedWhole = whole;
 
     const before = state.lanes[s.laneId];
     const now = new Map(changes.files.map((file) => [file.path, file]));
-    if (before.changes) {
+    // What only one of the two lists has did not change.
+    if (before.changes && !switched) {
       const known = new Map(before.changes.files.map((file) => [file.path, file]));
       for (const file of changes.files) {
         const old = known.get(file.path);
@@ -290,7 +304,7 @@ export function createReview(
     const stale = before.file !== null && !now.has(before.file.file.path);
     // Without changes the area goes, and the file is only remembered: if others come back without it, nobody is reading it.
     const hasFiles = changes.files.length > 0;
-    const forgotten = stale && memory.left && before.changes?.files.length === 0 && hasFiles;
+    const forgotten = stale && hasFiles && (switched || (memory.left && before.changes?.files.length === 0));
     if (hasFiles) memory.left = false;
     const file = before.file && !forgotten ? { ...before.file, stale } : null;
     // Always, though nothing in its entry changed: a submodule changes without telling, and the base may have moved.
@@ -521,7 +535,7 @@ export function createReview(
         const here = onScreen?.laneId === laneId;
         const read = here
           ? nothingRead(onScreen!.root)
-          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null, offered: null };
+          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null, offered: null, whole: false };
         memories.set(laneId, freshMemory());
         state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], unseenDocs: [], loading: false, answered: false, docsAnswered: false } } };
         update(laneId, {});
@@ -609,7 +623,7 @@ export function createReview(
     async mark(): Promise<void> {
       const s = session;
       const shown = s && state.lanes[s.laneId]?.changes;
-      if (!s || !shown) return;
+      if (!s || !shown || state.lanes[s.laneId].whole) return;
       // Only the uncommitted files need a stamp: the base moves up to the commit shown, and that clears the rest.
       const files = [...shown.files, ...shown.documents].filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
       const memory = memories.get(s.laneId)!;
@@ -625,6 +639,16 @@ export function createReview(
       // Through the same chain as every read, whatever the watch says.
       if (s === session) refresh(s);
       await chains.get(s.root);
+    },
+
+    /** Switches the lane on screen between what is left to review and its whole branch. */
+    toggleWhole() {
+      const s = session;
+      if (!s) return;
+      // As when the lane came on screen: what is there is from before.
+      s.answered = false;
+      update(s.laneId, { whole: !state.lanes[s.laneId].whole });
+      refresh(s);
     },
 
     scrolled(scrollTop: number) {

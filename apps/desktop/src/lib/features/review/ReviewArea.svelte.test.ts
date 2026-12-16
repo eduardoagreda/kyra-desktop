@@ -29,7 +29,7 @@ beforeEach(() => {
   review = {
     open: true, root: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
-    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null,
+    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false,
   };
   app = mount(ReviewArea, {
     target: document.body,
@@ -220,4 +220,19 @@ test("another document takes the keyboard from the one before, and with none lef
   expect(lost).toBe(0);
   await change({ docs: [], doc: null });
   expect(lost).toBe(1);
+});
+
+test("the whole branch says so and has nothing to mark", async () => {
+  expect(document.querySelector("h1")?.textContent).toBe("Changes vs main");
+  expect(document.querySelector("button.mark")).not.toBeNull();
+  await change({ whole: true });
+  expect(document.querySelector("h1")?.textContent).toBe("Whole branch vs main");
+  expect(document.querySelector("button.mark")).toBeNull();
+});
+
+test("with only documents changed, the whole branch leaves no empty bar where the button was", async () => {
+  await change({ changes: { ...changes(), documents: [entry("odd/plan.md")] }, file: null });
+  expect(document.querySelector(".solo-mark button.mark")).not.toBeNull();
+  await change({ whole: true });
+  expect(document.querySelector(".solo-mark")).toBeNull();
 });

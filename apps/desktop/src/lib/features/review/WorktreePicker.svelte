@@ -11,6 +11,8 @@
     note,
     onPick,
     onAccept,
+    whole = null,
+    onWhole = () => {},
   }: {
     picker: Picker | null;
     offered: Checkout | null;
@@ -19,6 +21,9 @@
     /** A checkout's root, or null for "Follow terminal". */
     onPick: (root: string | null) => void;
     onAccept: () => void;
+    /** What the switch to the whole branch says, or null when there is no review to switch. */
+    whole?: string | null;
+    onWhole?: () => void;
   } = $props();
 
   const FOLLOW = "";
@@ -29,7 +34,7 @@
   };
 </script>
 
-{#if offered || note || picker}
+{#if offered || note || picker || whole}
   <section class="worktrees" aria-label="Worktree reviewed">
     {#if offered}
       <div class="offer" role="status">
@@ -51,6 +56,10 @@
           {/each}
         </select>
       </label>
+    {/if}
+    {#if whole}
+      <!-- Here too: after a mark there may be nothing over the terminal. A click leaves the focus in the terminal. -->
+      <button type="button" class="whole" onmousedown={(event) => event.preventDefault()} onclick={onWhole}>{whole}</button>
     {/if}
   </section>
 {/if}
@@ -112,6 +121,14 @@
   }
   button:hover {
     background: var(--k-accent);
+  }
+  .whole {
+    padding: 4px 10px;
+    background: var(--k-raised);
+  }
+  .whole:hover {
+    border-color: var(--k-accent);
+    background: var(--k-raised);
   }
   .note {
     margin: 0;

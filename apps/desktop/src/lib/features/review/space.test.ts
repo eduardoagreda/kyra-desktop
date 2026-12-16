@@ -8,7 +8,7 @@ afterEach(() => void vi.useRealTimers());
 const entry = { path: "a", oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1" } as const;
 const lane = (files: number | null, over: Partial<LaneReview> = {}): LaneReview => ({
   open: true, root: "/r", file: null, unseen: [], problem: null, loading: false, answered: true,
-  docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null,
+  docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false,
   changes: files === null ? null : { base: { commit: "c", label: null, unusual: false }, head: "h", documents: [], files: Array(files).fill(entry) },
   ...over,
 });
