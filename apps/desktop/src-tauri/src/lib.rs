@@ -30,7 +30,13 @@ pub fn run() {
                 client: Arc::new(client),
                 attachments: Arc::new(Attachments::default()),
             });
-            app.manage(review_commands::ReviewState::default());
+            app.manage(match kyra_home() {
+                Ok(home) => review_commands::ReviewState::with_store(&home),
+                Err(error) => {
+                    eprintln!("kyra: what stays to be read will not be kept: {error:#}");
+                    review_commands::ReviewState::default()
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -52,6 +58,7 @@ pub fn run() {
             quit::app_quit,
             review_commands::review_repos,
             review_commands::review_changes,
+            review_commands::review_mark,
             review_commands::review_file,
             review_commands::review_docs,
             review_commands::review_doc,

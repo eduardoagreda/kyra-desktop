@@ -652,4 +652,13 @@ impl Baselines {
     pub fn forget(&mut self, lane: &str) {
         self.lanes.remove(lane);
     }
+
+    /// Starts `root`'s first-open texts again, for every lane: they are seen anew at the next listing.
+    pub fn forget_root(&mut self, root: &Path) {
+        for lane in self.lanes.values_mut() {
+            if let Some(opened) = lane.roots.remove(root) {
+                lane.bytes -= opened.texts.values().map(String::len).sum::<usize>();
+            }
+        }
+    }
 }
