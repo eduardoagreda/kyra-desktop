@@ -10,7 +10,7 @@ Rama: `FEATURE-Kyra_linux` desde `main`. Entrega: merge local a `main`, sin push
 - **S3** Abrir enlaces, encontrar git y las carpetas de datos siguen las costumbres de Linux (`xdg-open`, `PATH`, XDG).
 - **S4** En Linux los atajos son Ctrl+Shift y la misma letra (T, W, L, D, Q), más Ctrl+Shift+C y Ctrl+Shift+V para copiar y pegar; ninguno pisa una tecla de la terminal. En macOS quedan igual.
 - **S5** La revisión en vivo funciona con el límite de carpetas vigiladas de Linux, o dice que no puede.
-- **S6** Un paquete para Arch (`PKGBUILD`) que se compila e instala con `makepkg` en la máquina del autor, con el servicio de sesiones dentro. `.deb` y `.rpm` después; AppImage queda fuera: el servicio viviría en un montaje que desaparece al cerrar la app (supuesto, sin probar).
+- **S6** Un paquete para Arch (`PKGBUILD`) con el servicio de sesiones dentro. Se entrega el archivo `.pkg.tar.zst` x86_64 ya armado, que se instala con `pacman -U`: lo prueba un compañero del autor, sin el repo. `.deb` y `.rpm` después; AppImage queda fuera: el servicio viviría en un montaje que desaparece al cerrar la app (supuesto, sin probar).
 - **S7** En macOS todo sigue igual.
 
 ## Tasks
@@ -31,4 +31,6 @@ Rama: `FEATURE-Kyra_linux` desde `main`. Entrega: merge local a `main`, sin push
 - **L2 (2026-12-16, autor, verbatim):** "Este es la distro y el procesador: Garuda Linux con Hyprland y AMD Ryzen 7 5800H". Garuda se basa en Arch: no usa `.deb`, es x86_64, y Hyprland es Wayland en mosaico. S6 pasa de `.deb` a `PKGBUILD`. La prueba en pantalla tiene que cubrir Wayland, no solo X11.
 - **L3 (2026-12-16):** en Ubuntu 24.04 ARM, `kyra-gitdir`, `kyra-protocol` y `kyra-sessiond` compilan y pasan sus pruebas. La app tenía un error de compilación (`siginfo_t::si_pid`), corregido.
 - **L4 (2026-12-16, autor, verbatim):** "Sí, vamos con Ctrl+Shift en Linux" y "Y que queden igual en mi mac". El menú de Linux no lleva Undo, Redo ni Minimize: GTK tomaría Ctrl+Z, Ctrl+Y y Ctrl+M de la terminal.
+- **L5 (2026-12-16, autor, verbatim):** "Porque no lo voy a probar yo, se lo compartiré a un compañero que usa linux yo tengo la Mac". Corrige L2: el equipo con Garuda es del compañero. Se comparte el archivo y no el repo.
+- **L6 (2026-12-16):** en Linux la vigilancia avisaba también de cada lectura, y la revisión se habría recargado sin fin: corregido. `core.precomposeunicode` de un repo copiado de un Mac se obedecía en Linux: corregido (RED y GREEN en Ubuntu). Sin explicar aún: `a_clone_without_all_its_history_is_never_completed` falla con git 2.43; falta correrla con git 2.56.
 - **Siguiente paso:** compilar en Ubuntu y anotar lo que falla.
