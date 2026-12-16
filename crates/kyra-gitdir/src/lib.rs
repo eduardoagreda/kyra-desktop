@@ -95,9 +95,12 @@ pub fn git_place(folder: &Path) -> Option<GitPlace> {
     for _ in 0..MAX_LEVELS {
         let dot_git = dir.join(".git");
         match fs::metadata(&dot_git) {
+            // A `.git` folder without a readable HEAD is no checkout: look further up.
             Ok(meta) if meta.is_dir() => {
-                let repo = dir.file_name()?.to_str()?.to_string();
-                return Some(place(repo, read_head(&dot_git)?, None));
+                if let Some(head) = read_head(&dot_git) {
+                    let repo = dir.file_name()?.to_str()?.to_string();
+                    return Some(place(repo, head, None));
+                }
             }
             Ok(_) => return linked_place(dir, &dot_git),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -161,6 +164,16 @@ fn activity_ms(git_dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// The main checkout a submodule's git dir names in its config (`core.worktree`), which no bare repo has.
+fn work_tree(common_dir: &Path) -> Option<PathBuf> {
+    let config = fs::read_to_string(common_dir.join("config")).ok()?;
+    let value = config.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "worktree").then(|| value.trim())
+    })?;
+    common_dir.join(value).canonicalize().ok()
+}
+
 fn checkout(root: PathBuf, git_dir: PathBuf, name: Option<String>) -> Checkout {
     let (branch, detached) = match read_head(&git_dir) {
         Some(Head::Branch(b)) => (Some(b), None),
@@ -183,7 +196,11 @@ fn locate(folder: &Path) -> Option<(PathBuf, PathBuf)> {
     for _ in 0..MAX_LEVELS {
         let dot_git = dir.join(".git");
         match fs::metadata(&dot_git) {
-            Ok(meta) if meta.is_dir() => return Some((dir.to_path_buf(), dot_git)),
+            Ok(meta) if meta.is_dir() => {
+                if read_head(&dot_git).is_some() {
+                    return Some((dir.to_path_buf(), dot_git));
+                }
+            }
             Ok(_) => {
                 let target = parse_gitdir_file(&fs::read_to_string(&dot_git).ok()?)?;
                 let git_dir = normalize(&dir.join(target)).canonicalize().ok()?;
@@ -206,9 +223,11 @@ fn linked_checkouts(common_dir: &Path) -> Vec<Checkout> {
         .filter_map(|entry| {
             let git_dir = entry.ok()?.path();
             let name = worktree_name(&git_dir)?;
-            // `<git_dir>/gitdir` holds the plain path of the worktree's `.git` file.
+            // `<git_dir>/gitdir` holds the path of the worktree's `.git` file: absolute, or relative to
+            // `git_dir` when the link was written with `worktree.useRelativePaths`.
             let backlink = fs::read_to_string(git_dir.join("gitdir")).ok()?;
-            let root = normalize(Path::new(backlink.lines().next()?.trim()).parent()?)
+            let root = normalize(&git_dir.join(backlink.lines().next()?.trim()))
+                .parent()?
                 .canonicalize()
                 .ok()?;
             Some(checkout(root, git_dir.canonicalize().ok()?, Some(name)))
@@ -223,7 +242,9 @@ fn linked_checkouts(common_dir: &Path) -> Vec<Checkout> {
 }
 
 /// The repo around `folder`, read from the `.git` files (never by running `git`).
-/// `None` outside a repo, for a bare repo (no main checkout) and for anything unreadable.
+/// `None` outside a repo, for the folder of a bare repo (it is no checkout) and for anything unreadable.
+/// A worktree of a bare repo gets a `Repo` whose `main_root` is the bare folder and whose `checkouts`
+/// are its linked worktrees only.
 pub fn repo_at(folder: &Path) -> Option<Repo> {
     let (root, git_dir) = locate(&folder.canonicalize().ok()?)?;
     let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
@@ -234,15 +255,20 @@ pub fn repo_at(folder: &Path) -> Option<Repo> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => git_dir.clone(),
         Err(_) => return None,
     };
+    let mut checkouts = Vec::new();
     let main_root = if git_dir == common_dir && git_dir.file_name()? != ".git" {
         root.clone() // submodule: its git dir lives in the superproject's `.git/modules`
     } else if common_dir.file_name()? == ".git" {
         common_dir.parent()?.to_path_buf()
+    } else if let Some(main) = work_tree(&common_dir) {
+        main // a worktree of a submodule
     } else {
-        return None; // bare: no main checkout to point at
+        // Bare: the folder itself stands for the repo and there is no main checkout to list.
+        common_dir.clone()
     };
-    let main = checkout(main_root.clone(), common_dir.clone(), None);
-    let mut checkouts = vec![main];
+    if main_root != common_dir {
+        checkouts.push(checkout(main_root.clone(), common_dir.clone(), None));
+    }
     checkouts.extend(linked_checkouts(&common_dir));
     let current = match checkouts.iter().find(|c| c.root == root) {
         Some(found) => found.clone(),

@@ -29,7 +29,7 @@ beforeEach(() => {
   review = {
     open: true, root: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
-    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true,
+    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null,
   };
   app = mount(ReviewArea, {
     target: document.body,

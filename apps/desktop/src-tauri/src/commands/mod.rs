@@ -9,3 +9,4 @@ pub mod quit;
 pub mod review;
 pub mod session;
 pub mod suggest;
+pub mod worktree_memory;

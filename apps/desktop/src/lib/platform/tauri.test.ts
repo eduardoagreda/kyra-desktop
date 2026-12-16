@@ -36,6 +36,8 @@ const {
   reviewUnwatch,
   reviewWatch,
   sessionCreate,
+  worktreeMemoryLoad,
+  worktreeMemorySave,
 } = await import("./tauri");
 
 describe("quit wiring", () => {
@@ -209,6 +211,14 @@ describe("review commands", () => {
       ["review_forget", { laneId: "l1" }],
       ["review_unwatch", undefined],
     ]);
+  });
+
+  it("the memory of worktrees is loaded with no arguments and saved as `memory`", async () => {
+    const memory = { known: { "/r": ["/r"] }, choices: { l1: { "/r": { root: "/r", by: "author" as const } } } };
+    invoke.mockResolvedValueOnce(memory);
+    expect(await worktreeMemoryLoad()).toEqual(memory);
+    await worktreeMemorySave(memory);
+    expect(invoke.mock.calls).toEqual([["worktree_memory_load", undefined], ["worktree_memory_save", { memory }]]);
   });
 
   it("a watch calls back on every message, until another one or its end", async () => {

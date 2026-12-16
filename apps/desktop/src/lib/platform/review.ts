@@ -96,3 +96,14 @@ export type DocView = {
   before: string | null;
   against: Against | null;
 };
+
+/** The checkout a lane reviews in a repo, and who decided it: the author in the picker, or Kyra following the agent. */
+export type Choice = { root: string; by: "author" | "kyra" };
+
+/** What Kyra remembers about worktrees, kept on disk. */
+export type WorktreeMemory = {
+  /** Every repo's checkouts as last seen, by the repo's main checkout. */
+  known: Record<string, string[]>;
+  /** laneId → main checkout of a repo → the checkout that lane reviews there. */
+  choices: Record<string, Record<string, Choice>>;
+};
