@@ -5,7 +5,8 @@
 //! (is it ignored?). A second thread waits for a pause, asks git once for all of them, and notifies. Events keep
 //! being taken in meanwhile, so none is lost while git or the listener works.
 //!
-//! When in doubt (git fails, the Mac lost events) it notifies: a needless reading is cheaper than an old view.
+//! What git ignores is remembered for a while, so a build costs one question and its files are then dropped as they
+//! come. When in doubt (git fails, the Mac lost events) it notifies: a needless reading is cheaper than an old view.
 
 use super::git::Git;
 use anyhow::{Context, Result};
@@ -17,7 +18,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::mem;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -26,6 +27,14 @@ use std::time::{Duration, Instant};
 const QUIET: Duration = Duration::from_millis(300);
 /// Or this long after the first one, if they do not stop.
 const LONGEST: Duration = Duration::from_secs(2);
+/// With this many paths to ask about, git is asked without waiting for the pause: it bounds the memory, and the sooner
+/// an ignored folder is known, the sooner its events are dropped.
+const ASK_AT: usize = 1000;
+/// The most paths kept while git is busy. Past it the answer is taken to be "not ignored".
+const MOST: usize = 20_000;
+/// For how long git's answers are believed. What else could change them without an event here (the global ignore list,
+/// the config, `info/exclude`) is noticed after it.
+const BELIEVED: Duration = Duration::from_secs(10);
 /// Whoever stops the watcher may wait for one question to git, so it gets less time than other runs.
 const ASKING: Duration = Duration::from_secs(3);
 /// The folders of documents, which count even when git ignores them.
@@ -130,7 +139,11 @@ impl Places {
         // From the inside out: a git dir is usually inside a checkout, and a worktree may be inside the main one.
         if let Ok(rest) = path.strip_prefix(&self.git_dir) {
             let own = ["HEAD", "index", "MERGE_HEAD"];
-            return counts(own.iter().any(|name| rest == Path::new(name)) || is_shared_ref(rest));
+            return counts(
+                own.iter().any(|name| rest == Path::new(name))
+                    || is_shared_ref(rest)
+                    || rest.strip_prefix("modules").is_ok_and(moves_submodule),
+            );
         }
         if let Ok(rest) = path.strip_prefix(&self.common_dir) {
             return counts(is_shared_ref(rest));
@@ -161,6 +174,32 @@ fn is_shared_ref(rest: &Path) -> bool {
     !is_lock(rest) && (rest == Path::new("packed-refs") || rest.starts_with("refs"))
 }
 
+/// Can it move the commit of a submodule, or of another repository inside the checkout? Its uncommitted work is not a
+/// change of this one. `rest` goes through the name of the submodule, which may have several parts.
+fn moves_submodule(rest: &Path) -> bool {
+    let has = |name: &str| rest.iter().any(|part| part == name);
+    !is_lock(rest)
+        && !has("logs")
+        && (has("refs") || rest.ends_with("HEAD") || rest.ends_with("packed-refs"))
+}
+
+/// What git said it ignores, as absolute paths.
+#[derive(Default)]
+struct Ignored {
+    /// With everything in them. Git never says this of a folder that holds a tracked file.
+    folders: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+    since: Option<Instant>,
+}
+
+impl Ignored {
+    fn holds(&self, path: &Path, is_folder: bool) -> bool {
+        (!is_folder && self.files.contains(path))
+            || (!self.folders.is_empty()
+                && path.ancestors().skip(1).any(|a| self.folders.contains(a)))
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     /// The first and the last event since the last time they were taken.
@@ -169,13 +208,17 @@ struct Pending {
     counts: bool,
     /// To ask about, and whether an event said it is a folder.
     unknown: HashMap<PathBuf, bool>,
+    ignored: Ignored,
     stopped: bool,
 }
 
-/// Events whose moment to be told has come.
+/// Events taken to be told or asked about.
 struct Batch {
+    span: (Instant, Instant),
     counts: bool,
     unknown: HashMap<PathBuf, bool>,
+    /// Their moment to be told has come.
+    due: bool,
 }
 
 struct Inbox {
@@ -193,6 +236,13 @@ impl Inbox {
     fn take_in(&self, event: notify::Result<Event>) {
         let now = Instant::now();
         let mut pending = self.pending();
+        if pending
+            .ignored
+            .since
+            .is_some_and(|since| now.duration_since(since) > BELIEVED)
+        {
+            pending.ignored = Ignored::default();
+        }
         match event {
             // Events were lost: anything may have changed.
             Err(_) => self.add(&mut pending, now, None),
@@ -205,10 +255,10 @@ impl Inbox {
                 for path in event.paths {
                     match self.places.judge(&path) {
                         Verdict::Counts => self.add(&mut pending, now, None),
-                        Verdict::Ask => {
+                        Verdict::Ask if !pending.ignored.holds(&path, is_folder) => {
                             self.add(&mut pending, now, Some((path, is_folder)));
                         }
-                        Verdict::Silent => {}
+                        _ => {}
                     }
                 }
             }
@@ -221,7 +271,7 @@ impl Inbox {
         let opens = pending.span.is_none();
         pending.span = Some((first, now));
         match unknown {
-            Some((path, is_folder)) if !pending.counts => {
+            Some((path, is_folder)) if !pending.counts && pending.unknown.len() < MOST => {
                 *pending.unknown.entry(path).or_default() |= is_folder;
             }
             _ => {
@@ -230,7 +280,7 @@ impl Inbox {
             }
         }
         // The worker knows when to look again by itself; waking it for every event would be a waste.
-        if opens {
+        if opens || pending.unknown.len() == ASK_AT {
             self.changed.notify_one();
         }
     }
@@ -252,11 +302,13 @@ impl Inbox {
             let left = (last + QUIET)
                 .min(first + LONGEST)
                 .saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || pending.unknown.len() >= ASK_AT {
                 pending.span = None;
                 return Some(Batch {
+                    span: (first, last),
                     counts: mem::take(&mut pending.counts),
                     unknown: mem::take(&mut pending.unknown),
+                    due: left.is_zero(),
                 });
             }
             pending = self
@@ -272,36 +324,103 @@ impl Inbox {
             if !batch.counts && !self.any_counts(git, &batch.unknown) {
                 continue;
             }
-            if self.pending().stopped {
+            let mut pending = self.pending();
+            if pending.stopped {
                 return;
             }
+            if !batch.due {
+                // Known to count before its moment: it waits for it, with what came since.
+                let last = pending.span.map_or(batch.span.1, |(_, last)| last);
+                pending.span = Some((batch.span.0, last));
+                pending.counts = true;
+                pending.unknown = HashMap::new();
+                continue;
+            }
+            // Any change may be one of an ignore list or of the index, which change what is ignored. An event dropped
+            // until now is older than the reading this notification starts, so it is not lost.
+            pending.ignored = Ignored::default();
+            drop(pending);
             on_change();
         }
     }
 
-    /// Is any of `unknown` a change?
+    /// Is any of `unknown` a change? Learns what git ignores on the way.
     fn any_counts(&self, git: &Git, unknown: &HashMap<PathBuf, bool>) -> bool {
         let root = &self.places.root;
+        let mut asked: HashSet<(&Path, bool)> = HashSet::new();
         let mut targets = Vec::new();
+        let mut repositories = HashMap::new();
         for (path, was_folder) in unknown {
             // A removed folder is only known to have been one by its event, and not all of its events say so.
             let is_folder = fs::symlink_metadata(path).map_or(*was_folder, |meta| meta.is_dir());
-            let Ok(path) = path.strip_prefix(root) else {
+            let Some(target) = target(root, path, is_folder, &mut repositories) else {
                 continue;
             };
-            targets.push((path, is_folder));
+            targets.push(target);
+            asked.insert(target);
+            // Its folders too: one that is ignored answers for all that will be written in it.
+            let folders = target.0.ancestors().skip(1).filter(|f| *f != Path::new(""));
+            asked.extend(folders.map(|folder| (folder, true)));
         }
         if targets.is_empty() {
             return false;
         }
-        match check_ignore(git, root, &targets) {
-            Ok(ignored) => targets.iter().any(|target| !ignored.contains(target)),
+        let asked: Vec<(&Path, bool)> = asked.into_iter().collect();
+        let ignored = match check_ignore(git, root, &asked) {
+            Ok(ignored) => ignored,
             Err(error) => {
                 eprintln!("kyra: could not ask git what it ignores: {error:#}");
-                true
+                return true;
             }
+        };
+        let mut pending = self.pending();
+        for (path, is_folder) in &ignored {
+            // Only the outermost folder is needed.
+            if path.parent().is_some_and(|p| ignored.contains(&(p, true))) {
+                continue;
+            }
+            let known = &mut pending.ignored;
+            known.since.get_or_insert_with(Instant::now);
+            let set = if *is_folder {
+                &mut known.folders
+            } else {
+                &mut known.files
+            };
+            set.insert(root.join(path));
         }
+        targets.iter().any(|target| !ignored.contains(target))
     }
+}
+
+/// What to ask git about `path`, relative to `root`, and whether it is a folder. `None` when it is inside another
+/// repository (a submodule, a nested worktree) and does not move its commit: this one does not look in there, and git
+/// refuses to answer.
+fn target<'a>(
+    root: &Path,
+    path: &'a Path,
+    is_folder: bool,
+    repositories: &mut HashMap<&'a Path, bool>,
+) -> Option<(&'a Path, bool)> {
+    let rest = path.strip_prefix(root).ok()?;
+    let is_git = |part: Component| part.as_os_str() == ".git";
+    let target = match rest.components().position(is_git) {
+        None => (rest, is_folder),
+        Some(at) => {
+            let repository = rest.ancestors().nth(rest.components().count() - at)?;
+            let inner = rest.strip_prefix(repository.join(".git")).ok()?;
+            if !inner.as_os_str().is_empty() && !moves_submodule(inner) {
+                return None;
+            }
+            (repository, true)
+        }
+    };
+    let is_repository = |folder: &'a Path| {
+        *repositories
+            .entry(folder)
+            .or_insert_with(|| root.join(folder).join(".git").exists())
+    };
+    let mut outside = target.0.ancestors().skip(1).filter(|f| *f != Path::new(""));
+    (!outside.any(is_repository)).then_some(target)
 }
 
 /// Those of `asked` that git ignores.
@@ -365,8 +484,9 @@ mod tests {
             "/r/.git/MERGE_HEAD",
             "/r/.git/packed-refs",
             "/r/.git/refs/heads/a/b",
+            "/r/.git/modules/libs/sub/HEAD",
         ];
-        assert_eq!(judged(&main(), &counting), [Verdict::Counts; 5]);
+        assert_eq!(judged(&main(), &counting), [Verdict::Counts; 6]);
         let silent = [
             "/r/.git",
             "/r/.git/HEAD.lock",
@@ -377,8 +497,10 @@ mod tests {
             "/r/.git/logs/HEAD",
             "/r/.git/logs/refs/heads/a",
             "/r/.git/worktrees/w/HEAD",
+            "/r/.git/modules/sub/index",
+            "/r/.git/modules/sub/logs/HEAD",
         ];
-        assert_eq!(judged(&main(), &silent), [Verdict::Silent; 9]);
+        assert_eq!(judged(&main(), &silent), [Verdict::Silent; 11]);
     }
 
     #[test]
@@ -427,5 +549,54 @@ mod tests {
             inbox.take_in(event);
             assert!(inbox.pending().counts);
         }
+    }
+
+    #[test]
+    fn what_waits_for_git_is_bounded_and_then_counts() {
+        let inbox = inbox();
+        for i in 0..=MOST {
+            let path = format!("/r/target/{i}").into();
+            inbox.take_in(Ok(Event::new(EventKind::Any).add_path(path)));
+        }
+        let pending = inbox.pending();
+        assert!(pending.counts && pending.unknown.is_empty());
+    }
+
+    #[test]
+    fn a_burst_that_is_asked_about_early_is_still_told_after_the_pause() {
+        let inbox = inbox();
+        for i in 0..ASK_AT {
+            let path = format!("/r/src/{i}").into();
+            inbox.take_in(Ok(Event::new(EventKind::Any).add_path(path)));
+        }
+        let last = Instant::now();
+        let (tx, told) = std::sync::mpsc::channel();
+        // It cannot run, so everything counts.
+        let git = Git::new("/nowhere/git".into(), ASKING);
+        std::thread::scope(|scope| {
+            scope.spawn(|| inbox.work(&git, move || tx.send(Instant::now()).expect("send")));
+            let at = told.recv_timeout(Duration::from_secs(5));
+            inbox.pending().stopped = true;
+            inbox.changed.notify_one();
+            assert!(at.expect("told").duration_since(last) > QUIET / 2);
+        });
+    }
+
+    #[test]
+    fn what_is_known_to_be_ignored_leaves_nothing_behind() {
+        let inbox = inbox();
+        inbox.pending().ignored = Ignored {
+            folders: ["/r/target".into()].into(),
+            files: ["/r/a.log".into()].into(),
+            since: Some(Instant::now()),
+        };
+        let see = |path: &str| {
+            inbox.take_in(Ok(Event::new(EventKind::Any).add_path(path.into())));
+            inbox.pending().span.is_some()
+        };
+        assert!(!see("/r/target/debug/a"));
+        assert!(!see("/r/a.log"));
+        // The folder itself may have become something else.
+        assert!(see("/r/target"));
     }
 }

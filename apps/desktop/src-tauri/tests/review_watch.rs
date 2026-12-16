@@ -156,6 +156,43 @@ fn writes_in_an_ignored_folder_are_silent() {
 }
 
 #[test]
+fn a_long_build_asks_git_once() {
+    let repo = ignoring("target/\n");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let log = tmp.path().join("runs");
+    let body = format!("echo \"$*\" >> '{}'\nexec $REAL \"$@\"", log.display());
+    let watched = Watched::with(fake_git(tmp.path(), &body), repo.path());
+    let runs = || fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+    repo.write("target/first.o", "x\n");
+    wait_for("the first question", || runs() > 0);
+    watched.settle();
+    let before = runs();
+    let start = Instant::now();
+    let mut i = 0;
+    while start.elapsed() < Duration::from_millis(5000) {
+        i += 1;
+        repo.write(&format!("target/{}/{i}.o", i % 50), "x\n");
+        sleep(Duration::from_millis(2));
+    }
+    watched.is_silent("a long build");
+    // What was learned is asked again from time to time.
+    assert!(runs() - before <= 1, "{} runs", runs() - before);
+}
+
+#[test]
+fn a_folder_that_stops_being_ignored_is_told_again() {
+    let repo = ignoring("out/\n");
+    let watched = Watched::new(repo.path());
+    repo.write("out/a", "x\n");
+    watched.is_silent("an ignored folder");
+    repo.write(".gitignore", "target/\n");
+    watched.hears("the ignore list");
+    watched.settle();
+    repo.write("out/a", "xy\n");
+    watched.hears("a folder no longer ignored");
+}
+
+#[test]
 fn a_tracked_file_in_an_ignored_folder_notifies() {
     let repo = ignoring("out/\n");
     repo.write("out/kept", "x\n");
@@ -257,6 +294,27 @@ fn a_git_that_cannot_answer_still_notifies() {
         let heard = watched.calls.recv_timeout(Duration::from_secs(10));
         assert!(heard.is_ok(), "lost with {body:?}");
     }
+}
+
+#[test]
+fn work_inside_a_submodule_is_silent_and_its_commits_are_not() {
+    let source = ignoring("target/\n");
+    let repo = ignoring("target/\n");
+    let from = source.path().to_str().expect("utf-8");
+    let allow = ["-c", "protocol.file.allow=always"];
+    repo.git(&[&allow[..], &["submodule", "add", "-q", from, "sub"]].concat());
+    repo.commit("submodule");
+    let sub = repo.path().join("sub");
+    let watched = Watched::new(repo.path());
+    fs::write(sub.join("a.ts"), "two\n").expect("write");
+    repo.write("target/a", "x\n");
+    watched.is_silent("work inside a submodule");
+    let name = ["-c", "user.name=K", "-c", "user.email=k@example.invalid"];
+    git_in(
+        &sub,
+        &[&name[..], &["commit", "-q", "-a", "-m", "m"]].concat(),
+    );
+    watched.hears("a commit in a submodule");
 }
 
 #[test]
