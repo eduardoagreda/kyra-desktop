@@ -273,6 +273,27 @@ test("the open file stays, stale, when it no longer has changes", async () => {
   expect(h.lane()).toMatchObject({ file: { view: text("back"), stale: false }, unseen: [] });
 });
 
+test.each<[string, (h: ReturnType<typeof harness>) => void]>([
+  ["closing", (h) => (h.review.toggle("a"), h.review.show(null, null))],
+  ["switching lanes", (h) => h.review.show("b", "/x")],
+])("%s lets go of an open file only when there are no changes left", async (_, leave) => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  await h.notify();
+  await h.answerList(list([entry("b.ts")]));
+  leave(h);
+  expect(h.lane().file).toMatchObject({ stale: true });
+
+  const none = harness();
+  await none.opened([entry("a.ts")]);
+  await none.notify();
+  await none.answerList(list([]));
+  none.review.visible(false);
+  expect(none.lane().file).toMatchObject({ stale: true });
+  leave(none);
+  expect(none.lane()).toMatchObject({ changes: { files: [] }, file: null });
+});
+
 test("a file missing for a moment comes back at the same place", async () => {
   const h = harness();
   await h.opened([entry("a.ts")]);

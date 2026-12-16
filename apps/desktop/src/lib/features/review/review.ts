@@ -41,7 +41,7 @@ export type ReviewTimers = {
 const NOT_A_REPO = "Not a git repository";
 const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
 
-const realTimers: ReviewTimers = {
+export const realTimers: ReviewTimers = {
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
@@ -271,6 +271,12 @@ export function createReview(
     update(s.laneId, {});
   }
 
+  /** Nobody is reading the open file of a lane that is left: without changes there is nothing to come back to. */
+  function leave(laneId: string) {
+    const lane = state.lanes[laneId];
+    if (lane?.file && lane.changes?.files.length === 0) update(laneId, { file: null });
+  }
+
   /** Makes the session match what is on screen. */
   function sync() {
     const root = onScreen?.root ?? null;
@@ -306,7 +312,9 @@ export function createReview(
 
     /** The lane on screen and the checkout it reviews; null root: not a git repository. */
     show(laneId: string | null, root: string | null) {
+      const before = onScreen?.laneId;
       onScreen = laneId === null ? null : { laneId, root };
+      if (before !== undefined && before !== laneId) leave(before);
       const lane = laneId === null ? undefined : state.lanes[laneId];
       // What was read in another checkout says nothing about this one.
       if (lane && (lane.root !== root || (root === null && lane.problem === null))) {

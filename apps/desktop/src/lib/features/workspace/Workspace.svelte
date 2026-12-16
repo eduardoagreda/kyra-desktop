@@ -30,11 +30,11 @@
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
-  import { hasCode } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import { createOnScreen } from "../review/onscreen";
   import { createReview } from "../review/review";
   import ReviewArea from "../review/ReviewArea.svelte";
+  import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import FolderInput from "./FolderInput.svelte";
@@ -51,12 +51,28 @@
   });
   const review = createReview(
     { changes: reviewChanges, file: reviewFile, watch: reviewWatch, unwatch: reviewUnwatch },
-    (next) => (reviews = next),
+    (next) => {
+      reviews = next;
+      arrange();
+    },
   );
   // Raw: a file can have 50,000 lines, and every state is a new object.
   let reviews = $state.raw(review.state());
   let failedLaneId = $state<string | null>(null);
-  const onScreen = createOnScreen(reviewRepos, review, (laneId) => (failedLaneId = laneId));
+  const onScreen = createOnScreen(reviewRepos, review, (laneId) => {
+    failedLaneId = laneId;
+    arrange();
+  });
+  let space = $state.raw<Space>({ area: null, notice: null });
+  const layout = createSpace((next) => {
+    const gone = space.area !== null && next.area === null;
+    space = next;
+    if (gone) void recoverFocus();
+  });
+  function arrange() {
+    const id = current.view.shown;
+    layout.update(id, id === null ? undefined : reviews.lanes[id], failedLaneId === id);
+  }
   const workspace = createWorkspace(
     {
       restore: sessionRestore,
@@ -71,6 +87,7 @@
       current = next;
       const places = next.lanes.lanes.map((lane) => ({ id: lane.id, folder: lane.liveCwd ?? lane.cwd }));
       onScreen.update(places, next.view.shown);
+      arrange();
     },
     toasts.push,
   );
@@ -119,15 +136,18 @@
   };
   const shown = $derived(current.view.shown);
 
-  const laneReview = $derived(shown === null ? undefined : reviews.lanes[shown]);
   // One is enough: `mountedSessions` gives the lane on screen or nothing.
   let terminal = $state<Terminal>();
-  /** The terminal keeps the focus; if nothing has it when the review closes, it goes back there. */
-  async function toggleReview() {
+  function toggleReview() {
     onScreen.toggle();
+    if (shown !== null && reviews.lanes[shown]?.open) layout.announce();
+    void recoverFocus();
+  }
+  /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
+  async function recoverFocus() {
     await tick();
     const dialog = closeDialog !== null || quitDialog !== null;
-    if (returnsToTerminal({ open: laneReview?.open ?? false, held: isHeld(document), dialog })) terminal?.focus();
+    if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
   onMount(() => {
@@ -162,7 +182,7 @@
       toasts.push(`listening for Cmd+L: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
-    const stopReviewListening = onToggleReview(() => void toggleReview()).catch((cause) => {
+    const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
       toasts.push(`listening for Cmd+R: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
@@ -199,12 +219,12 @@
     <LaneList {lanes} {home} shownId={shown} onSelect={workspace.select} onClose={closeLane} />
   </aside>
 
-  <section class:plain={laneReview?.open && !hasCode(laneReview)}>
-    {#if shown !== null && laneReview?.open}
+  <section>
+    {#if shown !== null && space.area}
       <div class="review">
         {#key shown}
           <ReviewArea
-            review={laneReview}
+            review={space.area}
             failed={failedLaneId === shown}
             onOpen={(path) => void review.openFile(path)}
             onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
@@ -223,6 +243,8 @@
     {:else}
       <p class="empty">Open a terminal, or pick a session from the list.</p>
     {/each}
+    <!-- Always there: a screen reader only tells what changes in it. -->
+    <div class="notice" role="status">{#if space.notice}<p>{space.notice}</p>{/if}</div>
   </section>
 </div>
 
@@ -296,16 +318,11 @@
     cursor: default;
   }
   section {
-    --divider: var(--k-border);
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-  }
-  /* Nothing to divide: the review and the terminal look like one area. The lines keep their place, so nothing moves. */
-  .plain {
-    --divider: transparent;
-    background: var(--k-canvas);
   }
   section > :global(*) {
     flex: 1;
@@ -319,7 +336,22 @@
   .review + :global(.terminal) {
     flex: none;
     height: calc(136px + 2 * 4px);
-    border-top: 1px solid var(--divider);
+    border-top: 1px solid var(--k-border);
+  }
+  /* Over the terminal, and over the layers xterm has. */
+  .notice {
+    position: absolute;
+    top: 8px;
+    right: 20px;
+    z-index: 12;
+    pointer-events: none;
+  }
+  .notice p {
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--k-border);
+    border-radius: 6px;
+    background: var(--k-raised);
   }
   .empty {
     padding: 16px;

@@ -88,13 +88,7 @@ test("the code of the next file takes the focus from the one before", async () =
   document.querySelector<HTMLElement>(".pane")!.focus();
   await change({ file: open("b.txt") });
   expect(document.activeElement).toBe(document.querySelector('.pane[aria-label="b.txt"]'));
-  await change({ changes: null, file: null });
+  // A file that is gone has no code to give it to.
+  await change({ changes: changes(), file: { ...open("b.txt")!, view: { kind: "gone" } } });
   expect(lost).toBe(1);
-});
-
-test("a problem is announced also when there are no changes to list", async () => {
-  await change({ changes: changes(), file: null });
-  expect(document.querySelector("[role=alert]")).toBeNull();
-  await change({ problem: "It broke" });
-  expect(document.querySelector("[role=alert]")?.textContent).toBe("It broke");
 });

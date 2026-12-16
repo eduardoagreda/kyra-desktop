@@ -7,7 +7,7 @@ import { visibleRows } from "./window";
 /** Height of each file in the list, and of each heading. */
 export const LIST_ROW_PX = 22;
 
-/** Whether there are changes or a file to look at. Without them the review draws no dividers. */
+/** Whether there are changes or a file to look at. Without them the terminal has all the space. */
 export const hasCode = ({ changes, file }: Pick<LaneReview, "changes" | "file">): boolean =>
   file !== null || (changes !== null && changes.files.length > 0);
 
