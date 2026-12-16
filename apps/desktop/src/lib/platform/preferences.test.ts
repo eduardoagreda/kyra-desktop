@@ -57,6 +57,41 @@ describe("preferences", () => {
     expect(h.loads()).toBe(1);
   });
 
+  it("a slow reading does not bring back what an update changed", async () => {
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    let loads = 0;
+    const saves: Preferences[] = [];
+    const preferences = createPreferences({
+      load: async () => {
+        if (loads++ === 0) await slow;
+        return DEFAULT_PREFERENCES;
+      },
+      save: async (next) => void saves.push(next),
+    });
+    const reading = preferences.get();
+    const update = preferences.update({ confirmQuit: false });
+    await new Promise((resolve) => setTimeout(resolve));
+    release();
+    await Promise.all([reading, update]);
+    await preferences.update({ docsShare: 0.6 });
+    expect(saves.at(-1)).toEqual({ ...DEFAULT_PREFERENCES, confirmQuit: false, docsShare: 0.6 });
+  });
+
+  it("a file that could not be read is read again the next time", async () => {
+    let fail = true;
+    const preferences = createPreferences({
+      load: async () => {
+        if (fail) throw new Error("disk");
+        return DEFAULT_PREFERENCES;
+      },
+      save: async () => {},
+    });
+    await expect(preferences.get()).rejects.toThrow("disk");
+    fail = false;
+    expect(await preferences.get()).toEqual(DEFAULT_PREFERENCES);
+  });
+
   it("a failed save changes nothing for the next update, and does not stop the ones after it", async () => {
     const h = harness();
     h.failNextSaves(1);

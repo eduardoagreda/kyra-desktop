@@ -14,12 +14,18 @@ export const DEFAULT_PREFERENCES: Preferences = {
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };
 
 export function createPreferences(deps: PreferencesDeps) {
-  /** Known once the file was read; changed only by a save that worked. */
-  let known: Preferences | null = null;
+  /** The one reading of the file, and then what each save that worked left. */
+  let known: Promise<Preferences> | null = null;
   /** Updates run one after another: each starts from what the one before left. */
   let queue: Promise<unknown> = Promise.resolve();
 
-  const read = async (): Promise<Preferences> => (known ??= { ...DEFAULT_PREFERENCES, ...(await deps.load()) });
+  function read(): Promise<Preferences> {
+    if (known === null) {
+      known = deps.load().then((stored) => ({ ...DEFAULT_PREFERENCES, ...stored }));
+      known.catch(() => (known = null));
+    }
+    return known;
+  }
 
   return {
     /** Rejects when the file cannot be read, so a caller never takes the defaults for what the user chose. */
@@ -30,7 +36,7 @@ export function createPreferences(deps: PreferencesDeps) {
       const run = queue.then(async () => {
         const next = { ...(await read()), ...patch };
         await deps.save(next);
-        known = next;
+        known = Promise.resolve(next);
         return { ...next };
       });
       queue = run.catch(() => {});
