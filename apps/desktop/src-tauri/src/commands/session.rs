@@ -2,15 +2,15 @@
 //! as text, or as `{ code, message }` when the message is meant for the user as is.
 
 use super::folder::resolve_folder;
-use crate::daemon::{AttachEvent, Attachments, DaemonClient, DaemonUnreachable};
-use crate::lifecycle;
-use anyhow::{anyhow, Result};
+use crate::daemon::{kyra_home, AttachEvent, Attachments, DaemonClient, DaemonUnreachable};
+use crate::{lifecycle, lost};
+use anyhow::{anyhow, Context, Result};
 use kyra_protocol::{Message, Request, SessionInfo, SpawnSpec};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 /// Shared by every command: the daemon client and the live attach streams, one per session.
 pub struct AppState {
@@ -114,6 +114,38 @@ pub async fn session_list(state: State<'_, AppState>) -> Result<Vec<SessionInfo>
 pub async fn session_restore(state: State<'_, AppState>) -> Result<Vec<SessionInfo>, CommandError> {
     let client = Arc::clone(&state.client);
     blocking(move || lifecycle::restore(&client)).await
+}
+
+/// Terminals that were running when the session service last stopped and that it no longer has; only read.
+#[tauri::command]
+pub async fn lost_sessions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<SessionInfo>, CommandError> {
+    let client = Arc::clone(&state.client);
+    let config = app
+        .path()
+        .app_config_dir()
+        .context("no app config folder")?;
+    let home = kyra_home()?;
+    blocking(move || {
+        let live: Vec<_> = lifecycle::restore(&client)?
+            .into_iter()
+            .map(|info| info.id)
+            .collect();
+        lost::collect(&home, &config, &live)
+    })
+    .await
+}
+
+/// Removes a lost terminal for good.
+#[tauri::command]
+pub async fn lost_dismiss(app: AppHandle, id: String) -> Result<(), CommandError> {
+    let config = app
+        .path()
+        .app_config_dir()
+        .context("no app config folder")?;
+    blocking(move || lost::dismiss(&config, &id)).await
 }
 
 /// Streams `AttachEvent`s into `channel`; a second attach replaces the first, and a dead channel
