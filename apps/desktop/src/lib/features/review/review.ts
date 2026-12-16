@@ -1,7 +1,7 @@
 // The review of each lane: what changed, the open file and the watch that keeps both fresh. No Svelte or Tauri
 // here; the app injects the backend, so every order of answers is testable.
 
-import type { ChangedFile, Changes, FileView } from "../../platform/review";
+import type { ChangedFile, Changes, FileView, Line } from "../../platform/review";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
 export type OpenFile = {
@@ -55,6 +55,8 @@ type Memory = {
   /** The file the user picked and has not seen yet. */
   asked: string | null;
   listFailed: boolean;
+  /** Where the open file was when its text went missing. */
+  place: { lines: Line[]; scrollTop: number } | null;
 };
 
 /** One stretch of a lane being on screen. An answer that finds another session in its place is late. */
@@ -68,7 +70,7 @@ type Session = {
   retry: unknown;
 };
 
-const freshMemory = (): Memory => ({ changed: new Set(), asked: null, listFailed: false });
+const freshMemory = (): Memory => ({ changed: new Set(), asked: null, listFailed: false, place: null });
 
 const nothingRead = (root: string | null) => ({
   root,
@@ -105,16 +107,18 @@ function nextFile(review: LaneReview, memory: Memory): ChangedFile | undefined {
 }
 
 /** `open` with what was just read: the same file keeps its place, another one starts at its first change. */
-function shown(open: OpenFile | null, file: ChangedFile, view: FileView): OpenFile {
-  if (open?.file.path === file.path) {
-    if (sameView(open.view, view)) return { ...open, file, stale: false };
-    if (open.view.kind === "text" && view.kind === "text") {
-      const scrollTop = keepPlace(open.view.lines, view.lines, open.scrollTop);
-      return { file, view, stale: false, scrollTop };
-    }
-  }
-  const [first = 0] = view.kind === "text" ? changeStarts(view.lines) : [];
-  return { file, view, stale: false, scrollTop: first * ROW_PX };
+function shown(open: OpenFile | null, file: ChangedFile, view: FileView, memory: Memory): OpenFile {
+  if (open?.file.path !== file.path) memory.place = null;
+  else if (sameView(open.view, view)) return { ...open, file, stale: false };
+  else if (open.view.kind === "text") memory.place = { lines: open.view.lines, scrollTop: open.scrollTop };
+  if (view.kind !== "text") return { file, view, stale: false, scrollTop: 0 };
+
+  const { place } = memory;
+  memory.place = null;
+  const scrollTop = place
+    ? keepPlace(place.lines, view.lines, place.scrollTop)
+    : (changeStarts(view.lines)[0] ?? 0) * ROW_PX;
+  return { file, view, stale: false, scrollTop };
 }
 
 export function createReview(
@@ -139,9 +143,11 @@ export function createReview(
     const { changed, asked } = memories.get(laneId)!;
     const files = lane.changes?.files ?? [];
     const active = session?.laneId === laneId && busy(session) ? session : null;
-    // The file being read is about to be seen.
+    // The file being read is about to be seen: a new mark on it waits, one already on screen stays.
     const arriving = active?.fileDue || active?.reading ? nextFile(lane, memories.get(laneId)!)?.path : undefined;
-    lane.unseen = files.filter(({ path }) => changed.has(path) && path !== arriving).map(({ path }) => path);
+    lane.unseen = files
+      .map(({ path }) => path)
+      .filter((path) => changed.has(path) && (path !== arriving || before.unseen.includes(path)));
     const missing = lane.changes === null || asked !== null || (lane.file === null && files.length > 0);
     lane.loading = active !== null && missing;
     state = { lanes: { ...state.lanes, [laneId]: lane } };
@@ -212,7 +218,7 @@ export function createReview(
     memory.asked = null;
     memory.changed.delete(file.path);
     const { file: open, problem } = state.lanes[s.laneId];
-    update(s.laneId, { file: shown(open, file, view), problem: memory.listFailed ? problem : null });
+    update(s.laneId, { file: shown(open, file, view, memory), problem: memory.listFailed ? problem : null });
   }
 
   /** Reads what is due in `root`, one thing at a time, for whichever session is there when each read ends. */
@@ -249,7 +255,10 @@ export function createReview(
         if (s !== session) return;
         console.error("review_watch failed", error);
         s.retry = timers.setTimer(() => {
-          if (s === session) watch(s);
+          if (s !== session) return;
+          watch(s);
+          // Without a watch nobody tells of a change, so each try looks for itself.
+          refresh(s);
         }, watchRetryMs(s.watchFailures++));
       });
   }

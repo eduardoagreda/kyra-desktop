@@ -273,6 +273,53 @@ test("the open file stays, stale, when it no longer has changes", async () => {
   expect(h.lane()).toMatchObject({ file: { view: text("back"), stale: false }, unseen: [] });
 });
 
+test("a file missing for a moment comes back at the same place", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  h.review.scrolled(30 * ROW_PX);
+  await h.notify();
+  await h.answerList(list([entry("a.ts", { stamp: "gone" })]));
+  await h.answerFile({ kind: "gone" });
+  expect(h.lane().file!.view).toEqual({ kind: "gone" });
+  // The screen has nothing to scroll now, and may say so.
+  h.review.scrolled(0);
+  await h.notify();
+  await h.answerList(list([entry("a.ts", { stamp: "2" })]));
+  await h.answerFile(text("+new", ...body));
+  expect(h.lane().file!.scrollTop).toBe(31 * ROW_PX);
+});
+
+test("the place in a file that went missing is not used for another file", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  h.review.scrolled(30 * ROW_PX);
+  await h.notify();
+  await h.answerList(list([entry("a.ts", { stamp: "gone" }), entry("b.ts")]));
+  await h.answerFile({ kind: "gone" });
+  void h.review.openFile("b.ts");
+  await h.answerFile(text(...body));
+  expect(h.lane().file!.scrollTop).toBe(0);
+});
+
+test("the mark of an open file that could not be read again stays until it is read", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  const next = list([entry("a.ts", { stamp: "2" }), entry("b.ts")]);
+  await h.notify();
+  await h.answerList(next);
+  expect(h.lane().unseen).toEqual([]);
+  h.files.at(-1)!.reject(new Error("x"));
+  await tick();
+  expect(h.lane().unseen).toEqual(["a.ts"]);
+  await h.notify();
+  h.review.scrolled(50);
+  expect(h.lane().unseen).toEqual(["a.ts"]);
+  await h.answerList(next);
+  expect(h.lane().unseen).toEqual(["a.ts"]);
+  await h.answerFile(text(...body));
+  expect(h.lane().unseen).toEqual([]);
+});
+
 test("the first file opens at its first change", async () => {
   const h = harness();
   await h.opened([entry("a.ts"), entry("b.ts")], text("1", "2", "3", "+4", "+5"));
@@ -557,6 +604,28 @@ test("opening a file doesn't hide that the list could not be read", async () => 
   expect(h.lane()).toMatchObject({ file: { file: { path: "b.ts" } }, problem: PROBLEM });
 });
 
+test("while the watch fails, each try reads the changes again", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  h.watches[0].reject(new Error("too many files"));
+  await tick();
+  expect(h.lists).toHaveLength(1);
+  h.timers[0].fn();
+  expect([h.lists.length, h.watches.length]).toEqual([2, 2]);
+  await h.answerList(list([entry("a.ts"), entry("b.ts", { stamp: "2" })]));
+  await h.answerFile(text(...body));
+  expect(h.lane()).toMatchObject({ unseen: ["b.ts"], problem: null });
+  // Many tries during one slow read still give one more read.
+  h.watches[1].reject(new Error("too many files"));
+  await tick();
+  h.timers[1].fn();
+  h.watches[2].reject(new Error("too many files"));
+  await tick();
+  h.timers[2].fn();
+  expect(h.lists).toHaveLength(3);
+  expect(h.mostAtOnce()).toBe(1);
+});
+
 test("a watch that fails is tried again on its own", async () => {
   const h = harness();
   await h.opened([entry("a.ts")]);
@@ -571,11 +640,7 @@ test("a watch that fails is tried again on its own", async () => {
   expect(waits[1]).toBeGreaterThan(waits[0]);
   expect(Math.max(...waits)).toBe(30_000);
   expect(waits.at(-1)).toBe(30_000);
-  expect(h.lists).toHaveLength(1);
   expect(h.lane().problem).toBeNull();
-  h.watches.at(-1)!.resolve();
-  await tick();
-  expect(h.lists).toHaveLength(2);
 });
 
 test.each<[string, (h: ReturnType<typeof harness>) => void]>([
