@@ -1,0 +1,309 @@
+//! The watcher of a reviewed checkout, against real repositories and the real file events of the Mac.
+
+use kyra_desktop_lib::review::{file_view, Git, ReviewWatcher};
+use kyra_gitdir::repo_at;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+mod common;
+use common::repo::{git_in, TestRepo};
+use common::{alive, wait_for};
+
+const HEARD: Duration = Duration::from_secs(5);
+const SILENCE: Duration = Duration::from_millis(1500);
+
+fn git() -> Git {
+    Git::locate().expect("git is installed")
+}
+
+/// A watched checkout, and the notifications it sent.
+struct Watched {
+    watcher: ReviewWatcher,
+    calls: Receiver<()>,
+    head: PathBuf,
+}
+
+impl Watched {
+    fn new(root: &Path) -> Watched {
+        Watched::with(git(), root)
+    }
+
+    fn with(git: Git, root: &Path) -> Watched {
+        let repo = repo_at(root).expect("a checkout");
+        let (tx, calls) = channel();
+        let watcher = ReviewWatcher::start(git, &repo, move || {
+            let _ = tx.send(());
+        })
+        .expect("watch");
+        let head = repo.current.git_dir.join("HEAD");
+        let watched = Watched {
+            watcher,
+            calls,
+            head,
+        };
+        watched.fence();
+        watched
+    }
+
+    /// Events come in order: once a write to `HEAD` is told, so is everything written before it.
+    fn fence(&self) {
+        fs::write(&self.head, fs::read(&self.head).expect("HEAD")).expect("write HEAD");
+        self.hears("a write to HEAD");
+        while self.calls.recv_timeout(Duration::from_millis(700)).is_ok() {}
+    }
+
+    fn hears(&self, what: &str) {
+        assert!(self.calls.recv_timeout(HEARD).is_ok(), "{what} was missed");
+    }
+
+    /// Nothing is told, and it is not because the watcher went deaf.
+    fn is_silent(&self, what: &str) {
+        assert!(self.calls.recv_timeout(SILENCE).is_err(), "{what} was told");
+        self.fence();
+    }
+
+    fn settle(&self) {
+        while self.calls.recv_timeout(Duration::from_millis(700)).is_ok() {}
+    }
+}
+
+fn ignoring(patterns: &str) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", patterns);
+    repo.write("a.ts", "one\n");
+    repo.commit("base");
+    repo
+}
+
+/// A `git` that runs `body` first; `$REAL` is the real one.
+fn fake_git(dir: &Path, body: &str) -> Git {
+    let bin = dir.join("git");
+    let real = git().bin().display().to_string();
+    fs::write(&bin, format!("#!/bin/sh\nREAL={real}\n{body}\n")).expect("write script");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+    Git::new(bin, Duration::from_secs(10))
+}
+
+#[test]
+fn an_edit_a_new_file_and_a_commit_each_notify() {
+    let repo = ignoring("target/\n");
+    for root in [repo.path().to_path_buf(), repo.worktree("wt")] {
+        let watched = Watched::new(&root);
+        fs::write(root.join("a.ts"), "two\n").expect("write");
+        watched.hears("an edit");
+        watched.settle();
+        fs::write(root.join("Cargo.lock"), "new\n").expect("write");
+        watched.hears("a new file");
+        watched.settle();
+        git_in(&root, &["add", "-A"]);
+        watched.hears("staging");
+        watched.settle();
+        git_in(&root, &["commit", "-q", "-m", "more"]);
+        watched.hears("a commit");
+        watched.settle();
+        git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        watched.hears("a moved remote branch");
+        watched.settle();
+        git_in(&root, &["pack-refs", "--all"]);
+        watched.hears("packed refs");
+    }
+}
+
+#[test]
+fn a_burst_of_writes_notifies_once_or_twice_not_per_file() {
+    let repo = ignoring("target/\n");
+    let watched = Watched::new(repo.path());
+    for i in 0..500 {
+        repo.write(&format!("src/{i}.ts"), "x\n");
+    }
+    watched.hears("a burst");
+    let mut calls = 1;
+    while watched.calls.recv_timeout(SILENCE).is_ok() {
+        calls += 1;
+    }
+    assert!((1..=3).contains(&calls), "{calls} notifications");
+}
+
+#[test]
+fn constant_writes_notify_before_they_end() {
+    let repo = ignoring("target/\n");
+    let watched = Watched::new(repo.path());
+    let start = Instant::now();
+    while watched.calls.try_recv().is_err() {
+        assert!(start.elapsed() < HEARD, "constant writes are never told");
+        repo.write("a.ts", format!("{:?}\n", start.elapsed()));
+        sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn writes_in_an_ignored_folder_are_silent() {
+    let repo = ignoring("target/\n*.log\n");
+    let watched = Watched::new(repo.path());
+    // Few enough for the Mac to keep every event however busy it is: losing some has to be told.
+    for i in 0..300 {
+        repo.write(&format!("target/debug/{i}/out.o"), "x\n");
+    }
+    repo.write("build.log", "x\n");
+    watched.is_silent("a build");
+    fs::remove_dir_all(repo.path().join("target")).expect("clean");
+    watched.is_silent("cleaning a build");
+}
+
+#[test]
+fn a_tracked_file_in_an_ignored_folder_notifies() {
+    let repo = ignoring("out/\n");
+    repo.write("out/kept", "x\n");
+    repo.git(&["add", "-f", "out/kept"]);
+    let watched = Watched::new(repo.path());
+    repo.write("out/other", "x\n");
+    watched.is_silent("an ignored file");
+    repo.write("out/kept", "y\n");
+    watched.hears("a tracked file");
+}
+
+#[test]
+fn an_ignored_odd_document_notifies_in_both_checkouts() {
+    let repo = ignoring("odd/\ntarget/\n");
+    let worktree = repo.worktree("wt");
+    for root in [repo.path(), &worktree] {
+        fs::create_dir_all(root.join("odd")).expect("mkdir");
+        fs::write(root.join("odd/plan.md"), "one\n").expect("write");
+    }
+    let watched = Watched::new(&worktree);
+    for root in [repo.path(), &worktree] {
+        fs::write(root.join("odd/plan.md"), "two\n").expect("write");
+        watched.hears("a document");
+        watched.settle();
+    }
+    repo.write("a.ts", "two\n");
+    repo.git(&["add", "-A"]);
+    watched.is_silent("the main checkout's own work");
+}
+
+#[test]
+fn odd_created_after_the_watch_began_notifies() {
+    let repo = ignoring("odd/\n");
+    let worktree = repo.worktree("wt");
+    let watched = Watched::new(&worktree);
+    for root in [repo.path(), &worktree] {
+        fs::create_dir_all(root.join("odd/tasks")).expect("mkdir");
+        fs::write(root.join("odd/tasks/plan.md"), "one\n").expect("write");
+        watched.hears("a new document folder");
+        watched.settle();
+    }
+}
+
+#[test]
+fn reading_changes_does_not_notify() {
+    let repo = ignoring("target/\n");
+    let worktree = repo.worktree("wt");
+    for root in [repo.path(), &worktree] {
+        fs::write(root.join("a.ts"), "two\n").expect("write");
+        fs::write(root.join("new.ts"), "new\n").expect("write");
+        fs::write(root.join("lost.ts"), "lost\n").expect("write");
+        git_in(root, &["add", "lost.ts"]);
+        git_in(root, &["commit", "-q", "-m", "lost"]);
+        git_in(root, &["rm", "-q", "--cached", "lost.ts"]);
+        let watched = Watched::new(root);
+        for _ in 0..3 {
+            let list = kyra_desktop_lib::review::changes::changes(&git(), root).expect("changes");
+            assert!(list.files.len() >= 2, "{:?}", list.files);
+            for file in &list.files {
+                file_view(&git(), root, &list.base.commit, &file.path, None).expect("view");
+            }
+        }
+        watched.is_silent("a reading");
+    }
+}
+
+#[test]
+fn a_reset_while_a_notification_is_being_handled_is_told_after_it() {
+    let repo = ignoring("target/\n");
+    let root = repo.path();
+    let (tx, calls) = channel();
+    let (resume, gate) = channel::<()>();
+    let seen = repo_at(root).expect("a checkout");
+    let watcher = ReviewWatcher::start(git(), &seen, move || {
+        let _ = tx.send(());
+        let _ = gate.recv();
+    })
+    .expect("watch");
+    repo.write("a.ts", "two\n");
+    calls.recv_timeout(HEARD).expect("an edit");
+    repo.git(&["add", "-A"]);
+    // Longer than any wait of the watcher: its moment to tell passes while it cannot.
+    sleep(Duration::from_millis(2500));
+    assert!(calls.try_recv().is_err(), "two at a time");
+    resume.send(()).expect("resume");
+    calls.recv_timeout(HEARD).expect("the reset was missed");
+    drop(resume);
+    drop(watcher);
+}
+
+#[test]
+fn a_git_that_cannot_answer_still_notifies() {
+    let repo = ignoring("target/\n");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for body in ["exit 128", "exec sleep 30"] {
+        let watched = Watched::with(fake_git(tmp.path(), body), repo.path());
+        repo.write("target/a", body);
+        // Past the limit of a question that gets no answer.
+        let heard = watched.calls.recv_timeout(Duration::from_secs(10));
+        assert!(heard.is_ok(), "lost with {body:?}");
+    }
+}
+
+#[test]
+fn a_dropped_watcher_is_silent() {
+    let repo = ignoring("target/\n");
+    let Watched { watcher, calls, .. } = Watched::new(repo.path());
+    repo.write("a.ts", "two\n");
+    drop(watcher);
+    while calls.try_recv().is_ok() {}
+    repo.write("a.ts", "three\n");
+    // The sender lives in the watcher's thread: its end is the end of that thread.
+    let after = calls.recv_timeout(SILENCE);
+    assert_eq!(after, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+}
+
+#[test]
+fn dropping_it_while_git_hangs_leaves_no_process_and_no_thread() {
+    let repo = ignoring("target/\n");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pid_file = tmp.path().join("pid");
+    let body = format!("echo $$ > '{}'\nexec sleep 30", pid_file.display());
+    let seen = repo_at(repo.path()).expect("a checkout");
+    let alive_while_held = Arc::new(());
+    let held = Arc::clone(&alive_while_held);
+    let watcher = ReviewWatcher::start(fake_git(tmp.path(), &body), &seen, move || {
+        let _ = &held;
+    })
+    .expect("watch");
+    let pid = || {
+        fs::read_to_string(&pid_file)
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()
+    };
+    // The folder's own creation may be told late, so it is written until git is asked.
+    wait_for("a question", || {
+        repo.write("target/a", "x\n");
+        pid().is_some()
+    });
+    let start = Instant::now();
+    drop(watcher);
+    assert!(
+        start.elapsed() < HEARD,
+        "waited for git {:?}",
+        start.elapsed()
+    );
+    assert!(!alive(pid().expect("pid")), "git was left running");
+    assert_eq!(Arc::strong_count(&alive_while_held), 1, "a thread is left");
+}
