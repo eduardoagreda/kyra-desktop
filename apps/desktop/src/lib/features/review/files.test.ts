@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
-import { drawnFiles, groups, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals } from "./files";
+import { drawnFiles, groups, hasCode, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals } from "./files";
 
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
@@ -38,6 +38,15 @@ test("a checkout that could not be looked for is told over what was known of the
   expect(problemOf({ root: "/r", problem: null }, true)).toBe(retry);
   expect(problemOf({ root: "/r", problem: "Other" }, true)).toBe("Other");
   expect(problemOf({ root: "/r", problem: null }, false)).toBeNull();
+});
+
+test("there is code to show while something changed, and while a file is still open after its changes are gone", () => {
+  const base = { commit: "c", label: null };
+  const open = { file: entry("a"), view: { kind: "binary" }, stale: true, scrollTop: 0 } as const;
+  expect(hasCode({ changes: { base, files: [entry("a")] }, file: null })).toBe(true);
+  expect(hasCode({ changes: { base, files: [] }, file: open })).toBe(true);
+  expect(hasCode({ changes: { base, files: [] }, file: null })).toBe(false);
+  expect(hasCode({ changes: null, file: null })).toBe(false);
 });
 
 test("of a long group only the files on screen are drawn, and the one with the focus with its neighbours", () => {

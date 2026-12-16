@@ -7,6 +7,10 @@ import { visibleRows } from "./window";
 /** Height of each file in the list, and of each heading. */
 export const LIST_ROW_PX = 22;
 
+/** Whether there are changes or a file to look at. Without them the review draws no dividers. */
+export const hasCode = ({ changes, file }: Pick<LaneReview, "changes" | "file">): boolean =>
+  file !== null || (changes !== null && changes.files.length > 0);
+
 export const heading = (base: Base): string => (base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`);
 
 /** The files in the order they are listed; a group without files is left out. */
