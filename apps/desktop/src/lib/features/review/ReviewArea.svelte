@@ -13,6 +13,7 @@
     onOpen,
     onScrolled,
     onFocusLost,
+    onMark,
   }: {
     review: LaneReview;
     /** The lane's checkout could not be looked for. */
@@ -21,6 +22,8 @@
     onScrolled: (path: string, scrollTop: number) => void;
     /** What had the focus is gone and nothing here can take it. */
     onFocusLost: () => void;
+    /** Marks everything on screen as reviewed; resolves once the list was read again. */
+    onMark: () => Promise<void>;
   } = $props();
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
@@ -30,6 +33,19 @@
   const unseen = $derived(new Set(unseenPaths.split("\0")));
   const total = $derived(totals(changes.files));
   const problem = $derived(problemOf(review, failed));
+
+  let marking = $state(false);
+  async function mark() {
+    marking = true;
+    try {
+      await onMark();
+    } catch (error) {
+      // The review says it itself; this is only for the log.
+      console.error("marking failed", error);
+    } finally {
+      marking = false;
+    }
+  }
 
   let area: HTMLElement;
   let fileList = $state<FileList>();
@@ -69,10 +85,11 @@
       {#if total.added + total.removed > 0}
         <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
       {/if}
+      <button type="button" disabled={marking} onclick={mark}>Mark as reviewed</button>
     </header>
     <div class="list">
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-      <FileList bind:this={fileList} files={changes.files} {openPath} {unseen} {onOpen} />
+      <FileList bind:this={fileList} files={changes.files} unusual={changes.base.unusual} {openPath} {unseen} {onOpen} />
     </div>
     {#if review.file}
       {#key openPath}
@@ -117,6 +134,22 @@
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  header button {
+    padding: 2px 10px;
+    border: 1px solid var(--k-border);
+    border-radius: 4px;
+    background: var(--k-raised);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  header button:hover:not(:disabled) {
+    border-color: var(--k-accent);
+  }
+  header button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   .added {
     color: var(--k-added-text);
