@@ -71,7 +71,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T7 | S6 | Task 7: documentos de ambos checkouts | none | delegada (sesión larga: contexto del padre) | hecha; sin integrar a `main` hasta que el autor la lea | `8e51885`, `692183f` |
 | T7b | S12 | La revisión se queda hasta marcarla como leída (L43) | none | delegada (sesión larga: contexto del padre) | hecha | 2aa6880, 074ac85, 63c03bd, fbc2164, afe332c, 94f97ec, 49291dd, c296f99 |
 | T7c | S13 | Documentos de los gates de Apu como tercera fuente, y su vigilancia | none | por decidir al empezar | aplazada (L54) | |
-| T8 | S1, S6, S13 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
+| T8 | S1, S6, S13 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada (sesión larga: contexto del padre) | en curso |  |
 | T8b | S14 | Evidencias de los e2e de la SOL del carril | none | por decidir al empezar | pendiente | |
 | T9 | S5 | Task 9: seguir el worktree | none | delegada | pendiente | |
 | T9b | S15 | Avisar de cambios en otro repo y revisarlo desde el mismo carril | none | por decidir al empezar | pendiente | |
