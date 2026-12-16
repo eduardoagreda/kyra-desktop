@@ -6,25 +6,39 @@ import type { createReview } from "./review";
 
 export type LanePlace = { id: string; folder: string };
 
-/** `onFailure` gets the lane whose checkout could not be looked for, and null once one could. */
+/**
+ * `onFailure` gets the lane whose checkout could not be looked for, and null once one could. `onLooking` gets the lane
+ * whose checkout is being looked for while the files of the one it had are still on screen, and null when none is.
+ */
 export function createOnScreen(
   repos: (folders: string[]) => Promise<(Repo | null)[]>,
   review: ReturnType<typeof createReview>,
   onFailure: (laneId: string | null) => void,
+  onLooking: (laneId: string | null) => void,
 ) {
   let lane: LanePlace | null = null;
   let isVisible = true;
   /** The last answer about each lane: the folder it was about and the checkout there. */
   const answers = new Map<string, { folder: string | null; root: string | null }>();
   let asking: LanePlace | null = null;
+  let looking: string | null = null;
+
+  function setLooking(laneId: string | null) {
+    if (laneId === looking) return;
+    looking = laneId;
+    onLooking(laneId);
+  }
 
   async function ask({ id, folder }: LanePlace) {
     if (asking?.id === id && asking.folder === folder) return;
     const question = (asking = { id, folder });
+    // With no earlier answer nothing is on screen yet, so there is nothing that could be taken for this checkout's.
+    setLooking(answers.get(id)?.root ? id : null);
     try {
       const [repo] = await repos([folder]);
       if (asking !== question) return;
       asking = null;
+      setLooking(null);
       const root = repo?.current.root ?? null;
       answers.set(id, { folder, root });
       onFailure(null);
@@ -32,6 +46,7 @@ export function createOnScreen(
     } catch (error) {
       if (asking !== question) return;
       asking = null;
+      setLooking(null);
       // The next update asks again.
       console.error("review_repos failed", error);
       onFailure(id);
@@ -41,6 +56,7 @@ export function createOnScreen(
   function sync() {
     if (!lane || !review.state().lanes[lane.id]?.open) {
       asking = null;
+      setLooking(null);
       return review.show(null, null);
     }
     const last = answers.get(lane.id);
@@ -49,6 +65,7 @@ export function createOnScreen(
     review.show(root === null ? null : lane.id, root);
     if (root === null || last?.folder !== lane.folder) return void (isVisible && ask(lane));
     asking = null;
+    setLooking(null);
     // A lookup may have failed in another folder, before the lane came back.
     onFailure(null);
   }
@@ -92,6 +109,11 @@ export function createOnScreen(
     /** The user scrolled `path` in the pane of `laneId`. */
     scrolled(laneId: string, path: string, scrollTop: number) {
       if (lane?.id === laneId && review.state().lanes[laneId]?.file?.file.path === path) review.scrolled(scrollTop);
+    },
+
+    /** The user scrolled the document `path` in the pane of `laneId`. */
+    docScrolled(laneId: string, path: string, scrollTop: number) {
+      if (lane?.id === laneId && review.state().lanes[laneId]?.doc?.entry.path === path) review.docScrolled(scrollTop);
     },
   };
 }

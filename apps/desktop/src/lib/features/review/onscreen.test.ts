@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Changes, FileView, Repo } from "../../platform/review";
+import type { Changes, DocEntry, FileView, Repo } from "../../platform/review";
 import { createOnScreen } from "./onscreen";
 import { createReview } from "./review";
 
@@ -16,9 +16,10 @@ const changes: Changes = {
 const file: FileView = { kind: "text", lines: [{ kind: "add", old: null, new: 1, text: "a" }], partial: false };
 
 /** The real review over a backend that answers at once; each question about a repo is answered by the test. */
-function harness() {
+function harness(docs: DocEntry[] = []) {
   const asked: { folder: string; resolve: (repo: Repo | null) => void; reject: (error: Error) => void }[] = [];
   const failures: (string | null)[] = [];
+  const lookings: (string | null)[] = [];
   const watched: string[] = [];
   const review = createReview(
     {
@@ -27,6 +28,9 @@ function harness() {
       mark: async () => {},
       watch: async (root) => void watched.push(root),
       unwatch: async () => void watched.push("-"),
+      docs: async () => docs,
+      doc: async () => ({ text: "", before: null, against: null }),
+      forget: async () => {},
     },
     () => {},
   );
@@ -36,6 +40,7 @@ function harness() {
       new Promise((resolve, reject) => asked.push({ folder, resolve: (found) => resolve([found]), reject })),
     review,
     (laneId) => failures.push(laneId),
+    (laneId) => lookings.push(laneId),
   );
   async function answer(found: Repo | null, index = asked.length - 1) {
     asked[index].resolve(found);
@@ -45,7 +50,7 @@ function harness() {
   const update = (shown: string | null, folders: Record<string, string>) =>
     onScreen.update(Object.entries(folders).map(([id, folder]) => ({ id, folder })), shown);
   return {
-    review, onScreen, asked, failures, watched, show, answer, update,
+    review, onScreen, asked, failures, lookings, watched, show, answer, update,
     lane: (id = "a") => review.state().lanes[id],
     folders: () => asked.map((question) => question.folder),
     saidNoRepo: () => show.mock.calls.filter(([id, root]) => id !== null && root === null).length,
@@ -233,4 +238,52 @@ test("a scroll reaches only the lane and the file it was made on", async () => {
   expect([h.lane("a").file!.scrollTop, h.lane("b").file!.scrollTop]).toEqual([0, 0]);
   h.onScreen.scrolled("b", "a.ts", 70);
   expect(h.lane("b").file!.scrollTop).toBe(70);
+});
+
+test("a lane that moves while its old files are on screen is being looked for until the answer", async () => {
+  const h = harness();
+  h.update("a", { a: "/r" });
+  // Nothing was on screen yet: nothing to say.
+  expect(h.lookings).toEqual([]);
+  await h.answer(repo("/r"));
+  h.update("a", { a: "/s" });
+  expect(h.lookings).toEqual(["a"]);
+  await h.answer(repo("/s"));
+  expect(h.lookings).toEqual(["a", null]);
+  expect(h.lane()).toMatchObject({ root: "/s" });
+});
+
+test("a lookup that fails or is replaced by another is not being waited for any more", async () => {
+  const h = harness();
+  h.update("a", { a: "/r" });
+  await h.answer(repo("/r"));
+  h.update("a", { a: "/s" });
+  h.asked[1].reject(new Error("no"));
+  await tick();
+  expect(h.lookings).toEqual(["a", null]);
+  h.update("a", { a: "/t" });
+  h.update(null, { a: "/t" });
+  expect(h.lookings).toEqual(["a", null, "a", null]);
+});
+
+test("a lane that comes on screen for the first time is not being looked for", async () => {
+  const h = harness();
+  h.update("a", { a: "/r", b: "/s" });
+  await h.answer(repo("/r"));
+  h.update("b", { a: "/r", b: "/s" });
+  expect(h.lookings).toEqual([]);
+});
+
+test("the scroll of a document is kept for the lane and the document on screen only", async () => {
+  const doc: DocEntry = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, recentMs: 1, notInMain: false, stamp: "1" };
+  const h = harness([doc]);
+  h.update("a", { a: "/r", b: "/s" });
+  await h.answer(repo("/r"));
+  await tick();
+  expect(h.lane().doc).toMatchObject({ entry: { path: "odd/a.md" }, scrollTop: 0 });
+  h.onScreen.docScrolled("b", "odd/a.md", 10);
+  h.onScreen.docScrolled("a", "odd/other.md", 20);
+  expect(h.lane().doc?.scrollTop).toBe(0);
+  h.onScreen.docScrolled("a", "odd/a.md", 30);
+  expect(h.lane().doc?.scrollTop).toBe(30);
 });
