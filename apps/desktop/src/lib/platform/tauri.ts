@@ -102,7 +102,8 @@ export const worktreeMemorySave = (memory: WorktreeMemory) => call<void>("worktr
 /** The repo around each folder, in the same order; null where there is none. */
 export const reviewRepos = (folders: string[]) => call<(Repo | null)[]>("review_repos", { folders });
 /** What the checkout changed since it left the main branch; `root` must be its top folder. */
-export const reviewChanges = (root: string) => call<Changes>("review_changes", { root });
+/** What is left to review in `root`; `whole`: every change of its branch, marked as reviewed or not. */
+export const reviewChanges = (root: string, whole: boolean) => call<Changes>("review_changes", { root, whole });
 /**
  * Marks as reviewed what `reviewChanges` gave and the screen showed: `head` and the uncommitted `files` as shown. Only
  * what was shown is marked; what changed or came after stays to be read. Rejects a `head` that is not `HEAD` or one of

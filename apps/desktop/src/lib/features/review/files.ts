@@ -21,9 +21,16 @@ export const isOfLane = ({ matches, changed }: DocEntry): boolean => matches || 
 export const hasView = ({ changes, docs }: Pick<LaneReview, "changes" | "docs">): boolean =>
   hasCode({ changes }) || docs.some(isOfLane);
 
-export const heading = (base: Base): string => {
+export const heading = (base: Base, whole = false): string => {
+  if (whole) return base.label === null ? "All uncommitted changes" : `Whole branch vs ${base.label}`;
   if (base.unusual) return "Changes to review";
   return base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`;
+};
+
+/** What the switch between what is left to review and the whole branch does next. */
+export const wholeLabel = (base: Base, whole: boolean): string => {
+  if (whole) return "Back to what is left to review";
+  return base.label === null ? "Show all uncommitted" : "Show whole branch";
 };
 
 /** The files in the order they are listed; a group without files is left out. */

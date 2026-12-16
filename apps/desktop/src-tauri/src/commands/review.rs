@@ -2,6 +2,7 @@
 //! the live watch; and the web address a document opens in the browser.
 
 use super::session::{blocking, CommandError};
+use crate::review::changes::changes;
 use crate::review::docs::{
     doc_view, docs, only_code, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
 };
@@ -72,7 +73,27 @@ impl ReviewState {
         let root = checkout_at(root)?.current.root;
         let git = self.git()?;
         let (list, generation) = remembered_listing(&git, &root, &self.reviewed, &mut || {})?;
-        let code = only_code(&git, &root, list.clone())?;
+        self.keep_listed(&git, root, list, generation)
+    }
+
+    /// Every change of the branch of `root`, the ones marked as reviewed too. It only looks: nothing is remembered.
+    pub fn whole_changes(&self, root: &str) -> Result<Changes> {
+        let root = checkout_at(root)?.current.root;
+        let git = self.git()?;
+        let generation = self.reviewed.generation();
+        let list = changes(&git, &root)?;
+        self.keep_listed(&git, root, list, generation)
+    }
+
+    /// Keeps `list` for the documents, and gives it without them.
+    fn keep_listed(
+        &self,
+        git: &Git,
+        root: PathBuf,
+        list: Changes,
+        generation: u64,
+    ) -> Result<Changes> {
+        let code = only_code(git, &root, list.clone())?;
         let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
         // A mark that came in since would have cleared this list: it is not kept.
         if self.reviewed.generation() == generation {
@@ -206,9 +227,17 @@ pub async fn review_repos(folders: Vec<String>) -> Result<Vec<Option<Repo>>, Com
 pub async fn review_changes(
     state: State<'_, ReviewState>,
     root: String,
+    whole: bool,
 ) -> Result<Changes, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.changes(&root)).await
+    blocking(move || {
+        if whole {
+            state.whole_changes(&root)
+        } else {
+            state.changes(&root)
+        }
+    })
+    .await
 }
 
 #[tauri::command]

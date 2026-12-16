@@ -130,7 +130,7 @@
 
 <!-- Not `disabled`: that would drop the keyboard while it marks. -->
 {#snippet markButton()}
-  <button type="button" class="mark" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>
+  {#if !review.whole}<button type="button" class="mark" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>{/if}
 {/snippet}
 
 <div
@@ -145,7 +145,7 @@
   {#if changes && withCode}
     <section class="changes" class:hidden={hideCode} inert={hideCode} aria-label="Review" bind:this={area}>
       <header>
-        <h1>{heading(changes.base)}</h1>
+        <h1>{heading(changes.base, review.whole)}</h1>
         {#if review.loading}<span class="loading" role="status">Loading…</span>{/if}
         {#if total.added + total.removed > 0}
           <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
@@ -164,7 +164,7 @@
     </section>
   {/if}
   {#if !withCode && problem}<p class="problem solo-problem" role="alert">{problem}</p>{/if}
-  {#if !withCode && changes && changes.documents.length > 0}<header class="solo-mark">{@render markButton()}</header>{/if}
+  {#if !withCode && !review.whole && changes && changes.documents.length > 0}<header class="solo-mark">{@render markButton()}</header>{/if}
   {#if split}
     <Divider
       orientation="vertical"
