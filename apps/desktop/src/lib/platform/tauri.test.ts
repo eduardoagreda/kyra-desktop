@@ -28,7 +28,10 @@ const {
   onToggleReview,
   preferencesSave,
   reviewChanges,
+  reviewDoc,
+  reviewDocs,
   reviewFile,
+  reviewForget,
   reviewRepos,
   reviewUnwatch,
   reviewWatch,
@@ -190,12 +193,20 @@ describe("review commands", () => {
     await reviewChanges("/r");
     await reviewFile("/r", "HEAD", "b.ts", "a.ts");
     await reviewFile("/r", "HEAD", "b.ts", null);
+    await reviewDocs("l1", "/r");
+    await reviewDoc("l1", "/r", "HEAD", "odd/a.md", "odd/b.md", "main");
+    await reviewDoc("l1", "/r", "HEAD", "odd/a.md", null, "worktree");
+    await reviewForget("l1");
     await reviewUnwatch();
     expect(invoke.mock.calls).toEqual([
       ["review_repos", { folders: ["/r", "/s"] }],
       ["review_changes", { root: "/r" }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: "a.ts" }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: null }],
+      ["review_docs", { laneId: "l1", root: "/r" }],
+      ["review_doc", { laneId: "l1", root: "/r", base: "HEAD", path: "odd/a.md", oldPath: "odd/b.md", source: "main" }],
+      ["review_doc", { laneId: "l1", root: "/r", base: "HEAD", path: "odd/a.md", oldPath: null, source: "worktree" }],
+      ["review_forget", { laneId: "l1" }],
       ["review_unwatch", undefined],
     ]);
   });

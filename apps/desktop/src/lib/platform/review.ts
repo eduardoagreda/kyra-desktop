@@ -57,3 +57,32 @@ export type FileView =
   | { kind: "binary" }
   /** Neither on disk nor in the base. */
   | { kind: "gone" };
+
+/** The checkout a document is read from: the reviewed one, or the main one. */
+export type DocSource = "worktree" | "main";
+
+export type DocEntry = {
+  /** Relative to the checkout, in composed Unicode form. */
+  path: string;
+  /** Where the branch renamed it from. */
+  oldPath: string | null;
+  source: DocSource;
+  /** Names this branch or worktree, or shares its SOL number. */
+  matches: boolean;
+  /** ms since the epoch; null for a versioned document the branch did not touch. */
+  recentMs: number | null;
+  /** Git ignores it here, and the main checkout lacks it or holds an older, different copy. */
+  notInMain: boolean;
+  /** Changes whenever the copies on disk do. */
+  stamp: string;
+};
+
+/** What a document is compared with: the base, the main checkout's copy, the worktree's, or what was seen at first open. */
+export type Against = "base" | "main" | "worktree" | "opened";
+
+export type DocView = {
+  text: string;
+  /** Null: nothing to compare with, so nothing is highlighted. An empty text: the document is all new. */
+  before: string | null;
+  against: Against | null;
+};
