@@ -273,25 +273,32 @@ test("the open file stays, stale, when it no longer has changes", async () => {
   expect(h.lane()).toMatchObject({ file: { view: text("back"), stale: false }, unseen: [] });
 });
 
-test.each<[string, (h: ReturnType<typeof harness>) => void]>([
-  ["closing", (h) => (h.review.toggle("a"), h.review.show(null, null))],
-  ["switching lanes", (h) => h.review.show("b", "/x")],
-])("%s lets go of an open file only when there are no changes left", async (_, leave) => {
+test("when changes come back, the file that was open is at its place if it is among them", async () => {
   const h = harness();
   await h.opened([entry("a.ts"), entry("b.ts")]);
+  void h.review.openFile("b.ts");
+  await h.answerFile(text(...body));
+  h.review.scrolled(30 * ROW_PX);
+  for (let i = 0; i < 2; i++) {
+    await h.notify();
+    await h.answerList(list([]));
+  }
   await h.notify();
-  await h.answerList(list([entry("b.ts")]));
-  leave(h);
-  expect(h.lane().file).toMatchObject({ stale: true });
+  await h.answerList(list([entry("a.ts"), entry("b.ts", { stamp: "2" })]));
+  await h.answerFile(text("+new", ...body));
+  expect(h.lane()).toMatchObject({ file: { file: { path: "b.ts" }, stale: false, scrollTop: 31 * ROW_PX }, unseen: ["a.ts"] });
+});
 
-  const none = harness();
-  await none.opened([entry("a.ts")]);
-  await none.notify();
-  await none.answerList(list([]));
-  none.review.visible(false);
-  expect(none.lane().file).toMatchObject({ stale: true });
-  leave(none);
-  expect(none.lane()).toMatchObject({ changes: { files: [] }, file: null });
+test("when only other changes come back, the first of them opens", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  await h.notify();
+  await h.answerList(list([]));
+  await h.notify();
+  await h.answerList(list([entry("b.ts"), entry("c.ts")]));
+  expect(h.lane()).toMatchObject({ file: null, loading: true });
+  await h.answerFile(text("x"));
+  expect(h.lane()).toMatchObject({ file: { file: { path: "b.ts" }, stale: false }, unseen: ["c.ts"] });
 });
 
 test("a file missing for a moment comes back at the same place", async () => {

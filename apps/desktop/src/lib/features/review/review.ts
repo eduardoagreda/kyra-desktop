@@ -186,7 +186,10 @@ export function createReview(
       }
     }
     if (memory.asked !== null && !now.has(memory.asked)) memory.asked = null;
-    const file = before.file && { ...before.file, stale: !now.has(before.file.file.path) };
+    const stale = before.file !== null && !now.has(before.file.file.path);
+    // Without changes the file is not on screen, only remembered: when others come back without it, nobody is reading it.
+    const forgotten = stale && before.changes?.files.length === 0 && changes.files.length > 0;
+    const file = before.file && !forgotten ? { ...before.file, stale } : null;
     // Always, though nothing in its entry changed: a submodule changes without telling, and the base may have moved.
     s.fileDue = nextFile({ ...before, changes, file }, memory) !== undefined;
     update(s.laneId, { changes, file, problem: s.fileDue ? before.problem : null });
@@ -271,12 +274,6 @@ export function createReview(
     update(s.laneId, {});
   }
 
-  /** Nobody is reading the open file of a lane that is left: without changes there is nothing to come back to. */
-  function leave(laneId: string) {
-    const lane = state.lanes[laneId];
-    if (lane?.file && lane.changes?.files.length === 0) update(laneId, { file: null });
-  }
-
   /** Makes the session match what is on screen. */
   function sync() {
     const root = onScreen?.root ?? null;
@@ -312,9 +309,7 @@ export function createReview(
 
     /** The lane on screen and the checkout it reviews; null root: not a git repository. */
     show(laneId: string | null, root: string | null) {
-      const before = onScreen?.laneId;
       onScreen = laneId === null ? null : { laneId, root };
-      if (before !== undefined && before !== laneId) leave(before);
       const lane = laneId === null ? undefined : state.lanes[laneId];
       // What was read in another checkout says nothing about this one.
       if (lane && (lane.root !== root || (root === null && lane.problem === null))) {
