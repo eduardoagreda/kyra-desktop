@@ -10,7 +10,7 @@ Rama: `FEATURE-Kyra_linux` desde `main`. Entrega: merge local a `main`, sin push
 - **S3** Abrir enlaces, encontrar git y las carpetas de datos siguen las costumbres de Linux (`xdg-open`, `PATH`, XDG).
 - **S4** Atajos que no pisen los de la terminal (Ctrl+D, Ctrl+W, Ctrl+L). Los elige el autor.
 - **S5** La revisión en vivo funciona con el límite de carpetas vigiladas de Linux, o dice que no puede.
-- **S6** Un `.deb` instalable, con el servicio de sesiones dentro. AppImage queda fuera: el servicio viviría en un montaje que desaparece al cerrar la app (supuesto, sin probar).
+- **S6** Un paquete para Arch (`PKGBUILD`) que se compila e instala con `makepkg` en la máquina del autor, con el servicio de sesiones dentro. `.deb` y `.rpm` después; AppImage queda fuera: el servicio viviría en un montaje que desaparece al cerrar la app (supuesto, sin probar).
 - **S7** En macOS todo sigue igual.
 
 ## Tasks
@@ -22,10 +22,12 @@ Rama: `FEATURE-Kyra_linux` desde `main`. Entrega: merge local a `main`, sin push
 | L3 | S3 | Enlaces, git y carpetas | none | inline | pendiente | |
 | L4 | S4 | Atajos | item 3 | inline | espera al autor | |
 | L5 | S5 | Vigilancia con inotify | item 4 | inline | pendiente | |
-| L6 | S6 | Paquete `.deb` | item 5 | inline | pendiente | |
+| L6 | S6 | Paquete para Arch (`PKGBUILD`) | item 5 | inline | pendiente | |
 | L7 | S1, S7 | Prueba en pantalla en Linux y suite en macOS | none | inline | pendiente | |
 
 ## Log
 
 - **L1 (2026-12-16, autor, verbatim):** "Hagamos de una vez la parte de integración con Linux por favor, en lo que pienso en que SOL vamos a probar lo de Kyra Test". Antes: "dime que tanto nos costaría el hecho de tener que hacer que Kyra pueda compilarse con Linux?"
+- **L2 (2026-12-16, autor, verbatim):** "Este es la distro y el procesador: Garuda Linux con Hyprland y AMD Ryzen 7 5800H". Garuda se basa en Arch: no usa `.deb`, es x86_64, y Hyprland es Wayland en mosaico. S6 pasa de `.deb` a `PKGBUILD`. La prueba en pantalla tiene que cubrir Wayland, no solo X11.
+- **L3 (2026-12-16):** en Ubuntu 24.04 ARM, `kyra-gitdir`, `kyra-protocol` y `kyra-sessiond` compilan y pasan sus pruebas. La app tenía un error de compilación (`siginfo_t::si_pid`), corregido.
 - **Siguiente paso:** compilar en Ubuntu y anotar lo que falla.
