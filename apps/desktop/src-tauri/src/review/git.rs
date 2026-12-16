@@ -74,12 +74,14 @@ const CAUSES: [(&str, &str); 11] = [
     ),
 ];
 
+/// A path is only itself: no `*`, no `:(top)` magic. `check-ignore` refuses it.
+const LITERAL: &str = "--literal-pathspecs";
+
 /// Placed before every subcommand.
 const GLOBAL_ARGS: [&str; 17] = [
     "--no-optional-locks",
     "--no-pager",
-    // A path is only itself: no `*`, no `:(top)` magic.
-    "--literal-pathspecs",
+    LITERAL,
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -269,7 +271,10 @@ impl Git {
         let (at, sub) = subcommand(args);
         let mut command = Command::new(&self.bin);
         let (before, after) = args.split_at((at + 1).min(args.len()));
-        command.args(GLOBAL_ARGS).args(before);
+        let global = GLOBAL_ARGS
+            .iter()
+            .filter(|arg| sub != "check-ignore" || **arg != LITERAL);
+        command.args(global).args(before);
         if DIFFING.contains(&sub) {
             command.args(["--no-ext-diff", "--no-textconv"]);
         }
