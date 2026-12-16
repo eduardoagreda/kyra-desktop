@@ -82,7 +82,7 @@
   onfocusout={followFocus}
 >
   {#each placed as group (group.title)}
-    <h3>{group.title}</h3>
+    <h3>{group.title} · {group.files.length}</h3>
     <ul style:height="{group.files.length * LIST_ROW_PX}px">
       {#each drawnFiles(group.files.length, top - group.start, height, group.focused) as row (group.files[row].path)}
         {@const file = group.files[row]}
