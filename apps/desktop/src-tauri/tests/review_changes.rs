@@ -1503,10 +1503,16 @@ fn a_clone_without_all_its_history_is_never_completed() {
         Git::locate_among(&[bin.into()], system, Path::new("/usr/bin/xcode-select"))
     };
     let others = ["/opt/homebrew/bin/git", "/usr/bin/git"].map(only);
-    let gits = [git()].into_iter().chain(others.into_iter().flatten());
+    // Git 2.39, the one of Xcode 16, fails as a whole where a newer one answers "missing".
+    let body = format!(
+        "case \"$*\" in *'cat-file --batch-check'*) echo 'fatal: could not fetch x from promisor remote' >&2; exit 128;; esac\nexec '{}' \"$@\"",
+        git().bin().display()
+    );
+    let old = Git::new(script(tmp.path(), "old", &body), Duration::from_secs(10));
+    let gits = [git(), old].into_iter().chain(others.into_iter().flatten());
     for git in gits {
         let bin = git.bin().display();
-        let list = changes(&git, &root).expect("changes");
+        let list = changes(&git, &root).unwrap_or_else(|error| panic!("{bin}: {error:#}"));
         // An edited rename cannot be told without the old content: it is a file less and a file more.
         let listed: Vec<_> = list.files.iter().map(|f| (&f.path[..], f.kind)).collect();
         let expected = [
