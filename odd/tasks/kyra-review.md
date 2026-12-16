@@ -7,7 +7,7 @@ Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) 
 ## Specs
 
 - **S1 — Código y decisión juntos.** "en una vea el código y en otra el .md en lectura bien para ir guiandome de que se hizo en el código y de donde se tomo como decisión"
-  Aceptación: §5.1. Cmd+R abre y cierra la revisión del carril; la terminal sigue viva y recibe lo que se teclea.
+  Aceptación: §5.1. La revisión aparece sola con el primer cambio y se va cuando no queda ninguno; sin cambios, la terminal se ve completa. Cmd+D la oculta o la muestra, por carril (L34–L36). La terminal sigue viva y recibe lo que se teclea.
 - **S2 — Toda la rama, en archivo completo.** "De hecho si voy con A, porque así veo los cambios completos en el script y puedo analizar si lo que se hace es lo mejor"
   Aceptación: §5.3. Contra la rama principal del repo; lo que no tiene commit va arriba; archivo completo con lo cambiado resaltado. Entero hasta 2 MB por archivo; más grande, solo los cambios con su contexto (L12).
 - **S3 — Dos acomodos.** "Me gusta la B, también la C. Podríamos dejar ambas y activarlas en la configuración de Kyra. Por defecto la B"
@@ -19,13 +19,13 @@ Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) 
 - **S6 — Documentos de los dos checkouts.** "podemos tenerlo en el worktree pero hay que pasarlo siempre a main por eso es que quedó en el checkout principal y los cambios en el worktree ya que los documentos no se envían al repositorio"
   Aceptación: §5.4. Se leen del disco aunque git los ignore; un documento, una entrada; marca "Not in main checkout yet"; Kyra no copia nada.
 - **S7 — En vivo sin mover la lectura.** (diseño §5.5, aprobado por el autor; sin cita propia)
-  Aceptación: se actualiza solo; la vista nunca salta; no estorba al `git` del agente; solo vigila con la revisión abierta.
+  Aceptación: se actualiza solo; la vista nunca salta; no estorba al `git` del agente; solo vigila el carril en pantalla, y nada con la revisión o la ventana ocultas (L36).
 - **S8 — La app usa el git instalado.** "Sí, vamos con la app usando el git instalado"
   Aceptación: §4 y §5.5. Kyra es de solo lectura sobre los repos.
 - **S9 — Sesiones perdidas en gris.** "Lo dejamos así de momento y lo generamos para el plan 2. Esto por que es una forma de retomar la información"
   Aceptación: §5.7. Solo lectura, con su carpeta y ×; se quedan hasta que el autor las quite.
 - **S10 — Ligera.** "no quieero sobre saturar mi mac que sólo tiene 8 gb en ram"
-  Aceptación: §3. Casos 1 y 3 de `docs/perf/ram-baseline.md` dentro de +15 % sin abrir la revisión; la revisión abierta se mide y registra.
+  Aceptación: §3. Casos 1 y 3 de `docs/perf/ram-baseline.md` dentro de +15 %. Desde L36 la revisión está activa en el carril en pantalla, así que se mide con ella; con cambios a la vista se mide y registra aparte.
 - **S11 — Pendientes menores del Plan 1.** (`kyra-foundation` L73)
   Aceptación: §5.8. Reiniciar el proceso de sesiones solo con permiso del autor: cierra sus terminales.
 
@@ -41,7 +41,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T3b | S2, S8 | Corregir los avisos de la revisión nativa y los menores de T2 y T3 | item 4 (procesos y esperas) | delegada | hecha; revisión nativa aprobada | `68a0873`, `e064507`, `0f0e8eb`, `eafed71`, `4e1cef2`, `5c5b08e`, `0b9b841`, `8ddd85a`, `75004de`, `7f5d0dc`, `373755e`, `b0b4eea` |
 | T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | hecha; revisión nativa aprobada | `0d017fe`, `5da1284`, `996b57f`, `3378f10`, `cbca8bf` |
 | T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | hecha; revisión nativa aprobada | `a8b65a1`, `a2f6716`, `692b03f`, `5cf92b5`, `9c9b518`, `3f56d37`, `4d972a9`, `020ac60`, `220dcd0`, `59509de` |
-| T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | pendiente | |
+| T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | hecha; revisión nativa aprobada | `8e8a5a4`, `b2be33d`, `b5a33ca`, `b6cfc8b`, `7b546a1`, `ffcf730`, `e37dbf2`, `414f70a`, `b84fd55`, `3b8df5d`, `48b738d`, `36c5339`, `4352dce`, `5e72dd8`, `5365cd3`, `70af9b9`, `8448721` |
 | T7 | S6 | Task 7: documentos de ambos checkouts | none | delegada | pendiente | |
 | T8 | S1, S6 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
 | T9 | S5 | Task 9: seguir el worktree | none | delegada | pendiente | |
@@ -86,4 +86,9 @@ Pronóstico: ~3,500 líneas escritas. La integración es un merge local a `main`
 - **L30 (2026-12-15):** T1–T4 integradas en `main` con un merge local (`2f7fba8`). T5 en `FEATURE-Kyra_review_controller`.
 - **L31 (2026-12-15):** T5 cerrada. Su revisor encontró que la vista saltaba cuando una misma actualización traía ediciones arriba y abajo de lo que se lee: la regla del plan (el mismo texto más cercano) confundía líneas repetidas. Ahora las líneas se alinean; en los últimos 150 commits las líneas mal ubicadas bajaron de 3,994 a 157 de 92,224. Revisión nativa aprobada en 2 tramos (`940f15d`, `07d1fa4`), cada uno autorizado por el autor. 256 pruebas de interfaz y 360 de Rust en verde. Pasan a T6 tres mejoras de pruebas.
 - **L32 (2026-12-15, autor, verbatim):** "sí, haz el merge de cada tarea al cerrarla". Cada tarea cerrada (revisor y revisión nativa aprobados, pruebas en verde) se integra a `main` con un merge local sin volver a preguntar. Crear o reemplazar el `Kyra.app` y reiniciar el servicio de sesiones siguen pidiendo permiso aparte.
-- **Siguiente paso:** T6, en una rama nueva desde `main`. Al integrar T9, el `Kyra.app` de prueba.
+- **L33 (2026-12-15, autor, verbatim):** "Si me gustó lo que ví en las imagenes". Aprueba el aspecto de la pantalla de T6, visto en capturas.
+- **L34 (2026-12-15, autor, verbatim):** "Sólo cuando no hay código generado no me gusta que se vean las divisiones entre código, texto del .md y el terminal con claude"; y al ver la primera versión: "No me parece, sino tiene cambios se recoré el terminal, y diga no changes, porque sino hay cambios debería de verse el terminal como siempre". Sin cambios, la revisión no ocupa lugar.
+- **L35 (2026-12-15, autor, verbatim):** "Y si sí hay cambios, debería de verse como se muestra en con changes".
+- **L36 (2026-12-15, autor, verbatim):** "Porque en sí, lo de cmd+r lo veo más o menos, ya que para mi significa que está recargando o refrescando la pantalla"; y sobre la propuesta: "sí, que aparezca solo y con Cmd+D para ocultarlo y abrirlo en dado caso que hayan cambios que oculté y no terminé de revisar". Cmd+D reemplaza a Cmd+R, y la revisión queda activa desde el principio en cada carril. Cambia S1, S7 y S10.
+- **L37 (2026-12-15):** T6 cerrada, con cuatro rondas de corrección y aprobada por su revisor en `8448721`. El único hallazgo importante: al cambiar de archivo y cerrar la revisión, el teclado no volvía a la terminal. El color usa Shiki en un proceso aparte (Web Worker), porque cargarlo en la página la trababa unos 600 ms. La lista dibuja solo los archivos visibles: con 20,000 archivos, abrirla pasó de 2,094 a 35 ms. El autor probó Cmd+D a mano en una Kyra de prueba: "Si logré apretar cmd+D y funcionó". Revisión nativa en 6 tramos (`0e23b26`, `eea1d05`, `425993a`, `5e16dbc`, `51fd88a`, `6a98fd8`), cada uno autorizado por el autor: aprobados, sin hallazgos que obliguen a corregir; los avisos que pedían un cambio se corrigieron en la misma tarea, salvo uno que pasa a T8 (si git tarda mucho en la primera lectura, Cmd+D no muestra nada hasta que responde). 349 pruebas de interfaz y 361 de Rust en verde. Para la revisión final: copiar un tramo más largo que lo dibujado copia solo lo visible; al reabrir Kyra, la terminal puede cambiar de tamaño dos veces; tras pasar a otro repo, la lista anterior se ve hasta que git responde; cancelar el diálogo de salir deja el teclado sin destino (ya era así).
+- **Siguiente paso:** T7, en una rama nueva desde `main`. Antes de T8, preguntar al autor si la revisión también aparece cuando hay un `.md` para leer y todavía no cambió código. Al integrar T9, el `Kyra.app` de prueba.

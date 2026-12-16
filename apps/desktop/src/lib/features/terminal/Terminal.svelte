@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { terminalFont, terminalTheme } from "../../platform/theme";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
+  import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
   import { lineJump, wordJump } from "./keys";
   import { createTerminalSession } from "./session";
@@ -17,6 +18,10 @@
   }: { sessionId: string; exited: boolean; onExited: (code: number | null) => void } = $props();
 
   let host: HTMLDivElement;
+  let focusTerminal = () => {};
+
+  export const focus = () => focusTerminal();
+
   let problem = $state<string | null>(null);
   let finished = $state<string | null>(null);
   let restoring = $state(false);
@@ -27,7 +32,10 @@
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    fit.fit();
+    const fitToHost = () => {
+      if (fitWhenVisible({ width: host.clientWidth, height: host.clientHeight })) fit.fit();
+    };
+    fitToHost();
 
     const session = createTerminalSession({
       terminal: {
@@ -62,11 +70,12 @@
     const input = term.onData((data) => session.type(encodeInput(data)));
     const binary = term.onBinary((data) => session.type(encodeBinary(data)));
     const resize = term.onResize(({ cols, rows }) => session.resize(cols, rows));
-    const observer = new ResizeObserver(() => fit.fit());
+    const observer = new ResizeObserver(fitToHost);
     observer.observe(host);
 
     session.start();
     term.focus();
+    focusTerminal = () => term.focus();
 
     return () => {
       session.dispose();
@@ -96,6 +105,8 @@
     position: relative;
     height: 100%;
     min-width: 0;
+    /* A shorter terminal leaves xterm's input where the cursor was, and typing would scroll the page down to it. */
+    overflow: clip;
     background: var(--k-canvas);
   }
   .screen {

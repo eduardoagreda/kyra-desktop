@@ -344,12 +344,12 @@ export function keepPlace(before: Line[], after: Line[], scrollTop: number): num
 
 **Interfaces:**
 - Consumes: `createReview`, `visibleRows`, `nextChange`, `previousChange`.
-- Produces: menu id and event `toggle-review` (`CmdOrCtrl+R`, item "Review" in a new "View" submenu), wrapper `onToggleReview`; `fitWhenVisible(size: { width: number; height: number }): boolean`; `tokenize(code: string, path: string): Promise<Token[][] | null>` with `Token = { text: string; color: string }`, null for an unknown language.
+- Produces: menu id and event `toggle-review` (`CmdOrCtrl+D`, item "Review" in a new "View" submenu), wrapper `onToggleReview`; `fitWhenVisible(size: { width: number; height: number }): boolean`; `tokenize(code: string, path: string): Promise<Token[][] | null>` with `Token = { text: string; color: string }`, null for an unknown language.
 
 - [ ] **Step 1: Write the failing tests:**
 
 ```rust
-fn exactly_one_review_item_is_bound_to_cmd_r_and_asks_the_frontend()     // as its siblings in menu.rs
+fn exactly_one_review_item_is_bound_to_cmd_d_and_asks_the_frontend()     // as its siblings in menu.rs
 ```
 ```ts
 "a hidden terminal is not fitted"            // 0×0, 0×300, 800×0 → false; 800×136 → true
@@ -362,7 +362,7 @@ fn exactly_one_review_item_is_bound_to_cmd_r_and_asks_the_frontend()     // as i
 - [ ] **Step 3:** Implement the menu item, `fitWhenVisible` (used in the `ResizeObserver` and the first fit) and `highlight.ts`: dynamic imports of `shiki/core`, `shiki/engine/javascript`, one theme and each language on first use. Token colors are Shiki's theme; every other color comes from the palette.
 - [ ] **Step 4:** Build the components. The `Terminal` keeps its place in the DOM and only its grid area changes, so opening a review never remounts it. Copy: header `Changes vs <label>`, or `Uncommitted changes` with no label; groups `Uncommitted` and `Committed on this branch`; `Binary file`; `Large file: only the changes are shown`; `No changes`; `This file no longer has changes`. Removed lines show without syntax color. Previous/next change are buttons with `aria-label`s. The terminal strip is 136 px plus padding (8 rows). The document area stays empty.
 - [ ] **Step 5:** Run `pnpm vitest run`, `pnpm check` and `cargo test -p kyra-desktop`. Expected: PASS, 0 errors.
-- [ ] **Step 6:** Run `pnpm tauri dev` against a temporary `KYRA_HOME` on a scratch repo. Check: Cmd+R opens and closes; typing still reaches the terminal right after opening; an edit made from the terminal appears without moving the view; a 20,000-line file scrolls smoothly.
+- [ ] **Step 6:** Run `pnpm tauri dev` against a temporary `KYRA_HOME` on a scratch repo. Check: the review appears by itself with the first change; Cmd+D hides and shows it; typing still reaches the terminal meanwhile; an edit made from the terminal appears without moving the view; a 20,000-line file scrolls smoothly.
 - [ ] **Step 7: Commit** `feat(review): show a branch's changes beside the terminal`
 
 ### Task 7: Documents from both checkouts
@@ -454,6 +454,7 @@ export function renderMermaid(id: string, source: string): Promise<{ svg: string
 ```
 
 - `LaneReview` gains `docs: DocEntry[]`, `doc: { entry: DocEntry; view: DocView; scrollTop: number; chosen: boolean } | null`, `unseenDocs: string[]`; `ReviewBackend` gains `docs` and `doc`; the controller gains `openDoc(path)`.
+- **Decided in T6 (author, L34–L36):** with nothing to show, the terminal keeps all the space; the review appears by itself and Cmd+D hides or shows it. `hasCode` (`files.ts`) is the only rule for that. Carried from T6: while git's first answer is slow, Cmd+D shows nothing (`space.ts:61`), and after a `cd` to another checkout the old files stay without a sign; show a pending notice for both. **Ask the author before starting:** does the review also appear when there is a `.md` to read but no code has changed?
 - `open_url(url: String)` accepts only `http`/`https` and runs `/usr/bin/open`.
 
 A block is one top-level markdown-it token group, cut by `token.map`; each list item and table row is compared on its own. It is changed when its source text is not among `before`'s blocks, counted with repetition. With `before == null` nothing is changed.
@@ -647,8 +648,8 @@ fn a_restart_by_someone_else_is_still_reported()                // new serving p
 - Modify: `docs/perf/ram-baseline.md`
 
 - [ ] **Step 1:** Run every check from Global Constraints. Expected: all PASS.
-- [ ] **Step 2:** Build the signed bundle. With the author, measure cases 1 and 3 (no review opened) with `scripts/measure-ram.sh`. Expected: at most 119 MB and 278 MB.
-- [ ] **Step 3:** Measure and record the new cases "review open in `icarus-api`" and "the same, after closing the review". They become the baseline.
+- [ ] **Step 2:** Build the signed bundle. With the author, measure cases 1 and 3 (the review is on by itself since T6, L36; use a checkout without changes) with `scripts/measure-ram.sh`. Expected: at most 119 MB and 278 MB.
+- [ ] **Step 3:** Measure and record the new cases "review on screen in `icarus-api`" and "the same, after hiding it with Cmd+D". They become the baseline.
 - [ ] **Step 4:** Ask the author before installing in `/Applications` and before restarting the session service: the restart closes their terminals. Task 12's daemon half is live only after it.
 - [ ] **Step 5:** The author's check (§7): open `claude` in a main checkout, let the agent create a worktree, and see the code and its decision without choosing anything.
 - [ ] **Step 6: Commit** `docs(perf): record the RAM of an open review`
