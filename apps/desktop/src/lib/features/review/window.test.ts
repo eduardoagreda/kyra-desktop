@@ -21,6 +21,10 @@ test("only the rows on screen are drawn, with some to spare on each side", () =>
   expect(visibleRows(1000, 100 * ROW_PX + 1, 10 * ROW_PX, 0)).toEqual({ from: 100, to: 111 });
 });
 
+test("rows of another height are counted by it", () => {
+  expect(visibleRows(1000, 100 * 22, 10 * 22, 5, 22)).toEqual({ from: 95, to: 115 });
+});
+
 test("the rows to draw never leave the file", () => {
   expect(visibleRows(0, 500, 300)).toEqual({ from: 0, to: 0 });
   expect(visibleRows(20, -50, 10 * ROW_PX, 0)).toEqual({ from: 0, to: 10 });

@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { ChangedFile } from "../../platform/review";
-  import { groups, nameParts } from "./files";
+  import { tick, untrack } from "svelte";
+  import { drawnFiles, groups, LIST_ROW_PX, nameParts, scrollToShow } from "./files";
+  import { isHeld } from "./focus";
 
   let {
     files,
@@ -19,19 +21,65 @@
   const KINDS = { added: "new", deleted: "deleted", renamed: "renamed", modified: null };
 
   let list: HTMLElement;
+  let top = $state(0);
+  let height = $state(0);
+  let focusedPath = $state<string | null>(null);
+
+  /** The groups, and how far below the top of the list the first file of each one is. */
+  const placed = $derived.by(() => {
+    let end = 0;
+    return groups(files).map((group) => {
+      const start = end + LIST_ROW_PX;
+      end = start + group.files.length * LIST_ROW_PX;
+      return { ...group, start, focused: group.files.findIndex((file) => file.path === focusedPath) };
+    });
+  });
+
+  function show(path: string) {
+    for (const { start, files } of placed) {
+      const row = files.findIndex((file) => file.path === path);
+      if (row >= 0) list.scrollTop = scrollToShow(start + row * LIST_ROW_PX, list.scrollTop, list.clientHeight);
+    }
+    top = list.scrollTop;
+  }
   // Only when another file opens: while the list is being looked at, nothing moves it.
   $effect(() => {
-    if (openPath !== null) list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+    if (openPath !== null) untrack(() => show(openPath));
   });
+
+  function followFocus(event: FocusEvent) {
+    // On its way out the focus is nowhere, and the file it goes to must not be removed meanwhile. When the whole
+    // window loses it, it goes to nobody and the file still has it.
+    const to = event.type === "focusin" ? event.target : (event.relatedTarget ?? document.activeElement);
+    focusedPath = to instanceof HTMLElement && list?.contains(to) ? (to.dataset.path ?? null) : null;
+  }
+  /** Gives the focus to a file, which may not be drawn yet, unless something takes it first. */
+  export async function focus(path: string) {
+    show(path);
+    await tick();
+    if (isHeld(document)) return;
+    const buttons = Array.from(list?.querySelectorAll<HTMLElement>("[data-path]") ?? []);
+    buttons.find((button) => button.dataset.path === path)?.focus({ preventScroll: true });
+  }
 </script>
 
-<nav class="files" aria-label="Changed files" bind:this={list}>
-  {#each groups(files) as group (group.title)}
+<nav
+  class="files"
+  aria-label="Changed files"
+  style:--row="{LIST_ROW_PX}px"
+  bind:this={list}
+  bind:clientHeight={height}
+  onscroll={() => (top = list?.scrollTop ?? 0)}
+  onfocusin={followFocus}
+  onfocusout={followFocus}
+>
+  {#each placed as group (group.title)}
     <h3>{group.title}</h3>
-    <ul>
-      {#each group.files as file (file.path)}
+    <ul style:height="{group.files.length * LIST_ROW_PX}px">
+      {#each drawnFiles(group.files.length, top - group.start, height, group.focused) as row (group.files[row].path)}
+        {@const file = group.files[row]}
         {@const { folder, name } = nameParts(file.path)}
-        <li>
+        <li style:top="{row * LIST_ROW_PX}px" aria-setsize={group.files.length} aria-posinset={row + 1}>
           <!-- A click leaves the focus in the terminal. -->
           <button
             data-path={file.path}
@@ -64,22 +112,29 @@
     font: 12px ui-monospace, monospace;
   }
   h3 {
+    box-sizing: border-box;
+    height: var(--row);
     margin: 0;
     padding: 6px 10px 3px;
     color: var(--k-muted);
     font: 600 11px system-ui, sans-serif;
   }
   ul {
+    position: relative;
     list-style: none;
     margin: 0;
     padding: 0;
+  }
+  li {
+    position: absolute;
+    width: 100%;
   }
   button {
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
-    height: 22px;
+    height: var(--row);
     padding: 0 10px 0 0;
     border: 0;
     background: transparent;
