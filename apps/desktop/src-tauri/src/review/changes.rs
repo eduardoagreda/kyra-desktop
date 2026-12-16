@@ -58,6 +58,8 @@ pub struct Base {
     pub commit: String,
     /// `None`: only uncommitted changes are shown.
     pub label: Option<String>,
+    /// The base is the one Kyra remembered, not the usual one (the merge base with the main branch, or `HEAD` on it).
+    pub unusual: bool,
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
@@ -87,12 +89,14 @@ pub struct ChangedFile {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Changes {
     pub base: Base,
+    /// The commit that was listed (`HEAD`); `None` in a repo without commits.
+    pub head: Option<String>,
     /// Sorted by path.
     pub files: Vec<ChangedFile>,
 }
 
 /// The id of the commit `reference` names. "Missing" is an answer; a git that cannot run is an error.
-fn commit_id(git: &Git, root: &Path, reference: &str) -> Result<Option<String>> {
+pub(super) fn commit_id(git: &Git, root: &Path, reference: &str) -> Result<Option<String>> {
     let spec = format!("{reference}^{{commit}}");
     let out = git.run_with(
         root,
@@ -103,7 +107,7 @@ fn commit_id(git: &Git, root: &Path, reference: &str) -> Result<Option<String>> 
     Ok(text(out))
 }
 
-fn text(bytes: Vec<u8>) -> Option<String> {
+pub(super) fn text(bytes: Vec<u8>) -> Option<String> {
     let text = String::from_utf8_lossy(&bytes).trim().to_owned();
     (!text.is_empty()).then_some(text)
 }
@@ -133,15 +137,28 @@ fn main_ref(git: &Git, root: &Path) -> Result<Option<String>> {
 }
 
 pub fn base(git: &Git, root: &Path) -> Result<Base> {
+    usual(git, root).map(|(base, _)| base)
+}
+
+/// The usual base, and the commit `HEAD` names (`None` in a repo without commits).
+pub(super) fn usual(git: &Git, root: &Path) -> Result<(Base, Option<String>)> {
     let Some(head) = commit_id(git, root, "HEAD")? else {
-        return Ok(Base {
+        let empty = Base {
             commit: empty_tree(git, root)?,
             label: None,
-        });
+            unusual: false,
+        };
+        return Ok((empty, None));
     };
+    let base = usual_from(git, root, &head)?;
+    Ok((base, Some(head)))
+}
+
+fn usual_from(git: &Git, root: &Path, head: &str) -> Result<Base> {
     let only_loose = || Base {
-        commit: head.clone(),
+        commit: head.to_owned(),
         label: None,
+        unusual: false,
     };
     let Some(main) = main_ref(git, root)? else {
         return Ok(only_loose());
@@ -150,7 +167,7 @@ pub fn base(git: &Git, root: &Path) -> Result<Base> {
     if current.as_deref() == Some(main.as_str()) {
         return Ok(only_loose());
     }
-    let merge_base = git.run_with(root, &["merge-base", &head, &main], &[], &[0, 1])?;
+    let merge_base = git.run_with(root, &["merge-base", head, &main], &[], &[0, 1])?;
     let Some(commit) = text(merge_base) else {
         return Ok(only_loose());
     };
@@ -161,11 +178,17 @@ pub fn base(git: &Git, root: &Path) -> Result<Base> {
     Ok(Base {
         commit,
         label: Some(label.to_owned()),
+        unusual: false,
     })
 }
 
 pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
-    let base = base(git, root)?;
+    let (base, head) = usual(git, root)?;
+    list(git, root, base, head)
+}
+
+/// What changed since `base`, up to what is on disk.
+pub(super) fn list(git: &Git, root: &Path, base: Base, head: Option<String>) -> Result<Changes> {
     let untracked = untracked_paths(git, root)?;
     let started = SystemTime::now();
     let loose = uncommitted_paths(git, root, &untracked)?;
@@ -222,7 +245,7 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Changes { base, files })
+    Ok(Changes { base, head, files })
 }
 
 /// Lines added and removed; `None` where git says binary.
@@ -889,7 +912,7 @@ fn count_lines(bytes: &[u8]) -> Option<u32> {
 }
 
 /// "<mtime ns>:<size>" of the entry itself (a link is not followed), or "gone".
-fn stamp(path: &Path) -> String {
+pub(super) fn stamp(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             let nanos = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
