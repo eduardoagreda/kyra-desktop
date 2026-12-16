@@ -10,7 +10,7 @@ import ReviewArea from "./ReviewArea.svelte";
 const entry = (path: string, uncommitted = true): ChangedFile => ({
   path, oldPath: null, kind: "modified", uncommitted, added: 1, removed: 0, stamp: "1",
 });
-const changes = (...files: ChangedFile[]) => ({ base: { commit: "c", label: "main", unusual: false }, head: "h", files });
+const changes = (...files: ChangedFile[]) => ({ base: { commit: "c", label: "main", unusual: false }, head: "h", documents: [], files });
 const open = (path: string): LaneReview["file"] => ({
   file: entry(path),
   view: { kind: "text", partial: false, lines: [{ kind: "add", old: null, new: 1, text: path }] },
@@ -181,7 +181,18 @@ test("with documents and no code they have the whole area, and there is nothing 
   expect(markButtons()).toHaveLength(0);
   expect(document.querySelector(".review.solo")).not.toBeNull();
   expect(document.querySelector("h1")?.textContent).toBe("Plan");
-  expect(document.body.textContent).not.toContain("No documents");
+  expect(document.body.textContent).not.toContain("No feature documents");
+});
+
+test("with only documents changed they can be marked, and the keyboard goes to the document once they are", async () => {
+  const doc = { entry: matching, view: { text: "# Plan", before: null, against: null }, scrollTop: 0, chosen: false };
+  await change({ changes: { ...changes(), documents: [entry("odd/a.md")] }, file: null, docs: [matching], doc });
+  expect(document.querySelector(".changes")).toBeNull();
+  expect(markButtons()).toHaveLength(1);
+  markButtons()[0].focus();
+  await change({ changes: changes(), file: null, docs: [matching], doc });
+  expect(markButtons()).toHaveLength(0);
+  expect(document.activeElement).toBe(document.querySelector("article.doc"));
 });
 
 test("a git problem is still said when the documents have the whole area", async () => {

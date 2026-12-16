@@ -40,7 +40,7 @@
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
   const changes = $derived(review.changes);
-  /** Without code the documents have the whole area, and there is nothing to mark. */
+  /** Without code the documents have the whole area. */
   const withCode = $derived(hasCode(review));
   const openPath = $derived(review.file?.file.path ?? null);
   const unseenPaths = $derived(review.unseen.join("\0"));
@@ -73,7 +73,9 @@
   function placeOfFocus(): Place | null {
     const active = document.activeElement;
     if (active?.closest(".documents") && whole?.contains(active)) return { part: "doc" };
-    if (!(active instanceof HTMLElement) || !area?.contains(active)) return null;
+    if (!(active instanceof HTMLElement) || !whole?.contains(active)) return null;
+    // The button goes when there is nothing left to mark, and the document may stay.
+    if (active.matches("button.mark")) return article() && { part: "doc" };
     const path = active.dataset.path;
     if (path !== undefined) return { part: "list", path };
     return active.closest(".code") && { part: "code" };
@@ -96,6 +98,11 @@
   });
 </script>
 
+<!-- Not `disabled`: that would drop the keyboard while it marks. -->
+{#snippet markButton()}
+  <button type="button" class="mark" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>
+{/snippet}
+
 <div class="review" class:solo={!withCode} bind:this={whole}>
   {#if changes && withCode}
     <section class="changes" aria-label="Review" bind:this={area}>
@@ -105,8 +112,7 @@
         {#if total.added + total.removed > 0}
           <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
         {/if}
-        <!-- Not `disabled`: that would drop the keyboard while it marks. -->
-        <button type="button" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>
+        {@render markButton()}
       </header>
       <div class="list">
         {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
@@ -120,6 +126,7 @@
     </section>
   {/if}
   {#if !withCode && problem}<p class="problem solo-problem" role="alert">{problem}</p>{/if}
+  {#if !withCode && changes && changes.documents.length > 0}<header class="solo-mark">{@render markButton()}</header>{/if}
   <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} />
 </div>
 
@@ -155,6 +162,10 @@
     padding: 0 10px;
     border-bottom: 1px solid var(--k-border);
     font-variant-numeric: tabular-nums;
+  }
+  .solo-mark {
+    flex: none;
+    justify-content: flex-end;
   }
   h1 {
     flex: 1;

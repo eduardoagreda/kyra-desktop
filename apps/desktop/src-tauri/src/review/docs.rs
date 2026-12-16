@@ -358,7 +358,7 @@ fn copy_of(root: &Path, key: &str) -> Option<Found> {
     found_at(root, abs.strip_prefix(root).ok()?.to_str()?)
 }
 
-/// `changes` without what `docs` lists, so nothing is shown twice. What it cannot list, like a deleted document, stays.
+/// `changes` with what `docs` lists moved to `documents`, so nothing is shown twice. What it cannot list, like a deleted document, stays.
 pub fn only_code(git: &Git, root: &Path, mut changes: Changes) -> Result<Changes> {
     let mut documents = changed_docs(&changes);
     if documents.keys().any(|key| !is_document(key, true)) {
@@ -366,8 +366,8 @@ pub fn only_code(git: &Git, root: &Path, mut changes: Changes) -> Result<Changes
         documents.retain(|key, _| is_document(key, tracked.contains(key)));
     }
     documents.retain(|key, _| copy_of(root, key).is_some());
-    changes.files.retain(|file| {
-        file.kind == ChangeKind::Deleted || !documents.contains_key(&composed(&file.path))
+    (changes.documents, changes.files) = changes.files.into_iter().partition(|file| {
+        file.kind != ChangeKind::Deleted && documents.contains_key(&composed(&file.path))
     });
     Ok(changes)
 }

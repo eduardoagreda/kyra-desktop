@@ -40,8 +40,11 @@ export type ChangedFile = {
   stamp: string;
 };
 
-/** What a checkout changed since `base`; `files` are sorted by path. `head`: the commit listed, null without commits. */
-export type Changes = { base: Base; head: string | null; files: ChangedFile[] };
+/**
+ * What a checkout changed since `base`; `files` are sorted by path. `documents` changed too, but are only listed as
+ * documents. `head`: the commit listed, null without commits.
+ */
+export type Changes = { base: Base; head: string | null; files: ChangedFile[]; documents: ChangedFile[] };
 
 /** A file as the screen showed it when the author marked the review as read. */
 export type ShownFile = { path: string; stamp: string };

@@ -5,6 +5,7 @@ use kyra_desktop_lib::review::changes::changes;
 use kyra_desktop_lib::review::docs::{
     doc_view, docs, sol_numbers, Against, DocEntry, DocSource, DocView,
 };
+use kyra_desktop_lib::review::reviewed::Shown;
 use kyra_desktop_lib::review::Git;
 use kyra_gitdir::repo_at;
 use std::fs::{self, File};
@@ -622,4 +623,35 @@ fn a_document_that_cannot_be_read_as_one_stays_in_the_code() {
     symlink("elsewhere.md", wt.join("odd/linked.md")).unwrap();
     assert_eq!(code(&wt), ["odd/gone.md", "odd/linked.md"]);
     assert!(listing(&wt).is_empty());
+}
+
+#[test]
+fn a_mark_takes_the_documents_shown_with_it() {
+    let repo = TestRepo::new();
+    repo.write("odd/plan.md", "# Plan\n");
+    repo.commit("base");
+    let wt = repo.worktree("feature");
+    fs::write(wt.join("odd/plan.md"), "# Plan, edited\n").unwrap();
+    fs::write(wt.join("docs.md"), "# New\n").unwrap();
+    let root = repo_at(&wt).unwrap().current.root;
+    let root = root.to_str().unwrap();
+    let state = ReviewState::default();
+    let list = state.changes(root).unwrap();
+    assert!(list.files.is_empty());
+    let shown: Vec<Shown> = list
+        .documents
+        .iter()
+        .map(|file| Shown {
+            path: file.path.clone(),
+            stamp: file.stamp.clone(),
+        })
+        .collect();
+    assert_eq!(shown.len(), 2);
+    state.mark(root, list.head.as_deref(), &shown).unwrap();
+    assert!(state.changes(root).unwrap().documents.is_empty());
+    assert!(state
+        .docs("a", root)
+        .unwrap()
+        .iter()
+        .all(|doc| !doc.changed));
 }
