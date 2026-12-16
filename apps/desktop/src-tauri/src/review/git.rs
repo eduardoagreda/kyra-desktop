@@ -15,9 +15,18 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-/// Where git lives on a Mac, in order of preference: Homebrew (Apple silicon, Intel), then the system's.
-const CANDIDATES: [&str; 3] = ["/opt/homebrew/bin/git", "/usr/local/bin/git", SYSTEM_GIT];
-/// Present on every Mac. Without the developer tools it is a placeholder that opens Apple's install dialog.
+/// Where git lives, in order of preference. On a Mac: Homebrew (Apple silicon, Intel), then the system's. Elsewhere:
+/// one built by hand, the system's, and NixOS's.
+const CANDIDATES: [&str; 3] = if cfg!(target_os = "macos") {
+    ["/opt/homebrew/bin/git", "/usr/local/bin/git", SYSTEM_GIT]
+} else {
+    [
+        "/usr/local/bin/git",
+        SYSTEM_GIT,
+        "/run/current-system/sw/bin/git",
+    ]
+};
+/// Present on every Mac, where without the developer tools it is a placeholder that opens Apple's install dialog.
 const SYSTEM_GIT: &str = "/usr/bin/git";
 /// `-p` prints the folder of the developer tools, and never opens the dialog.
 const XCODE_SELECT: &str = "/usr/bin/xcode-select";
@@ -149,6 +158,11 @@ impl Git {
     /// The first usable git among the usual places, with a 10 s limit per run.
     pub fn locate() -> Result<Git> {
         let candidates: Vec<PathBuf> = CANDIDATES.iter().map(PathBuf::from).collect();
+        if !cfg!(target_os = "macos") {
+            let bin = candidates.into_iter().find(|path| is_executable(path));
+            let bin = bin.context("git is not installed")?;
+            return Ok(Git::new(bin, TIMEOUT));
+        }
         Git::locate_among(&candidates, Path::new(SYSTEM_GIT), Path::new(XCODE_SELECT))
     }
 
