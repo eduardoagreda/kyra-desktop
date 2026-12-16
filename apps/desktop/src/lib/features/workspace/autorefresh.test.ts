@@ -34,6 +34,8 @@ function setup(sessions: SessionInfo[], fail = false) {
   const notices: string[] = [];
   const backend: WorkspaceBackend = {
     restore: async () => sessions,
+    lost: async () => [],
+    dismiss: async () => {},
     list: async () => {
       calls.push("list");
       if (daemon.down) throw new Error("daemon is down");
@@ -142,6 +144,8 @@ describe("out-of-order listings", () => {
     const pending: ((sessions: SessionInfo[]) => void)[] = [];
     const backend: WorkspaceBackend = {
       restore: async () => [],
+      lost: async () => [],
+      dismiss: async () => {},
       list: () => new Promise((resolve) => pending.push(resolve)),
       create: async () => info("new"),
     kill: async () => Promise.reject(new Error("kill is not part of these tests")),

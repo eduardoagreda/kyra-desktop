@@ -23,6 +23,8 @@ export type LaneEvent =
   | { kind: "created"; info: SessionInfo }
   | { kind: "exited"; id: string; code: number | null }
   | { kind: "lost"; ids: string[] }
+  /** Sessions a stopped session service had running; each comes back once, as a lost lane. */
+  | { kind: "lostListed"; sessions: SessionInfo[] }
   | { kind: "forgotten"; id: string };
 
 function toLane(info: SessionInfo): Lane {
@@ -61,6 +63,10 @@ export function lanesReducer(state: LanesState, ev: LaneEvent): LanesState {
     const forgotten = state.forgotten.includes(ev.id) ? state.forgotten : [...state.forgotten, ev.id];
     return { ...state, lanes: lanesOf(state.lanes, ev), forgotten };
   }
+  if (ev.kind === "lostListed") {
+    const sessions = ev.sessions.filter((info) => !state.forgotten.includes(info.id));
+    return { ...state, lanes: lanesOf(state.lanes, { ...ev, sessions }) };
+  }
   if (ev.kind === "listed") {
     const sessions = ev.sessions.filter((info) => !state.forgotten.includes(info.id));
     return { ...state, lanes: lanesOf(state.lanes, { ...ev, sessions }), listed: true };
@@ -91,6 +97,17 @@ function lanesOf(state: Lane[], ev: LaneEvent): Lane[] {
       );
     case "lost":
       return state.map((lane) => (ev.ids.includes(lane.id) ? { ...lane, status: "lost", foreground: null } : lane));
+    case "lostListed": {
+      // A lane that is already there stays as it is, whatever it is: it was lost before, or it lives.
+      const seen = new Set(state.map((lane) => lane.id));
+      const added: Lane[] = [];
+      for (const info of ev.sessions) {
+        if (seen.has(info.id)) continue;
+        seen.add(info.id);
+        added.push({ ...toLane(info), status: "lost", exitCode: null, liveCwd: null, foreground: null });
+      }
+      return added.length === 0 ? state : [...state, ...added];
+    }
     case "forgotten":
       return state.filter((lane) => lane.id !== ev.id);
   }

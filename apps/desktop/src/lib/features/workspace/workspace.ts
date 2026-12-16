@@ -12,6 +12,10 @@ export type WorkspaceBackend = {
   create: (spec: SpawnSpec) => Promise<SessionInfo>;
   forget: (id: string) => Promise<void>;
   kill: (id: string) => Promise<void>;
+  /** Sessions a stopped session service had running, kept by the app until dismissed; read, never attached. */
+  lost: () => Promise<SessionInfo[]>;
+  /** Removes a lost session for good. */
+  dismiss: (id: string) => Promise<void>;
   /** Agents in front of running sessions, as the daemon detects them. */
   agents: () => Promise<AgentInfo[]>;
   defaults: () => Promise<Defaults>;
@@ -64,10 +68,21 @@ export function createWorkspace(
   const fail = (what: string) => (cause: unknown) =>
     notify(cause instanceof CommandRefused ? cause.message : `${what}: ${describe(cause)}`);
 
-  /** The daemon forgets it first, so a refusal leaves the lane and the view alone. */
-  async function forget(sessionId: string) {
+  /** The lost ones the app keeps come back as lanes that only show what was; said once if they cannot be read. */
+  async function bringBackLost() {
     try {
-      await backend.forget(sessionId);
+      lanes({ kind: "lostListed", sessions: await backend.lost() });
+    } catch (cause) {
+      fail("reading the lost terminals")(cause);
+    }
+  }
+
+  /** The daemon forgets it first, so a refusal leaves the lane and the view alone. A lost lane has nothing in
+   * the daemon: it is dismissed in the app's own list. */
+  async function forget(sessionId: string) {
+    const lost = state.lanes.lanes.find((l) => l.id === sessionId)?.status === "lost";
+    try {
+      await (lost ? backend.dismiss(sessionId) : backend.forget(sessionId));
       set({
         lanes: lanesReducer(state.lanes, { kind: "forgotten", id: sessionId }),
         view: viewReducer(state.view, { kind: "forgotten", sessionId }),
@@ -124,7 +139,9 @@ export function createWorkspace(
         view({ kind: "restored", runningIds: running });
       } catch (cause) {
         fail("restoring sessions")(cause);
+        return;
       }
+      await bringBackLost();
     },
 
     async refresh() {
@@ -200,8 +217,10 @@ export function createWorkspace(
       const live = new Set(sessions.map((info) => info.id));
       const running = new Set(state.lanes.lanes.filter((l) => l.status === "running").map((l) => l.id));
       const ids = before.filter((id) => running.has(id) && !live.has(id));
-      if (ids.length === 0) return;
+      // What this restart replaced in the service's previous list must reach the app's own before another one does.
+      if (ids.length === 0) return bringBackLost();
       lanes({ kind: "lost", ids });
+      await bringBackLost();
       const lost = ids.length === 1 ? "1 terminal from before was lost" : `${ids.length} terminals from before were lost`;
       notify(`Kyra's session service restarted. ${lost}.`, { sticky: true });
     },

@@ -3,6 +3,7 @@
 pub mod commands;
 pub mod daemon;
 pub mod lifecycle;
+pub mod lost;
 pub mod menu;
 pub mod review;
 pub mod worktree_memory;
@@ -53,6 +54,8 @@ pub fn run() {
             session::session_resize,
             session::session_kill,
             session::session_forget,
+            session::lost_sessions,
+            session::lost_dismiss,
             defaults::app_defaults,
             suggest::folder_suggestions,
             agents::agent_summary,
