@@ -8,6 +8,7 @@
     folderSuggestions,
     onCloseView,
     onNewTerminal,
+    onOpenSettings,
     onFocusFolder,
     onDaemonRestarted,
     onQuitRequested,
@@ -33,12 +34,14 @@
     worktreeMemoryLoad,
     worktreeMemorySave,
   } from "../../platform/tauri";
-  import { createPreferences } from "../../platform/preferences";
+  import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
+  import type { Preferences } from "../../platform/protocol";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
+  import SettingsDialog from "../settings/SettingsDialog.svelte";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
@@ -182,6 +185,20 @@
   }
 
   const preferences = createPreferences({ load: preferencesLoad, save: preferencesSave });
+  let prefs = $state<Preferences>(DEFAULT_PREFERENCES);
+  /** Applies at once and saves; a save that fails is said once and the choice stays for this session. */
+  function changePreferences(patch: Partial<Preferences>) {
+    prefs = { ...prefs, ...patch };
+    preferences.update(patch).catch((cause) => toasts.push(`saving the settings: ${cause instanceof Error ? cause.message : String(cause)}`));
+  }
+  let settingsOpen = $state(false);
+  function openSettings() {
+    if (closeDialog === null && quitDialog === null) settingsOpen = true;
+  }
+  function closeSettings() {
+    settingsOpen = false;
+    void recoverTerminalFocus();
+  }
   let quitDialog = $state<QuitDialogState | null>(null);
   const quit = createQuitFlow({
     agents: agentSummary,
@@ -216,7 +233,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null;
+    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   function pickCheckout(root: string | null) {
@@ -231,7 +248,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null;
+    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -242,6 +259,10 @@
       folder = defaults.home;
       home = defaults.home;
     });
+    preferences.get().then(
+      (loaded) => (prefs = loaded),
+      (cause) => toasts.push(`reading the settings: ${cause instanceof Error ? cause.message : String(cause)}`),
+    );
     void following.start();
     workspace.restore();
     const refresh = () => workspace.refresh();
@@ -256,8 +277,14 @@
     };
     followVisibility();
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
-    const stopListening = workspace.listenForClose(onCloseView, (id) => void closeLane(id));
-    const stopQuitListening = onQuitRequested(() => void quit.requested()).catch((cause) => {
+    const stopListening = workspace.listenForClose(onCloseView, (id) => {
+      // Not behind the dialog the user is in.
+      if (!settingsOpen) void closeLane(id);
+    });
+    const stopQuitListening = onQuitRequested(() => {
+      settingsOpen = false;
+      void quit.requested();
+    }).catch((cause) => {
       toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
@@ -275,6 +302,10 @@
       toasts.push(`listening for Cmd+D: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
+    const stopSettingsListening = onOpenSettings(openSettings).catch((cause) => {
+      toasts.push(`listening for Cmd+,: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
     const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
       toasts.push(`listening for session service restarts: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
@@ -285,6 +316,7 @@
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());
       stopReviewListening.then((stop) => stop());
+      stopSettingsListening.then((stop) => stop());
       stopFollowingVisibility();
       onScreen.visible(false);
       following.visible(false);
@@ -361,6 +393,10 @@
     onConfirm={(choice) => void quit.confirm(choice)}
     onCancel={quit.cancel}
   />
+{/if}
+
+{#if settingsOpen}
+  <SettingsDialog preferences={prefs} onChange={changePreferences} onClose={closeSettings} />
 {/if}
 
 <Toasts toasts={toastList} onDismiss={toasts.dismiss} onHover={toasts.hover} />
