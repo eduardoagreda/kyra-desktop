@@ -48,6 +48,12 @@ Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) 
   2. Se buscan por número de SOL, en carpetas `evidence` o `evidencia` dentro de una carpeta que lleva ese número: en el checkout principal y en sus carpetas hermanas (hoy `local-overrides/sol-<n>-e2e/evidence/` y `<repo>/SOL/SOL-<n>/evidencia/`). Se dejan fuera las copias de los reportes (`report/`, `results/`).
   3. Los videos se listan y se abren en el reproductor de macOS; no se reproducen dentro de Kyra. (supuesto)
   4. Solo lectura, sin seguir enlaces; las miniaturas se cargan al acercarse a ellas (S10).
+- **S15 — Avisar cuando el trabajo está en otro repo.** "Me sirve que Kyra avise, ya que al final podemos equivocarnos en el repo que estamos y hacemos o generamos los ajustes desde ahí o analizamos un PR de un repo diferente al repo en que estamos actualmente" (L51, L52)
+  Aceptación:
+  1. Si mientras un carril tiene un agente cambia otro repo vecino (una carpeta hermana del checkout principal, o un worktree suyo), o aparece ahí un worktree o una rama nueva, Kyra avisa con el nombre del repo y un botón para revisarlo en ese carril. Nunca cambia sola.
+  2. El aviso nombra el repo y la rama, para notar también que se está en el repo equivocado. Descartado, no vuelve por el mismo repo y rama hasta que cambie otra vez. (supuesto)
+  3. Elegido un repo, la cabecera de la revisión dice cuál es mientras no sea el de la terminal, y se puede volver al de la terminal con un clic.
+  4. Un PR que el agente solo lee por internet, sin traerlo al disco, no produce aviso: no hay nada local que mostrar.
 
 Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (paso 5), choques entre carriles (paso 4), eventos del agente (paso 3), ramas apiladas.
 
@@ -68,6 +74,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T8 | S1, S6, S13 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
 | T8b | S14 | Evidencias de los e2e de la SOL del carril | none | por decidir al empezar | pendiente | |
 | T9 | S5 | Task 9: seguir el worktree | none | delegada | pendiente | |
+| T9b | S15 | Avisar de cambios en otro repo y revisarlo desde el mismo carril | none | por decidir al empezar | pendiente | |
 | T10 | S3, S4 | Task 10: Settings y "One at a time" | item 1 (formato de preferencias guardadas) | delegada | pendiente | |
 | T11 | S9 | Task 11: sesiones perdidas | none | delegada | pendiente | |
 | T12 | S11 | Task 12: pendientes del Plan 1 | item 4 (matar y revivir procesos) | delegada | pendiente | |
@@ -128,4 +135,5 @@ Pronóstico: ~3,500 líneas escritas. La integración es un merge local a `main`
 - **L49 (2026-12-16):** T7b implementada y leída por el padre. Hueco encontrado en la lectura (ROJO y VERDE observados): en un repo sin commits, el primer commit vaciaba la revisión. Límite conocido: si después de marcar se reescriben commits ya marcados (amend, rebase), vuelven a aparecer; nunca se pierde algo sin leer. Comprobado: `cargo test --workspace` sin fallos, clippy limpio, vitest 361, `pnpm check` 0 errores. RDD: medium, `review_due: false` (`under_budget`). Pendiente: verificación independiente. Risk: item 4 (listar y marcar corren a la vez).
 - **L50 (2026-12-16):** la verificación independiente de T7b reprobó S12.1: al cambiar de rama en un mismo checkout, commits sin leer salían de la revisión. Corregido con ROJO y VERDE (4 pruebas); una prueba de historias al azar encontró otro caso, en estudio.
 - **L51 (2026-12-16, autor, verbatim):** "De momento no, porque también vi un tema en esta app y es que los cambios que hice con la otra terminal que tengo abierta en Kyra (trabaja bajo modulo-pago-proveedores) se hizo cambios en simpli-modules y no pude ver los cambios en código cómo aquí, no sé si es porque no estaba en la raíz del repo que se modificó o si es otra cosa". No se instala por ahora. Causa verificada: un carril revisa el repo de la carpeta del proceso en primer plano (`claude` sigue en `modulo-pago-proveedores`), y los cambios quedaron en `simpli-modules-worktrees/sol-8089-analysis`, un worktree de otro repo. T9 solo sigue worktrees del mismo repo, así que no lo cubre. Pendiente: decisión del autor sobre cómo mostrar un repo distinto al del terminal.
+- **L52 (2026-12-16, autor, verbatim):** "Me sirve que Kyra avise, ya que al final podemos equivocarnos en el repo que estamos y hacemos o generamos los ajustes desde ahí o analizamos un PR de un repo diferente al repo en que estamos actualmente". Agrega S15 y T9b, después de T9, que construye el selector que T9b reutiliza.
 - **Siguiente paso:** revisar T7b; integrar T7 y T7b a `main`; T7c y T8 en ramas nuevas desde `main`. Al integrar T9, el `Kyra.app` de prueba.
