@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// The store's file inside Kyra's folder.
 pub const FILE: &str = "reviewed.json";
+/// Where a file that makes no sense is put, so that what it holds is not lost.
+const DAMAGED: &str = "reviewed.damaged.json";
 /// The format of `FILE`. A file of a newer one is never read as this one, nor overwritten.
 const VERSION: u64 = 1;
 /// The most checkouts remembered: the ones used last.
@@ -62,7 +65,7 @@ struct State {
     generation: u64,
     /// Counts the changes that have to reach the file.
     sequence: u64,
-    /// The file is of a newer version: it is used as empty and never written.
+    /// The file is of a newer version, or could not be read: it is used as empty and never written.
     frozen: bool,
 }
 
@@ -74,6 +77,8 @@ pub struct Reviewed {
     state: Mutex<State>,
     /// The last `sequence` written, so a slow write never replaces a newer one.
     written: Mutex<u64>,
+    /// The last write failed: the next listing writes again, also when nothing changed.
+    unsaved: AtomicBool,
 }
 
 impl Reviewed {
@@ -82,7 +87,8 @@ impl Reviewed {
         Self::default()
     }
 
-    /// Remembers in `dir/FILE`. A missing, corrupt or newer file is no records, with the error logged.
+    /// Remembers in `dir/FILE`. A file that is missing, damaged (it is put aside), newer or unreadable (both are left as
+    /// they are) is no records, with the error logged.
     pub fn at(dir: &Path) -> Self {
         let mut state = State::default();
         match fs::read(dir.join(FILE)) {
@@ -95,15 +101,25 @@ impl Reviewed {
                     eprintln!("kyra: {FILE} is of a newer version; it is left as it is");
                     state.frozen = true;
                 }
-                Err(error) => eprintln!("kyra: ignoring {FILE}: {error}"),
+                Err(error) => {
+                    eprintln!("kyra: {FILE} is damaged and goes to {DAMAGED}: {error}");
+                    if let Err(error) = fs::rename(dir.join(FILE), dir.join(DAMAGED)) {
+                        eprintln!("kyra: cannot put {FILE} aside: {error}");
+                        state.frozen = true;
+                    }
+                }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("kyra: cannot read {FILE}: {error}"),
+            Err(error) => {
+                eprintln!("kyra: cannot read {FILE}; it is left as it is: {error}");
+                state.frozen = true;
+            }
         }
         Self {
             dir: Some(dir.to_owned()),
             state: Mutex::new(state),
             written: Mutex::new(0),
+            unsaved: AtomicBool::new(false),
         }
     }
 
@@ -125,7 +141,7 @@ impl Reviewed {
     }
 
     /// Keeps what a listing decided, unless a mark came in since `generation`: then the listing starts over. Nothing is
-    /// written when nothing changed.
+    /// written when nothing changed and the last write went well.
     pub(super) fn commit(&self, root: &Path, generation: u64, record: Record) -> bool {
         let mut state = self.state();
         if state.generation != generation {
@@ -134,7 +150,9 @@ impl Reviewed {
         state.tick += 1;
         let used = state.tick;
         match state.records.get_mut(root) {
-            Some(slot) if slot.record == record => slot.used = used,
+            Some(slot) if slot.record == record && !self.unsaved.load(Ordering::Relaxed) => {
+                slot.used = used;
+            }
             _ => {
                 let write = self.insert(&mut state, root, record, used);
                 drop(state);
@@ -214,7 +232,9 @@ impl Reviewed {
             return;
         }
         *written = sequence;
-        if let Err(error) = write_atomic(dir, FILE, &bytes) {
+        let result = write_atomic(dir, FILE, &bytes);
+        self.unsaved.store(result.is_err(), Ordering::Relaxed);
+        if let Err(error) = result {
             eprintln!("kyra: cannot save {FILE}: {error:#}");
         }
     }
@@ -272,6 +292,45 @@ mod tests {
         reviewed.mark(root, |_| record("marked"));
         assert!(!reviewed.commit(root, generation, record("listed")));
         assert_eq!(reviewed.snapshot(root).1, Some(record("marked")));
+    }
+
+    #[test]
+    fn a_write_that_failed_is_made_at_the_next_listing_even_without_a_change() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("kyra");
+        let root = Path::new("/repo");
+        let reviewed = Reviewed::at(&dir);
+        // A file where the folder should be: nothing can be written.
+        fs::write(&dir, "in the way").unwrap();
+        assert!(reviewed.commit(root, 0, record("b")));
+        fs::remove_file(&dir).unwrap();
+        assert!(reviewed.commit(root, 0, record("b")));
+        assert_eq!(Reviewed::at(&dir).snapshot(root).1, Some(record("b")));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder in its place stands for any read error that is not "missing".
+        fs::create_dir(dir.path().join(FILE)).unwrap();
+        fs::write(dir.path().join(FILE).join("inside"), "kept").unwrap();
+        let reviewed = Reviewed::at(dir.path());
+        assert!(reviewed.state().frozen);
+        assert!(reviewed.commit(Path::new("/repo"), 0, record("b")));
+        assert_eq!(reviewed.snapshot(Path::new("/repo")).1, Some(record("b")));
+        assert!(!dir.path().join(format!("{FILE}.tmp")).exists());
+    }
+
+    #[test]
+    fn a_file_that_makes_no_sense_is_put_aside_before_a_new_one_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Path::new("/repo");
+        fs::write(dir.path().join(FILE), "{ not json").unwrap();
+        let reviewed = Reviewed::at(dir.path());
+        assert!(reviewed.commit(root, 0, record("b")));
+        let aside = fs::read_to_string(dir.path().join(DAMAGED)).unwrap();
+        assert_eq!(aside, "{ not json");
+        assert_eq!(Reviewed::at(dir.path()).snapshot(root).1, Some(record("b")));
     }
 
     #[test]
