@@ -502,6 +502,8 @@ fn commits_in_a_submodule_or_a_branch_called_logs_are_told() {
     }
 }
 
+// Only on a Mac does a name take two questions, which is what leaves one to be asked after the stop.
+#[cfg(target_os = "macos")]
 #[test]
 fn stopping_it_asks_git_nothing_more() {
     let repo = ignoring("target/\n");
