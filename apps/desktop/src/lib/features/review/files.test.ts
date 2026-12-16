@@ -7,8 +7,8 @@ function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
 }
 
 test("the heading says what the changes are compared with", () => {
-  expect(heading({ commit: "c", label: "origin/main" })).toBe("Changes vs origin/main");
-  expect(heading({ commit: "c", label: null })).toBe("Uncommitted changes");
+  expect(heading({ commit: "c", label: "origin/main", unusual: false })).toBe("Changes vs origin/main");
+  expect(heading({ commit: "c", label: null, unusual: false })).toBe("Uncommitted changes");
 });
 
 test("uncommitted files go first and an empty group is not shown", () => {
@@ -41,9 +41,9 @@ test("a checkout that could not be looked for is told over what was known of the
 });
 
 test("there is code to show while something changed", () => {
-  const base = { commit: "c", label: null };
-  expect(hasCode({ changes: { base, files: [entry("a")] } })).toBe(true);
-  expect(hasCode({ changes: { base, files: [] } })).toBe(false);
+  const base = { commit: "c", label: null, unusual: false };
+  expect(hasCode({ changes: { base, head: "h", files: [entry("a")] } })).toBe(true);
+  expect(hasCode({ changes: { base, head: "h", files: [] } })).toBe(false);
   expect(hasCode({ changes: null })).toBe(false);
 });
 
@@ -63,4 +63,15 @@ test("the list scrolls no more than it takes to show a file", () => {
   expect(scrollToShow(at(5), at(3), at(4))).toBe(at(3));
   expect(scrollToShow(at(1), at(3), at(4))).toBe(at(1));
   expect(scrollToShow(at(9), at(3), at(4))).toBe(at(6));
+});
+
+test("with a base that is not the usual one the texts do not say 'vs' or 'this branch'", () => {
+  const usual = { commit: "c", label: "main", unusual: false };
+  expect(heading(usual)).toBe("Changes vs main");
+  expect(heading({ ...usual, label: null })).toBe("Uncommitted changes");
+  expect(heading({ ...usual, unusual: true })).toBe("Changes to review");
+  expect(heading({ ...usual, label: null, unusual: true })).toBe("Changes to review");
+  const files = [entry("a.ts"), entry("b.ts", { uncommitted: false })];
+  expect(groups(files).map((group) => group.title)).toEqual(["Uncommitted", "Committed on this branch"]);
+  expect(groups(files, true).map((group) => group.title)).toEqual(["Uncommitted", "Committed"]);
 });

@@ -190,7 +190,8 @@ fn on_main_without_a_remote_only_loose_changes_are_listed() {
         list.base,
         Base {
             commit: repo.git(&["rev-parse", "HEAD"]),
-            label: None
+            label: None,
+            unusual: false
         }
     );
     assert_eq!(paths(&list), ["a.ts"]);
@@ -695,6 +696,7 @@ fn a_branch_that_shares_no_commit_with_main_shows_only_loose_changes() {
     let only_loose = Base {
         commit: repo.git(&["rev-parse", "HEAD"]),
         label: None,
+        unusual: false,
     };
     assert_eq!(list.base, only_loose);
     assert_eq!(paths(&list), ["b.ts"]);

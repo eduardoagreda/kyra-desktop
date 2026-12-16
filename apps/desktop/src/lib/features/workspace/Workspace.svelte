@@ -16,6 +16,7 @@
     preferencesSave,
     reviewChanges,
     reviewFile,
+    reviewMark,
     reviewRepos,
     reviewUnwatch,
     reviewWatch,
@@ -50,7 +51,7 @@
     onChange: (list) => (toastList = list),
   });
   const review = createReview(
-    { changes: reviewChanges, file: reviewFile, watch: reviewWatch, unwatch: reviewUnwatch },
+    { changes: reviewChanges, file: reviewFile, mark: reviewMark, watch: reviewWatch, unwatch: reviewUnwatch },
     (next) => {
       reviews = next;
       arrange();
@@ -230,6 +231,7 @@
             onOpen={(path) => void review.openFile(path)}
             onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
             onFocusLost={() => terminal?.focus()}
+            onMark={() => review.mark()}
           />
         {/key}
       </div>

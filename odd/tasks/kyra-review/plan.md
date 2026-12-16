@@ -455,6 +455,7 @@ export function renderMermaid(id: string, source: string): Promise<{ svg: string
 
 - `LaneReview` gains `docs: DocEntry[]`, `doc: { entry: DocEntry; view: DocView; scrollTop: number; chosen: boolean } | null`, `unseenDocs: string[]`; `ReviewBackend` gains `docs` and `doc`; the controller gains `openDoc(path)`.
 - **Decided in T6 (author, L34–L36):** with nothing to show, the terminal keeps all the space; the review appears by itself and Cmd+D hides or shows it. `hasCode` (`files.ts`) is the only rule for that. Carried from T6: while git's first answer is slow, Cmd+D shows nothing (`space.ts:61`), and after a `cd` to another checkout the old files stay without a sign; show a pending notice for both. **Ask the author before starting:** does the review also appear when there is a `.md` to read but no code has changed?
+- **Local images (author, L47):** `review_image(lane_id, root, source, doc_path, href)` resolves `href` from the document's folder and reads it through `inside` and `read_disk`, so nothing outside that document's own root and nothing behind a link is read. PNG, JPEG, GIF, WebP and SVG, recognised by content and not by name, up to 5 MB each; shown only through `<img>`, where an SVG runs no script and loads nothing. Read when it nears the screen, and its space is kept so the text does not jump. The CSP opens `img-src` only as far as this needs; scripts stay as they are.
 - `open_url(url: String)` accepts only `http`/`https` and runs `/usr/bin/open`.
 
 A block is one top-level markdown-it token group, cut by `token.map`; each list item and table row is compared on its own. It is changed when its source text is not among `before`'s blocks, counted with repetition. With `before == null` nothing is changed.
@@ -464,7 +465,9 @@ A block is one top-level markdown-it token group, cut by `token.map`; each list 
 ```ts
 "html and scripts come out as text"              // "<img src=x onerror=alert(1)><script>": no element in the output
 "a javascript: link has no target"
-"images become their alt text"                   // no <img> at all
+"a remote image becomes its alt text"            // http(s), //host, data: and file: never reach an <img>
+"an image stored beside the document is shown"   // relative to the document, inside its own checkout or Apu folder
+"an image that is missing, too big or outside becomes its alt text"
 "tables, task lists, fences and headings render" // "- [x] done" shows a checked, disabled box
 "only the edited list item is marked changed"
 "a repeated paragraph added once marks one block"

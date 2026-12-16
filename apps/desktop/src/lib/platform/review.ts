@@ -24,6 +24,8 @@ export type Base = {
   commit: string;
   /** Null: only uncommitted changes are shown. */
   label: string | null;
+  /** The base is the one Kyra remembered (what is still unread), not the usual one. */
+  unusual: boolean;
 };
 
 export type ChangedFile = {
@@ -38,8 +40,11 @@ export type ChangedFile = {
   stamp: string;
 };
 
-/** What a checkout changed since `base`; `files` are sorted by path. */
-export type Changes = { base: Base; files: ChangedFile[] };
+/** What a checkout changed since `base`; `files` are sorted by path. `head`: the commit listed, null without commits. */
+export type Changes = { base: Base; head: string | null; files: ChangedFile[] };
+
+/** A file as the screen showed it when the author marked the review as read. */
+export type ShownFile = { path: string; stamp: string };
 
 export type Line = {
   /** `gap` stands for unshown lines between two parts. */

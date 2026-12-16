@@ -3,7 +3,8 @@
 
 use super::session::{blocking, CommandError};
 use crate::review::docs::{doc_view, docs, Baselines, DocEntry, DocSource, DocView, Opened};
-use crate::review::{changes::changes, file_view, Changes, FileView, Git, ReviewWatcher};
+use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
+use crate::review::{file_view, Changes, FileView, Git, ReviewWatcher};
 use anyhow::{bail, Result};
 use kyra_gitdir::{repo_at, Repo};
 use std::collections::HashMap;
@@ -25,6 +26,8 @@ pub struct ReviewState {
     /// answer for one never replaces another's.
     listed: Arc<Mutex<HashMap<PathBuf, Changes>>>,
     baselines: Arc<Mutex<Baselines>>,
+    /// What stays to be read in each checkout. Without a folder it lives only as long as the process.
+    reviewed: Arc<Reviewed>,
 }
 
 /// The repo around each folder, in the same order; `None` where there is none.
@@ -43,6 +46,14 @@ fn checkout_at(root: &str) -> Result<Repo> {
 }
 
 impl ReviewState {
+    /// A state that remembers what stays to be read in `dir`.
+    pub fn with_store(dir: &Path) -> Self {
+        Self {
+            reviewed: Arc::new(Reviewed::at(dir)),
+            ..Self::default()
+        }
+    }
+
     fn git(&self) -> Result<Git> {
         let mut git = self.git.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(git) = &*git {
@@ -53,13 +64,30 @@ impl ReviewState {
 
     pub fn changes(&self, root: &str) -> Result<Changes> {
         let root = checkout_at(root)?.current.root;
-        let list = changes(&self.git()?, &root)?;
+        let (list, generation) =
+            remembered_listing(&self.git()?, &root, &self.reviewed, &mut || {})?;
         let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
-        if listed.len() >= LISTED_LIMIT && !listed.contains_key(&root) {
-            listed.clear();
+        // A mark that came in since would have cleared this list: it is not kept.
+        if self.reviewed.generation() == generation {
+            if listed.len() >= LISTED_LIMIT && !listed.contains_key(&root) {
+                listed.clear();
+            }
+            listed.insert(root, list.clone());
         }
-        listed.insert(root, list.clone());
         Ok(list)
+    }
+
+    /// Marks what was on screen as reviewed (see `reviewed::mark`), and starts the documents' first-open texts of the
+    /// checkout again.
+    pub fn mark(&self, root: &str, head: Option<&str>, shown: &[Shown]) -> Result<()> {
+        let root = checkout_at(root)?.current.root;
+        mark(&self.git()?, &root, &self.reviewed, head, shown)?;
+        self.listed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&root);
+        self.baselines().forget_root(&root);
+        Ok(())
     }
 
     /// The documents of `root`. A refresh lists the changes once: this uses the list `changes` just made for `root`, or
@@ -75,7 +103,7 @@ impl ReviewState {
             .remove(&repo.current.root);
         let list = match reused {
             Some(list) => list,
-            None => changes(&git, &repo.current.root)?,
+            None => remembered_listing(&git, &repo.current.root, &self.reviewed, &mut || {})?.0,
         };
         let entries = docs(&git, &repo, &list)?;
         let known = self.baselines().knows(lane, &repo.current.root);
@@ -162,6 +190,17 @@ pub async fn review_changes(
 ) -> Result<Changes, CommandError> {
     let state = state.inner().clone();
     blocking(move || state.changes(&root)).await
+}
+
+#[tauri::command]
+pub async fn review_mark(
+    state: State<'_, ReviewState>,
+    root: String,
+    head: Option<String>,
+    files: Vec<Shown>,
+) -> Result<(), CommandError> {
+    let state = state.inner().clone();
+    blocking(move || state.mark(&root, head.as_deref(), &files)).await
 }
 
 #[tauri::command]

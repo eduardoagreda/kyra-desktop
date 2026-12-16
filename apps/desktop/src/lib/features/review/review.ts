@@ -1,7 +1,7 @@
 // The review of each lane: what changed, the open file and the watch that keeps both fresh. No Svelte or Tauri
 // here; the app injects the backend, so every order of answers is testable.
 
-import type { ChangedFile, Changes, FileView, Line } from "../../platform/review";
+import type { ChangedFile, Changes, FileView, Line, ShownFile } from "../../platform/review";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
 export type OpenFile = {
@@ -31,6 +31,7 @@ export type ReviewState = { lanes: Record<string, LaneReview> };
 export type ReviewBackend = {
   changes(root: string): Promise<Changes>;
   file(root: string, base: string, path: string, oldPath: string | null): Promise<FileView>;
+  mark(root: string, head: string | null, files: ShownFile[]): Promise<void>;
   watch(root: string, onChange: () => void): Promise<void>;
   unwatch(): Promise<void>;
 };
@@ -42,6 +43,7 @@ export type ReviewTimers = {
 
 const NOT_A_REPO = "Not a git repository";
 const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
+const NOT_MARKED = "Could not mark the changes as reviewed.";
 
 export const realTimers: ReviewTimers = {
   setTimer: (fn, ms) => setTimeout(fn, ms),
@@ -350,6 +352,28 @@ export function createReview(
       if (session) session.fileDue = true;
       update(onScreen!.laneId, {});
       if (session) await read(session);
+    },
+
+    /**
+     * Marks as reviewed the changes on screen now, and reads the list again; resolves once that read is done. If it
+     * cannot be marked the list stays and the lane says so.
+     */
+    async mark(): Promise<void> {
+      const s = session;
+      const shown = s && state.lanes[s.laneId]?.changes;
+      if (!s || !shown) return;
+      // Only the uncommitted files need a stamp: the base moves up to the commit shown, and that clears the rest.
+      const files = shown.files.filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
+      try {
+        await backend.mark(s.root, shown.head, files);
+      } catch (error) {
+        console.error("review_mark failed", error);
+        if (s !== session) return;
+        return update(s.laneId, { problem: NOT_MARKED });
+      }
+      // Through the same chain as every read, whatever the watch says.
+      if (s === session) refresh(s);
+      await chains.get(s.root);
     },
 
     scrolled(scrollTop: number) {
