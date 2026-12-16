@@ -53,20 +53,32 @@ impl FakeDaemon {
             reply_delay: Arc::default(),
             _tmp: tmp,
         };
+        fake.accept_on(listener);
+        fake
+    }
+
+    /// Listens again on the socket path after `stop_listening`; connection ids keep counting up.
+    pub fn rebind(&self) {
+        let listener = UnixListener::bind(self.home.join("sessiond.sock")).expect("rebind");
+        self.accept_on(listener);
+    }
+
+    fn accept_on(&self, listener: UnixListener) {
         let (seen, streams, on_input, reply_delay) = (
-            Arc::clone(&fake.seen),
-            Arc::clone(&fake.streams),
-            Arc::clone(&fake.on_input),
-            Arc::clone(&fake.reply_delay),
+            Arc::clone(&self.seen),
+            Arc::clone(&self.streams),
+            Arc::clone(&self.on_input),
+            Arc::clone(&self.reply_delay),
         );
         thread::spawn(move || {
-            for (conn, stream) in listener.incoming().enumerate() {
+            for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
+                let conn = {
+                    let mut all = streams.lock().unwrap();
+                    all.push(Some(stream.try_clone().expect("clone")));
+                    all.len() - 1
+                };
                 seen.lock().unwrap().push(Seen::Opened(conn));
-                streams
-                    .lock()
-                    .unwrap()
-                    .push(Some(stream.try_clone().expect("clone")));
                 let (seen, streams, on_input, reply_delay) = (
                     Arc::clone(&seen),
                     Arc::clone(&streams),
@@ -81,7 +93,6 @@ impl FakeDaemon {
                 });
             }
         });
-        fake
     }
 
     pub fn delay_next_input_reply(&self, delay: Duration) {
