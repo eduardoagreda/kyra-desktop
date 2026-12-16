@@ -19,6 +19,7 @@
     preferencesLoad,
     preferencesSave,
     reviewChanges,
+    reviewInMain,
     reviewDoc,
     reviewDocs,
     reviewFile,
@@ -72,6 +73,7 @@
   const review = createReview(
     {
       changes: reviewChanges,
+      inMain: reviewInMain,
       file: reviewFile,
       mark: reviewMark,
       docs: reviewDocs,

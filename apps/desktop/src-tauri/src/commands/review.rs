@@ -7,6 +7,7 @@ use crate::review::docs::{
     doc_view, docs, only_code, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
 };
 use crate::review::image::image;
+use crate::review::in_main::{in_main, InMain};
 use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
 use crate::review::{file_view, Changes, FileView, Git, ReviewWatcher};
 use anyhow::{bail, Context, Result};
@@ -83,6 +84,12 @@ impl ReviewState {
         let generation = self.reviewed.generation();
         let list = changes(&git, &root)?;
         self.keep_listed(&git, root, list, generation)
+    }
+
+    /// How much of the whole branch of `root` is in the main branch already, marked as reviewed or not.
+    pub fn in_main(&self, root: &str) -> Result<Option<InMain>> {
+        let root = checkout_at(root)?.current.root;
+        in_main(&self.git()?, &root)
     }
 
     /// Keeps `list` for the documents, and gives it without them.
@@ -238,6 +245,15 @@ pub async fn review_changes(
         }
     })
     .await
+}
+
+#[tauri::command]
+pub async fn review_in_main(
+    state: State<'_, ReviewState>,
+    root: String,
+) -> Result<Option<InMain>, CommandError> {
+    let state = state.inner().clone();
+    blocking(move || state.in_main(&root)).await
 }
 
 #[tauri::command]

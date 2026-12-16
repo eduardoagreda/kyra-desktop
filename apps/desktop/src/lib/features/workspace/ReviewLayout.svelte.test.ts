@@ -25,7 +25,7 @@ const lane = (withCode: boolean): LaneReview => ({
   unseenDocs: [],
   docsProblem: null,
   docsAnswered: true,
-  offered: null, whole: false,
+  offered: null, whole: false, inMain: null,
 });
 
 type Layout = { stacked: boolean; pane: "code" | "docs"; docsShare: number };

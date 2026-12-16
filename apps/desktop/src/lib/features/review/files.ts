@@ -1,6 +1,6 @@
 // What the list of changed files says. Pure.
 
-import type { Base, ChangedFile, DocEntry } from "../../platform/review";
+import type { Base, ChangedFile, DocEntry, InMain } from "../../platform/review";
 import type { LaneReview } from "./review";
 import { visibleRows } from "./window";
 
@@ -32,6 +32,16 @@ export const wholeLabel = (base: Base, whole: boolean): string => {
   if (whole) return "Back to what is left to review";
   return base.label === null ? "Show all uncommitted" : "Show whole branch";
 };
+
+/** Whether the branch is in the main one already, and what that was compared with; null when it is not known. */
+export function inMainText(base: Base, found: InMain | null, date: (ms: number) => string): { text: string; title: string } | null {
+  if (found === null || base.label === null) return null;
+  const { files, total, asOfMs } = found;
+  const main = base.label.replace(/^origin\//, "");
+  const text = files === total ? `In ${main}` : files === 0 ? `Not in ${main}` : `${files} of ${total} in ${main}`;
+  const fetched = asOfMs === null ? "" : `, last fetched ${date(asOfMs)}`;
+  return { text, title: `The whole branch compared with ${base.label}${fetched}` };
+}
 
 /** The files in the order they are listed; a group without files is left out. */
 export function groups(files: ChangedFile[], unusual = false): { title: string; files: ChangedFile[] }[] {

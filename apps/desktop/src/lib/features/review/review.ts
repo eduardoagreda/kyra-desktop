@@ -1,7 +1,7 @@
 // The review of each lane: what changed, the open file and the watch that keeps both fresh. No Svelte or Tauri
 // here; the app injects the backend, so every order of answers is testable.
 
-import type { ChangedFile, Changes, Checkout, DocEntry, DocSource, DocView, FileView, Line, ShownFile } from "../../platform/review";
+import type { ChangedFile, Changes, Checkout, DocEntry, DocSource, DocView, FileView, InMain, Line, ShownFile } from "../../platform/review";
 import { hasCode, hasView, isOfLane } from "./files";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
@@ -51,6 +51,8 @@ export type LaneReview = {
   offered: Checkout | null;
   /** Every change of the branch is wanted, marked as reviewed or not, instead of what is left to review. */
   whole: boolean;
+  /** How much of the whole branch is in the main one; null until it is known, or when there is nothing to say. */
+  inMain: InMain | null;
 };
 
 export type ReviewState = { lanes: Record<string, LaneReview> };
@@ -58,6 +60,7 @@ export type ReviewState = { lanes: Record<string, LaneReview> };
 export type ReviewBackend = {
   changes(root: string, whole: boolean): Promise<Changes>;
   file(root: string, base: string, path: string, oldPath: string | null): Promise<FileView>;
+  inMain(root: string): Promise<InMain | null>;
   mark(root: string, head: string | null, files: ShownFile[]): Promise<void>;
   docs(laneId: string, root: string): Promise<DocEntry[]>;
   doc(laneId: string, root: string, base: string, path: string, oldPath: string | null, source: DocSource): Promise<DocView>;
@@ -128,6 +131,9 @@ type Session = {
   docsAnswered: boolean;
   /** The documents are being read; they never wait for the code, nor the code for them. */
   docsRunning: Promise<void> | null;
+  mainDue: boolean;
+  /** The branch is being compared with the main one; nothing waits for it. */
+  mainRunning: boolean;
 };
 
 const freshMemory = (): Memory => ({
@@ -157,6 +163,7 @@ const nothingRead = (root: string | null) => ({
   docsProblem: null,
   offered: null,
   whole: false,
+  inMain: null,
 });
 
 /** Something the reader may be in the middle of. A file can stay open with nothing to review, when no area is drawn. */
@@ -312,6 +319,26 @@ export function createReview(
     update(s.laneId, { changes, file, problem: s.fileDue ? before.problem : null });
     // After the changes, which the backend lists once for both.
     wakeDocs(s);
+    void compareWithMain(s);
+  }
+
+  /** One comparison at a time, and once more for every ask meanwhile. */
+  async function compareWithMain(s: Session) {
+    s.mainDue = true;
+    if (s.mainRunning) return;
+    s.mainRunning = true;
+    while (s === session && s.mainDue) {
+      s.mainDue = false;
+      let inMain: InMain | null = null;
+      try {
+        inMain = await backend.inMain(s.root);
+      } catch (error) {
+        // Only the tag goes: the review is as good without it.
+        console.error("review_in_main failed", error);
+      }
+      if (s === session) update(s.laneId, { inMain });
+    }
+    s.mainRunning = false;
   }
 
   async function readFile(s: Session) {
@@ -516,7 +543,7 @@ export function createReview(
     const fileDue = memories.get(laneId)!.asked !== null;
     const s: Session = {
       laneId, root, listDue: true, fileDue, reading: false, answered: false, watchFailures: 0, retry: undefined,
-      docsDue: false, docsAnswered: false, docsRunning: null,
+      docsDue: false, docsAnswered: false, docsRunning: null, mainDue: false, mainRunning: false,
     };
     session = s;
     watch(s);
@@ -535,7 +562,7 @@ export function createReview(
         const here = onScreen?.laneId === laneId;
         const read = here
           ? nothingRead(onScreen!.root)
-          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null, offered: null, whole: false };
+          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null, offered: null, whole: false, inMain: null };
         memories.set(laneId, freshMemory());
         state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], unseenDocs: [], loading: false, answered: false, docsAnswered: false } } };
         update(laneId, {});

@@ -25,6 +25,7 @@ function harness(docs: DocEntry[] = [], rootOf?: (laneId: string, repo: Repo) =>
     {
       changes: async () => changes,
       file: async () => file,
+      inMain: async () => null,
       mark: async () => {},
       watch: async (root) => void watched.push(root),
       unwatch: async () => void watched.push("-"),
