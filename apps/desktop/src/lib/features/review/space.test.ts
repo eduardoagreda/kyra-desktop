@@ -36,10 +36,10 @@ test("the area comes with the first change, not before, and goes at once when th
   expect([h.now().area, h.resizes()]).toEqual([null, 2]);
 });
 
-test("when the changes go, the area stays as it was for a moment, then goes", () => {
+test("when the changes go, the area stays as it was for a moment, then goes, though a file is open", () => {
   const h = harness();
   h.update("a", code, false);
-  h.update("a", none, false);
+  h.update("a", lane(0, { file: { file: entry, view: { kind: "gone" }, stale: true, scrollTop: 0 } }), false);
   vi.advanceTimersByTime(SETTLE_MS - 1);
   expect(h.now().area).toBe(code);
   vi.advanceTimersByTime(1);
