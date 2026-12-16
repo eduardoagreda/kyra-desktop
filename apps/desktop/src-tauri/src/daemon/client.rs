@@ -116,35 +116,35 @@ impl DaemonClient {
         }
     }
 
+    /// Another service answers now: `spawned` is its pid when this client started it.
+    fn replaced(&self, serving: Option<libc::pid_t>, spawned: Option<u32>) {
+        *relock(&self.serving) = serving;
+        *relock(&self.spawned_pid) = spawned;
+        if let Some(on_respawn) = &self.on_respawn {
+            on_respawn();
+        }
+    }
+
     /// Starts a new daemon unless one answers by the time this caller holds the gate. The restart is
     /// reported only when the service answering is not the one that answered before: a start that lost
     /// the lock to it changed nothing.
     fn revive(&self) -> Result<()> {
         let _gate = relock(&self.respawn);
-        if probe(&self.socket).is_ok() {
+        if let Ok(serving) = probe(&self.socket) {
+            // Without a pid there is no telling, and racing requests would each report it.
+            if serving.is_some() && serving != self.serving_pid() {
+                self.replaced(serving, None);
+            }
             return Ok(());
         }
         let started = start_daemon(&self.home, &self.bin, &self.socket).map_err(|cause| {
             anyhow::Error::from(DaemonUnreachable).context(format!("{cause:#}"))
         })?;
-        let changed = {
-            let mut serving = relock(&self.serving);
-            // Without a pid on either side nothing can be compared, so it counts as a restart.
-            let changed =
-                started.ours() || started.serving.is_none() || *serving != started.serving;
-            *serving = started.serving;
-            changed
-        };
+        // Without a pid on either side nothing can be compared, so it counts as a restart.
         if started.ours() {
-            *relock(&self.spawned_pid) = Some(started.pid);
-        } else if changed {
-            // Someone else's daemon answers now: the pid we started is not the one in use.
-            *relock(&self.spawned_pid) = None;
-        }
-        if changed {
-            if let Some(on_respawn) = &self.on_respawn {
-                on_respawn();
-            }
+            self.replaced(started.serving, Some(started.pid));
+        } else if started.serving != self.serving_pid() {
+            self.replaced(started.serving, None);
         }
         Ok(())
     }
@@ -405,4 +405,45 @@ fn spawn_daemon(home: &Path, bin: &Path) -> Result<u32> {
         bail!("spawned daemon reported pid 0");
     }
     Ok(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// Racing requests reach `revive` one after another: the first one reports, the rest find it done.
+    #[test]
+    fn a_service_replaced_before_the_gate_is_reported_once() {
+        let home = tempfile::tempdir().expect("home");
+        let listener = UnixListener::bind(home.path().join("sessiond.sock")).expect("bind");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("stream");
+                let _ = read_frame::<_, Request>(&mut stream);
+                let _ = write_frame(&mut stream, &Message::Sessions(vec![]));
+            }
+        });
+        let reported = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reported);
+        let client = DaemonClient::connect_or_spawn(home.path(), Path::new("/nonexistent"))
+            .expect("connect")
+            .with_on_respawn(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+        let answering = client.serving_pid();
+        client.revive().expect("the same service");
+        assert_eq!(reported.load(Ordering::SeqCst), 0);
+
+        // The one this client knew, and had started, is gone.
+        *relock(&client.serving) = Some(1);
+        *relock(&client.spawned_pid) = Some(1);
+        client.revive().expect("someone else's service");
+        client.revive().expect("the same service again");
+        assert_eq!(reported.load(Ordering::SeqCst), 1);
+        assert_eq!(client.serving_pid(), answering);
+        assert_eq!(client.spawned_pid(), None);
+    }
 }
