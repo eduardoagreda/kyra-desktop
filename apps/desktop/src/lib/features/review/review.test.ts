@@ -27,6 +27,7 @@ function harness() {
   const lists: Pending<Changes>[] = [];
   const files: (Pending<FileView> & { base: string; path: string; oldPath: string | null })[] = [];
   const watches: (Pending<void> & { notify: () => void })[] = [];
+  const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const states: ReviewState[] = [];
   const hooks: { onState?: () => void } = {};
   const reading = new Map<string, number>();
@@ -60,6 +61,10 @@ function harness() {
       states.push(state);
       hooks.onState?.();
     },
+    {
+      setTimer: (fn, ms) => timers.push({ fn, ms, cleared: false }) - 1,
+      clearTimer: (handle) => void (timers[handle as number].cleared = true),
+    },
   );
   const lane = (id = "a") => review.state().lanes[id];
   async function answerList(changes: Changes) {
@@ -82,7 +87,7 @@ function harness() {
     await answerFile(view);
   }
   return {
-    review, lane, lists, files, watches, states, hooks, answerList, answerFile, notify, opened,
+    review, lane, lists, files, watches, timers, states, hooks, answerList, answerFile, notify, opened,
     mostAtOnce: () => mostAtOnce,
     unwatches: () => unwatches,
   };
@@ -539,6 +544,68 @@ test("a file that could not be opened does not open later by itself", async () =
   await h.notify();
   await h.answerList(list([entry("a.ts"), entry("b.ts")]));
   expect(h.files.at(-1)!.path).toBe("a.ts");
+});
+
+test("opening a file doesn't hide that the list could not be read", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts"), entry("b.ts")]);
+  await h.notify();
+  h.lists.at(-1)!.reject(new Error("x"));
+  await tick();
+  void h.review.openFile("b.ts");
+  await h.answerFile(text("b"));
+  expect(h.lane()).toMatchObject({ file: { file: { path: "b.ts" } }, problem: PROBLEM });
+});
+
+test("a watch that fails is tried again on its own", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  const waits: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    h.watches.at(-1)!.reject(new Error("too many files"));
+    await tick();
+    waits.push(h.timers[i].ms);
+    h.timers[i].fn();
+  }
+  expect(h.watches).toHaveLength(13);
+  expect(waits[1]).toBeGreaterThan(waits[0]);
+  expect(Math.max(...waits)).toBe(30_000);
+  expect(waits.at(-1)).toBe(30_000);
+  expect(h.lists).toHaveLength(1);
+  expect(h.lane().problem).toBeNull();
+  h.watches.at(-1)!.resolve();
+  await tick();
+  expect(h.lists).toHaveLength(2);
+});
+
+test.each<[string, (h: ReturnType<typeof harness>) => void]>([
+  ["closing", (h) => h.review.toggle("a")],
+  ["hiding", (h) => h.review.visible(false)],
+  ["another lane", (h) => h.review.show("b", "/r")],
+  ["another root", (h) => h.review.show("a", "/wt")],
+  ["forgetting", (h) => h.review.forget("a")],
+])("%s stops trying to watch", async (_, leave) => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  h.watches[0].reject(new Error("x"));
+  await tick();
+  leave(h);
+  const watches = h.watches.length;
+  expect(h.timers[0].cleared).toBe(true);
+  h.timers[0].fn();
+  expect(h.watches).toHaveLength(watches);
+});
+
+test("a watch that fails after its lane was left is not tried again", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  h.review.toggle("b");
+  h.review.show("b", "/other");
+  h.watches[0].reject(new Error("x"));
+  await tick();
+  expect(h.timers).toHaveLength(0);
+  h.watches[0].notify();
+  expect(h.lists.map((l) => l.root)).toEqual(["/r", "/other"]);
 });
 
 test("a listener that hides the review at once doesn't leave it stuck", async () => {
