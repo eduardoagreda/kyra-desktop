@@ -109,4 +109,4 @@ Kyra is the author's husky.
 
 ## License
 
-MIT
+[MIT](LICENSE)
