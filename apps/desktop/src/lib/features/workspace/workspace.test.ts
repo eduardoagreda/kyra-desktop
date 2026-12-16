@@ -14,11 +14,18 @@ const info = (id: string, running = true): SessionInfo => ({
 
 /** Records every backend call; `create` fails with `createError` when set, like the daemon's refusal.
  * `forget` refuses a running session (`still_running`) as the daemon does; `agents` and `kill` are settable. */
-function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError?: Error) {
+function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError?: Error, lost: SessionInfo[] = []) {
   const calls: string[] = [];
-  const knobs: { agents: AgentInfo[] | Error; killError?: Error; listError?: Error; listHold?: Promise<void> } = {
-    agents: [],
-  };
+  // Lost sessions are not in `calls`: they are asked for on every restore and restart.
+  const knobs: {
+    agents: AgentInfo[] | Error;
+    killError?: Error;
+    listError?: Error;
+    listHold?: Promise<void>;
+    lost: SessionInfo[];
+    lostError?: Error;
+    lostAsked: number;
+  } = { agents: [], lost, lostAsked: 0 };
   const backend: WorkspaceBackend = {
     restore: async () => (calls.push("restore"), sessions),
     list: async () => {
@@ -48,6 +55,14 @@ function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError
       if (knobs.agents instanceof Error) throw knobs.agents;
       return knobs.agents;
     },
+    lost: async () => {
+      knobs.lostAsked++;
+      if (knobs.lostError) throw knobs.lostError;
+      return knobs.lost;
+    },
+    dismiss: async (id) => {
+      calls.push(`dismiss ${id}`);
+    },
     defaults: async (): Promise<Defaults> => {
       if (defaultsError) throw defaultsError;
       return { shell: "/bin/zsh", home: "/Users/x" };
@@ -56,8 +71,8 @@ function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError
   return { backend, calls, knobs };
 }
 
-async function restored(sessions: SessionInfo[], createError?: Error, defaultsError?: Error) {
-  const { backend, calls, knobs } = fakeBackend(sessions, createError, defaultsError);
+async function restored(sessions: SessionInfo[], createError?: Error, defaultsError?: Error, lost: SessionInfo[] = []) {
+  const { backend, calls, knobs } = fakeBackend(sessions, createError, defaultsError, lost);
   let last: WorkspaceState | null = null;
   const notices: string[] = [];
   const sticky: string[] = [];
@@ -247,7 +262,7 @@ describe("workspace", () => {
       await workspace.daemonRestarted();
       calls.length = 0;
       expect(await workspace.close("a")).toEqual({ kind: "closed" });
-      expect(calls).toEqual(["forget a"]);
+      expect(calls).toEqual(["dismiss a"]);
       expect(workspace.state().lanes.lanes).toHaveLength(0);
     });
 
@@ -257,6 +272,71 @@ describe("workspace", () => {
       await workspace.daemonRestarted();
       expect(workspace.state().lanes.lanes.map((l) => l.status)).toEqual(["running"]);
       expect(notices).toEqual(["listing sessions: session_list: still down"]);
+    });
+  });
+
+  describe("lost sessions from the service's previous list", () => {
+    const status = (workspace: { state: () => WorkspaceState }) =>
+      Object.fromEntries(workspace.state().lanes.lanes.map((l) => [l.id, l.status]));
+
+    it("lost sessions come back as lost lanes after the live ones are restored", async () => {
+      const { workspace, notices } = await restored([info("a"), info("x", false)], undefined, undefined, [info("l1"), info("l2")]);
+      expect(workspace.state().lanes.lanes.map((l) => l.id)).toEqual(["a", "x", "l1", "l2"]);
+      expect(status(workspace)).toEqual({ a: "running", x: "exited", l1: "lost", l2: "lost" });
+      expect(workspace.state().lanes.lanes[2]).toMatchObject({ cwd: "/tmp", status: "lost", foreground: null });
+      expect(notices).toHaveLength(0);
+    });
+
+    it("a lane already lost by the automatic recovery is not duplicated", async () => {
+      const sessions = [info("a")];
+      const { workspace, knobs } = await restored(sessions);
+      sessions.splice(0, sessions.length);
+      knobs.lost = [info("a")];
+      await workspace.daemonRestarted();
+      expect(workspace.state().lanes.lanes.map((l) => [l.id, l.status])).toEqual([["a", "lost"]]);
+      expect(knobs.lostAsked).toBe(2);
+    });
+
+    it("closing a lost lane dismisses it for good, without asking about agents or killing", async () => {
+      const { workspace, calls } = await restored([info("a")], undefined, undefined, [info("l1")]);
+      workspace.select("l1");
+      expect(await workspace.close("l1")).toEqual({ kind: "closed" });
+      expect(calls).toEqual(["dismiss l1"]);
+      expect(workspace.state().lanes.lanes.map((l) => l.id)).toEqual(["a"]);
+      expect(workspace.state().view.shown).toBeNull();
+    });
+
+    it("a failed dismissal keeps the lane and says so", async () => {
+      const { backend, calls } = fakeBackend([], undefined, undefined, [info("l1")]);
+      backend.dismiss = async () => {
+        throw new CommandFailed("lost_dismiss", "disk full");
+      };
+      const notices: string[] = [];
+      const workspace = createWorkspace(backend, () => {}, (m) => notices.push(m));
+      await workspace.restore();
+      expect(await workspace.close("l1")).toEqual({ kind: "closed" });
+      expect(workspace.state().lanes.lanes.map((l) => l.id)).toEqual(["l1"]);
+      expect(notices).toEqual(["removing the session: lost_dismiss: disk full"]);
+      expect(calls).not.toContain("kill l1");
+    });
+
+    it("a lost lane is never the one shown on start", async () => {
+      const { workspace } = await restored([info("x", false)], undefined, undefined, [info("l1")]);
+      expect(workspace.state().view.shown).toBeNull();
+      expect(mountedSessions(workspace.state().view)).toEqual([]);
+      const again = await restored([info("a"), info("b")], undefined, undefined, [info("l1")]);
+      expect(again.workspace.state().view.shown).toBe("b");
+    });
+
+    it("a failed reading of the lost ones is said once and leaves the restored lanes alone", async () => {
+      const { backend, knobs } = fakeBackend([info("a")]);
+      knobs.lostError = new CommandFailed("lost_sessions", "no config folder");
+      const notices: string[] = [];
+      const workspace = createWorkspace(backend, () => {}, (m) => notices.push(m));
+      await workspace.restore();
+      expect(status(workspace)).toEqual({ a: "running" });
+      expect(workspace.state().view.shown).toBe("a");
+      expect(notices).toEqual(["reading the lost terminals: lost_sessions: no config folder"]);
     });
   });
 

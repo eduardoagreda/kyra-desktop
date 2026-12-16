@@ -50,3 +50,8 @@ export function laneStatus(lane: Lane): string {
   if (lane.status === "lost") return "lost";
   return lane.foreground ? `running · ${lane.foreground}` : "running";
 }
+
+/** The folders the review may look at: a lost lane has no live terminal, so none of its folder is followed. */
+export function reviewablePlaces(lanes: Lane[]): { id: string; folder: string }[] {
+  return lanes.filter((lane) => lane.status !== "lost").map((lane) => ({ id: lane.id, folder: lane.liveCwd ?? lane.cwd }));
+}
