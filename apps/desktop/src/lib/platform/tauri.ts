@@ -4,9 +4,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
+import type { Changes, FileView, Repo } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
+export type * from "./review";
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -74,6 +76,43 @@ export const agentSummary = () => call<AgentInfo[]>("agent_summary");
 export const agentStop = (id: string) => call<void>("agent_stop", { id });
 export const preferencesLoad = () => call<Preferences>("preferences_load");
 export const preferencesSave = (preferences: Preferences) => call<void>("preferences_save", { preferences });
+
+/** The repo around each folder, in the same order; null where there is none. */
+export const reviewRepos = (folders: string[]) => call<(Repo | null)[]>("review_repos", { folders });
+/** What the checkout changed since it left the main branch; `root` must be its top folder. */
+export const reviewChanges = (root: string) => call<Changes>("review_changes", { root });
+/** One file of `reviewChanges`, with the `base.commit`, `path` and `oldPath` it gave. */
+export const reviewFile = (root: string, base: string, path: string, oldPath: string | null) =>
+  call<FileView>("review_file", { root, base, path, oldPath });
+
+let lastWatchCall: Promise<unknown> = Promise.resolve();
+let silenceWatch = () => {};
+
+/** One at a time: the backend runs commands in parallel, and an earlier one could take effect last. */
+function afterLastWatchCall(command: string, args?: Record<string, unknown>): Promise<void> {
+  const result = lastWatchCall.then(() => call<void>(command, args));
+  lastWatchCall = result.catch(() => {});
+  return result;
+}
+
+/**
+ * Calls `onChange` whenever the review of `root` may have changed, until the next `reviewWatch` or `reviewUnwatch`,
+ * also when that one fails. Resolves once it watches: read after that, and no change is missed.
+ */
+export function reviewWatch(root: string, onChange: () => void): Promise<void> {
+  silenceWatch();
+  const channel = new Channel<null>();
+  channel.onmessage = onChange;
+  // A message may still be on its way when the backend has already stopped.
+  silenceWatch = () => (channel.onmessage = () => {});
+  return afterLastWatchCall("review_watch", { root, channel });
+}
+
+export function reviewUnwatch(): Promise<void> {
+  silenceWatch();
+  return afterLastWatchCall("review_unwatch");
+}
+
 /** Exits the app; the sessions keep running in the daemon. */
 export const appQuit = () => call<void>("app_quit");
 
