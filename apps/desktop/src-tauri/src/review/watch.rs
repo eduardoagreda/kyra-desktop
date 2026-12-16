@@ -12,7 +12,7 @@ use super::git::Git;
 use anyhow::{Context, Result};
 use kyra_gitdir::Repo;
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
-use notify::{Config, Event, EventKind, PathOp, RecommendedWatcher, Watcher};
+use notify::{Config, Event, EventKind, EventKindMask, PathOp, RecommendedWatcher, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -85,7 +85,8 @@ impl ReviewWatcher {
         let mut events = RecommendedWatcher::new(
             move |event| receiver.take_in(event),
             // The default delivers events as they come. Grouping them made the Mac drop more of them in a burst.
-            Config::default(),
+            // Only changes: Linux also tells of every file opened, so a reading would start the next one, forever.
+            Config::default().with_event_kinds(EventKindMask::CORE),
         )?;
         events
             .update_paths(watched.into())
@@ -584,8 +585,12 @@ fn check_ignore<'a>(
         .collect())
 }
 
-/// Does git compose the accents of the names it reads from the disk? A repo made on a Mac says so.
+/// Does git compose the accents of the names it reads from the disk? A repo made on a Mac says so, and only git for
+/// the Mac does it: elsewhere both forms are two files.
 fn composes_names(git: &Git, root: &Path) -> Result<bool> {
+    if !cfg!(target_os = "macos") {
+        return Ok(false);
+    }
     let key = ["config", "--type=bool", "--get", "core.precomposeunicode"];
     // 1: it does not say.
     Ok(git.run_with(root, &key, &[], &[0, 1])?.trim_ascii() == b"true")

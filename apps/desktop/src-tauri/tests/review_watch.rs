@@ -1,4 +1,4 @@
-//! The watcher of a reviewed checkout, against real repositories and the real file events of the Mac.
+//! The watcher of a reviewed checkout, against real repositories and the real file events of the system.
 
 use kyra_desktop_lib::commands::review::{repos, ReviewState};
 use kyra_desktop_lib::review::{file_view, Git, ReviewWatcher};
@@ -261,6 +261,20 @@ fn a_file_in_the_place_of_an_ignored_folder_notifies() {
     watched.hears("a file where the folder was");
 }
 
+/// The option comes along when the folder of a repository is copied from a Mac; git only obeys it there.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_folder_with_its_accent_apart_is_another_one_whatever_the_repo_says() {
+    let repo = ignoring("caf\u{e9}/\n");
+    repo.git(&["config", "core.precomposeunicode", "true"]);
+    let watched = Watched::new(repo.path());
+    repo.write("caf\u{e9}/a", "x\n");
+    watched.is_silent("the ignored folder");
+    repo.write("cafe\u{301}/a", "x\n");
+    watched.hears("a folder that only looks the same");
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn an_ignored_folder_with_an_accent_is_silent_in_both_unicode_forms() {
     let repo = ignoring("caf\u{e9}/\n*.txt\n");
