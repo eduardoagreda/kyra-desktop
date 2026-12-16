@@ -263,14 +263,51 @@
     padding: 1px 4px;
     background: var(--k-surface);
   }
+  /* A row is a card, its cells one below the other: side by side, a narrow pane broke their words letter by letter. */
+  .doc :global(table),
+  .doc :global(tbody) {
+    display: block;
+  }
   .doc :global(table) {
     margin: 0.5em 0;
-    border-collapse: collapse;
   }
-  .doc :global(th),
-  .doc :global(td) {
+  /* The cards say the names of the columns. A table without rows has only these. */
+  .doc :global(table:has(> tbody) > thead) {
+    display: none;
+  }
+  .doc :global(th) {
     padding: 3px 10px;
     border: 1px solid var(--k-border);
+  }
+  .doc :global(tbody > tr) {
+    display: block;
+    margin-bottom: 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--k-border);
+    border-radius: 6px;
+  }
+  .doc :global(td) {
+    display: grid;
+    grid-template-columns: 7em minmax(0, 1fr);
+    gap: 8px;
+    padding: 2px 0;
+  }
+  .doc :global(td::before) {
+    content: attr(data-label);
+    color: var(--k-muted);
+    text-align: left;
+  }
+  /* The alignment of a column means nothing in a card. */
+  .doc :global(td > .value) {
+    text-align: left;
+  }
+  .doc :global(td::before),
+  .doc :global(td > .value) {
+    min-width: 0;
+  }
+  /* A renamed column shows in its names, since its row is hidden. */
+  .doc :global(table:has(> thead > tr.changed) td::before) {
+    color: var(--k-added-text);
   }
   .doc :global(img) {
     max-width: 100%;
