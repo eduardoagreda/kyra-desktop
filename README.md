@@ -1,0 +1,112 @@
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/128x128@2x.png" width="128" alt="Kyra, a smiling husky">
+</p>
+
+<h1 align="center">Kyra</h1>
+
+<p align="center">Terminals for coding agents, with the review of what they change beside them.</p>
+
+When agents write most of the code, you usually see it late: in the pull request, once the work is done. Kyra is a
+desktop app that shows it **while it happens**. You run `claude`, `codex` or any other command in a normal terminal, and
+Kyra shows the code they change next to the document where it was decided.
+
+Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
+works, and you decide.
+
+> **Status:** early, version 0.1.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> runs on Linux. There are no downloads yet: you build it from source.
+
+## What it does
+
+**Terminals that stay**
+- One lane per terminal, with its folder, branch and worktree.
+- A separate process holds the terminals, so they keep running when the app closes.
+- If that process stops, the lanes it had stay in the list, in gray, with the folder each one was in.
+
+**Live review**
+- The changes of the lane's branch compared with the main one, updated as files are saved.
+- How many files changed, and whether the branch is in main already, even when its pull request was squashed.
+- "Mark as reviewed" leaves only what changed since. "Show whole branch" brings everything back.
+- It follows the worktree an agent creates, or you pick one.
+
+**Documents beside the code**
+- The Markdown files of the work (`odd/`, `docs/`) with tables, images, Mermaid diagrams and what changed in them.
+- Side by side with the code, or one at a time.
+
+Kyra only reads your repositories. It never commits, fetches or writes in them.
+
+## Shortcuts
+
+| Action | macOS | Linux |
+|---|---|---|
+| New terminal | Cmd+T | Ctrl+Shift+T |
+| Go to folder | Cmd+L | Ctrl+Shift+L |
+| Show or hide the review | Cmd+D | Ctrl+Shift+D |
+| Close the terminal | Cmd+W | Ctrl+Shift+W |
+| Settings | Cmd+, | Ctrl+Shift+, |
+| Quit | Cmd+Q | Ctrl+Shift+Q |
+
+## Build it
+
+You need git, [Rust](https://rustup.rs), [Node.js](https://nodejs.org), [pnpm](https://pnpm.io) and the
+[Tauri prerequisites](https://tauri.app/start/prerequisites/) of your system.
+
+### macOS
+
+```sh
+cd apps/desktop
+pnpm install
+./scripts/prepare-sidecar.sh release
+pnpm tauri build --bundles app --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+```
+
+The app is left in `target/release/bundle/macos/Kyra.app`, at the root of the repository. `--config` signs it for this
+computer only; leave it out if you have an "Apple Development" certificate.
+
+### Arch Linux and derivatives
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
+## Develop
+
+```sh
+cd apps/desktop
+pnpm install
+./scripts/prepare-sidecar.sh   # again whenever the session service changes
+KYRA_HOME=/tmp/kyra-dev pnpm tauri dev
+```
+
+`KYRA_HOME` keeps the terminals of the development build apart from those of an installed Kyra.
+
+```sh
+pnpm test                # interface, in apps/desktop
+pnpm check               # types, in apps/desktop
+cargo test --workspace   # Rust, at the root
+```
+
+## How it is built
+
+Tauri 2 and Rust, with Svelte 5, TypeScript and xterm.js for the interface.
+
+| Folder | What it holds |
+|---|---|
+| `apps/desktop/src` | The interface |
+| `apps/desktop/src-tauri` | The app: the review, the documents and the connection with the session service |
+| `crates/kyra-sessiond` | The session service, which holds the terminals |
+| `crates/kyra-protocol` | The messages between the two |
+| `crates/kyra-gitdir` | Finds the repository, branch and worktrees of a folder |
+| `docs/` | The design and the memory measurements |
+| `odd/` | How each part was decided and built, step by step |
+
+`docs/` and `odd/` are mostly in Spanish. `odd/` is published on purpose: it shows how Kyra was born.
+
+## The name
+
+Kyra is the author's husky.
+
+## License
+
+MIT
