@@ -24,6 +24,8 @@ const VERSION: u64 = 1;
 const KEPT: usize = 200;
 /// The most times a listing starts over because a mark came in while it ran.
 const ATTEMPTS: usize = 5;
+/// The most heads left with something unread that a checkout remembers: the ones left last.
+const LEFT: usize = 20;
 
 /// What Kyra remembers of one checkout.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -32,6 +34,9 @@ pub struct Record {
     pub base: String,
     /// `HEAD` when the checkout was last listed.
     pub head: Option<String>,
+    /// Heads this checkout left (another branch, a rewritten history) with commits still to be read, oldest first.
+    #[serde(default)]
+    pub left: Vec<String>,
     /// Files that were uncommitted when marked, with the content they had.
     #[serde(default)]
     pub marked: BTreeMap<String, String>,
@@ -297,34 +302,124 @@ fn choose(
             remember: None,
         });
     }
-    let (Some(old_base), Some(old_head)) = (
-        commit_id(git, root, &record.base)?,
-        match &record.head {
-            Some(old_head) => commit_id(git, root, old_head)?,
-            None => None,
-        },
-    ) else {
+    let Some(old_base) = commit_id(git, root, &record.base)? else {
         return Ok(fresh());
     };
     let merged = git.run_with(root, &["merge-base", &old_base, head], &[], &[0, 1])?;
     let Some(kept) = text(merged) else {
+        // Nothing in common with what was seen (an orphan branch, a rewritten first commit): the review starts over.
         return Ok(fresh());
     };
-    if is_ancestor(git, root, &old_head, head)? {
-        return Ok(Choice {
-            base: kept,
-            remember: None,
-        });
-    }
-    // The history was rewritten (a rebase, an amend, a reset) or another branch is out: what was unread and is still
-    // reachable from the usual base is not lost by moving to it.
-    if usual.commit != head && is_ancestor(git, root, &kept, &usual.commit)? {
+    // Commits that only came with a moved main branch (a rebase, a merge of it, a branch made from it) were never this
+    // checkout's to read: the usual base leaves them out, unless something unread would go with them.
+    if usual.commit != head
+        && kept != usual.commit
+        && is_ancestor(git, root, &kept, &usual.commit)?
+        && !hides_unread(git, root, record, &kept, &usual.commit, head)?
+    {
         return Ok(fresh());
     }
     Ok(Choice {
         base: kept,
         remember: None,
     })
+}
+
+/// The paths whose content is not the same in two commits (or trees).
+fn differing(git: &Git, root: &Path, from: &str, to: &str) -> Result<HashSet<Vec<u8>>> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        from,
+        to,
+    ];
+    let out = git.run(root, &args)?;
+    let names = out.split(|byte| *byte == 0).filter(|name| !name.is_empty());
+    Ok(names.map(<[u8]>::to_vec).collect())
+}
+
+/// Whether moving the base from `kept` up to `usual` leaves out something this checkout showed and nobody marked: one
+/// of its commits, or what one of them did when it is now in another commit (an amend, a rebase, a squash).
+fn hides_unread(
+    git: &Git,
+    root: &Path,
+    record: &Record,
+    kept: &str,
+    usual: &str,
+    head: &str,
+) -> Result<bool> {
+    let mut heads = Vec::new();
+    for head in record.left.iter().chain(&record.head) {
+        // One that git already dropped holds nothing that can be shown.
+        heads.extend(commit_id(git, root, head)?);
+    }
+    if heads.is_empty() {
+        return Ok(false);
+    }
+    // With several heads, git answers for all of them together: the newest commits `usual` shares with any.
+    let mut args = vec!["merge-base", "--all", usual];
+    args.extend(heads.iter().map(String::as_str));
+    let shared = String::from_utf8_lossy(&git.run_with(root, &args, &[], &[0, 1])?).into_owned();
+    for commit in shared.split_whitespace() {
+        if !is_ancestor(git, root, commit, kept)? {
+            return Ok(true);
+        }
+    }
+    let still_shown = differing(git, root, usual, head)?;
+    let mut hidden = differing(git, root, kept, usual)?;
+    hidden.retain(|path| !still_shown.contains(path));
+    for seen in heads {
+        // What was listed last is unread from the remembered base on; what was left before, from `kept` at the latest.
+        let from = match &record.head {
+            Some(last) if *last == seen => &record.base,
+            _ => kept,
+        };
+        let changed = differing(git, root, from, &seen)?;
+        let moved_on = differing(git, root, &seen, usual)?;
+        if hidden
+            .iter()
+            .any(|path| changed.contains(path) && !moved_on.contains(path))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The heads left with something unread, once `head` is out: the one listed before joins them unless `head` holds it or
+/// it was read whole, and those `head` holds are no longer apart.
+fn left(
+    git: &Git,
+    root: &Path,
+    record: Option<&Record>,
+    head: Option<&str>,
+) -> Result<Vec<String>> {
+    let Some(record) = record else {
+        return Ok(Vec::new());
+    };
+    if record.head.as_deref() == head {
+        return Ok(record.left.clone());
+    }
+    let old = record.head.iter().filter(|old| **old != record.base);
+    let mut left: Vec<String> = Vec::new();
+    for commit in record.left.iter().chain(old) {
+        let Some(id) = commit_id(git, root, commit)? else {
+            continue;
+        };
+        let held = match head {
+            Some(head) => is_ancestor(git, root, &id, head)?,
+            None => false,
+        };
+        if !held && !left.contains(&id) {
+            left.push(id);
+        }
+    }
+    let extra = left.len().saturating_sub(LEFT);
+    left.drain(..extra);
+    Ok(left)
 }
 
 /// `changes`, with what Kyra remembers: the review of `root` keeps what is unread, and leaves out the files marked as
@@ -383,6 +478,7 @@ pub(crate) fn remembered_listing(
                     .is_none_or(|id| identity(root, &file.path) != *id)
             });
         }
+        let left = left(git, root, record.as_ref(), head.as_deref())?;
         between();
         let updated = Record {
             base: choice
@@ -390,6 +486,7 @@ pub(crate) fn remembered_listing(
                 .or(record.map(|r| r.base))
                 .unwrap_or(choice.base),
             head,
+            left,
             marked: kept,
         };
         if reviewed.commit(root, generation, updated) {
@@ -453,6 +550,7 @@ pub fn mark(
                 .clone()
                 .unwrap_or_else(|| old.map_or(fallback, |old| old.base.clone())),
             head: old.and_then(|old| old.head.clone()).or(head),
+            left: old.map(|old| old.left.clone()).unwrap_or_default(),
             marked,
         }
     });
