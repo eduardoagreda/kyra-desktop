@@ -3,7 +3,7 @@
 
 use super::session::{blocking, CommandError};
 use crate::review::docs::{
-    doc_view, docs, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
+    doc_view, docs, only_code, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
 };
 use crate::review::image::image;
 use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
@@ -65,19 +65,21 @@ impl ReviewState {
         Ok(git.insert(Git::locate()?).clone())
     }
 
+    /// The changes of `root`, without the documents: those are in `docs`.
     pub fn changes(&self, root: &str) -> Result<Changes> {
         let root = checkout_at(root)?.current.root;
-        let (list, generation) =
-            remembered_listing(&self.git()?, &root, &self.reviewed, &mut || {})?;
+        let git = self.git()?;
+        let (list, generation) = remembered_listing(&git, &root, &self.reviewed, &mut || {})?;
+        let code = only_code(&git, &root, list.clone())?;
         let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
         // A mark that came in since would have cleared this list: it is not kept.
         if self.reviewed.generation() == generation {
             if listed.len() >= LISTED_LIMIT && !listed.contains_key(&root) {
                 listed.clear();
             }
-            listed.insert(root, list.clone());
+            listed.insert(root, list);
         }
-        Ok(list)
+        Ok(code)
     }
 
     /// Marks what was on screen as reviewed (see `reviewed::mark`), and starts the documents' first-open texts of the

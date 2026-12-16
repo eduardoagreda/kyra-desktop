@@ -74,6 +74,8 @@ export type DocEntry = {
   source: DocSource;
   /** Names this branch or worktree, or shares its SOL number. */
   matches: boolean;
+  /** Git sees that the branch changed it, and the list of changes leaves it out. */
+  changed: boolean;
   /** ms since the epoch; null for a versioned document the branch did not touch. */
   recentMs: number | null;
   /** Git ignores it here, and the main checkout lacks it or holds an older, different copy. */

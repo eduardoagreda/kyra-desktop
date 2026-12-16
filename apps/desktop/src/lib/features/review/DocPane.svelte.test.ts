@@ -14,7 +14,7 @@ const mermaid = vi.hoisted(() => ({ renderMermaid: vi.fn() }));
 vi.mock("./mermaid", () => mermaid);
 
 const entry = (path: string, over: Partial<DocEntry> = {}): DocEntry => ({
-  path, oldPath: null, source: "worktree", matches: true, recentMs: 1, notInMain: false, stamp: "1", ...over,
+  path, oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over,
 });
 const open = (path: string, text: string, over: Partial<OpenDoc> = {}, before: string | null = null): OpenDoc => ({
   entry: entry(path), view: { text, before, against: before === null ? null : "base" }, scrollTop: 0, chosen: false, ...over,
@@ -209,7 +209,7 @@ test("with no document of the lane the first one says it may belong to another",
 
 test("what it says when there is nothing to read, still looking or could not read", async () => {
   await change(lane({ docs: [], doc: null }));
-  expect(text()).toContain("No documents in odd/ or docs/");
+  expect(text()).toContain("No feature documents in this repo");
   await change(lane({ docs: [], doc: null, docsAnswered: false }));
   expect(text()).toContain("Looking for documents…");
   expect(text()).not.toContain("No documents");
