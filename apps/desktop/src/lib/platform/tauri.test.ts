@@ -17,6 +17,7 @@ const {
   DAEMON_RESTARTED_EVENT,
   CommandRefused,
   QUIT_REQUESTED_EVENT,
+  TOGGLE_REVIEW_EVENT,
   agentStop,
   folderSuggestions,
   onCloseView,
@@ -24,6 +25,7 @@ const {
   onFocusFolder,
   onDaemonRestarted,
   onQuitRequested,
+  onToggleReview,
   preferencesSave,
   reviewChanges,
   reviewFile,
@@ -112,6 +114,24 @@ describe("onFocusFolder", () => {
     listeners.get(FOCUS_FOLDER_EVENT)!();
     expect(FOCUS_FOLDER_EVENT).toBe("focus-folder");
     expect(asks).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(0);
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe("onToggleReview", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+  });
+
+  it("listens to the menu's toggle-review event and sends no command of its own", async () => {
+    let toggles = 0;
+    const stop = await onToggleReview(() => toggles++);
+    listeners.get(TOGGLE_REVIEW_EVENT)!();
+    expect(TOGGLE_REVIEW_EVENT).toBe("toggle-review");
+    expect(toggles).toBe(1);
     expect(invoke).toHaveBeenCalledTimes(0);
     stop();
     expect(listeners.size).toBe(0);

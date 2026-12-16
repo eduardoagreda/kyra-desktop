@@ -63,6 +63,13 @@ export const FOCUS_FOLDER_EVENT = "focus-folder";
 export const onFocusFolder = (handler: () => void): Promise<UnlistenFn> =>
   listen(FOCUS_FOLDER_EVENT, () => handler());
 
+/** The app menu's Review item (Cmd+R) emits this. */
+export const TOGGLE_REVIEW_EVENT = "toggle-review";
+
+/** Calls `handler` on every Cmd+R; resolves to the function that stops listening. */
+export const onToggleReview = (handler: () => void): Promise<UnlistenFn> =>
+  listen(TOGGLE_REVIEW_EVENT, () => handler());
+
 /** The backend found the session service gone and started a new one; earlier sessions are lost. */
 export const DAEMON_RESTARTED_EVENT = "daemon-restarted";
 
