@@ -1,5 +1,8 @@
-//! Reads another process's working directory and executable from the kernel (macOS `libproc`).
+//! Reads another process's working directory and executable from the kernel: macOS's `libproc` here, `/proc` in
+//! `linux.rs`.
 
+#[cfg(target_os = "linux")]
+pub use super::linux::{phys_footprint, process_cwd, process_name, process_table};
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
@@ -98,6 +101,7 @@ fn executable_name(pid: libc::pid_t) -> Option<String> {
 
 /// argv[0]'s basename from a `KERN_PROCARGS2` buffer: `argc`, the exec path, nul padding, then argv.
 /// Pure, so the layout is testable without a process; anything short or malformed is `None`.
+#[cfg(any(target_os = "macos", test))]
 fn name_from_procargs(buf: &[u8]) -> Option<String> {
     let (argc, rest) = buf.split_first_chunk::<4>()?;
     if i32::from_ne_bytes(*argc) < 1 {
@@ -111,7 +115,7 @@ fn name_from_procargs(buf: &[u8]) -> Option<String> {
     basename(argv0)
 }
 
-fn basename(path: &[u8]) -> Option<String> {
+pub(super) fn basename(path: &[u8]) -> Option<String> {
     let name = path.rsplit(|&b| b == b'/').next()?;
     let name = std::str::from_utf8(name).ok()?;
     (!name.is_empty()).then(|| name.to_string())
@@ -202,22 +206,22 @@ pub fn descendants(table: &[ProcessEntry], root: libc::pid_t) -> Vec<ProcessEntr
     found
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_table() -> Vec<ProcessEntry> {
     vec![]
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn phys_footprint(_pid: libc::pid_t) -> Option<u64> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_cwd(_pid: libc::pid_t) -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_name(_pid: libc::pid_t) -> Option<String> {
     None
 }

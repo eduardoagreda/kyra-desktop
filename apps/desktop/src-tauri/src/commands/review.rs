@@ -291,12 +291,19 @@ pub fn web_url(url: &str) -> Result<&str> {
     Ok(url)
 }
 
+/// Hands an address to the user's browser.
+const OPENER: &str = if cfg!(target_os = "macos") {
+    "/usr/bin/open"
+} else {
+    "xdg-open"
+};
+
 /// Opens a web address in the browser.
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), CommandError> {
     blocking(move || {
         let url = web_url(&url)?;
-        let status = std::process::Command::new("/usr/bin/open")
+        let status = std::process::Command::new(OPENER)
             .arg(url)
             .status()
             .context("could not run open")?;
