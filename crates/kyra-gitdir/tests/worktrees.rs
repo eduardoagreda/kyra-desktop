@@ -9,8 +9,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) {
+    // The user's own git config must not change what these tests see.
     let out = Command::new("git")
         .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "-c",
             "user.name=t",
@@ -113,7 +116,7 @@ fn outside_a_repo_is_none() {
 }
 
 #[test]
-fn a_bare_repository_has_no_main_checkout_so_it_is_none() {
+fn a_bare_repository_folder_is_none_but_its_worktree_gets_a_repo() {
     let tmp = tempfile::tempdir().unwrap();
     let bare = tmp.path().join("r.git");
     git(
@@ -134,8 +137,65 @@ fn a_bare_repository_has_no_main_checkout_so_it_is_none() {
         ],
     );
 
+    // The bare folder is no checkout to open, but its worktree is one.
     assert!(repo_at(&bare).is_none());
-    assert!(repo_at(&wt).is_none());
+    let bare = bare.canonicalize().unwrap();
+    let repo = repo_at(&wt).unwrap();
+    assert_eq!(repo.main_root, bare);
+    assert_eq!(repo.current.root, wt.canonicalize().unwrap());
+    assert_eq!(repo.current.name.as_deref(), Some("wt"));
+    assert_eq!(repo.current.branch.as_deref(), Some("w"));
+    assert_eq!(repo.checkouts, vec![repo.current.clone()]);
+}
+
+#[test]
+fn a_worktree_linked_with_relative_paths_is_listed_and_found() {
+    let (_tmp, main) = init();
+    let wt = main.parent().unwrap().join("rel");
+    git(
+        &main,
+        &[
+            "-c",
+            "worktree.useRelativePaths=true",
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "rel",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let link = fs::read_to_string(wt.join(".git")).unwrap();
+    let gitdir = link.trim().strip_prefix("gitdir:").unwrap().trim();
+    if !gitdir.starts_with("..") {
+        // An older git writes absolute links: write both link files by hand.
+        let git_dir = main.join(".git/worktrees/rel");
+        fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/rel\n").unwrap();
+        fs::write(git_dir.join("gitdir"), "../../../rel/.git\n").unwrap();
+    }
+    assert!(fs::read_to_string(main.join(".git/worktrees/rel/gitdir"))
+        .unwrap()
+        .starts_with(".."));
+
+    let repo = repo_at(&main).unwrap();
+    let names: Vec<_> = repo.checkouts.iter().map(|c| c.name.as_deref()).collect();
+    assert_eq!(names, [None, Some("rel")]);
+    assert_eq!(repo.checkouts[1].root, wt);
+    let from_wt = repo_at(&wt).unwrap();
+    assert_eq!(from_wt.current.name.as_deref(), Some("rel"));
+    assert_eq!(from_wt.main_root, main);
+}
+
+#[test]
+fn an_inner_git_folder_without_a_readable_head_is_not_a_checkout() {
+    let (_tmp, main) = init();
+    let inner = main.join("vendor/pkg");
+    fs::create_dir_all(inner.join(".git")).unwrap();
+
+    assert_eq!(repo_at(&inner).unwrap().current.root, main);
+    assert_eq!(kyra_gitdir::git_place(&inner).unwrap().repo, "main");
+    fs::write(inner.join(".git/HEAD"), "garbage\n").unwrap();
+    assert_eq!(repo_at(&inner).unwrap().current.root, main);
 }
 
 #[test]
