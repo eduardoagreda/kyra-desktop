@@ -27,11 +27,16 @@
 
   /** The groups, and how far below the top of the list the first file of each one is. */
   const placed = $derived.by(() => {
+    const all = groups(files);
+    const focused = all.flatMap((group) => group.files).findIndex((file) => file.path === focusedPath);
     let end = 0;
-    return groups(files).map((group) => {
+    let before = 0;
+    return all.map((group) => {
       const start = end + LIST_ROW_PX;
       end = start + group.files.length * LIST_ROW_PX;
-      return { ...group, start, focused: group.files.findIndex((file) => file.path === focusedPath) };
+      const first = before;
+      before += group.files.length;
+      return { ...group, start, focused: focused < 0 ? null : focused - first };
     });
   });
 

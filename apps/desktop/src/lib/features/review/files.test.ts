@@ -54,7 +54,10 @@ test("of a long group only the files on screen are drawn, and the one with the f
   expect(drawn.slice(0, 4)).toEqual([4, 5, 6, 980]);
   expect([drawn.at(-1), drawn.length]).toEqual([1029, 53]);
   expect(drawnFiles(3, 0, 100, 2)).toEqual([0, 1, 2]);
-  expect(drawnFiles(3, 0, 100, -1)).toEqual([0, 1, 2]);
+  expect(drawnFiles(3, 0, 100, null)).toEqual([0, 1, 2]);
+  // The focus is on the file just before this group, or just after it.
+  expect(drawnFiles(20_000, 1000 * LIST_ROW_PX, 10 * LIST_ROW_PX, -1)[0]).toBe(0);
+  expect(drawnFiles(20_000, 0, 10 * LIST_ROW_PX, 20_000).at(-1)).toBe(19_999);
 });
 
 test("the list scrolls no more than it takes to show a file", () => {
