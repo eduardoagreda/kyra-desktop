@@ -1,0 +1,42 @@
+// The app's preferences: one object, loaded once and saved whole, so that whoever changes one field (Cmd+Q's
+// "Don't ask again", the settings dialog, a divider) never drops the others.
+
+import type { Preferences } from "./protocol";
+
+export const DEFAULT_PREFERENCES: Preferences = {
+  confirmQuit: true,
+  stopAgents: true,
+  reviewLayout: "side-by-side",
+  docsShare: 0.45,
+  terminalStripPx: 144,
+};
+
+export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };
+
+export function createPreferences(deps: PreferencesDeps) {
+  /** Known once the file was read; changed only by a save that worked. */
+  let known: Preferences | null = null;
+  /** Updates run one after another: each starts from what the one before left. */
+  let queue: Promise<unknown> = Promise.resolve();
+
+  const read = async (): Promise<Preferences> => (known ??= { ...DEFAULT_PREFERENCES, ...(await deps.load()) });
+
+  return {
+    /** Rejects when the file cannot be read, so a caller never takes the defaults for what the user chose. */
+    get: (): Promise<Preferences> => read().then((preferences) => ({ ...preferences })),
+
+    /** Rejects, with nothing saved, when the file cannot be read or written. */
+    update(patch: Partial<Preferences>): Promise<Preferences> {
+      const run = queue.then(async () => {
+        const next = { ...(await read()), ...patch };
+        await deps.save(next);
+        known = next;
+        return { ...next };
+      });
+      queue = run.catch(() => {});
+      return run;
+    },
+  };
+}
+
+export type PreferencesStore = ReturnType<typeof createPreferences>;

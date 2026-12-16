@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, Preferences } from "../../platform/protocol";
+import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
 import { agentLine, createQuitFlow, formatFootprint, stopLabel, type QuitDialogState } from "./quit";
 
 const agent = (id: string, kib = 512 * 1024): AgentInfo => ({ session_id: id, name: "claude", footprint_kib: kib });
@@ -16,11 +17,13 @@ function harness(options: { agents?: AgentInfo[]; saved?: Partial<Preferences> |
       if (options.failStop?.includes(id)) throw new Error(`cannot stop ${id}`);
     },
     exit: async () => void calls.push("exit"),
-    load: async () => {
-      if (options.saved instanceof Error) throw options.saved;
-      return { confirmQuit: true, stopAgents: true, ...options.saved };
-    },
-    save: async (preferences) => void saves.push(preferences),
+    preferences: createPreferences({
+      load: async () => {
+        if (options.saved instanceof Error) throw options.saved;
+        return { ...DEFAULT_PREFERENCES, reviewLayout: "one-at-a-time", docsShare: 0.6, ...options.saved };
+      },
+      save: async (preferences) => void saves.push(preferences),
+    }),
     show: (dialog) => void shown.push(dialog),
     notify: (message) => void notices.push(message),
   });
@@ -68,8 +71,15 @@ describe("quit flow", () => {
     const h = harness({ agents: [agent("a")] });
     await h.flow.requested();
     await h.flow.confirm({ stopAgents: false, dontAsk: true });
-    expect(h.saves).toEqual([{ confirmQuit: false, stopAgents: false }]);
+    expect(h.saves).toEqual([{ ...DEFAULT_PREFERENCES, confirmQuit: false, stopAgents: false, reviewLayout: "one-at-a-time", docsShare: 0.6 }]);
     expect(h.count("exit")).toBe(1);
+  });
+
+  it("a quit choice keeps the review layout and the sizes the user had", async () => {
+    const h = harness({ agents: [agent("a")] });
+    await h.flow.requested();
+    await h.flow.confirm({ stopAgents: true, dontAsk: true });
+    expect(h.saves[0]).toMatchObject({ reviewLayout: "one-at-a-time", docsShare: 0.6, terminalStripPx: 144 });
   });
 
   it("a saved choice quits at once: no dialog, its stop setting applied", async () => {
