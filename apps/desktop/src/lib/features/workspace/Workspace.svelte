@@ -45,7 +45,7 @@
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import SettingsDialog from "../settings/SettingsDialog.svelte";
-  import { hasCode } from "../review/files";
+  import { hasCode, wholeLabel } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import type { Pane } from "../review/layout";
   import { createFollowing } from "../review/following";
@@ -230,6 +230,14 @@
   });
   const offered = $derived(shown === null ? null : (reviews.lanes[shown]?.offered ?? null));
   const note = $derived(shown === null ? null : (removedNotes[shown] ?? null));
+  const whole = $derived.by(() => {
+    const lane = shown === null ? undefined : reviews.lanes[shown];
+    return lane?.open && lane.changes ? wholeLabel(lane.changes.base, lane.whole) : null;
+  });
+  function switchWhole() {
+    review.toggleWhole();
+    layout.announce();
+  }
 
   // One is enough: `mountedSessions` gives the lane on screen or nothing.
   let terminal = $state<Terminal>();
@@ -355,7 +363,7 @@
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
     <LaneList {lanes} {home} shownId={shown} {reviewing} onSelect={workspace.select} onClose={closeLane} />
-    <WorktreePicker {picker} {offered} {note} onPick={pickCheckout} onAccept={acceptOffer} />
+    <WorktreePicker {picker} {offered} {note} onPick={pickCheckout} onAccept={acceptOffer} {whole} onWhole={switchWhole} />
   </aside>
 
   <section>

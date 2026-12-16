@@ -217,7 +217,8 @@ describe("review commands", () => {
 
   it("carry their arguments by the backend's names", async () => {
     await reviewRepos(["/r", "/s"]);
-    await reviewChanges("/r");
+    await reviewChanges("/r", false);
+    await reviewChanges("/r", true);
     await reviewFile("/r", "HEAD", "b.ts", "a.ts");
     await reviewFile("/r", "HEAD", "b.ts", null);
     await reviewDocs("l1", "/r");
@@ -227,7 +228,8 @@ describe("review commands", () => {
     await reviewUnwatch();
     expect(invoke.mock.calls).toEqual([
       ["review_repos", { folders: ["/r", "/s"] }],
-      ["review_changes", { root: "/r" }],
+      ["review_changes", { root: "/r", whole: false }],
+      ["review_changes", { root: "/r", whole: true }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: "a.ts" }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: null }],
       ["review_docs", { laneId: "l1", root: "/r" }],
