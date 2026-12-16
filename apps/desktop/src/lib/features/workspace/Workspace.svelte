@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import {
     agentStop,
     agentSummary,
@@ -30,6 +30,7 @@
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
+  import { isHeld, returnsToTerminal } from "../review/focus";
   import { createOnScreen } from "../review/onscreen";
   import { createReview } from "../review/review";
   import ReviewArea from "../review/ReviewArea.svelte";
@@ -119,12 +120,12 @@
 
   const laneReview = $derived(shown === null ? undefined : reviews.lanes[shown]);
   let terminal = $state<Terminal>();
-  let reviewArea = $state<HTMLElement>();
-  /** The terminal keeps the focus; if the review had it, it goes back when the review closes. */
-  function toggleReview() {
-    const reading = reviewArea?.contains(document.activeElement);
+  /** The terminal keeps the focus; if nothing has it when the review closes, it goes back there. */
+  async function toggleReview() {
     onScreen.toggle();
-    if (reading) terminal?.focus();
+    await tick();
+    const dialog = closeDialog !== null || quitDialog !== null;
+    if (returnsToTerminal({ open: laneReview?.open ?? false, held: isHeld(document), dialog })) terminal?.focus();
   }
 
   onMount(() => {
@@ -159,7 +160,7 @@
       toasts.push(`listening for Cmd+L: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
-    const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
+    const stopReviewListening = onToggleReview(() => void toggleReview()).catch((cause) => {
       toasts.push(`listening for Cmd+R: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
@@ -198,13 +199,14 @@
 
   <section>
     {#if shown !== null && laneReview?.open}
-      <div class="review" bind:this={reviewArea}>
+      <div class="review">
         {#key shown}
           <ReviewArea
             review={laneReview}
             failed={reviewFailed === shown}
             onOpen={(path) => void review.openFile(path)}
             onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
+            onFocusLost={() => terminal?.focus()}
           />
         {/key}
       </div>

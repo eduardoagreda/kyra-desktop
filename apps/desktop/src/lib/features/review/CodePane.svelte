@@ -4,7 +4,7 @@
   import { terminalFont } from "../../platform/theme";
   import { createColoring, type RowColors } from "./coloring";
   import { nameParts } from "./files";
-  import { changeAt, columns, createPosition, TAB, type Jump } from "./pane";
+  import { changeAt, columns, createPosition, jumpAfter, TAB, type Jump } from "./pane";
   import type { OpenFile } from "./review";
   import { changeStarts, nextChange, previousChange, ROW_PX, visibleRows } from "./window";
 
@@ -32,10 +32,8 @@
   // A file that was a binary for a while comes back in another element, which starts at the top.
   const position = $derived(pane && createPosition((scrollTop) => onScrolled(scrollTop)));
 
-  $effect.pre(() => {
-    void view;
-    jump = null;
-  });
+  /** The lines `jump` is about. */
+  let known = untrack(() => lines);
   let before = 0;
   $effect.pre(() => {
     void file;
@@ -47,12 +45,19 @@
     if (!pane || !position) return;
     position.move(pane, before, wanted);
     top = pane.scrollTop;
+    if (lines !== known) {
+      jump = jumpAfter(untrack(() => jump), known, lines, before, top);
+      known = lines;
+    }
+    // The change it opens at may be too near the end to be brought to the top.
     const start = wanted / ROW_PX;
-    if (top !== wanted && untrack(() => starts).includes(start)) jump = { row: start, top };
+    if (top !== wanted && !untrack(() => jump) && starts.includes(start)) jump = { row: start, top };
   });
 
   function scrolled() {
-    top = pane!.scrollTop;
+    // The event can come when the pane is already gone.
+    if (!pane) return;
+    top = pane.scrollTop;
     position?.scrolled(top);
   }
 
@@ -109,9 +114,9 @@
   </header>
 
   {#if view.kind === "binary"}
-    <p class="instead">Binary file</p>
+    <p class="instead" tabindex="-1">Binary file</p>
   {:else if view.kind === "text" && lines.length === 0}
-    <p class="instead">Empty file</p>
+    <p class="instead" tabindex="-1">Empty file</p>
   {:else if view.kind === "text"}
     <!-- It takes the focus so that the keyboard can scroll it. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -228,6 +233,7 @@
     cursor: default;
   }
   button:focus-visible,
+  .instead:focus-visible,
   .pane:focus-visible {
     outline: 2px solid var(--k-accent-soft);
     outline-offset: -2px;

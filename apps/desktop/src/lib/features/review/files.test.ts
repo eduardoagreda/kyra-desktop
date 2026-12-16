@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
-import { groups, heading, nameParts, totals } from "./files";
+import { groups, heading, nameParts, totals, problemOf } from "./files";
 
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
@@ -29,4 +29,13 @@ test("files whose lines were not counted add nothing to the totals", () => {
 test("a path is its folder and its name", () => {
   expect(nameParts("src/lib/a.ts")).toEqual({ folder: "src/lib/", name: "a.ts" });
   expect(nameParts("README.md")).toEqual({ folder: "", name: "README.md" });
+});
+
+test("a checkout that could not be looked for is told over what was known of the folder before", () => {
+  const retry = "Could not read the changes. Kyra will try again.";
+  expect(problemOf({ root: null, problem: "Not a git repository" }, false)).toBe("Not a git repository");
+  expect(problemOf({ root: null, problem: "Not a git repository" }, true)).toBe(retry);
+  expect(problemOf({ root: "/r", problem: null }, true)).toBe(retry);
+  expect(problemOf({ root: "/r", problem: "Other" }, true)).toBe("Other");
+  expect(problemOf({ root: "/r", problem: null }, false)).toBeNull();
 });

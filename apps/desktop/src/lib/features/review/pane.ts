@@ -1,7 +1,7 @@
 // How the code pane keeps its place and how wide its lines are. No DOM beyond an element's `scrollTop`.
 
 import type { Line } from "../../platform/review";
-import { ROW_PX } from "./window";
+import { keepPlace, ROW_PX } from "./window";
 
 /** Columns between tab stops. */
 export const TAB = 4;
@@ -44,6 +44,20 @@ export type Jump = { row: number; top: number };
 /** The row that previous and next count from. */
 export const changeAt = (top: number, jump: Jump | null): number =>
   jump?.top === top ? jump.row : Math.floor(top / ROW_PX);
+
+const isChange = (line: Line | undefined) => line?.kind === "add" || line?.kind === "del";
+
+/**
+ * `jump` once `before` became `after` and the pane went from `oldTop` to `top`; null when the user had scrolled away
+ * from it or the change is gone.
+ */
+export function jumpAfter(jump: Jump | null, before: Line[], after: Line[], oldTop: number, top: number): Jump | null {
+  if (jump?.top !== oldTop) return null;
+  let row = keepPlace(before, after, jump.row * ROW_PX) / ROW_PX;
+  if (!isChange(after[row])) return null;
+  while (isChange(after[row - 1])) row--;
+  return { row, top };
+}
 
 const NOT_ONE_COLUMN = /[^\x20-\x7e]/;
 
