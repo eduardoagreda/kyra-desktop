@@ -45,6 +45,8 @@ export type Picker = {
 };
 
 const AGENTS = ["claude", "codex"];
+/** A folder on a disk that does not answer must not stop the follow of every lane. */
+const GIVE_UP_MS = 30_000;
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const nameOf = (checkout: Checkout | undefined) => checkout?.name ?? "main checkout";
 
@@ -57,7 +59,7 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
   let snapshot: FollowSnapshot | null = null;
   let isVisible = true;
   /** One call at a time, or with a slow disk each would be out of date before it answers; `again`: one more after it. */
-  let asking = false;
+  let asking: { since: number } | null = null;
   let again = false;
   let saving: Promise<void> | null = null;
   const seenRepos = new Map<string, { folder: string; repo: Repo }>();
@@ -71,6 +73,13 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
   function settle(laneId: string) {
     if (offered.delete(laneId)) dirty = true;
     if (told.delete(laneId)) hooks.removed(laneId, null);
+  }
+
+  /** The offer `laneId` has, if any, makes no sense any more. */
+  function withdraw(laneId: string) {
+    if (!offered.delete(laneId)) return;
+    dirty = true;
+    hooks.offer(laneId, null);
   }
 
   const laneOf = (id: string): FollowLane | null => {
@@ -127,13 +136,14 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     dropGone();
     persist();
     if (!isVisible) return;
-    if (asking) {
+    if (asking && Date.now() - asking.since < GIVE_UP_MS) {
       again = true;
       return;
     }
+    if (asking) console.error("review_repos does not answer, asking again");
     const asked = snapshot.lanes.filter((lane) => lane.running);
     if (asked.length === 0) return;
-    asking = true;
+    const question = (asking = { since: Date.now() });
     again = false;
     let found: (Repo | null)[] | null = null;
     try {
@@ -142,7 +152,8 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       // Nothing is concluded from a listing that failed: its repos are not repos whose worktrees are gone.
       console.error("review_repos failed", error);
     }
-    asking = false;
+    if (asking !== question) return;
+    asking = null;
     if (found) apply(asked, found);
     if (again) void run();
   }
@@ -157,7 +168,9 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       if (now.get(id)?.folder !== folder) return;
       if (!repo) {
         // In the same folder as before it is a repo that could not be read; in another one, the lane left it.
-        if (seenRepos.get(id)?.folder !== folder) seenRepos.delete(id);
+        if (seenRepos.get(id)?.folder === folder) return;
+        seenRepos.delete(id);
+        withdraw(id);
         return;
       }
       lanes.push({ id, folder, repo, hasAgent: foreground !== null && AGENTS.includes(foreground) });
@@ -180,9 +193,7 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     for (const { id, repo } of lanes) {
       const root = offered.get(id);
       if (root === undefined || repo.checkouts.some((c) => c.root === root)) continue;
-      offered.delete(id);
-      dirty = true;
-      hooks.offer(id, null);
+      withdraw(id);
     }
     for (const { mainRoot, roots } of plan.fresh) fresh.set(mainRoot, new Set([...(fresh.get(mainRoot) ?? []), ...roots]));
     for (const { repo } of lanes) {
