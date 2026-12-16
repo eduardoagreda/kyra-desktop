@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
-import { drawnFiles, groups, hasCode, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals } from "./files";
+import { drawnFiles, groups, hasCode, hasView, heading, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals } from "./files";
 
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
@@ -42,8 +42,8 @@ test("a checkout that could not be looked for is told over what was known of the
 
 test("there is code to show while something changed", () => {
   const base = { commit: "c", label: null, unusual: false };
-  expect(hasCode({ changes: { base, head: "h", files: [entry("a")] } })).toBe(true);
-  expect(hasCode({ changes: { base, head: "h", files: [] } })).toBe(false);
+  expect(hasCode({ changes: { base, head: "h", documents: [], files: [entry("a")] } })).toBe(true);
+  expect(hasCode({ changes: { base, head: "h", documents: [], files: [] } })).toBe(false);
   expect(hasCode({ changes: null })).toBe(false);
 });
 
@@ -74,4 +74,16 @@ test("with a base that is not the usual one the texts do not say 'vs' or 'this b
   const files = [entry("a.ts"), entry("b.ts", { uncommitted: false })];
   expect(groups(files).map((group) => group.title)).toEqual(["Uncommitted", "Committed on this branch"]);
   expect(groups(files, true).map((group) => group.title)).toEqual(["Uncommitted", "Committed"]);
+});
+
+test("the review has something to show with changes, or with a document that matches the lane", () => {
+  const changes = { base: { commit: "c", label: null, unusual: false }, head: "h", documents: [], files: [entry("a")] };
+  const doc = (matches: boolean) => ({ path: "odd/a.md", oldPath: null, source: "worktree", matches, changed: false, recentMs: null, notInMain: false, stamp: "1" }) as const;
+  expect(hasView({ changes, docs: [] })).toBe(true);
+  expect(hasView({ changes: null, docs: [doc(false), doc(true)] })).toBe(true);
+  expect(hasView({ changes: { ...changes, files: [] }, docs: [doc(true)] })).toBe(true);
+  expect(hasView({ changes: { ...changes, files: [] }, docs: [doc(false)] })).toBe(false);
+  // Changed by the branch, so it is not among the changes: without it here nobody would see it.
+  expect(hasView({ changes: { ...changes, files: [] }, docs: [{ ...doc(false), changed: true }] })).toBe(true);
+  expect(hasView({ changes: null, docs: [] })).toBe(false);
 });
