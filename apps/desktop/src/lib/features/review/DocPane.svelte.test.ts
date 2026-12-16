@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { DocEntry } from "../../platform/review";
 import DocPane from "./DocPane.svelte";
 import { renderBlocks } from "./markdown";
-import type { LaneReview, OpenDoc } from "./review";
+import type { LaneReview, OpenDoc, DocPlace } from "./review";
 
 vi.mock("./markdown", async (original) => {
   const real = await original<typeof import("./markdown")>();
@@ -29,6 +29,7 @@ let review = $state.raw<LaneReview>(null!);
 let app: Record<string, unknown>;
 let opened: string[];
 let scrolled: [string, number][];
+let places: (DocPlace | null)[];
 let web: string[];
 let images: { source: string; path: string; href: string }[];
 let answer: (href: string) => string | null;
@@ -37,6 +38,7 @@ let near: { target: Element; fire: () => void }[];
 beforeEach(() => {
   opened = [];
   scrolled = [];
+  places = [];
   web = [];
   images = [];
   answer = () => null;
@@ -66,7 +68,10 @@ beforeEach(() => {
         return review;
       },
       onOpen: (path: string) => opened.push(path),
-      onScrolled: (path: string, top: number) => scrolled.push([path, top]),
+      onScrolled: (path: string, top: number, place: DocPlace | null) => {
+        scrolled.push([path, top]);
+        places.push(place);
+      },
       onWeb: (url: string) => web.push(url),
       loadImage: async (source: string, path: string, href: string) => {
         images.push({ source, path, href });
@@ -79,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   unmount(app);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function change(next: LaneReview) {
@@ -276,4 +282,77 @@ test("a version of a document is worked out once, and a scroll works out nothing
   expect(renderBlocks).toHaveBeenCalledTimes(1);
   await change(lane({ doc: open("odd/a.md", "# A\n\nmore", { scrollTop: 40 }, "# A") }));
   expect(renderBlocks).toHaveBeenCalledTimes(1);
+});
+
+/** happy-dom has no layout: every block of the document is 50 high, but for those that hold one of these texts. */
+function layout(tall: Record<string, number>) {
+  const height = (block: Element) => Object.entries(tall).find(([part]) => block.textContent!.includes(part))?.[1] ?? 50;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.parentElement !== pane()) return new DOMRect(0, 0, 100, 300);
+    const above = [...pane().children].slice(0, [...pane().children].indexOf(this));
+    return new DOMRect(0, above.reduce((sum, block) => sum + height(block), 0) - pane().scrollTop, 100, height(this));
+  });
+}
+
+test("a document opened again goes to what was being read, whatever is drawn above it by then", async () => {
+  layout({});
+  const body = "one\n\ntwo\n\nthree\n\nfour";
+  await change(lane({ doc: open("odd/b.md", body) }));
+  pane().scrollTop = 120;
+  pane().dispatchEvent(new Event("scroll"));
+  expect(scrolled.at(-1)).toEqual(["odd/b.md", 120]);
+  const place = places.at(-1)!;
+  expect(place).toMatchObject({ offset: -20 });
+  // What is above was 100 high when it was left, and is 30 now.
+  await change(lane({ doc: open("odd/a.md", "# A") }));
+  layout({ one: 10, two: 20 });
+  await change(lane({ doc: open("odd/b.md", body, { scrollTop: 120, place }) }));
+  expect(pane().scrollTop).toBe(50);
+  // What was being read is not there any more: the same height is the best there is.
+  await change(lane({ doc: open("odd/a.md", "# A") }));
+  await change(lane({ doc: open("odd/b.md", "one\n\ntwo\n\nother\n\nfour", { scrollTop: 120, place }) }));
+  expect(pane().scrollTop).toBe(120);
+});
+
+test("what comes above the text being read does not move it", async () => {
+  layout({ new: 70 });
+  await change(lane({ doc: open("odd/a.md", "one\n\ntwo\n\nthree") }));
+  pane().scrollTop = 60;
+  await change(lane({ doc: open("odd/a.md", "new\n\none\n\ntwo\n\nthree") }));
+  expect(pane().scrollTop).toBe(130);
+});
+
+test("a block above the text being read that grows does not move it, and one below does nothing", async () => {
+  let resized: (targets: Element[]) => void = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: (entries: { target: Element }[]) => void) {
+        resized = (targets) => callback(targets.map((target) => ({ target })));
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  layout({});
+  await change(lane({ doc: open("odd/b.md", "one\n\ntwo\n\nthree") }));
+  pane().scrollTop = 60;
+  resized([...pane().children]);
+  layout({ one: 80 });
+  resized([pane().children[0]]);
+  expect(pane().scrollTop).toBe(90);
+  layout({ one: 80, three: 400 });
+  resized([pane().children[2]]);
+  expect(pane().scrollTop).toBe(90);
+});
+
+test("a diagram being drawn again does not keep the error of the one before", async () => {
+  mermaid.renderMermaid.mockResolvedValue({ error: "bad arrow" });
+  await change(lane({ doc: open("odd/a.md", "```mermaid\ngraph X\n```") }));
+  await tick();
+  expect(text()).toContain("bad arrow");
+  mermaid.renderMermaid.mockReturnValue(new Promise(() => {}));
+  await change(lane({ doc: open("odd/a.md", "```mermaid\ngraph Y\n```") }));
+  expect(text()).not.toContain("bad arrow");
 });

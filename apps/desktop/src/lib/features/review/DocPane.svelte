@@ -3,7 +3,7 @@
   import type { DocSource } from "../../platform/review";
   import DocText from "./DocText.svelte";
   import { isOfLane } from "./files";
-  import type { LaneReview } from "./review";
+  import type { LaneReview, DocPlace } from "./review";
 
   let {
     review,
@@ -15,7 +15,7 @@
     review: LaneReview;
     /** A document was picked in the list or by a link. */
     onOpen: (path: string) => void;
-    onScrolled: (path: string, scrollTop: number) => void;
+    onScrolled: (path: string, scrollTop: number, place: DocPlace | null) => void;
     /** An http or https address was clicked. */
     onWeb: (url: string) => void;
     loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
@@ -60,7 +60,7 @@
       <DocText
         {doc}
         {paths}
-        onScrolled={(top) => openPath !== null && onScrolled(openPath, top)}
+        onScrolled={(top, place) => openPath !== null && onScrolled(openPath, top, place)}
         {onOpen}
         {onWeb}
         {loadImage}

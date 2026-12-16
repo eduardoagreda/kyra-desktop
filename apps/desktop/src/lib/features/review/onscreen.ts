@@ -2,7 +2,7 @@
 // the lane moves. The backend is injected, so every order of answers is testable.
 
 import type { Repo } from "../../platform/review";
-import type { createReview } from "./review";
+import type { createReview, DocPlace } from "./review";
 
 export type LanePlace = { id: string; folder: string };
 
@@ -112,8 +112,8 @@ export function createOnScreen(
     },
 
     /** The user scrolled the document `path` in the pane of `laneId`. */
-    docScrolled(laneId: string, path: string, scrollTop: number) {
-      if (lane?.id === laneId && review.state().lanes[laneId]?.doc?.entry.path === path) review.docScrolled(scrollTop);
+    docScrolled(laneId: string, path: string, scrollTop: number, place: DocPlace | null = null) {
+      if (lane?.id === laneId && review.state().lanes[laneId]?.doc?.entry.path === path) review.docScrolled(scrollTop, place);
     },
   };
 }

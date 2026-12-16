@@ -1228,3 +1228,17 @@ test("the text of a document that went away while it was read is dropped", async
   await opening;
   expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" } });
 });
+
+test("what is being read in the document is kept with its scroll, also when its text changes", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  const place = { key: "0 two", offset: -5 };
+  h.review.docScrolled(80, place);
+  expect(h.lane().doc).toMatchObject({ scrollTop: 80, place });
+  await refreshed(h, [docEntry("a.md", { stamp: "2" }), docEntry("b.md")]);
+  await h.answerDoc(docText("second"));
+  expect(h.lane().doc).toMatchObject({ view: docText("second"), scrollTop: 80, place });
+  const opening = h.review.openDoc("b.md");
+  await h.answerDoc(docText("# B"));
+  await opening;
+  expect(h.lane().doc).toMatchObject({ scrollTop: 0, place: null });
+});

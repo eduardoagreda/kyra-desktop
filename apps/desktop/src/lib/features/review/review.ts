@@ -13,10 +13,15 @@ export type OpenFile = {
   scrollTop: number;
 };
 
+/** The block of a document at the top of its pane, and how far below the top it starts; negative when it starts above. */
+export type DocPlace = { key: string; offset: number };
+
 export type OpenDoc = {
   entry: DocEntry;
   view: DocView;
   scrollTop: number;
+  /** What is being read, which stays true when what is above it has another height. */
+  place?: DocPlace | null;
   /** The author picked it; a newer document never takes its place. */
   chosen: boolean;
 };
@@ -355,7 +360,7 @@ export function createReview(
     memory.docMarks = marks;
     const same = open?.entry.path === entry.path;
     update(s.laneId, {
-      doc: { entry, view, scrollTop: same ? open.scrollTop : 0, chosen: memory.docChosen === entry.path },
+      doc: { entry, view, scrollTop: same ? open.scrollTop : 0, place: same ? open.place : null, chosen: memory.docChosen === entry.path },
       docsProblem: null,
     });
   }
@@ -591,10 +596,10 @@ export function createReview(
     },
 
     /** The user scrolled the open document of the lane on screen. */
-    docScrolled(scrollTop: number) {
+    docScrolled(scrollTop: number, place: DocPlace | null = null) {
       const lane = onScreen && state.lanes[onScreen.laneId];
       if (!lane?.open || !lane.doc || lane.doc.scrollTop === scrollTop) return;
-      update(onScreen!.laneId, { doc: { ...lane.doc, scrollTop } });
+      update(onScreen!.laneId, { doc: { ...lane.doc, scrollTop, place } });
     },
 
     forget(laneId: string) {

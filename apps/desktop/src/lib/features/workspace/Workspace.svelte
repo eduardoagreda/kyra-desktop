@@ -257,7 +257,7 @@
             onFocusLost={() => terminal?.focus()}
             onMark={() => review.mark()}
             onOpenDoc={(path) => void review.openDoc(path)}
-            onDocScrolled={(path, top) => onScreen.docScrolled(shown, path, top)}
+            onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
             onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
             loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
           />
