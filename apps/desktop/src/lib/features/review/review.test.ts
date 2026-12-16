@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ChangedFile, Changes, FileView, Line } from "../../platform/review";
+import type { ChangedFile, Changes, FileView, Line, ShownFile } from "../../platform/review";
 import { createReview, type ReviewState } from "./review";
 import { ROW_PX } from "./window";
 
@@ -9,7 +9,11 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
 }
-const list = (files: ChangedFile[], commit = "c1"): Changes => ({ base: { commit, label: "main" }, files });
+const list = (files: ChangedFile[], commit = "c1", unusual = false): Changes => ({
+  base: { commit, label: "main", unusual },
+  head: "h1",
+  files,
+});
 /** Lines of a file; a leading `+` marks an added one. */
 function text(...rows: string[]): FileView {
   const lines = rows.map((row, i): Line => {
@@ -27,6 +31,7 @@ function harness() {
   const lists: Pending<Changes>[] = [];
   const files: (Pending<FileView> & { base: string; path: string; oldPath: string | null })[] = [];
   const watches: (Pending<void> & { notify: () => void })[] = [];
+  const marks: (Pending<void> & { head: string | null; files: ShownFile[] })[] = [];
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const states: ReviewState[] = [];
   const hooks: { onState?: () => void } = {};
@@ -53,6 +58,8 @@ function harness() {
       changes: (root) => read<Changes>(root, (pending) => lists.push(pending)),
       file: (root, base, path, oldPath) =>
         read<FileView>(root, (pending) => files.push({ ...pending, base, path, oldPath })),
+      mark: (root, head, files) =>
+        new Promise<void>((resolve, reject) => marks.push({ root, head, files, resolve, reject })),
       watch: (root, notify) =>
         new Promise<void>((resolve, reject) => watches.push({ root, notify, resolve, reject })),
       unwatch: async () => void unwatches++,
@@ -87,7 +94,7 @@ function harness() {
     await answerFile(view);
   }
   return {
-    review, lane, lists, files, watches, timers, states, hooks, answerList, answerFile, notify, opened,
+    review, lane, lists, files, watches, marks, timers, states, hooks, answerList, answerFile, notify, opened,
     mostAtOnce: () => mostAtOnce,
     unwatches: () => unwatches,
   };
@@ -791,4 +798,49 @@ test("each state is a new object: an earlier one never changes", async () => {
   const told = h.states.length;
   h.review.scrolled(77);
   expect(h.states).toHaveLength(told);
+});
+
+test("marking sends what is on screen: the head and the uncommitted files with their stamps", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts", { stamp: "s1" }), entry("b.ts", { uncommitted: false, stamp: "s2" })]);
+  const done = h.review.mark();
+  expect(h.marks).toHaveLength(1);
+  expect(h.marks[0]).toMatchObject({ root: "/r", head: "h1", files: [{ path: "a.ts", stamp: "s1" }] });
+  // Not a path or a stamp more than the backend asks for.
+  expect(Object.keys(h.marks[0].files[0]).sort()).toEqual(["path", "stamp"]);
+  expect(h.lists).toHaveLength(1);
+  h.marks[0].resolve();
+  await tick();
+  // Then the list is read again, through the usual chain.
+  expect(h.lists).toHaveLength(2);
+  await h.answerList(list([]));
+  await done;
+  expect(h.lane()).toMatchObject({ changes: { files: [] }, problem: null });
+});
+
+test("what is marked is what was on screen at the click, not what arrives while the call runs", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts", { stamp: "s1" })]);
+  void h.review.mark();
+  await h.notify();
+  await h.answerList(list([entry("a.ts", { stamp: "s1" }), entry("new.ts")]));
+  expect(h.marks[0].files.map((file) => file.path)).toEqual(["a.ts"]);
+});
+
+test("a mark that fails says so and keeps the list", async () => {
+  const h = harness();
+  const files = [entry("a.ts")];
+  await h.opened(files);
+  const done = h.review.mark();
+  h.marks[0].reject(new Error("no"));
+  await done;
+  expect(h.lane()).toMatchObject({ changes: { files }, problem: "Could not mark the changes as reviewed." });
+  expect(h.lists).toHaveLength(1);
+  expect(logged).toHaveBeenCalled();
+});
+
+test("without a review on screen, marking asks for nothing", async () => {
+  const h = harness();
+  await h.review.mark();
+  expect(h.marks).toHaveLength(0);
 });

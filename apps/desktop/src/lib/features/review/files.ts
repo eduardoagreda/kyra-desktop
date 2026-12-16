@@ -11,13 +11,16 @@ export const LIST_ROW_PX = 22;
 export const hasCode = ({ changes }: Pick<LaneReview, "changes">): boolean =>
   changes !== null && changes.files.length > 0;
 
-export const heading = (base: Base): string => (base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`);
+export const heading = (base: Base): string => {
+  if (base.unusual) return "Changes to review";
+  return base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`;
+};
 
 /** The files in the order they are listed; a group without files is left out. */
-export function groups(files: ChangedFile[]): { title: string; files: ChangedFile[] }[] {
+export function groups(files: ChangedFile[], unusual = false): { title: string; files: ChangedFile[] }[] {
   return [
     { title: "Uncommitted", files: files.filter((file) => file.uncommitted) },
-    { title: "Committed on this branch", files: files.filter((file) => !file.uncommitted) },
+    { title: unusual ? "Committed" : "Committed on this branch", files: files.filter((file) => !file.uncommitted) },
   ].filter((group) => group.files.length > 0);
 }
 

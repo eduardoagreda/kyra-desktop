@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
-import type { Changes, DocEntry, DocSource, DocView, FileView, Repo } from "./review";
+import type { Changes, DocEntry, DocSource, DocView, FileView, Repo, ShownFile } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -88,6 +88,13 @@ export const preferencesSave = (preferences: Preferences) => call<void>("prefere
 export const reviewRepos = (folders: string[]) => call<(Repo | null)[]>("review_repos", { folders });
 /** What the checkout changed since it left the main branch; `root` must be its top folder. */
 export const reviewChanges = (root: string) => call<Changes>("review_changes", { root });
+/**
+ * Marks as reviewed what `reviewChanges` gave and the screen showed: `head` and the uncommitted `files` as shown. Only
+ * what was shown is marked; what changed or came after stays to be read. Rejects a `head` that is not `HEAD` or one of
+ * its ancestors.
+ */
+export const reviewMark = (root: string, head: string | null, files: ShownFile[]) =>
+  call<void>("review_mark", { root, head, files });
 /** One file of `reviewChanges`, with the `base.commit`, `path` and `oldPath` it gave. */
 export const reviewFile = (root: string, base: string, path: string, oldPath: string | null) =>
   call<FileView>("review_file", { root, base, path, oldPath });

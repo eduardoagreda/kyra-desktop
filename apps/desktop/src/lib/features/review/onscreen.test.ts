@@ -9,7 +9,8 @@ const repo = (root: string): Repo => {
   return { mainRoot: root, current, checkouts: [current] };
 };
 const changes: Changes = {
-  base: { commit: "c", label: "main" },
+  base: { commit: "c", label: "main", unusual: false },
+  head: "h",
   files: [{ path: "a.ts", oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1" }],
 };
 const file: FileView = { kind: "text", lines: [{ kind: "add", old: null, new: 1, text: "a" }], partial: false };
@@ -23,6 +24,7 @@ function harness() {
     {
       changes: async () => changes,
       file: async () => file,
+      mark: async () => {},
       watch: async (root) => void watched.push(root),
       unwatch: async () => void watched.push("-"),
     },
