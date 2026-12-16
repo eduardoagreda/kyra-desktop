@@ -62,7 +62,7 @@ pub(super) async fn blocking<T: Send + 'static>(
 ) -> Result<T, CommandError> {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|error| CommandError::from(anyhow!("daemon call panicked: {error}")))?
+        .map_err(|error| CommandError::from(anyhow!("a background task panicked: {error}")))?
         .map_err(CommandError::from)
 }
 
