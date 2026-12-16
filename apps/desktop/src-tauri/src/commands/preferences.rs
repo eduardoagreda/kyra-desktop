@@ -1,16 +1,14 @@
 //! The app's own preferences (not the daemon's): one JSON file in the app config folder, owner-only.
 
+use super::private_file::write_atomic;
 use super::session::CommandError;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, Manager, Runtime};
 
 const FILE: &str = "preferences.json";
-const TMP: &str = "preferences.json.tmp";
 
 /// What Cmd+Q does; a missing field keeps its default.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -40,30 +38,7 @@ pub fn load(dir: &Path) -> Preferences {
 
 /// Writes a 0600 temp file, fsyncs it and renames it over the old one, so a crash leaves one whole file.
 pub fn save(dir: &Path, preferences: &Preferences) -> Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .with_context(|| format!("cannot create {}", dir.display()))?;
-    let bytes = serde_json::to_vec_pretty(preferences)?;
-    let tmp = dir.join(TMP);
-    write_private(&tmp, &bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
-    fs::rename(&tmp, dir.join(FILE)).context("cannot replace the preferences file")?;
-    File::open(dir)?.sync_all()?;
-    Ok(())
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    // `mode` only applies on creation; a stale temp file may carry looser bits.
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    write_atomic(dir, FILE, &serde_json::to_vec_pretty(preferences)?)
 }
 
 #[tauri::command]
@@ -90,6 +65,10 @@ pub fn preferences_save<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// `write_atomic`'s temp file for `FILE`.
+    const TMP: &str = "preferences.json.tmp";
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).expect("metadata").permissions().mode() & 0o777

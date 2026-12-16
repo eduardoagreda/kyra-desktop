@@ -6,11 +6,14 @@
 
   let {
     files,
+    unusual,
     openPath,
     unseen,
     onOpen,
   }: {
     files: ChangedFile[];
+    /** The base is not the usual one: the committed files are not only the branch's. */
+    unusual: boolean;
     /** The file in the code pane; highlighted. */
     openPath: string | null;
     /** Paths that changed since they were last opened. */
@@ -27,7 +30,7 @@
 
   /** The groups, and how far below the top of the list the first file of each one is. */
   const placed = $derived.by(() => {
-    const all = groups(files);
+    const all = groups(files, unusual);
     const focused = all.flatMap((group) => group.files).findIndex((file) => file.path === focusedPath);
     let end = 0;
     let before = 0;

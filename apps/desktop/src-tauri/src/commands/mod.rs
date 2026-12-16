@@ -4,6 +4,7 @@ pub mod agents;
 pub mod defaults;
 pub mod folder;
 pub mod preferences;
+pub mod private_file;
 pub mod quit;
 pub mod review;
 pub mod session;

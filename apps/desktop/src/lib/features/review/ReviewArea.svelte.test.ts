@@ -2,6 +2,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
+import { isHeld, returnsToTerminal } from "./focus";
 import type { LaneReview } from "./review";
 import ReviewArea from "./ReviewArea.svelte";
 
@@ -9,7 +10,7 @@ import ReviewArea from "./ReviewArea.svelte";
 const entry = (path: string, uncommitted = true): ChangedFile => ({
   path, oldPath: null, kind: "modified", uncommitted, added: 1, removed: 0, stamp: "1",
 });
-const changes = (...files: ChangedFile[]) => ({ base: { commit: "c", label: "main" }, files });
+const changes = (...files: ChangedFile[]) => ({ base: { commit: "c", label: "main", unusual: false }, head: "h", files });
 const open = (path: string): LaneReview["file"] => ({
   file: entry(path),
   view: { kind: "text", partial: false, lines: [{ kind: "add", old: null, new: 1, text: path }] },
@@ -19,9 +20,11 @@ const open = (path: string): LaneReview["file"] => ({
 
 let review = $state.raw<LaneReview>(null!);
 let lost = 0;
+let mark: () => Promise<void>;
 let app: Record<string, unknown>;
 beforeEach(() => {
   lost = 0;
+  mark = async () => {};
   review = {
     open: true, root: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
@@ -32,7 +35,7 @@ beforeEach(() => {
       get review() {
         return review;
       },
-      failed: false, onOpen() {}, onScrolled() {}, onFocusLost: () => lost++,
+      failed: false, onOpen() {}, onScrolled() {}, onFocusLost: () => lost++, onMark: () => mark(),
     },
   });
   flushSync();
@@ -91,4 +94,68 @@ test("the code of the next file takes the focus from the one before", async () =
   // A file that is gone has no code to give it to.
   await change({ changes: changes(), file: { ...open("b.txt")!, view: { kind: "gone" } } });
   expect(lost).toBe(1);
+});
+
+const markButton = () => [...document.querySelectorAll("header button")].find((b) => b.textContent === "Mark as reviewed") as HTMLButtonElement;
+
+test("the header has a button that marks the review, reachable by keyboard", async () => {
+  let marked = 0;
+  mark = async () => void marked++;
+  expect(markButton().type).toBe("button");
+  expect(markButton().tabIndex).toBe(0);
+  markButton().click();
+  await tick();
+  expect(marked).toBe(1);
+});
+
+test("the button is off while its own call runs, and on again after it, also when it failed", async () => {
+  let finish!: (fail: boolean) => void;
+  mark = () => new Promise<void>((resolve, reject) => (finish = (fail) => (fail ? reject(new Error("x")) : resolve())));
+  markButton().click();
+  await tick();
+  expect(markButton().getAttribute("aria-disabled")).toBe("true");
+  markButton().click();
+  finish(false);
+  await tick();
+  expect(markButton().getAttribute("aria-disabled")).toBe("false");
+  markButton().click();
+  await tick();
+  finish(true);
+  await tick();
+  expect(markButton().getAttribute("aria-disabled")).toBe("false");
+});
+
+test("the button keeps the keyboard while it marks, and runs one mark at a time", async () => {
+  let marks = 0;
+  let finish!: () => void;
+  mark = () => new Promise<void>((resolve) => (marks++, (finish = resolve)));
+  markButton().focus();
+  markButton().click();
+  await tick();
+  // A control that is `disabled` drops the focus, and a mark that failed or left files would not give it back.
+  expect(markButton().disabled).toBe(false);
+  expect(document.activeElement).toBe(markButton());
+  markButton().click();
+  expect(marks).toBe(1);
+  finish();
+  await tick();
+  expect(document.activeElement).toBe(markButton());
+});
+
+test("the texts say what is left to read when the base is not the usual one", async () => {
+  expect(document.querySelector("h1")?.textContent).toBe("Changes vs main");
+  await change({ changes: { ...changes(entry("a.txt"), entry("b.txt", false)), base: { commit: "c", label: "main", unusual: true } } });
+  expect(document.querySelector("h1")?.textContent).toBe("Changes to review");
+  expect(groupOf(button("b.txt"))).toBe("Committed");
+});
+
+test("when marking empties the review the button is gone and the keyboard goes back to the terminal", async () => {
+  markButton().focus();
+  await change({ changes: changes(), file: null });
+  expect(lost).toBe(0);
+  // After its settling time the workspace takes the area away; what had the focus is then gone.
+  unmount(app);
+  expect(isHeld(document)).toBe(false);
+  expect(returnsToTerminal({ open: false, held: isHeld(document), dialog: false })).toBe(true);
+  app = mount(ReviewArea, { target: document.body, props: { review, failed: false, onOpen() {}, onScrolled() {}, onFocusLost() {}, onMark: async () => {} } });
 });
