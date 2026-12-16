@@ -2,6 +2,7 @@
 <script lang="ts">
   import type { DocSource } from "../../platform/review";
   import DocText from "./DocText.svelte";
+  import { isOfLane } from "./files";
   import type { LaneReview } from "./review";
 
   let {
@@ -27,7 +28,7 @@
   const unseenPaths = $derived(review.unseenDocs.join("\0"));
   const unseen = $derived(new Set(unseenPaths.split("\0")));
   const paths = $derived(docs.map((entry) => entry.path));
-  const matching = $derived(docs.some((entry) => entry.matches));
+  const matching = $derived(docs.some(isOfLane));
   /** What the lane would have shown only because it is the latest, not because it belongs to it. */
   const guess = $derived(doc !== null && !matching && doc.entry.path === docs[0]?.path);
   const sources: Record<DocSource, string> = { worktree: "worktree", main: "main checkout" };
@@ -68,7 +69,7 @@
   {:else if !review.docsAnswered && docs.length === 0}
     <p class="empty" role="status">Looking for documents…</p>
   {:else if docs.length === 0}
-    {#if !review.docsProblem}<p class="empty">No documents in odd/ or docs/</p>{/if}
+    {#if !review.docsProblem}<p class="empty">No feature documents in this repo</p>{/if}
   {:else if !review.docsProblem && !review.problem}
     <p class="empty" role="status">Loading…</p>
   {/if}

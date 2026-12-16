@@ -864,7 +864,7 @@ test("without a review on screen, marking asks for nothing", async () => {
 // ---- documents ----
 
 function docEntry(path: string, over: Partial<DocEntry> = {}): DocEntry {
-  return { path, oldPath: null, source: "worktree", matches: true, recentMs: 1, notInMain: false, stamp: "1", ...over };
+  return { path, oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over };
 }
 const docText = (text: string, before: string | null = null): DocView => ({ text, before, against: before === null ? null : "base" });
 
@@ -1003,6 +1003,16 @@ test("with no code and no matching document nothing is read: it would not be sho
   await h.answerList(list([]));
   await h.answerDocs([docEntry("odd/y.md")]);
   expect(h.docViews.at(-1)).toMatchObject({ path: "odd/y.md" });
+});
+
+test("with no code, a document the branch changed is read though it does not match", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  await h.answerList(list([]));
+  await h.answerDocs([docEntry("odd/x.md", { matches: false, changed: true })]);
+  await h.answerDoc(docText("# X"));
+  expect(h.lane().doc).toMatchObject({ entry: { path: "odd/x.md" } });
 });
 
 test("a document that goes away is let go, and so is every document when none is worth showing", async () => {

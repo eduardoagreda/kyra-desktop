@@ -15,7 +15,7 @@ const lane = (files: number | null, over: Partial<LaneReview> = {}): LaneReview 
 const code = lane(1);
 const none = lane(0);
 const pending = lane(null, { loading: true, answered: false, docsAnswered: false });
-const doc = (matches: boolean) => ({ path: "odd/a.md", oldPath: null, source: "worktree", matches, recentMs: 1, notInMain: false, stamp: "1" }) as const;
+const doc = (matches: boolean) => ({ path: "odd/a.md", oldPath: null, source: "worktree", matches, changed: false, recentMs: 1, notInMain: false, stamp: "1" }) as const;
 
 function harness() {
   const seen: Space[] = [];

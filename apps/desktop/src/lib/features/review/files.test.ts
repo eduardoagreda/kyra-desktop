@@ -78,10 +78,12 @@ test("with a base that is not the usual one the texts do not say 'vs' or 'this b
 
 test("the review has something to show with changes, or with a document that matches the lane", () => {
   const changes = { base: { commit: "c", label: null, unusual: false }, head: "h", files: [entry("a")] };
-  const doc = (matches: boolean) => ({ path: "odd/a.md", oldPath: null, source: "worktree", matches, recentMs: null, notInMain: false, stamp: "1" }) as const;
+  const doc = (matches: boolean) => ({ path: "odd/a.md", oldPath: null, source: "worktree", matches, changed: false, recentMs: null, notInMain: false, stamp: "1" }) as const;
   expect(hasView({ changes, docs: [] })).toBe(true);
   expect(hasView({ changes: null, docs: [doc(false), doc(true)] })).toBe(true);
   expect(hasView({ changes: { ...changes, files: [] }, docs: [doc(true)] })).toBe(true);
   expect(hasView({ changes: { ...changes, files: [] }, docs: [doc(false)] })).toBe(false);
+  // Changed by the branch, so it is not among the changes: without it here nobody would see it.
+  expect(hasView({ changes: { ...changes, files: [] }, docs: [{ ...doc(false), changed: true }] })).toBe(true);
   expect(hasView({ changes: null, docs: [] })).toBe(false);
 });

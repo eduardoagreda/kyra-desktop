@@ -2,7 +2,7 @@
 // here; the app injects the backend, so every order of answers is testable.
 
 import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, Line, ShownFile } from "../../platform/review";
-import { hasCode } from "./files";
+import { hasCode, isOfLane } from "./files";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
 export type OpenFile = {
@@ -376,7 +376,7 @@ export function createReview(
 
     const before = state.lanes[s.laneId];
     // Shown only when it would have an area: with nothing else to look at, a document nobody asked for stays unread.
-    const worth = hasCode(before) || entries.some((entry) => entry.matches);
+    const worth = hasCode(before) || entries.some(isOfLane);
     const wanted = worth ? pickDoc(before, memory, entries) : undefined;
     const open = before.doc;
     const known = new Map(before.docs.map((entry) => [entry.path, entry]));

@@ -275,7 +275,7 @@ test("a lane that comes on screen for the first time is not being looked for", a
 });
 
 test("the scroll of a document is kept for the lane and the document on screen only", async () => {
-  const doc: DocEntry = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, recentMs: 1, notInMain: false, stamp: "1" };
+  const doc: DocEntry = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" };
   const h = harness([doc]);
   h.update("a", { a: "/r", b: "/s" });
   await h.answer(repo("/r"));

@@ -28,6 +28,14 @@ fn project() -> TestRepo {
     repo
 }
 
+/// A repo that versions `odd/`, as Kyra does.
+fn versioned_project() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("odd/guide.md", "# Guide\n");
+    repo.commit("base");
+    repo
+}
+
 fn listing(checkout: &Path) -> Vec<DocEntry> {
     let repo = repo_at(checkout).expect("a checkout");
     let list = changes(&git(), &repo.current.root).expect("changes");
@@ -92,7 +100,6 @@ fn ignored_documents_are_found_in_both_checkouts() {
         entry(&list, "odd/tasks/from-worktree.md").source,
         DocSource::Worktree
     );
-    assert_eq!(entry(&list, "docs/guide.md").source, DocSource::Worktree);
 }
 
 #[test]
@@ -104,7 +111,7 @@ fn what_only_main_versions_is_not_a_document_of_the_worktree() {
     repo.commit("main moves on");
     write_aged(&wt, "docs/mine.md", "mine\n", 500);
     let list = listing(&wt);
-    assert_eq!(paths(&list), ["docs/mine.md", "docs/guide.md"]);
+    assert_eq!(paths(&list), ["docs/mine.md"]);
     assert_eq!(entry(&list, "docs/mine.md").source, DocSource::Worktree);
 }
 
@@ -129,8 +136,9 @@ fn the_documents_of_a_repo_inside_this_one_are_left_out() {
     let wt = repo.worktree("feature");
     write_aged(&wt, "docs/nested/inner.md", "inner\n", 100);
     fs::write(wt.join("docs/nested/.git"), "gitdir: elsewhere\n").unwrap();
-    assert_eq!(paths(&listing(&wt)), ["docs/guide.md"]);
-    assert_eq!(paths(&listing(repo.path())), ["docs/guide.md"]);
+    repo.write("docs/own.md", "own\n");
+    assert_eq!(paths(&listing(&wt)), ["docs/own.md"]);
+    assert_eq!(paths(&listing(repo.path())), ["docs/own.md"]);
 }
 
 #[test]
@@ -173,14 +181,14 @@ fn a_worktree_document_missing_or_older_in_main_is_marked_not_in_main() {
 
 #[test]
 fn a_versioned_document_is_never_marked_not_in_main() {
-    let repo = project();
+    let repo = versioned_project();
     let wt = repo.worktree("feature");
-    fs::write(wt.join("docs/guide.md"), "# Guide, edited\n").unwrap();
-    fs::write(wt.join("docs/new.md"), "new\n").unwrap();
-    git_add_commit(&wt, "docs/new.md");
+    fs::write(wt.join("odd/guide.md"), "# Guide, edited\n").unwrap();
+    fs::write(wt.join("odd/new.md"), "new\n").unwrap();
+    git_add_commit(&wt, "odd/new.md");
     let list = listing(&wt);
-    assert!(!entry(&list, "docs/guide.md").not_in_main);
-    assert!(!entry(&list, "docs/new.md").not_in_main);
+    assert!(!entry(&list, "odd/guide.md").not_in_main);
+    assert!(!entry(&list, "odd/new.md").not_in_main);
 }
 
 fn git_add_commit(checkout: &Path, path: &str) {
@@ -268,13 +276,13 @@ fn on_the_base_branch_nothing_matches_by_branch_name() {
 
 #[test]
 fn a_new_worktrees_fresh_mtimes_do_not_make_versioned_docs_recent() {
-    let repo = project();
+    let repo = versioned_project();
     let wt = repo.worktree("feature");
     let list = listing(&wt);
-    assert_eq!(entry(&list, "docs/guide.md").recent_ms, None);
-    fs::write(wt.join("docs/guide.md"), "# Guide, edited\n").unwrap();
+    assert_eq!(entry(&list, "odd/guide.md").recent_ms, None);
+    fs::write(wt.join("odd/guide.md"), "# Guide, edited\n").unwrap();
     let list = listing(&wt);
-    assert!(entry(&list, "docs/guide.md").recent_ms.is_some());
+    assert!(entry(&list, "odd/guide.md").recent_ms.is_some());
 }
 
 #[test]
@@ -390,19 +398,19 @@ fn a_document_path_outside_the_checkout_is_refused() {
 
 #[test]
 fn a_renamed_document_compares_with_its_old_text() {
-    let repo = project();
+    let repo = versioned_project();
     let wt = repo.worktree("feature");
-    kyra_git(&wt, &["mv", "docs/guide.md", "docs/manual.md"]);
-    fs::write(wt.join("docs/manual.md"), "# Guide\nmore\n").unwrap();
-    git_add_commit(&wt, "docs/manual.md");
+    kyra_git(&wt, &["mv", "odd/guide.md", "odd/manual.md"]);
+    fs::write(wt.join("odd/manual.md"), "# Guide\nmore\n").unwrap();
+    git_add_commit(&wt, "odd/manual.md");
     let repo_at_wt = repo_at(&wt).unwrap();
     let list = changes(&git(), &repo_at_wt.current.root).unwrap();
     let renamed = docs(&git(), &repo_at_wt, &list).unwrap();
-    let manual = entry(&renamed, "docs/manual.md");
-    assert_eq!(manual.old_path.as_deref(), Some("docs/guide.md"));
+    let manual = entry(&renamed, "odd/manual.md");
+    assert_eq!(manual.old_path.as_deref(), Some("odd/guide.md"));
     let shown = view(
         &wt,
-        "docs/manual.md",
+        "odd/manual.md",
         manual.old_path.as_deref(),
         DocSource::Worktree,
         None,
@@ -561,4 +569,57 @@ fn a_baseline_over_its_cap_is_never_taken_for_a_new_document() {
     // A document born later is new; one whose text was not kept is not.
     write_aged(&wt, "odd/born.md", "late\n", 10);
     assert_eq!(before("odd/born.md").as_deref(), Some(""));
+}
+
+/// The paths the code list shows for `checkout`.
+fn code(checkout: &Path) -> Vec<String> {
+    let root = repo_at(checkout).expect("a checkout").current.root;
+    ReviewState::default()
+        .changes(root.to_str().unwrap())
+        .expect("changes")
+        .files
+        .into_iter()
+        .map(|file| file.path)
+        .collect()
+}
+
+#[test]
+fn a_document_is_in_one_place_only_by_whether_git_versions_it() {
+    let repo = TestRepo::new();
+    repo.write("docs/guide.md", "# Guide\n");
+    repo.write("odd/plan.md", "# Plan\n");
+    repo.write("odd/same.md", "# Same\n");
+    repo.commit("base");
+    let wt = repo.worktree("feature");
+    fs::write(wt.join("docs/guide.md"), "# Guide, edited\n").unwrap();
+    fs::write(wt.join("docs/decision.md"), "# Not in git\n").unwrap();
+    fs::write(wt.join("NOTES.md"), "# Not in git either\n").unwrap();
+    fs::write(wt.join("odd/plan.md"), "# Plan, edited\n").unwrap();
+    fs::write(wt.join("app.ts"), "1\n").unwrap();
+    assert_eq!(code(&wt), ["app.ts", "docs/guide.md"]);
+    let list = listing(&wt);
+    let mut listed = paths(&list);
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        ["NOTES.md", "docs/decision.md", "odd/plan.md", "odd/same.md"]
+    );
+    for path in ["NOTES.md", "docs/decision.md", "odd/plan.md"] {
+        assert!(entry(&list, path).changed, "{path}");
+    }
+    assert!(!entry(&list, "odd/same.md").changed);
+}
+
+#[test]
+fn a_document_that_cannot_be_read_as_one_stays_in_the_code() {
+    let repo = TestRepo::new();
+    repo.write("odd/gone.md", "# Gone\n");
+    repo.write("odd/linked.md", "# Linked\n");
+    repo.commit("base");
+    let wt = repo.worktree("feature");
+    fs::remove_file(wt.join("odd/gone.md")).unwrap();
+    fs::remove_file(wt.join("odd/linked.md")).unwrap();
+    symlink("elsewhere.md", wt.join("odd/linked.md")).unwrap();
+    assert_eq!(code(&wt), ["odd/gone.md", "odd/linked.md"]);
+    assert!(listing(&wt).is_empty());
 }

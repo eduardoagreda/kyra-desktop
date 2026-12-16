@@ -162,11 +162,11 @@ test("when marking empties the review the button is gone and the keyboard goes b
   app = mount(ReviewArea, { target: document.body, props: { review, failed: false, onOpen() {}, onScrolled() {}, onFocusLost() {}, onMark: async () => {}, ...docHandlers } });
 });
 
-const matching = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, recentMs: 1, notInMain: false, stamp: "1" } as const;
+const matching = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" } as const;
 const markButtons = () => [...document.querySelectorAll("button")].filter((b) => b.textContent === "Mark as reviewed");
 
 test("with code and no documents it says there are none, next to the code", async () => {
-  expect(document.body.textContent).toContain("No documents in odd/ or docs/");
+  expect(document.body.textContent).toContain("No feature documents in this repo");
   expect(markButtons()).toHaveLength(1);
   expect(document.querySelector(".changes")).not.toBeNull();
   expect(document.querySelector(".review.solo")).toBeNull();

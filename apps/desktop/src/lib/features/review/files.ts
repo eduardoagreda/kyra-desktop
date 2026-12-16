@@ -1,6 +1,6 @@
 // What the list of changed files says. Pure.
 
-import type { Base, ChangedFile } from "../../platform/review";
+import type { Base, ChangedFile, DocEntry } from "../../platform/review";
 import type { LaneReview } from "./review";
 import { visibleRows } from "./window";
 
@@ -11,12 +11,15 @@ export const LIST_ROW_PX = 22;
 export const hasCode = ({ changes }: Pick<LaneReview, "changes">): boolean =>
   changes !== null && changes.files.length > 0;
 
+/** Whether the document is of the lane: it names it, or its branch changed it. */
+export const isOfLane = ({ matches, changed }: DocEntry): boolean => matches || changed;
+
 /**
  * Whether the review has anything to take space for: changes, or a document that belongs to the lane. A document that
  * does not belong to it never makes the review appear by itself.
  */
 export const hasView = ({ changes, docs }: Pick<LaneReview, "changes" | "docs">): boolean =>
-  hasCode({ changes }) || docs.some((doc) => doc.matches);
+  hasCode({ changes }) || docs.some(isOfLane);
 
 export const heading = (base: Base): string => {
   if (base.unusual) return "Changes to review";
