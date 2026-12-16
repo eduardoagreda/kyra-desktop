@@ -9,7 +9,9 @@ license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3' 'git' 'xdg-utils' 'hicolor-icon-theme')
 makedepends=('rust' 'nodejs' 'pnpm')
 options=('!debug')
-source=("kyra::git+file://$(git -C "${startdir:-.}" rev-parse --show-toplevel)")
+# By commit: makepkg keeps a copy of the repository, and that copy would stay on the branch of the first build.
+_repo="$(git -C "${startdir:-.}" rev-parse --show-toplevel)"
+source=("kyra::git+file://$_repo#commit=$(git -C "$_repo" rev-parse HEAD)")
 sha256sums=('SKIP')
 
 pkgver() {
