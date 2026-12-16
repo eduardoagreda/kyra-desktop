@@ -1,11 +1,12 @@
 //! The watcher of a reviewed checkout, against real repositories and the real file events of the Mac.
 
+use kyra_desktop_lib::commands::review::{repos, ReviewState};
 use kyra_desktop_lib::review::{file_view, Git, ReviewWatcher};
 use kyra_gitdir::repo_at;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -364,4 +365,83 @@ fn dropping_it_while_git_hangs_leaves_no_process_and_no_thread() {
     );
     assert!(!alive(pid().expect("pid")), "git was left running");
     assert_eq!(Arc::strong_count(&alive_while_held), 1, "a thread is left");
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().expect("utf-8 path")
+}
+
+#[test]
+fn watching_another_checkout_stops_the_first_and_unwatching_stops_it_all() {
+    let repo = ignoring("target/\n");
+    let other = ignoring("target/\n");
+    let state = ReviewState::default();
+    let listen = |root: &Path| {
+        let (tx, calls) = channel();
+        let on_change = move || {
+            let _ = tx.send(());
+        };
+        state.watch(text(root), on_change).expect("watch");
+        calls
+    };
+    // A listener that is gone with its watcher closes the channel: no thread is left to use it.
+    let is_over = |calls: Receiver<()>| {
+        while calls.try_recv().is_ok() {}
+        calls.try_recv() == Err(TryRecvError::Disconnected)
+    };
+    let first = listen(repo.path());
+    let second = listen(other.path());
+    assert!(is_over(first), "the first watch goes on");
+    other.write("a.ts", "two\n");
+    assert!(second.recv_timeout(HEARD).is_ok(), "the second is deaf");
+    state.unwatch();
+    assert!(is_over(second), "the second watch goes on");
+    state.unwatch();
+    // One that cannot start does not leave the earlier one running.
+    let third = listen(repo.path());
+    assert!(state.watch("/nowhere", || {}).is_err());
+    assert!(is_over(third), "the third watch goes on");
+}
+
+#[test]
+fn only_the_top_folder_of_a_checkout_is_reviewed() {
+    let repo = ignoring("target/\n");
+    repo.write("src/a.ts", "one\n");
+    let worktree = repo.worktree("wt");
+    let state = ReviewState::default();
+    let view = |root: &Path| state.file(text(root), "HEAD", "a.ts", None);
+    for root in [repo.path(), &worktree] {
+        assert!(state.changes(text(root)).is_ok());
+        assert!(view(root).is_ok());
+        assert!(state.watch(text(root), || {}).is_ok());
+    }
+    let outside = tempfile::tempdir().expect("tempdir");
+    for root in [&repo.path().join("src"), outside.path(), Path::new("")] {
+        let errors = [
+            state.changes(text(root)).map(|_| ()),
+            view(root).map(|_| ()),
+            state.watch(text(root), || {}),
+        ];
+        for error in errors {
+            let error = error.expect_err("another folder was accepted").to_string();
+            assert!(
+                error.contains("not the top folder of a checkout"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_folder_gets_its_repo_or_nothing_in_order() {
+    let repo = ignoring("target/\n");
+    repo.write("src/a.ts", "one\n");
+    let worktree = repo.worktree("wt");
+    let folders = [Path::new("/nowhere"), &repo.path().join("src"), &worktree];
+    let found = repos(&folders.map(|folder| text(folder).to_owned()));
+    let names: Vec<Option<Option<String>>> = found
+        .into_iter()
+        .map(|repo| repo.map(|repo| repo.current.name))
+        .collect();
+    assert_eq!(names, [None, Some(None), Some(Some("wt".into()))]);
 }

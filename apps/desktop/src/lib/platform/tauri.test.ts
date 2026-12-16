@@ -25,6 +25,11 @@ const {
   onDaemonRestarted,
   onQuitRequested,
   preferencesSave,
+  reviewChanges,
+  reviewFile,
+  reviewRepos,
+  reviewUnwatch,
+  reviewWatch,
   sessionCreate,
 } = await import("./tauri");
 
@@ -148,5 +153,59 @@ describe("folderSuggestions", () => {
     expect(await folderSuggestions("~/Documents/Si")).toEqual(["~/Documents/Simplit/"]);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith("folder_suggestions", { input: "~/Documents/Si" });
+  });
+});
+
+describe("review commands", () => {
+  type Call = [string, { root: string; channel: { onmessage: (message: null) => void } }];
+  const channelOf = (call: number) => (invoke.mock.calls[call] as Call)[1].channel;
+
+  beforeEach(() => {
+    invoke.mockReset();
+    invoke.mockResolvedValue(undefined);
+  });
+
+  it("carry their arguments by the backend's names", async () => {
+    await reviewRepos(["/r", "/s"]);
+    await reviewChanges("/r");
+    await reviewFile("/r", "HEAD", "b.ts", "a.ts");
+    await reviewFile("/r", "HEAD", "b.ts", null);
+    await reviewUnwatch();
+    expect(invoke.mock.calls).toEqual([
+      ["review_repos", { folders: ["/r", "/s"] }],
+      ["review_changes", { root: "/r" }],
+      ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: "a.ts" }],
+      ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: null }],
+      ["review_unwatch", undefined],
+    ]);
+  });
+
+  it("a watch calls back on every message, until another one or its end", async () => {
+    const heard: string[] = [];
+    await reviewWatch("/r", () => heard.push("r"));
+    expect(invoke.mock.calls).toEqual([["review_watch", { root: "/r", channel: channelOf(0) }]]);
+    channelOf(0).onmessage(null);
+    channelOf(0).onmessage(null);
+    const second = reviewWatch("/s", () => heard.push("s"));
+    channelOf(0).onmessage(null);
+    await second;
+    channelOf(1).onmessage(null);
+    const end = reviewUnwatch();
+    channelOf(1).onmessage(null);
+    await end;
+    expect(heard).toEqual(["r", "r", "s"]);
+  });
+
+  it("watching and unwatching reach the backend one at a time and in order, also after a failure", async () => {
+    let fail = (_: string) => {};
+    invoke.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const first = reviewWatch("/r", () => {}).catch((error: Error) => error.message);
+    const last = reviewUnwatch();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    fail("no");
+    expect(await first).toBe("review_watch: no");
+    await last;
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["review_watch", "review_unwatch"]);
   });
 });

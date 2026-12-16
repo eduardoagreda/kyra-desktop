@@ -1,0 +1,59 @@
+// Wire shapes of the review commands, as serde emits them.
+
+/** One working copy of a repo: the main checkout or a linked worktree. */
+export type Checkout = {
+  root: string;
+  /** The linked worktree's name; null for the main checkout. */
+  name: string | null;
+  branch: string | null;
+  /** Short commit id when HEAD is detached. */
+  detached: string | null;
+  /** Last git activity, ms since the epoch; 0 when unknown. */
+  activityMs: number;
+};
+
+/** A repo as seen from one of its checkouts. */
+export type Repo = {
+  mainRoot: string;
+  current: Checkout;
+  /** The main checkout first, then the linked worktrees, the most recently active first. */
+  checkouts: Checkout[];
+};
+
+export type Base = {
+  commit: string;
+  /** Null: only uncommitted changes are shown. */
+  label: string | null;
+};
+
+export type ChangedFile = {
+  path: string;
+  oldPath: string | null;
+  kind: "added" | "modified" | "deleted" | "renamed";
+  uncommitted: boolean;
+  /** Null when the lines were not counted: a binary, or a file that could not be read or is too big. */
+  added: number | null;
+  removed: number | null;
+  /** Changes whenever the file on disk does. */
+  stamp: string;
+};
+
+/** What a checkout changed since `base`; `files` are sorted by path. */
+export type Changes = { base: Base; files: ChangedFile[] };
+
+export type Line = {
+  /** `gap` stands for unshown lines between two parts. */
+  kind: "same" | "add" | "del" | "gap";
+  /** Line number in the base; null for an added line and a gap. */
+  old: number | null;
+  /** Line number on disk; null for a removed line and a gap. */
+  new: number | null;
+  text: string;
+};
+
+export type FileView =
+  /** `partial`: only the changes and their context. */
+  | { kind: "text"; lines: Line[]; partial: boolean }
+  | { kind: "binary" }
+  /** Neither on disk nor in the base. */
+  | { kind: "gone" };
