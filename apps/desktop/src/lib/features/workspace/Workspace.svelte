@@ -8,6 +8,7 @@
     folderSuggestions,
     onCloseView,
     onNewTerminal,
+    onOpenSettings,
     onFocusFolder,
     onDaemonRestarted,
     onQuitRequested,
@@ -33,12 +34,17 @@
     worktreeMemoryLoad,
     worktreeMemorySave,
   } from "../../platform/tauri";
+  import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
+  import type { Preferences } from "../../platform/protocol";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
   import { laneTitle } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
+  import SettingsDialog from "../settings/SettingsDialog.svelte";
+  import { hasCode } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
+  import type { Pane } from "../review/layout";
   import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
   import { createReview, realTimers } from "../review/review";
@@ -48,6 +54,7 @@
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import FolderInput from "./FolderInput.svelte";
+  import Stage from "./Stage.svelte";
   import { startAutoRefresh, type Visibility } from "./autorefresh";
   import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
@@ -180,13 +187,27 @@
     if (id !== undefined) void workspace.confirmClose(id);
   }
 
+  const preferences = createPreferences({ load: preferencesLoad, save: preferencesSave });
+  let prefs = $state<Preferences>(DEFAULT_PREFERENCES);
+  /** Applies at once and saves; a save that fails is said once and the choice stays for this session. */
+  function changePreferences(patch: Partial<Preferences>) {
+    prefs = { ...prefs, ...patch };
+    preferences.update(patch).catch((cause) => toasts.push(`saving the settings: ${cause instanceof Error ? cause.message : String(cause)}`));
+  }
+  let settingsOpen = $state(false);
+  function openSettings() {
+    if (closeDialog === null && quitDialog === null) settingsOpen = true;
+  }
+  function closeSettings() {
+    settingsOpen = false;
+    void recoverTerminalFocus();
+  }
   let quitDialog = $state<QuitDialogState | null>(null);
   const quit = createQuitFlow({
     agents: agentSummary,
     stop: agentStop,
     exit: appQuit,
-    load: preferencesLoad,
-    save: preferencesSave,
+    preferences,
     show: (dialog) => (quitDialog = dialog),
     notify: toasts.push,
   });
@@ -208,6 +229,15 @@
 
   // One is enough: `mountedSessions` gives the lane on screen or nothing.
   let terminal = $state<Terminal>();
+  /** "One at a time": the pane each lane shows; a lane the user did not touch shows its terminal. */
+  let panes = $state<Record<string, Pane>>({});
+  async function pickPane(pane: Pane) {
+    if (shown === null) return;
+    panes = { ...panes, [shown]: pane };
+    if (pane !== "terminal") return;
+    await tick();
+    terminal?.focus();
+  }
   function toggleReview() {
     if (onScreen.toggle(space.area !== null)) layout.announce();
     void recoverFocus();
@@ -215,7 +245,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null;
+    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   function pickCheckout(root: string | null) {
@@ -230,7 +260,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null;
+    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -241,6 +271,10 @@
       folder = defaults.home;
       home = defaults.home;
     });
+    preferences.get().then(
+      (loaded) => (prefs = loaded),
+      (cause) => toasts.push(`reading the settings: ${cause instanceof Error ? cause.message : String(cause)}`),
+    );
     void following.start();
     workspace.restore();
     const refresh = () => workspace.refresh();
@@ -255,8 +289,14 @@
     };
     followVisibility();
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
-    const stopListening = workspace.listenForClose(onCloseView, (id) => void closeLane(id));
-    const stopQuitListening = onQuitRequested(() => void quit.requested()).catch((cause) => {
+    const stopListening = workspace.listenForClose(onCloseView, (id) => {
+      // Not behind the dialog the user is in.
+      if (!settingsOpen) void closeLane(id);
+    });
+    const stopQuitListening = onQuitRequested(() => {
+      settingsOpen = false;
+      void quit.requested();
+    }).catch((cause) => {
       toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
@@ -274,6 +314,10 @@
       toasts.push(`listening for Cmd+D: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
+    const stopSettingsListening = onOpenSettings(openSettings).catch((cause) => {
+      toasts.push(`listening for Cmd+,: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return () => {};
+    });
     const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
       toasts.push(`listening for session service restarts: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
@@ -284,6 +328,7 @@
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());
       stopReviewListening.then((stop) => stop());
+      stopSettingsListening.then((stop) => stop());
       stopFollowingVisibility();
       onScreen.visible(false);
       following.visible(false);
@@ -310,34 +355,51 @@
   </aside>
 
   <section>
-    {#if shown !== null && space.area}
-      <div class="review">
-        {#key shown}
-          <ReviewArea
-            review={space.area}
-            failed={failedLaneId === shown}
-            onOpen={(path) => void review.openFile(path)}
-            onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
-            onFocusLost={() => terminal?.focus()}
-            onMark={() => review.mark()}
-            onOpenDoc={(path) => void review.openDoc(path)}
-            onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
-            onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
-            loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
+    <Stage
+      layout={prefs.reviewLayout}
+      sizes={{ docsShare: prefs.docsShare, terminalStripPx: prefs.terminalStripPx }}
+      reviewing={shown !== null && space.area !== null}
+      hasCode={space.area !== null && hasCode(space.area)}
+      chosen={shown === null ? undefined : panes[shown]}
+      onPane={pickPane}
+      onSizes={changePreferences}
+    >
+      {#snippet reviewArea(view)}
+        {#if shown !== null && space.area}
+          {#key shown}
+            <ReviewArea
+              review={space.area}
+              failed={failedLaneId === shown}
+              onOpen={(path) => void review.openFile(path)}
+              onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
+              onFocusLost={() => terminal?.focus()}
+              onMark={() => review.mark()}
+              onOpenDoc={(path) => void review.openDoc(path)}
+              onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
+              onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
+              loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
+              stacked={view.stacked}
+              pane={view.pane}
+              docsShare={view.docsShare}
+              onDocsShare={view.onDocsShare}
+              onDocsShareEnd={view.onDocsShareEnd}
+            />
+          {/key}
+        {/if}
+      {/snippet}
+      {#snippet terminals()}
+        {#each mountedSessions(current.view) as sessionId (sessionId)}
+          <Terminal
+            bind:this={terminal}
+            {sessionId}
+            exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
+            onExited={(code) => workspace.exited(sessionId, code)}
           />
-        {/key}
-      </div>
-    {/if}
-    {#each mountedSessions(current.view) as sessionId (sessionId)}
-      <Terminal
-        bind:this={terminal}
-        {sessionId}
-        exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
-        onExited={(code) => workspace.exited(sessionId, code)}
-      />
-    {:else}
-      <p class="empty">Open a terminal, or pick a session from the list.</p>
-    {/each}
+        {:else}
+          <p class="empty">Open a terminal, or pick a session from the list.</p>
+        {/each}
+      {/snippet}
+    </Stage>
     <!-- Always there: a screen reader only tells what changes in it. -->
     <div class="notice" role="status">{#if space.notice}<p>{space.notice}</p>{/if}</div>
   </section>
@@ -360,6 +422,10 @@
     onConfirm={(choice) => void quit.confirm(choice)}
     onCancel={quit.cancel}
   />
+{/if}
+
+{#if settingsOpen}
+  <SettingsDialog preferences={prefs} onChange={changePreferences} onClose={closeSettings} />
 {/if}
 
 <Toasts toasts={toastList} onDismiss={toasts.dismiss} onHover={toasts.hover} />
@@ -422,16 +488,6 @@
   section > :global(*) {
     flex: 1;
     min-height: 0;
-  }
-  .review {
-    display: grid;
-  }
-  /* 136 px of rows (8 of 17 px, or 9 of the 15 px they have now) and the 4 px around them in Terminal.svelte.
-     Only its height changes: it is the same terminal, still connected. */
-  .review + :global(.terminal) {
-    flex: none;
-    height: calc(136px + 2 * 4px);
-    border-top: 1px solid var(--k-border);
   }
   /* Over the terminal, and over the layers xterm has. */
   .notice {

@@ -39,6 +39,11 @@ pub const TOGGLE_REVIEW_ID: &str = "toggle-review";
 pub const TOGGLE_REVIEW_EVENT: &str = "toggle-review";
 pub const TOGGLE_REVIEW_ACCELERATOR: &str = shortcut!("D");
 
+/// Menu id of Settings…; the frontend opens its dialog on `OPEN_SETTINGS_EVENT`.
+pub const OPEN_SETTINGS_ID: &str = "open-settings";
+pub const OPEN_SETTINGS_EVENT: &str = "open-settings";
+pub const OPEN_SETTINGS_ACCELERATOR: &str = shortcut!(",");
+
 /// Menu id of Quit; the frontend listens for `QUIT_REQUESTED_EVENT`, confirms, then exits the app itself.
 pub const QUIT_REQUESTED_ID: &str = "quit-requested";
 pub const QUIT_REQUESTED_EVENT: &str = "quit-requested";
@@ -54,6 +59,8 @@ const PASTE_ID: &str = "paste";
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Entry {
     About,
+    /// Emits `OPEN_SETTINGS_EVENT` on `OPEN_SETTINGS_ACCELERATOR`.
+    Settings,
     Hide,
     HideOthers,
     ShowAll,
@@ -91,7 +98,7 @@ pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
 fn linux_layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
     use Entry::*;
     vec![
-        (app_name.to_string(), vec![About, Separator, Quit]),
+        (app_name.to_string(), vec![About, Settings, Separator, Quit]),
         ("File".into(), vec![NewTerminal, FocusFolder, CloseView]),
         ("Edit".into(), vec![Copy, Paste]),
         ("View".into(), vec![Review]),
@@ -103,7 +110,9 @@ fn mac_layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
     vec![
         (
             app_name.to_string(),
-            vec![About, Separator, Hide, HideOthers, ShowAll, Separator, Quit],
+            vec![
+                About, Settings, Separator, Hide, HideOthers, ShowAll, Separator, Quit,
+            ],
         ),
         ("File".into(), vec![NewTerminal, FocusFolder, CloseView]),
         (
@@ -124,6 +133,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         for entry in entries {
             submenu = match entry {
                 Entry::About => submenu.about(None),
+                Entry::Settings => submenu.item(
+                    &MenuItemBuilder::with_id(OPEN_SETTINGS_ID, "Settings…")
+                        .accelerator(OPEN_SETTINGS_ACCELERATOR)
+                        .build(app)?,
+                ),
                 Entry::Hide => submenu.hide(),
                 Entry::HideOthers => submenu.hide_others(),
                 Entry::ShowAll => submenu.show_all(),
@@ -189,12 +203,13 @@ pub fn forwarded_event(id: &str) -> Option<&'static str> {
         FOCUS_FOLDER_ID => Some(FOCUS_FOLDER_EVENT),
         CLOSE_VIEW_ID => Some(CLOSE_VIEW_EVENT),
         TOGGLE_REVIEW_ID => Some(TOGGLE_REVIEW_EVENT),
+        OPEN_SETTINGS_ID => Some(OPEN_SETTINGS_EVENT),
         QUIT_REQUESTED_ID => Some(QUIT_REQUESTED_EVENT),
         _ => None,
     }
 }
 
-/// Forwards New Terminal, Go to Folder, Close, Review and Quit to the frontend; every other item is handled natively.
+/// Forwards New Terminal, Go to Folder, Close, Review, Settings and Quit to the frontend; every other item is handled natively.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     #[cfg(target_os = "linux")]
     if let Some(command) = editing_command(id) {
@@ -337,6 +352,21 @@ mod tests {
         };
         assert_eq!(titles, expected);
         assert_eq!(layout("Kyra")[3].1, vec![Entry::Review]);
+    }
+
+    #[test]
+    fn exactly_one_settings_item_is_bound_to_cmd_comma_and_asks_the_frontend() {
+        assert_eq!(
+            entries().iter().filter(|e| **e == Entry::Settings).count(),
+            1
+        );
+        assert_eq!(OPEN_SETTINGS_ACCELERATOR, on(","));
+        assert_eq!(OPEN_SETTINGS_ID, "open-settings");
+        assert_eq!(forwarded_event(OPEN_SETTINGS_ID), Some("open-settings"));
+        // Right after About, in the app's own menu, on both systems.
+        for layout in [mac_layout("Kyra"), linux_layout("Kyra")] {
+            assert_eq!(layout[0].1[..2], [Entry::About, Entry::Settings]);
+        }
     }
 
     #[test]
