@@ -164,6 +164,16 @@ fn activity_ms(git_dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// The main checkout a submodule's git dir names in its config (`core.worktree`), which no bare repo has.
+fn work_tree(common_dir: &Path) -> Option<PathBuf> {
+    let config = fs::read_to_string(common_dir.join("config")).ok()?;
+    let value = config.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "worktree").then(|| value.trim())
+    })?;
+    common_dir.join(value).canonicalize().ok()
+}
+
 fn checkout(root: PathBuf, git_dir: PathBuf, name: Option<String>) -> Checkout {
     let (branch, detached) = match read_head(&git_dir) {
         Some(Head::Branch(b)) => (Some(b), None),
@@ -250,6 +260,8 @@ pub fn repo_at(folder: &Path) -> Option<Repo> {
         root.clone() // submodule: its git dir lives in the superproject's `.git/modules`
     } else if common_dir.file_name()? == ".git" {
         common_dir.parent()?.to_path_buf()
+    } else if let Some(main) = work_tree(&common_dir) {
+        main // a worktree of a submodule
     } else {
         // Bare: the folder itself stands for the repo and there is no main checkout to list.
         common_dir.clone()

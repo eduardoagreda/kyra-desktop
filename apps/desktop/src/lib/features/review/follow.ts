@@ -74,9 +74,11 @@ export function planFollow(lanes: FollowLane[], memory: WorktreeMemory): FollowP
     }
     if (before === undefined) continue;
 
-    const added = roots.filter((root) => !before.includes(root));
-    if (added.length === 0) continue;
     const agents = group.filter((lane) => lane.hasAgent);
+    // One an agent is in already has its lane.
+    const placed = new Set(agents.map((lane) => reviewedRoot(lane, next)));
+    const added = roots.filter((root) => !before.includes(root) && !placed.has(root));
+    if (added.length === 0) continue;
     if (added.length > 1 || agents.length > 1) plan.ask.push({ mainRoot, roots: added });
     if (added.length === 1 && agents.length === 1) {
       const [mine] = agents;
