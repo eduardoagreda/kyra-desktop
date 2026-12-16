@@ -561,8 +561,10 @@ test("a first read that fails is not loading any more and opens the first file o
   await tick();
   expect(h.lane()).toMatchObject({ problem: PROBLEM, changes: null, loading: false });
   await h.notify();
-  await h.answerList(list([]));
-  expect(h.lane().problem).toBeNull();
+  await h.answerList(list([entry("a.ts"), entry("b.ts")]));
+  expect(h.files.map((file) => file.path)).toEqual(["a.ts"]);
+  await h.answerFile(text("a"));
+  expect(h.lane()).toMatchObject({ problem: null, file: { file: { path: "a.ts" }, view: text("a") }, loading: false });
 });
 
 test("a file that can't be read keeps the new list and the old file", async () => {
@@ -623,6 +625,11 @@ test("while the watch fails, each try reads the changes again", async () => {
   await tick();
   h.timers[2].fn();
   expect(h.lists).toHaveLength(3);
+  for (const total of [4, 4]) {
+    await h.answerList(list([entry("a.ts"), entry("b.ts", { stamp: "2" })]));
+    await h.answerFile(text(...body));
+    expect(h.lists).toHaveLength(total);
+  }
   expect(h.mostAtOnce()).toBe(1);
 });
 

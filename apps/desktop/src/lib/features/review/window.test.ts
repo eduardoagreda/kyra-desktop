@@ -162,14 +162,20 @@ function chained(count: number, noise: string): string[] {
 test.each<[string, string[], string[]]>([
   ["all the same", ["first", ...Array(50_000).fill("}"), "last"], ["+FIRST", ...Array(50_010).fill("}"), "+LAST"]],
   ["rewritten whole", numbered(50_000), numbered(50_000, "+new ")],
+  ["a line added before each", numbered(50_000), numbered(50_000).flatMap((row, i) => [`+new ${i}`, row]).concat("+end")],
   ["in reverse order", numbered(50_000), numbered(50_000).reverse()],
   ["paired one by one", chained(50_000, "n"), chained(50_000, "m")],
 ])("50,000 lines stay fast: %s", (_, old, now) => {
   const [before, after] = [lines(...old), lines(...now)];
-  const started = performance.now();
-  keepPlace(before, after, 25_000 * ROW_PX);
-  const starts = changeStarts(after);
-  nextChange(starts, 25_000);
-  visibleRows(after.length, 25_000 * ROW_PX, 900);
-  expect(performance.now() - started).toBeLessThan(500);
-});
+  // The best of a few tries: another program can slow down one of them, a quadratic algorithm is slow in all.
+  let best = Infinity;
+  for (let i = 0; i < 3 && best >= 500; i++) {
+    const started = performance.now();
+    keepPlace(before, after, 25_000 * ROW_PX);
+    const starts = changeStarts(after);
+    nextChange(starts, 25_000);
+    visibleRows(after.length, 25_000 * ROW_PX, 900);
+    best = Math.min(best, performance.now() - started);
+  }
+  expect(best).toBeLessThan(500);
+}, 60_000);
