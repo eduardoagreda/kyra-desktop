@@ -34,6 +34,12 @@ export type ReviewBackend = {
 const NOT_A_REPO = "Not a git repository";
 const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
 
+/** What a lane remembers beyond what it shows. */
+type Memory = {
+  /** The file the user picked and has not seen yet. */
+  asked: string | null;
+};
+
 /** One stretch of a lane being on screen. An answer that finds another session in its place is late. */
 type Session = {
   laneId: string;
@@ -42,6 +48,8 @@ type Session = {
   fileDue: boolean;
   reading: boolean;
 };
+
+const freshMemory = (): Memory => ({ asked: null });
 
 const nothingRead = (root: string | null) => ({
   root,
@@ -65,10 +73,10 @@ function sameView(a: FileView, b: FileView): boolean {
 /** The first file as the list shows it: uncommitted ones on top, each group by path. */
 const firstFile = (files: ChangedFile[]) => files.find((file) => file.uncommitted) ?? files[0];
 
-/** The file to read next: the open one while it has changes, else the first. */
-function nextFile(review: LaneReview): ChangedFile | undefined {
+/** The file to read next: the one picked, else the open one while it has changes, else the first. */
+function nextFile(review: LaneReview, memory: Memory): ChangedFile | undefined {
   const files = review.changes?.files ?? [];
-  const path = review.file?.file.path;
+  const path = memory.asked ?? review.file?.file.path;
   return path === undefined ? firstFile(files) : files.find((file) => file.path === path);
 }
 
@@ -90,6 +98,7 @@ export function createReview(
   onChange: (state: ReviewState) => void,
 ) {
   let state: ReviewState = { lanes: {} };
+  const memories = new Map<string, Memory>();
   let onScreen: { laneId: string; root: string | null } | null = null;
   let isVisible = true;
   let session: Session | null = null;
@@ -102,9 +111,10 @@ export function createReview(
     const before = state.lanes[laneId];
     if (!before) return;
     const lane = { ...before, ...patch };
+    const { asked } = memories.get(laneId)!;
     const files = lane.changes?.files ?? [];
     const active = session?.laneId === laneId && busy(session) ? session : null;
-    const missing = lane.changes === null || (lane.file === null && files.length > 0);
+    const missing = lane.changes === null || asked !== null || (lane.file === null && files.length > 0);
     lane.loading = active !== null && missing;
     state = { lanes: { ...state.lanes, [laneId]: lane } };
     onChange(state);
@@ -119,6 +129,7 @@ export function createReview(
     s.listDue = false;
     s.reading = true;
     let changes: Changes;
+    const memory = memories.get(s.laneId)!;
     try {
       changes = await backend.changes(s.root);
     } catch (error) {
@@ -131,16 +142,19 @@ export function createReview(
 
     const before = state.lanes[s.laneId];
     const now = new Set(changes.files.map((file) => file.path));
+    if (memory.asked !== null && !now.has(memory.asked)) memory.asked = null;
     const file = before.file && { ...before.file, stale: !now.has(before.file.file.path) };
     // Always, though nothing in its entry changed: a submodule changes without telling, and the base may have moved.
-    s.fileDue = nextFile({ ...before, changes, file }) !== undefined;
+    s.fileDue = nextFile({ ...before, changes, file }, memory) !== undefined;
     update(s.laneId, { changes, file, problem: s.fileDue ? before.problem : null });
   }
 
   async function readFile(s: Session) {
     s.fileDue = false;
+    const memory = memories.get(s.laneId)!;
+    const { asked } = memory;
     const review = state.lanes[s.laneId];
-    const file = nextFile(review);
+    const file = nextFile(review, memory);
     if (!file) return;
     s.reading = true;
     let view: FileView;
@@ -149,10 +163,16 @@ export function createReview(
     } catch (error) {
       if (s !== session) return;
       s.reading = false;
+      // Another file was picked meanwhile, and its own read is due.
+      if (memory.asked !== asked) return;
+      // Not kept for later: by then the user is reading something else.
+      memory.asked = null;
       return fail(s, "review_file", error);
     }
     if (s !== session) return;
     s.reading = false;
+    if (memory.asked !== asked) return;
+    memory.asked = null;
     const { file: open } = state.lanes[s.laneId];
     update(s.laneId, { file: shown(open, file, view), problem: null });
   }
@@ -207,7 +227,8 @@ export function createReview(
     if (session) stop(session);
     if (!wanted) return;
     const { laneId } = onScreen!;
-    const s: Session = { laneId, root, listDue: true, fileDue: false, reading: false };
+    const fileDue = memories.get(laneId)!.asked !== null;
+    const s: Session = { laneId, root, listDue: true, fileDue, reading: false };
     session = s;
     watch(s);
     void read(s);
@@ -224,6 +245,7 @@ export function createReview(
       } else {
         const here = onScreen?.laneId === laneId;
         const read = here ? nothingRead(onScreen!.root) : { root: null, changes: null, file: null, problem: null };
+        memories.set(laneId, freshMemory());
         state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, loading: false } } };
         onChange(state);
       }
@@ -237,6 +259,7 @@ export function createReview(
       // What was read in another checkout says nothing about this one.
       if (lane && (lane.root !== root || (root === null && lane.problem === null))) {
         if (session?.laneId === laneId) stop(session!);
+        memories.set(laneId!, freshMemory());
         update(laneId!, nothingRead(root));
       }
       sync();
@@ -245,6 +268,16 @@ export function createReview(
     visible(value: boolean) {
       isVisible = value;
       sync();
+    },
+
+    /** Resolves once the file is on screen, could not be read or another one was asked for and read. */
+    async openFile(path: string): Promise<void> {
+      const lane = onScreen && state.lanes[onScreen.laneId];
+      if (!lane?.open || !lane.changes?.files.some((file) => file.path === path)) return;
+      memories.get(onScreen!.laneId)!.asked = path;
+      if (session) session.fileDue = true;
+      update(onScreen!.laneId, {});
+      if (session) await read(session);
     },
 
     scrolled(scrollTop: number) {
@@ -257,6 +290,7 @@ export function createReview(
       const { [laneId]: _, ...lanes } = state.lanes;
       const known = laneId in state.lanes;
       state = { lanes };
+      memories.delete(laneId);
       if (onScreen?.laneId === laneId) onScreen = null;
       sync();
       if (known) onChange(state);
