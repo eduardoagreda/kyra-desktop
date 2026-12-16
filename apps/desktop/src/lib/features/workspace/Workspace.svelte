@@ -12,10 +12,15 @@
     onDaemonRestarted,
     onQuitRequested,
     onToggleReview,
+    openUrl,
     preferencesLoad,
     preferencesSave,
     reviewChanges,
+    reviewDoc,
+    reviewDocs,
     reviewFile,
+    reviewForget,
+    reviewImage,
     reviewMark,
     reviewRepos,
     reviewUnwatch,
@@ -51,7 +56,16 @@
     onChange: (list) => (toastList = list),
   });
   const review = createReview(
-    { changes: reviewChanges, file: reviewFile, mark: reviewMark, watch: reviewWatch, unwatch: reviewUnwatch },
+    {
+      changes: reviewChanges,
+      file: reviewFile,
+      mark: reviewMark,
+      docs: reviewDocs,
+      doc: reviewDoc,
+      forget: reviewForget,
+      watch: reviewWatch,
+      unwatch: reviewUnwatch,
+    },
     (next) => {
       reviews = next;
       arrange();
@@ -60,10 +74,20 @@
   // Raw: a file can have 50,000 lines, and every state is a new object.
   let reviews = $state.raw(review.state());
   let failedLaneId = $state<string | null>(null);
-  const onScreen = createOnScreen(reviewRepos, review, (laneId) => {
-    failedLaneId = laneId;
-    arrange();
-  });
+  /** The lane whose checkout is being looked for while it still shows the files of the one it had. */
+  let lookingLaneId = $state<string | null>(null);
+  const onScreen = createOnScreen(
+    reviewRepos,
+    review,
+    (laneId) => {
+      failedLaneId = laneId;
+      arrange();
+    },
+    (laneId) => {
+      lookingLaneId = laneId;
+      arrange();
+    },
+  );
   let space = $state.raw<Space>({ area: null, notice: null });
   const layout = createSpace(
     (next) => (space = next),
@@ -74,7 +98,7 @@
   );
   function arrange() {
     const id = current.view.shown;
-    layout.update(id, id === null ? undefined : reviews.lanes[id], failedLaneId === id);
+    layout.update(id, id === null ? undefined : reviews.lanes[id], failedLaneId === id, id !== null && lookingLaneId === id);
   }
   const workspace = createWorkspace(
     {
@@ -232,6 +256,10 @@
             onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
             onFocusLost={() => terminal?.focus()}
             onMark={() => review.mark()}
+            onOpenDoc={(path) => void review.openDoc(path)}
+            onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
+            onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
+            loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
           />
         {/key}
       </div>

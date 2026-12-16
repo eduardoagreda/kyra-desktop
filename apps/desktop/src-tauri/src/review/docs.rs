@@ -1,4 +1,5 @@
-//! The documents (`.md`) a lane can read beside its code. They are read from the disk of the reviewed checkout and of
+//! The documents (`.md`) a lane can read beside its code: those git does not version, which is where the decisions of a
+//! task are, and all of `odd/`. Any other versioned one belongs to the project and is only code. They are read from the disk of the reviewed checkout and of
 //! the main one, because git does not report the ones it ignores, and the author keeps the documents of every task in
 //! the main checkout. One path is one entry: a versioned document is read only where it is reviewed, and an
 //! unversioned one is paired by its path with the other checkout's copy. Nothing is ever copied or written.
@@ -20,7 +21,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
-/// The folders whose documents are always listed.
+/// The folders whose documents are looked for.
 const FOLDERS: [&str; 2] = ["odd", "docs"];
 /// The most documents found by walking one checkout.
 const MAX_DOCS: usize = 2000;
@@ -48,6 +49,8 @@ pub struct DocEntry {
     pub source: DocSource,
     /// Names this branch or worktree, or shares its SOL number.
     pub matches: bool,
+    /// Git sees that the branch changed it, and the list of code leaves it out.
+    pub changed: bool,
     /// ms since the epoch; `None` for a versioned document the branch did not touch.
     pub recent_ms: Option<u64>,
     /// Git ignores it in the reviewed checkout, and the main one lacks it or holds an older, different copy.
@@ -344,6 +347,31 @@ fn changed_docs(changes: &Changes) -> BTreeMap<String, Option<String>> {
         .collect()
 }
 
+/// Is this `.md` read as a document, and not as code?
+fn is_document(path: &str, versioned: bool) -> bool {
+    !versioned || path.starts_with("odd/")
+}
+
+/// The copy of `key` in `root`, however the disk spells it.
+fn copy_of(root: &Path, key: &str) -> Option<Found> {
+    let abs = real_path(root, key)?;
+    found_at(root, abs.strip_prefix(root).ok()?.to_str()?)
+}
+
+/// `changes` with what `docs` lists moved to `documents`, so nothing is shown twice. What it cannot list, like a deleted document, stays.
+pub fn only_code(git: &Git, root: &Path, mut changes: Changes) -> Result<Changes> {
+    let mut documents = changed_docs(&changes);
+    if documents.keys().any(|key| !is_document(key, true)) {
+        let tracked = tracked_docs(git, root)?;
+        documents.retain(|key, _| is_document(key, tracked.contains(key)));
+    }
+    documents.retain(|key, _| copy_of(root, key).is_some());
+    (changes.documents, changes.files) = changes.files.into_iter().partition(|file| {
+        file.kind != ChangeKind::Deleted && documents.contains_key(&composed(&file.path))
+    });
+    Ok(changes)
+}
+
 /// A document of the list before its order is decided.
 struct Candidate {
     entry: DocEntry,
@@ -364,10 +392,7 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
         .filter(|key| !here.contains_key(*key))
         .collect();
     for key in missing {
-        let copy = real_path(current, key)
-            .and_then(|abs| abs.strip_prefix(current).ok()?.to_str().map(str::to_owned))
-            .and_then(|rel| found_at(current, &rel));
-        if let Some(copy) = copy {
+        if let Some(copy) = copy_of(current, key) {
             here.insert(key.clone(), copy);
         }
     }
@@ -389,6 +414,9 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
     let mut candidates = Vec::new();
     for key in keys {
         let versioned = tracked.contains(key);
+        if !is_document(key, versioned) {
+            continue;
+        }
         let mine = here.get(key);
         let theirs = there.get(key);
         let (source, root, copy, recent_from, stamp) = match (mine, theirs) {
@@ -425,6 +453,7 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
                 old_path: changed.get(key).cloned().flatten(),
                 source,
                 matches: false,
+                changed: changed.contains_key(key),
                 recent_ms: touched.then_some(recent_from),
                 not_in_main: false,
                 stamp,
@@ -471,7 +500,8 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
     Ok(entries)
 }
 
-fn root_of(repo: &Repo, source: DocSource) -> PathBuf {
+/// The top folder of the checkout `source` names.
+pub fn root_of(repo: &Repo, source: DocSource) -> PathBuf {
     match source {
         DocSource::Worktree => repo.current.root.clone(),
         DocSource::Main => repo.main_root.clone(),

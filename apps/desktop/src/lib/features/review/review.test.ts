@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ChangedFile, Changes, FileView, Line, ShownFile } from "../../platform/review";
+import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, Line, ShownFile } from "../../platform/review";
 import { createReview, type ReviewState } from "./review";
 import { ROW_PX } from "./window";
 
@@ -11,7 +11,7 @@ function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
 }
 const list = (files: ChangedFile[], commit = "c1", unusual = false): Changes => ({
   base: { commit, label: "main", unusual },
-  head: "h1",
+  head: "h1", documents: [],
   files,
 });
 /** Lines of a file; a leading `+` marks an added one. */
@@ -30,6 +30,9 @@ type Pending<T> = { root: string; resolve: (value: T) => void; reject: (error: E
 function harness() {
   const lists: Pending<Changes>[] = [];
   const files: (Pending<FileView> & { base: string; path: string; oldPath: string | null })[] = [];
+  const docLists: (Pending<DocEntry[]> & { lane: string })[] = [];
+  const docViews: (Pending<DocView> & { lane: string; base: string; path: string; oldPath: string | null; source: DocSource })[] = [];
+  const forgotten: string[] = [];
   const watches: (Pending<void> & { notify: () => void })[] = [];
   const marks: (Pending<void> & { head: string | null; files: ShownFile[] })[] = [];
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
@@ -63,6 +66,10 @@ function harness() {
       watch: (root, notify) =>
         new Promise<void>((resolve, reject) => watches.push({ root, notify, resolve, reject })),
       unwatch: async () => void unwatches++,
+      docs: (lane, root) => new Promise<DocEntry[]>((resolve, reject) => docLists.push({ lane, root, resolve, reject })),
+      doc: (lane, root, base, path, oldPath, source) =>
+        new Promise<DocView>((resolve, reject) => docViews.push({ lane, root, base, path, oldPath, source, resolve, reject })),
+      forget: async (lane) => void forgotten.push(lane),
     },
     (state) => {
       states.push(state);
@@ -82,6 +89,14 @@ function harness() {
     files.at(-1)!.resolve(view);
     await tick();
   }
+  async function answerDocs(entries: DocEntry[]) {
+    docLists.at(-1)!.resolve(entries);
+    await tick();
+  }
+  async function answerDoc(view: DocView) {
+    docViews.at(-1)!.resolve(view);
+    await tick();
+  }
   async function notify() {
     watches.at(-1)!.notify();
     await tick();
@@ -95,6 +110,7 @@ function harness() {
   }
   return {
     review, lane, lists, files, watches, marks, timers, states, hooks, answerList, answerFile, notify, opened,
+    docLists, docViews, forgotten, answerDocs, answerDoc,
     mostAtOnce: () => mostAtOnce,
     unwatches: () => unwatches,
   };
@@ -843,4 +859,396 @@ test("without a review on screen, marking asks for nothing", async () => {
   const h = harness();
   await h.review.mark();
   expect(h.marks).toHaveLength(0);
+});
+
+// ---- documents ----
+
+function docEntry(path: string, over: Partial<DocEntry> = {}): DocEntry {
+  return { path, oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over };
+}
+const docText = (text: string, before: string | null = null): DocView => ({ text, before, against: before === null ? null : "base" });
+
+/** Lane `a` on `/r` with one changed file, whose documents were listed and the first one read. */
+async function withDocs(entries: DocEntry[], text = "first") {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  await h.answerDocs(entries);
+  if (h.docViews.length > 0) await h.answerDoc(docText(text));
+  return h;
+}
+/** A change is told and its list, which has no new changes, answered: the documents are asked for again. */
+async function refreshed(h: Awaited<ReturnType<typeof withDocs>>, entries: DocEntry[]) {
+  await h.notify();
+  await h.answerList(list([entry("a.ts")]));
+  await h.answerFile(text(...body));
+  await h.answerDocs(entries);
+}
+
+test("the documents are asked for after the changes, and the first one listed opens by default", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  expect(h.docLists).toHaveLength(0);
+  await h.answerList(list([entry("a.ts")]));
+  expect(h.docLists.map(({ lane, root }) => [lane, root])).toEqual([["a", "/r"]]);
+  await h.answerFile(text("x"));
+  const [first, second] = [docEntry("odd/a.md"), docEntry("odd/b.md", { source: "main" })];
+  await h.answerDocs([first, second]);
+  expect(h.docViews.map(({ lane, root, base, path, oldPath, source }) => ({ lane, root, base, path, oldPath, source }))).toEqual([
+    { lane: "a", root: "/r", base: "c1", path: "odd/a.md", oldPath: null, source: "worktree" },
+  ]);
+  await h.answerDoc(docText("# A", "# Old"));
+  expect(h.lane()).toMatchObject({
+    docs: [first, second],
+    doc: { entry: first, view: docText("# A", "# Old"), scrollTop: 0, chosen: false },
+    unseenDocs: [],
+    docsAnswered: true,
+    docsProblem: null,
+  });
+});
+
+test("the first document listed opens by default; a chosen one stays when another becomes first", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  const opening = h.review.openDoc("b.md");
+  expect(h.docViews.at(-1)).toMatchObject({ path: "b.md" });
+  await h.answerDoc(docText("bee"));
+  await opening;
+  expect(h.lane().doc).toMatchObject({ entry: { path: "b.md" }, chosen: true });
+  const reads = h.docViews.length;
+  await refreshed(h, [docEntry("c.md"), docEntry("a.md"), docEntry("b.md")]);
+  expect(h.docViews).toHaveLength(reads);
+  expect(h.lane().doc).toMatchObject({ entry: { path: "b.md" }, chosen: true });
+  expect(h.lane().unseenDocs).toEqual(["c.md"]);
+});
+
+test("a default document gives way only when nothing is being read: it is marked unseen instead", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  await refreshed(h, [docEntry("b.md"), docEntry("a.md")]);
+  // Not chosen, not scrolled: the newer one takes its place.
+  expect(h.docViews.at(-1)).toMatchObject({ path: "b.md" });
+  await h.answerDoc(docText("bee"));
+  expect(h.lane()).toMatchObject({ doc: { entry: { path: "b.md" }, chosen: false }, unseenDocs: [] });
+
+  h.review.docScrolled(120);
+  const reads = h.docViews.length;
+  await refreshed(h, [docEntry("c.md"), docEntry("b.md"), docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads);
+  expect(h.lane()).toMatchObject({ doc: { entry: { path: "b.md" }, scrollTop: 120 }, unseenDocs: ["c.md"] });
+  // Opening it clears the mark.
+  const opening = h.review.openDoc("c.md");
+  await h.answerDoc(docText("sea"));
+  await opening;
+  expect(h.lane()).toMatchObject({ doc: { entry: { path: "c.md" }, chosen: true }, unseenDocs: [] });
+});
+
+test("another document that changed is marked unseen, and a new one too, but not at the first listing", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  expect(h.lane().unseenDocs).toEqual([]);
+  await refreshed(h, [docEntry("a.md"), docEntry("b.md", { stamp: "2" }), docEntry("c.md")]);
+  expect(h.lane().unseenDocs).toEqual(["b.md", "c.md"]);
+});
+
+test("the open document updates in place and keeps its position", async () => {
+  const h = await withDocs([docEntry("a.md")], "one");
+  h.review.docScrolled(120);
+  const reads = h.docViews.length;
+  // The same copy on disk: nothing is read again.
+  await refreshed(h, [docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads);
+  await refreshed(h, [docEntry("a.md", { stamp: "2" })]);
+  expect(h.docViews).toHaveLength(reads + 1);
+  expect(h.lane().doc).toMatchObject({ entry: { stamp: "1" }, view: docText("one"), scrollTop: 120 });
+  await h.answerDoc(docText("one and two", "one"));
+  expect(h.lane().doc).toMatchObject({ entry: { stamp: "2" }, view: docText("one and two", "one"), scrollTop: 120, chosen: false });
+  expect(h.lane().unseenDocs).toEqual([]);
+});
+
+test("a moved base or a mark reads the open document again though its copy is the same", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  const reads = h.docViews.length;
+  await h.notify();
+  await h.answerList(list([entry("a.ts")], "c2"));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads + 1);
+  expect(h.docViews.at(-1)).toMatchObject({ base: "c2" });
+  await h.answerDoc(docText("first"));
+
+  const marking = h.review.mark();
+  h.marks.at(-1)!.resolve();
+  await tick();
+  await h.answerList(list([entry("a.ts")], "c2"));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads + 2);
+  await h.answerDoc(docText("first"));
+  await marking;
+});
+
+test("no matching document shows the first one, which the pane says may belong to another lane", async () => {
+  const h = await withDocs([docEntry("odd/x.md", { matches: false }), docEntry("odd/y.md", { matches: false })]);
+  expect(h.lane().doc).toMatchObject({ entry: { path: "odd/x.md", matches: false } });
+});
+
+test("with no code and no matching document nothing is read: it would not be shown", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  await h.answerList(list([]));
+  await h.answerDocs([docEntry("odd/x.md", { matches: false })]);
+  expect(h.docViews).toHaveLength(0);
+  expect(h.lane()).toMatchObject({ docs: [docEntry("odd/x.md", { matches: false })], doc: null });
+  // A matching one is read with no code at all.
+  await h.notify();
+  await h.answerList(list([]));
+  await h.answerDocs([docEntry("odd/y.md")]);
+  expect(h.docViews.at(-1)).toMatchObject({ path: "odd/y.md" });
+});
+
+test("with no code, a document the branch changed is read though it does not match", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  await h.answerList(list([]));
+  await h.answerDocs([docEntry("odd/x.md", { matches: false, changed: true })]);
+  await h.answerDoc(docText("# X"));
+  expect(h.lane().doc).toMatchObject({ entry: { path: "odd/x.md" } });
+});
+
+test("a document that goes away is let go, and so is every document when none is worth showing", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  const opening = h.review.openDoc("b.md");
+  await h.answerDoc(docText("bee"));
+  await opening;
+  expect(h.lane().doc).toMatchObject({ entry: { path: "b.md" }, chosen: true });
+  await refreshed(h, [docEntry("a.md")]);
+  expect(h.docViews.at(-1)).toMatchObject({ path: "a.md" });
+  await h.answerDoc(docText("one"));
+  expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" }, chosen: false });
+  // The changes go and nothing matches: what was read is released.
+  await h.notify();
+  await h.answerList(list([]));
+  await h.answerDocs([docEntry("a.md", { matches: false })]);
+  expect(h.lane().doc).toBeNull();
+});
+
+test("a failed call for documents says so and leaves the code alone; the next good one clears it", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  await h.notify();
+  await h.answerList(list([entry("a.ts"), entry("b.ts")]));
+  h.docLists.at(-1)!.reject(new Error("boom"));
+  await tick();
+  expect(h.lane()).toMatchObject({
+    changes: { files: [entry("a.ts"), entry("b.ts")] },
+    problem: null,
+    docsProblem: "Could not read the documents. Kyra will try again when something changes.",
+    docsAnswered: true,
+    doc: { entry: { path: "a.md" } },
+  });
+  await h.answerFile(text(...body));
+  expect(h.lane().file).not.toBeNull();
+  await h.notify();
+  await h.answerList(list([entry("a.ts"), entry("b.ts")]));
+  await h.answerDocs([docEntry("a.md")]);
+  expect(h.lane().docsProblem).toBeNull();
+});
+
+test("a failed call for changes does not stop the documents", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  h.lists.at(-1)!.reject(new Error("git"));
+  await tick();
+  expect(h.lane().problem).toBe(PROBLEM);
+  await h.answerDocs([docEntry("a.md")]);
+  // Without the base nothing can be compared yet: the list is there, the text waits for the changes.
+  expect(h.lane()).toMatchObject({ docs: [docEntry("a.md")], doc: null, docsAnswered: true });
+  expect(h.docViews).toHaveLength(0);
+});
+
+test("slow documents never hold back the code", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  await h.answerList(list([entry("a.ts")]));
+  expect(h.docLists).toHaveLength(1);
+  await h.answerFile(text("x"));
+  expect(h.lane()).toMatchObject({ file: { file: entry("a.ts") }, loading: false, docsAnswered: false });
+  // And another change is read while the documents are still pending.
+  await h.notify();
+  expect(h.lists).toHaveLength(2);
+});
+
+test("a late answer for documents of another lane or root is dropped", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  const late = h.docLists.at(-1)!;
+  h.review.show("b", "/s");
+  h.review.toggle("b");
+  late.resolve([docEntry("old.md")]);
+  await tick();
+  expect(h.lane("a").docs).toEqual([]);
+  expect(h.lane("b").docs).toEqual([]);
+  // The lane comes back to a checkout that is not the one asked.
+  h.review.show("a", "/other");
+  expect(h.lane("a")).toMatchObject({ docs: [], doc: null });
+});
+
+test("a late text for a document that is not the one wanted is dropped", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  await h.notify();
+  await h.answerList(list([entry("a.ts")], "c2"));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("a.md"), docEntry("b.md")]);
+  const [slow] = h.docViews.slice(-1);
+  const opening = h.review.openDoc("b.md");
+  const wanted = h.docViews.at(-1)!;
+  expect(wanted.path).toBe("b.md");
+  wanted.resolve(docText("bee"));
+  await opening;
+  slow.resolve(docText("stale a"));
+  await tick();
+  expect(h.lane().doc).toMatchObject({ entry: { path: "b.md" }, view: docText("bee") });
+});
+
+test("hiding the review stops reading documents, and an answer that comes after is dropped", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  await h.notify();
+  await h.answerList(list([entry("a.ts")]));
+  const late = h.docLists.at(-1)!;
+  h.review.visible(false);
+  late.resolve([docEntry("a.md"), docEntry("z.md")]);
+  await tick();
+  expect(h.lane().docs.map((d) => d.path)).toEqual(["a.md"]);
+});
+
+test("a lane that is forgotten tells the backend, which keeps what its first open saw only until then", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  h.review.forget("a");
+  h.review.forget("never-seen");
+  await tick();
+  expect(h.forgotten).toEqual(["a"]);
+});
+
+test("a lane that moves to another checkout starts its documents over", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  h.review.show("a", "/s");
+  expect(h.lane()).toMatchObject({ docs: [], doc: null, unseenDocs: [], docsAnswered: false, docsProblem: null });
+});
+
+test("only the open document's own scroll is kept, and only while it is on screen", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  h.review.docScrolled(33);
+  expect(h.lane().doc?.scrollTop).toBe(33);
+  h.review.docScrolled(33);
+  h.review.toggle("a");
+  h.review.docScrolled(50);
+  expect(h.lane().doc?.scrollTop).toBe(33);
+});
+
+test("going back to the document on screen drops the one asked for before", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  const opening = h.review.openDoc("b.md");
+  await h.review.openDoc("a.md");
+  await h.answerDoc(docText("# B"));
+  await opening;
+  expect(h.lane()).toMatchObject({ doc: { entry: { path: "a.md" }, chosen: true } });
+});
+
+/** A list with this base, told by the watch, and the documents asked for again. */
+async function moved(h: Awaited<ReturnType<typeof withDocs>>, commit: string, entries: DocEntry[]) {
+  await h.notify();
+  await h.answerList(list([entry("a.ts")], commit));
+  await h.answerFile(text(...body));
+  await h.answerDocs(entries);
+}
+/** Lane `a` comes back on screen, with nothing changed since. */
+async function back(h: Awaited<ReturnType<typeof withDocs>>, commit: string, entries: DocEntry[]) {
+  h.review.toggle("a");
+  await h.answerList(list([entry("a.ts")], commit));
+  await h.answerFile(text(...body));
+  await h.answerDocs(entries);
+}
+
+test("a comparison whose answer was dropped is asked for again when the lane comes back", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  await moved(h, "c2", [docEntry("a.md")]);
+  h.review.toggle("a");
+  await h.answerDoc(docText("dropped"));
+  const reads = h.docViews.length;
+  await back(h, "c2", [docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads + 1);
+  await h.answerDoc(docText("first", "since c2"));
+  expect(h.lane().doc?.view).toEqual(docText("first", "since c2"));
+});
+
+test("a mark that ends with the review hidden still starts the open document's comparison again", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  const marking = h.review.mark();
+  h.review.toggle("a");
+  h.marks.at(-1)!.resolve();
+  await marking;
+  const reads = h.docViews.length;
+  await back(h, "c1", [docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads + 1);
+});
+
+test("a text read before a mark does not count as read after it", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  await moved(h, "c2", [docEntry("a.md")]);
+  const marking = h.review.mark();
+  h.marks.at(-1)!.resolve();
+  await tick();
+  await h.answerDoc(docText("before the mark"));
+  const reads = h.docViews.length;
+  await h.answerList(list([entry("a.ts")], "c2"));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("a.md")]);
+  await marking;
+  expect(h.docViews).toHaveLength(reads + 1);
+});
+
+test("going back to the document on screen asks again for the text that was on its way", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  await moved(h, "c2", [docEntry("a.md"), docEntry("b.md")]);
+  const opening = h.review.openDoc("b.md");
+  const returning = h.review.openDoc("a.md");
+  expect(h.docViews.at(-1)).toMatchObject({ path: "a.md", base: "c2" });
+  await h.answerDoc(docText("first", "since c2"));
+  h.docViews.at(-2)!.resolve(docText("# B"));
+  await Promise.all([opening, returning]);
+  expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" }, view: docText("first", "since c2") });
+});
+
+test("the text of a document that went away while it was read is dropped", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  const opening = h.review.openDoc("b.md");
+  await refreshed(h, [docEntry("a.md")]);
+  h.docViews.at(-1)!.resolve(docText("# B"));
+  await opening;
+  expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" } });
+});
+
+test("what is being read in the document is kept with its scroll, also when its text changes", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  const place = { key: "0 two", offset: -5 };
+  h.review.docScrolled(80, place);
+  expect(h.lane().doc).toMatchObject({ scrollTop: 80, place });
+  await refreshed(h, [docEntry("a.md", { stamp: "2" }), docEntry("b.md")]);
+  await h.answerDoc(docText("second"));
+  expect(h.lane().doc).toMatchObject({ view: docText("second"), scrollTop: 80, place });
+  const opening = h.review.openDoc("b.md");
+  await h.answerDoc(docText("# B"));
+  await opening;
+  expect(h.lane().doc).toMatchObject({ scrollTop: 0, place: null });
+});
+
+test("a mark takes the documents the branch changed, which are not among the files", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  await h.notify();
+  const documents = [entry("odd/a.md", { stamp: "7" }), entry("odd/committed.md", { uncommitted: false })];
+  await h.answerList({ ...list([entry("a.ts")]), documents });
+  void h.review.mark();
+  expect(h.marks.at(-1)!.files).toEqual([{ path: "a.ts", stamp: "1" }, { path: "odd/a.md", stamp: "7" }]);
 });

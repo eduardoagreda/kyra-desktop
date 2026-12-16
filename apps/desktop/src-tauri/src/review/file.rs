@@ -574,7 +574,7 @@ pub(super) enum Disk {
     Missing,
     /// A link is its target path.
     Link(Vec<u8>),
-    /// The first `WHOLE_FILE_LIMIT + 1` bytes, and the size.
+    /// The first `limit + 1` bytes, and the size.
     File {
         head: Vec<u8>,
         len: u64,
@@ -606,6 +606,11 @@ impl Disk {
 /// A file that is not there, or is not a file (a folder, a nested repo), is missing. So is one behind a parent
 /// that is not a real folder (a link, as git sees it, or a file): nothing is ever read through a link.
 pub(super) fn read_disk(root: &Path, abs: &Path) -> io::Result<Disk> {
+    read_disk_up_to(root, abs, WHOLE_FILE_LIMIT)
+}
+
+/// `read_disk`, holding the first `limit + 1` bytes of a file.
+pub(super) fn read_disk_up_to(root: &Path, abs: &Path, limit: u64) -> io::Result<Disk> {
     let rel = abs.strip_prefix(root).unwrap_or(abs);
     let mut dir = root.to_path_buf();
     for part in rel.parent().into_iter().flat_map(Path::components) {
@@ -639,7 +644,7 @@ pub(super) fn read_disk(root: &Path, abs: &Path) -> io::Result<Disk> {
         Err(error) => return Err(error),
     };
     let mut head = Vec::new();
-    file.take(WHOLE_FILE_LIMIT + 1).read_to_end(&mut head)?;
+    file.take(limit + 1).read_to_end(&mut head)?;
     Ok(Disk::File {
         head,
         len: meta.len(),

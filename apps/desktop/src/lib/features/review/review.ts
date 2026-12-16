@@ -1,7 +1,8 @@
 // The review of each lane: what changed, the open file and the watch that keeps both fresh. No Svelte or Tauri
 // here; the app injects the backend, so every order of answers is testable.
 
-import type { ChangedFile, Changes, FileView, Line, ShownFile } from "../../platform/review";
+import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, Line, ShownFile } from "../../platform/review";
+import { hasCode, isOfLane } from "./files";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
 export type OpenFile = {
@@ -10,6 +11,19 @@ export type OpenFile = {
   /** No longer among the changes. */
   stale: boolean;
   scrollTop: number;
+};
+
+/** The block of a document at the top of its pane, and how far below the top it starts; negative when it starts above. */
+export type DocPlace = { key: string; offset: number };
+
+export type OpenDoc = {
+  entry: DocEntry;
+  view: DocView;
+  scrollTop: number;
+  /** What is being read, which stays true when what is above it has another height. */
+  place?: DocPlace | null;
+  /** The author picked it; a newer document never takes its place. */
+  chosen: boolean;
 };
 
 export type LaneReview = {
@@ -24,6 +38,15 @@ export type LaneReview = {
   loading: boolean;
   /** Git answered, or could not, since the lane came on screen. Until then, what it shows is from before. */
   answered: boolean;
+  /** The documents the lane can read, the likeliest first. */
+  docs: DocEntry[];
+  /** The document on screen, if one is worth showing: the lane has changes or a document that matches it. */
+  doc: OpenDoc | null;
+  /** Paths of documents that changed or came, or became the default, since they were last open. */
+  unseenDocs: string[];
+  docsProblem: string | null;
+  /** The documents were listed, or could not be, since the lane came on screen. */
+  docsAnswered: boolean;
 };
 
 export type ReviewState = { lanes: Record<string, LaneReview> };
@@ -32,6 +55,9 @@ export type ReviewBackend = {
   changes(root: string): Promise<Changes>;
   file(root: string, base: string, path: string, oldPath: string | null): Promise<FileView>;
   mark(root: string, head: string | null, files: ShownFile[]): Promise<void>;
+  docs(laneId: string, root: string): Promise<DocEntry[]>;
+  doc(laneId: string, root: string, base: string, path: string, oldPath: string | null, source: DocSource): Promise<DocView>;
+  forget(laneId: string): Promise<void>;
   watch(root: string, onChange: () => void): Promise<void>;
   unwatch(): Promise<void>;
 };
@@ -44,6 +70,7 @@ export type ReviewTimers = {
 const NOT_A_REPO = "Not a git repository";
 const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
 const NOT_MARKED = "Could not mark the changes as reviewed.";
+const DOCS_UNREADABLE = "Could not read the documents. Kyra will try again when something changes.";
 
 export const realTimers: ReviewTimers = {
   setTimer: (fn, ms) => setTimeout(fn, ms),
@@ -63,6 +90,22 @@ type Memory = {
   left: boolean;
   /** Where the open file was when its text went missing. */
   place: { lines: Line[]; scrollTop: number } | null;
+  /** The document the author picked. */
+  docChosen: string | null;
+  /** Documents changed, new, or the default, since they were last open. */
+  docChanged: Set<string>;
+  /** The documents were listed before, so a new one is news. */
+  docsKnown: boolean;
+  /** The default as of the last listing. */
+  docFirst: string | null;
+  /** The base the document on screen was read against. */
+  docBase: string | null;
+  /** Counts the marks: each starts the documents' comparison again. */
+  marks: number;
+  /** The marks there were when the document on screen was read. */
+  docMarks: number;
+  /** Counts the reads of a document's text; an answer of another number is late. */
+  docRead: number;
 };
 
 /** One stretch of a lane being on screen. An answer that finds another session in its place is late. */
@@ -75,15 +118,36 @@ type Session = {
   answered: boolean;
   watchFailures: number;
   retry: unknown;
+  docsDue: boolean;
+  docsAnswered: boolean;
+  /** The documents are being read; they never wait for the code, nor the code for them. */
+  docsRunning: Promise<void> | null;
 };
 
-const freshMemory = (): Memory => ({ changed: new Set(), asked: null, listFailed: false, left: false, place: null });
+const freshMemory = (): Memory => ({
+  changed: new Set(),
+  asked: null,
+  listFailed: false,
+  left: false,
+  place: null,
+  docChosen: null,
+  docChanged: new Set(),
+  docsKnown: false,
+  docFirst: null,
+  docBase: null,
+  marks: 0,
+  docMarks: 0,
+  docRead: 0,
+});
 
 const nothingRead = (root: string | null) => ({
   root,
   changes: null,
   file: null,
   problem: root === null ? NOT_A_REPO : null,
+  docs: [],
+  doc: null,
+  docsProblem: null,
 });
 
 /** Committing a file changes nothing that has to be looked at again, so `uncommitted` doesn't count. */
@@ -102,6 +166,11 @@ function sameView(a: FileView, b: FileView): boolean {
     })
   );
 }
+
+const sameEntry = (a: DocEntry, b: DocEntry) =>
+  (Object.keys(b) as (keyof DocEntry)[]).every((key) => a[key] === b[key]);
+
+const sameEntries = (a: DocEntry[], b: DocEntry[]) => a.length === b.length && a.every((entry, i) => sameEntry(entry, b[i]));
 
 /** The first file as the list shows it: uncommitted ones on top, each group by path. */
 const firstFile = (files: ChangedFile[]) => files.find((file) => file.uncommitted) ?? files[0];
@@ -159,6 +228,9 @@ export function createReview(
     lane.loading = active !== null && missing;
     const isOutside = onScreen?.laneId === laneId && onScreen.root === null && lane.problem !== null;
     lane.answered = lane.root === null ? isOutside : session?.laneId === laneId && session.answered;
+    lane.docsAnswered = lane.root === null ? isOutside : session?.laneId === laneId && session.docsAnswered;
+    const docChanged = memories.get(laneId)!.docChanged;
+    lane.unseenDocs = lane.docs.map(({ path }) => path).filter((path) => docChanged.has(path));
     state = { lanes: { ...state.lanes, [laneId]: lane } };
     onChange(state);
   }
@@ -180,6 +252,7 @@ export function createReview(
       s.reading = false;
       s.answered = true;
       memory.listFailed = true;
+      wakeDocs(s);
       return fail(s, "review_changes", error);
     }
     if (s !== session) return;
@@ -206,6 +279,8 @@ export function createReview(
     // Always, though nothing in its entry changed: a submodule changes without telling, and the base may have moved.
     s.fileDue = nextFile({ ...before, changes, file }, memory) !== undefined;
     update(s.laneId, { changes, file, problem: s.fileDue ? before.problem : null });
+    // After the changes, which the backend lists once for both.
+    wakeDocs(s);
   }
 
   async function readFile(s: Session) {
@@ -235,6 +310,118 @@ export function createReview(
     memory.changed.delete(file.path);
     const { file: open, problem } = state.lanes[s.laneId];
     update(s.laneId, { file: shown(open, file, view, memory), problem: memory.listFailed ? problem : null });
+  }
+
+  /** The document to show: the one picked, else the open one while it is being read, else the first listed. */
+  function pickDoc(lane: LaneReview, memory: Memory, entries: DocEntry[]): DocEntry | undefined {
+    const chosen = entries.find((entry) => entry.path === memory.docChosen);
+    if (chosen) return chosen;
+    memory.docChosen = null;
+    const open = lane.doc;
+    // Scrolled: someone is reading it.
+    const reading = open && open.scrollTop > 0 ? entries.find((entry) => entry.path === open.entry.path) : undefined;
+    return reading ?? entries[0];
+  }
+
+  /** Whether the document on screen is `entry` as it is now, compared with what it is compared with now. */
+  function isCurrent({ doc, changes }: LaneReview, memory: Memory, entry: DocEntry): boolean {
+    return (
+      doc?.entry.path === entry.path &&
+      doc.entry.stamp === entry.stamp &&
+      memory.docBase === (changes?.base.commit ?? null) &&
+      memory.docMarks === memory.marks
+    );
+  }
+
+  /** Reads the text of `entry` and puts it on screen if it is still the one wanted when it comes. */
+  async function readDoc(s: Session, entry: DocEntry) {
+    const memory = memories.get(s.laneId)!;
+    const base = state.lanes[s.laneId].changes?.base.commit;
+    // Without the changes there is nothing to compare with; their next answer asks again.
+    if (base === undefined) return;
+    const read = ++memory.docRead;
+    const { marks } = memory;
+    let view: DocView;
+    try {
+      view = await backend.doc(s.laneId, s.root, base, entry.path, entry.oldPath, entry.source);
+    } catch (error) {
+      if (s !== session || read !== memory.docRead) return;
+      console.error("review_doc failed", error);
+      return update(s.laneId, { docsProblem: DOCS_UNREADABLE });
+    }
+    if (s !== session || read !== memory.docRead) return;
+    // Meanwhile the author went back to the document that was already on screen.
+    if (memory.docChosen !== null && memory.docChosen !== entry.path) return;
+    const { doc: open, docs } = state.lanes[s.laneId];
+    // Meanwhile it went away.
+    if (!docs.some(({ path }) => path === entry.path)) return;
+    memory.docChanged.delete(entry.path);
+    memory.docBase = base;
+    memory.docMarks = marks;
+    const same = open?.entry.path === entry.path;
+    update(s.laneId, {
+      doc: { entry, view, scrollTop: same ? open.scrollTop : 0, place: same ? open.place : null, chosen: memory.docChosen === entry.path },
+      docsProblem: null,
+    });
+  }
+
+  async function readDocs(s: Session) {
+    const memory = memories.get(s.laneId)!;
+    let entries: DocEntry[];
+    try {
+      entries = await backend.docs(s.laneId, s.root);
+    } catch (error) {
+      if (s !== session) return;
+      s.docsAnswered = true;
+      console.error("review_docs failed", error);
+      return update(s.laneId, { docsProblem: DOCS_UNREADABLE });
+    }
+    if (s !== session) return;
+    s.docsAnswered = true;
+
+    const before = state.lanes[s.laneId];
+    // Shown only when it would have an area: with nothing else to look at, a document nobody asked for stays unread.
+    const worth = hasCode(before) || entries.some(isOfLane);
+    const wanted = worth ? pickDoc(before, memory, entries) : undefined;
+    const open = before.doc;
+    const known = new Map(before.docs.map((entry) => [entry.path, entry]));
+    for (const entry of entries) {
+      const old = known.get(entry.path);
+      if (entry.path === wanted?.path) continue;
+      if (old ? old.stamp !== entry.stamp : memory.docsKnown) memory.docChanged.add(entry.path);
+    }
+    // A newer default that did not take the place of the one being read is news too.
+    const [first] = entries;
+    if (wanted && first && first.path !== wanted.path && first.path !== memory.docFirst) memory.docChanged.add(first.path);
+    memory.docFirst = first?.path ?? null;
+    memory.docsKnown = true;
+    for (const path of memory.docChanged) if (!entries.some((entry) => entry.path === path)) memory.docChanged.delete(path);
+
+    const docs = sameEntries(before.docs, entries) ? before.docs : entries;
+    const unchanged = wanted !== undefined && isCurrent(before, memory, wanted);
+    if (wanted === undefined) memory.docRead++;
+    update(s.laneId, {
+      docs,
+      docsProblem: null,
+      doc: wanted === undefined ? null : unchanged && open ? (sameEntry(open.entry, wanted) ? open : { ...open, entry: wanted }) : open,
+    });
+    if (wanted === undefined || unchanged) return;
+    await readDoc(s, wanted);
+  }
+
+  /** Reads the documents once the current read, if any, is over, and once more for every ask meanwhile. */
+  function wakeDocs(s: Session) {
+    s.docsDue = true;
+    s.docsRunning ??= (async () => {
+      try {
+        while (s === session && s.docsDue) {
+          s.docsDue = false;
+          await readDocs(s);
+        }
+      } finally {
+        s.docsRunning = null;
+      }
+    })();
   }
 
   /** Reads what is due in `root`, one thing at a time, for whichever session is there when each read ends. */
@@ -296,7 +483,10 @@ export function createReview(
     if (!wanted) return;
     const { laneId } = onScreen!;
     const fileDue = memories.get(laneId)!.asked !== null;
-    const s: Session = { laneId, root, listDue: true, fileDue, reading: false, answered: false, watchFailures: 0, retry: undefined };
+    const s: Session = {
+      laneId, root, listDue: true, fileDue, reading: false, answered: false, watchFailures: 0, retry: undefined,
+      docsDue: false, docsAnswered: false, docsRunning: null,
+    };
     session = s;
     watch(s);
     void read(s);
@@ -312,9 +502,11 @@ export function createReview(
         update(laneId, { open: !lane.open });
       } else {
         const here = onScreen?.laneId === laneId;
-        const read = here ? nothingRead(onScreen!.root) : { root: null, changes: null, file: null, problem: null };
+        const read = here
+          ? nothingRead(onScreen!.root)
+          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null };
         memories.set(laneId, freshMemory());
-        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], loading: false, answered: false } } };
+        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], unseenDocs: [], loading: false, answered: false, docsAnswered: false } } };
         update(laneId, {});
       }
       sync();
@@ -354,6 +546,24 @@ export function createReview(
       if (session) await read(session);
     },
 
+    /** Resolves once the document is on screen, could not be read or another one was asked for and read. */
+    async openDoc(path: string): Promise<void> {
+      const lane = onScreen && state.lanes[onScreen.laneId];
+      const entry = lane?.docs.find((doc) => doc.path === path);
+      if (!lane?.open || !entry || !session) return;
+      const memory = memories.get(onScreen!.laneId)!;
+      memory.docChosen = path;
+      memory.docChanged.delete(path);
+      if (lane.doc?.entry.path === path) {
+        update(onScreen!.laneId, { doc: { ...lane.doc, chosen: true } });
+        // What was on its way for it, if anything, was dropped when another one was asked for.
+        if (isCurrent(lane, memory, entry)) return;
+      } else {
+        update(onScreen!.laneId, {});
+      }
+      await readDoc(session, entry);
+    },
+
     /**
      * Marks as reviewed the changes on screen now, and reads the list again; resolves once that read is done. If it
      * cannot be marked the list stays and the lane says so.
@@ -363,7 +573,8 @@ export function createReview(
       const shown = s && state.lanes[s.laneId]?.changes;
       if (!s || !shown) return;
       // Only the uncommitted files need a stamp: the base moves up to the commit shown, and that clears the rest.
-      const files = shown.files.filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
+      const files = [...shown.files, ...shown.documents].filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
+      const memory = memories.get(s.laneId)!;
       try {
         await backend.mark(s.root, shown.head, files);
       } catch (error) {
@@ -371,6 +582,8 @@ export function createReview(
         if (s !== session) return;
         return update(s.laneId, { problem: NOT_MARKED });
       }
+      // The documents' comparison starts again with the mark, whatever is on screen by now.
+      memory.marks++;
       // Through the same chain as every read, whatever the watch says.
       if (s === session) refresh(s);
       await chains.get(s.root);
@@ -382,9 +595,17 @@ export function createReview(
       update(onScreen!.laneId, { file: { ...lane.file, scrollTop } });
     },
 
+    /** The user scrolled the open document of the lane on screen. */
+    docScrolled(scrollTop: number, place: DocPlace | null = null) {
+      const lane = onScreen && state.lanes[onScreen.laneId];
+      if (!lane?.open || !lane.doc || lane.doc.scrollTop === scrollTop) return;
+      update(onScreen!.laneId, { doc: { ...lane.doc, scrollTop, place } });
+    },
+
     forget(laneId: string) {
       const { [laneId]: _, ...lanes } = state.lanes;
       const known = laneId in state.lanes;
+      if (known) backend.forget(laneId).catch((error) => console.error("review_forget failed", error));
       state = { lanes };
       memories.delete(laneId);
       if (onScreen?.laneId === laneId) onScreen = null;
