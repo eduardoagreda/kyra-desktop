@@ -42,6 +42,12 @@ Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) 
   2. ODD: un documento. Apu: uno por gate, en el orden del flujo: `ticket.md`, `research.md`, `spec.md`, `plan.md`, `design.md`, `test_plan.md`, `findings-ledger.md`, `review-N.md` (por número).
   3. Los de Apu se leen de `<instalación de Apu>/.aw/artifacts/<repo>/SOL-<n>/`, fuera del repo revisado. Supuesto: la instalación es una carpeta hermana del checkout principal (hoy `agents_worker`), y `<repo>` es el nombre de la carpeta del checkout principal. Kyra nunca lee la carpeta de estado local de Apu.
   4. Se abre el más reciente. Si llega el documento de otro gate, se muestra solo si el autor no eligió ni desplazó el que está leyendo; si no, queda señalado en la lista (S7). (supuesto)
+- **S14 — Evidencias de los e2e.** "Por ejemplo las evidencias de los e2e, podrías mostrarlas también" (L48)
+  Aceptación:
+  1. Las evidencias de la SOL del carril aparecen junto a sus documentos, como una entrada "Evidence" con miniaturas agrupadas por corrida (la carpeta); un clic agranda la captura. No hace falta que un `.md` las nombre.
+  2. Se buscan por número de SOL, en carpetas `evidence` o `evidencia` dentro de una carpeta que lleva ese número: en el checkout principal y en sus carpetas hermanas (hoy `local-overrides/sol-<n>-e2e/evidence/` y `<repo>/SOL/SOL-<n>/evidencia/`). Se dejan fuera las copias de los reportes (`report/`, `results/`).
+  3. Los videos se listan y se abren en el reproductor de macOS; no se reproducen dentro de Kyra. (supuesto)
+  4. Solo lectura, sin seguir enlaces; las miniaturas se cargan al acercarse a ellas (S10).
 
 Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (paso 5), choques entre carriles (paso 4), eventos del agente (paso 3), ramas apiladas.
 
@@ -60,6 +66,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T7b | S12 | La revisión se queda hasta marcarla como leída (L43) | none | delegada (sesión larga: contexto del padre) | en curso | |
 | T7c | S13 | Documentos de los gates de Apu como tercera fuente, y su vigilancia | none | por decidir al empezar | pendiente | |
 | T8 | S1, S6, S13 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
+| T8b | S14 | Evidencias de los e2e de la SOL del carril | none | por decidir al empezar | pendiente | |
 | T9 | S5 | Task 9: seguir el worktree | none | delegada | pendiente | |
 | T10 | S3, S4 | Task 10: Settings y "One at a time" | item 1 (formato de preferencias guardadas) | delegada | pendiente | |
 | T11 | S9 | Task 11: sesiones perdidas | none | delegada | pendiente | |
@@ -117,4 +124,5 @@ Pronóstico: ~3,500 líneas escritas. La integración es un merge local a `main`
 - **L45 (2026-12-16, autor, verbatim):** "De hecho podemos mantener siempre el nuevo documento o el artefacto en específico que estemos trabajando y esté asociado a la SOL que estamos trabajando. Porque si vamos con el flujo ODD es un sólo documento, pero si estamos con los gates de Apu, es un documento por gate". Responde si la revisión aparece con un `.md` y sin código: sí, con el que corresponde al carril. Agrega S13 y T7c. Verificado en el código de Apu (`worker/artifacts.py`, `worker/config.py`, `worker/core.py` de `agents_worker`): sus documentos viven en la instalación de Apu, en una carpeta oculta, así que T7 no los encuentra.
 - **L46 (2026-12-16, autor, verbatim):** "Por cierto, el documento .md debería de ser visible de buena forma, no cómo texto plano por si hay diagramas o algo más el .md se pueda leer de forma correcta". Confirma el render de §5.4, que es de T8, para los documentos de las tres fuentes (S6 y S13).
 - **L47 (2026-12-16, autor, verbatim):** "sí, agrega las imágenes guardadas en el repo". Responde a mostrar también las capturas guardadas junto a los documentos. Cambia §5.4 para T8: se ven las imágenes locales; las remotas siguen como texto alternativo.
+- **L48 (2026-12-16, autor, verbatim):** "Por ejemplo las evidencias de los e2e, podrías mostrarlas también". Medido en el disco: son PNG y MP4 en carpetas por SOL fuera del repo revisado, y ningún documento las incrusta; por eso es una tarea propia (S14, T8b), después de T8.
 - **Siguiente paso:** revisar T7b; integrar T7 y T7b a `main`; T7c y T8 en ramas nuevas desde `main`. Al integrar T9, el `Kyra.app` de prueba.
