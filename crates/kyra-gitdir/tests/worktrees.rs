@@ -171,7 +171,7 @@ fn a_worktree_linked_with_relative_paths_is_listed_and_found() {
         // An older git writes absolute links: write both link files by hand.
         let git_dir = main.join(".git/worktrees/rel");
         fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/rel\n").unwrap();
-        fs::write(git_dir.join("gitdir"), "../../../rel/.git\n").unwrap();
+        fs::write(git_dir.join("gitdir"), "../../../../rel/.git\n").unwrap();
     }
     assert!(fs::read_to_string(main.join(".git/worktrees/rel/gitdir"))
         .unwrap()
