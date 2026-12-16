@@ -7,6 +7,7 @@ const now = (part: Partial<Parameters<typeof focusAfter>[2]> = {}) => ({
   code: true,
   paths: ["a.ts", "b.ts"],
   openPath: "b.ts",
+  doc: false,
   ...part,
 });
 
@@ -44,4 +45,10 @@ test("what is gone leaves the focus to the open file, and with nothing left to t
   expect(focusAfter(code, false, now({ code: false }))).toEqual(file("b.ts"));
   expect(focusAfter(code, false, now({ code: false, paths: [], openPath: null }))).toBe("terminal");
   expect(focusAfter(file("a.ts"), false, now({ code: false, paths: [], openPath: null }))).toBe("terminal");
+});
+
+test("a document gives the keyboard to the next one, and with none to the terminal", () => {
+  const doc = { part: "doc" } as const;
+  expect(focusAfter(doc, false, now({ doc: true }))).toEqual(doc);
+  expect(focusAfter(doc, false, now({ doc: false }))).toBe("terminal");
 });

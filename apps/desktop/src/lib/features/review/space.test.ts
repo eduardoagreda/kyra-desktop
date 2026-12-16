@@ -147,9 +147,19 @@ test("turning it on again shows the notice for its whole time", () => {
   expect(h.now().notice).toBe("No changes");
 });
 
-test("a document alone does not bring the area while nothing draws it", () => {
+test("a document that matches keeps the area with no changes, and after the changes are gone", () => {
   const h = harness();
-  h.update("a", lane(0, { docs: [doc(true)] }), false);
+  const docs = lane(0, { docs: [doc(true)] });
+  h.update("a", docs, false);
+  expect(h.now().area).toBe(docs);
+  h.update("a", lane(1, { docs: [doc(true)] }), false);
+  const marked = lane(0, { docs: [doc(true)] });
+  h.update("a", marked, false);
+  vi.advanceTimersByTime(SETTLE_MS * 3);
+  expect(h.now().area).toBe(marked);
+  expect(h.resizes()).toBe(1);
+  // Until the review is hidden.
+  h.update("a", { ...marked, open: false }, false);
   expect(h.now().area).toBeNull();
 });
 
@@ -163,6 +173,15 @@ test("a document that does not match never brings the area, and does not keep it
   h.update("a", lane(0, { docs: [doc(false)] }), false);
   vi.advanceTimersByTime(SETTLE_MS);
   expect(h.now().area).toBeNull();
+});
+
+test("a matching document that arrives after the first answer brings the area", () => {
+  const h = harness();
+  h.update("a", lane(0, { docsAnswered: false }), false);
+  expect(h.now().area).toBeNull();
+  const docs = lane(0, { docs: [doc(true)] });
+  h.update("a", docs, false);
+  expect(h.now().area).toBe(docs);
 });
 
 test("asked for while git has not answered yet, the review says it is looking, and does not stop saying it", () => {

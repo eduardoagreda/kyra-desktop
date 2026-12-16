@@ -18,6 +18,7 @@ const open = (path: string): LaneReview["file"] => ({
   scrollTop: 0,
 });
 
+const docHandlers = { onOpenDoc() {}, onDocScrolled() {}, onWeb() {}, loadImage: async () => null };
 let review = $state.raw<LaneReview>(null!);
 let lost = 0;
 let mark: () => Promise<void>;
@@ -36,7 +37,7 @@ beforeEach(() => {
       get review() {
         return review;
       },
-      failed: false, onOpen() {}, onScrolled() {}, onFocusLost: () => lost++, onMark: () => mark(),
+      failed: false, onOpen() {}, onScrolled() {}, onFocusLost: () => lost++, onMark: () => mark(), ...docHandlers,
     },
   });
   flushSync();
@@ -158,5 +159,54 @@ test("when marking empties the review the button is gone and the keyboard goes b
   unmount(app);
   expect(isHeld(document)).toBe(false);
   expect(returnsToTerminal({ open: false, held: isHeld(document), dialog: false })).toBe(true);
-  app = mount(ReviewArea, { target: document.body, props: { review, failed: false, onOpen() {}, onScrolled() {}, onFocusLost() {}, onMark: async () => {} } });
+  app = mount(ReviewArea, { target: document.body, props: { review, failed: false, onOpen() {}, onScrolled() {}, onFocusLost() {}, onMark: async () => {}, ...docHandlers } });
+});
+
+const matching = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, recentMs: 1, notInMain: false, stamp: "1" } as const;
+const markButtons = () => [...document.querySelectorAll("button")].filter((b) => b.textContent === "Mark as reviewed");
+
+test("with code and no documents it says there are none, next to the code", async () => {
+  expect(document.body.textContent).toContain("No documents in odd/ or docs/");
+  expect(markButtons()).toHaveLength(1);
+  expect(document.querySelector(".changes")).not.toBeNull();
+  expect(document.querySelector(".review.solo")).toBeNull();
+});
+
+test("with documents and no code they have the whole area, and there is nothing to mark", async () => {
+  await change({
+    changes: changes(), file: null, docs: [matching],
+    doc: { entry: matching, view: { text: "# Plan", before: null, against: null }, scrollTop: 0, chosen: false },
+  });
+  expect(document.querySelector(".changes")).toBeNull();
+  expect(markButtons()).toHaveLength(0);
+  expect(document.querySelector(".review.solo")).not.toBeNull();
+  expect(document.querySelector("h1")?.textContent).toBe("Plan");
+  expect(document.body.textContent).not.toContain("No documents");
+});
+
+test("a git problem is still said when the documents have the whole area", async () => {
+  await change({ changes: null, file: null, root: null, problem: "Not a git repository", docs: [matching] });
+  expect(document.querySelector("[role=alert]")?.textContent).toBe("Not a git repository");
+});
+
+test("the code and the documents come back together when changes arrive again", async () => {
+  await change({ changes: changes(), file: null, docs: [matching] });
+  await change({ changes: changes(entry("a.txt")), file: open("a.txt") });
+  expect(markButtons()).toHaveLength(1);
+  expect(document.querySelector("select")).not.toBeNull();
+});
+
+const docOf = (path: string) => ({
+  entry: { ...matching, path }, view: { text: `# ${path}`, before: null, against: null }, scrollTop: 0, chosen: false,
+});
+const article = () => document.querySelector<HTMLElement>("article.doc");
+
+test("another document takes the keyboard from the one before, and with none left the terminal does", async () => {
+  await change({ docs: [matching, { ...matching, path: "odd/b.md" }], doc: docOf("odd/a.md") });
+  article()!.focus();
+  await change({ doc: docOf("odd/b.md") });
+  expect(document.activeElement).toBe(article());
+  expect(lost).toBe(0);
+  await change({ docs: [], doc: null });
+  expect(lost).toBe(1);
 });

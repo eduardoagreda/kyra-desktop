@@ -12,6 +12,7 @@
     onDaemonRestarted,
     onQuitRequested,
     onToggleReview,
+    openUrl,
     preferencesLoad,
     preferencesSave,
     reviewChanges,
@@ -19,6 +20,7 @@
     reviewDocs,
     reviewFile,
     reviewForget,
+    reviewImage,
     reviewMark,
     reviewRepos,
     reviewUnwatch,
@@ -254,6 +256,10 @@
             onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
             onFocusLost={() => terminal?.focus()}
             onMark={() => review.mark()}
+            onOpenDoc={(path) => void review.openDoc(path)}
+            onDocScrolled={(path, top) => onScreen.docScrolled(shown, path, top)}
+            onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
+            loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
           />
         {/key}
       </div>
