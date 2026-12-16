@@ -242,3 +242,10 @@ test("the notice about the checkout goes with the lane on screen", () => {
   h.update("b", none, false, false);
   expect(h.now()).toEqual({ area: null, notice: null });
 });
+
+test("documents that could not be listed are said, not taken for having nothing", () => {
+  const h = harness();
+  h.update("a", lane(0, { docsProblem: "Could not read the documents." }), false);
+  h.announce();
+  expect(h.now().notice).toBe("Could not read the documents.");
+});
