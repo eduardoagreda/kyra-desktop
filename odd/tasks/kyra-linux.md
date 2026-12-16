@@ -1,0 +1,31 @@
+# kyra-linux
+
+Objetivo: que Kyra compile, funcione y se instale en Linux, sin cambiar nada en macOS.
+Rama: `FEATURE-Kyra_linux` desde `main`. Entrega: merge local a `main`, sin push. Pruebas: `cargo test`, `pnpm vitest run`, `pnpm check`; en Linux, dentro de un Ubuntu 24.04 de OrbStack.
+
+## Specs
+
+- **S1** "que Kyra pueda compilarse con Linux": el workspace compila y sus pruebas rápidas pasan en Ubuntu 24.04.
+- **S2** En Linux, Kyra sabe la carpeta de cada terminal, qué programa tiene delante (`claude`, `codex`) y cuánta memoria usa, leyendo `/proc`.
+- **S3** Abrir enlaces, encontrar git y las carpetas de datos siguen las costumbres de Linux (`xdg-open`, `PATH`, XDG).
+- **S4** Atajos que no pisen los de la terminal (Ctrl+D, Ctrl+W, Ctrl+L). Los elige el autor.
+- **S5** La revisión en vivo funciona con el límite de carpetas vigiladas de Linux, o dice que no puede.
+- **S6** Un `.deb` instalable, con el servicio de sesiones dentro. AppImage queda fuera: el servicio viviría en un montaje que desaparece al cerrar la app (supuesto, sin probar).
+- **S7** En macOS todo sigue igual.
+
+## Tasks
+
+| ID | Specs | Qué | Riesgo | Ruta | Estado | Commit |
+|---|---|---|---|---|---|---|
+| L1 | S1 | Ubuntu de prueba y primera compilación: qué falla de verdad | none | inline | en curso | |
+| L2 | S2 | Procesos desde `/proc` | item 4 (a qué procesos se les manda una señal) | inline | pendiente | |
+| L3 | S3 | Enlaces, git y carpetas | none | inline | pendiente | |
+| L4 | S4 | Atajos | item 3 | inline | espera al autor | |
+| L5 | S5 | Vigilancia con inotify | item 4 | inline | pendiente | |
+| L6 | S6 | Paquete `.deb` | item 5 | inline | pendiente | |
+| L7 | S1, S7 | Prueba en pantalla en Linux y suite en macOS | none | inline | pendiente | |
+
+## Log
+
+- **L1 (2026-12-16, autor, verbatim):** "Hagamos de una vez la parte de integración con Linux por favor, en lo que pienso en que SOL vamos a probar lo de Kyra Test". Antes: "dime que tanto nos costaría el hecho de tener que hacer que Kyra pueda compilarse con Linux?"
+- **Siguiente paso:** compilar en Ubuntu y anotar lo que falla.
