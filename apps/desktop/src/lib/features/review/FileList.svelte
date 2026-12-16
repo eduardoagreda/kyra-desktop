@@ -34,6 +34,7 @@
         <li>
           <!-- A click leaves the focus in the terminal. -->
           <button
+            data-path={file.path}
             aria-current={file.path === openPath ? "true" : undefined}
             title={file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}
             onmousedown={(event) => event.preventDefault()}

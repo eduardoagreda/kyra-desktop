@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Line } from "../../platform/review";
-import { changeAt, columns, createPosition } from "./pane";
+import { changeAt, columns, createPosition, jumpAfter } from "./pane";
 import { ROW_PX } from "./window";
 
 const line = (text: string): Line => ({ kind: "same", old: 1, new: 1, text });
@@ -75,6 +75,27 @@ test("the change in view is the one jumped to, also when the pane could not brin
   const jump = { row: 98, top: 80 * ROW_PX };
   expect(changeAt(80 * ROW_PX, jump)).toBe(98);
   expect(changeAt(79 * ROW_PX, jump)).toBe(79);
+});
+
+/** `+` added, anything else unchanged. */
+const file = (...rows: string[]) =>
+  rows.map((row): Line => (row[0] === "+" ? { kind: "add", old: null, new: 1, text: row.slice(1) } : line(row)));
+
+test("a refresh keeps the change jumped to, wherever it went", () => {
+  const before = file("a", "b", "+c", "d", "+e", "f");
+  const jump = { row: 4, top: 20 };
+  expect(jumpAfter(jump, before, file("x", "y", "a", "b", "+c", "d", "+e", "f"), 20, 56)).toEqual({ row: 6, top: 56 });
+  // A line more at the start of the change, and another text in it.
+  expect(jumpAfter(jump, before, file("a", "b", "+c", "d", "+new", "+e", "f"), 20, 20)).toEqual({ row: 4, top: 20 });
+  expect(jumpAfter(jump, before, file("a", "b", "+c", "d", "+other", "f"), 20, 20)).toEqual({ row: 4, top: 20 });
+});
+
+test("a refresh forgets a change that is gone, or that the user scrolled away from", () => {
+  const before = file("a", "+b", "c");
+  expect(jumpAfter(null, before, before, 20, 20)).toBeNull();
+  expect(jumpAfter({ row: 1, top: 20 }, before, file("a", "b", "c"), 20, 20)).toBeNull();
+  expect(jumpAfter({ row: 1, top: 20 }, before, [], 20, 0)).toBeNull();
+  expect(jumpAfter({ row: 1, top: 20 }, before, before, 38, 38)).toBeNull();
 });
 
 test("the widest line counts tabs to their stop and wide letters as two", () => {

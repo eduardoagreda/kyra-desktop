@@ -1,8 +1,10 @@
 <!-- The review of one lane, above its terminal. Another lane is another ReviewArea. -->
 <script lang="ts">
+  import { untrack } from "svelte";
   import CodePane from "./CodePane.svelte";
   import FileList from "./FileList.svelte";
-  import { heading, totals } from "./files";
+  import { heading, problemOf, totals } from "./files";
+  import { focusAfter, isHeld, type Place } from "./focus";
   import type { LaneReview } from "./review";
 
   let {
@@ -10,12 +12,15 @@
     failed,
     onOpen,
     onScrolled,
+    onFocusLost,
   }: {
     review: LaneReview;
     /** The lane's checkout could not be looked for. */
     failed: boolean;
     onOpen: (path: string) => void;
     onScrolled: (path: string, scrollTop: number) => void;
+    /** What had the focus is gone and nothing here can take it. */
+    onFocusLost: () => void;
   } = $props();
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
@@ -24,13 +29,40 @@
   const unseenPaths = $derived(review.unseen.join("\0"));
   const unseen = $derived(new Set(unseenPaths.split("\0")));
   const total = $derived(totals(changes?.files ?? []));
-  const problem = $derived(
-    review.problem ?? (failed ? "Could not read the changes. Kyra will try again." : null),
-  );
+  const problem = $derived(problemOf(review, failed));
+
+  let area: HTMLElement;
+  const files = () => Array.from(area.querySelectorAll<HTMLElement>("[data-path]"));
+  /** What takes the focus for the code. */
+  const code = () => area.querySelector<HTMLElement>(".code .pane, .code .instead");
+
+  function placeOfFocus(): Place | null {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !area?.contains(active)) return null;
+    const path = active.dataset.path;
+    if (path !== undefined) return { part: "list", path };
+    return active.closest(".code") && { part: "code" };
+  }
+  let focused: Place | null = null;
+  $effect.pre(() => {
+    void review;
+    // Once the new content is there, what had the focus may be gone.
+    focused = untrack(placeOfFocus);
+  });
+  $effect(() => {
+    void review;
+    if (!focused || isHeld(document)) return;
+    const paths = files().map((file) => file.dataset.path!);
+    const next = focusAfter(focused, false, { code: code() !== null, paths, openPath: untrack(() => openPath) });
+    if (next === "terminal") return onFocusLost();
+    const taker = next?.part === "list" ? files().find((file) => file.dataset.path === next.path) : code();
+    taker?.focus({ preventScroll: true });
+    if (next?.part === "list") taker?.scrollIntoView({ block: "nearest" });
+  });
 </script>
 
 <div class="review">
-  <section class="changes" aria-label="Review">
+  <section class="changes" aria-label="Review" bind:this={area}>
     {#if changes}
       <header>
         <h1>{heading(changes.base)}</h1>

@@ -1,6 +1,7 @@
 // What the list of changed files says. Pure.
 
 import type { Base, ChangedFile } from "../../platform/review";
+import type { LaneReview } from "./review";
 
 export const heading = (base: Base): string => (base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`);
 
@@ -21,4 +22,10 @@ export function totals(files: ChangedFile[]): { added: number; removed: number }
 export function nameParts(path: string): { folder: string; name: string } {
   const start = path.lastIndexOf("/") + 1;
   return { folder: path.slice(0, start), name: path.slice(start) };
+}
+
+/** What went wrong, for the user. `failed`: the lane's checkout could not be looked for. */
+export function problemOf({ root, problem }: Pick<LaneReview, "root" | "problem">, failed: boolean): string | null {
+  // Without a checkout, the problem known is about the folder the lane was in before.
+  return failed && (root === null || problem === null) ? "Could not read the changes. Kyra will try again." : problem;
 }
