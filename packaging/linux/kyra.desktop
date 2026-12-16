@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Kyra
+Comment=Terminals for coding agents
+Exec=kyra
+Icon=kyra
+Categories=Development;TerminalEmulator;
+Terminal=false
