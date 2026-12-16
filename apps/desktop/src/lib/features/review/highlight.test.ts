@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeWorker } from "./fakeworker";
-import { IDLE_MS, tokenize, type Token } from "./highlight";
+import { IDLE_MS, LIMIT_MS, START_MS, tokenize, type Token } from "./highlight";
+import type { Request } from "./tokenizer";
 
 beforeEach(() => void vi.stubGlobal("Worker", FakeWorker));
-afterEach(() => void vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const textOf = (line: Token[]) => line.map((token) => token.text).join("");
 const colorOf = (line: Token[], text: string) => line.find((token) => token.text.includes(text))?.color;
@@ -96,4 +100,81 @@ test("a worker that fails rejects what was asked, and the next file starts anoth
   await expect(tokenize("let a", "a.ts")).rejects.toThrow("gone");
   expect(worker.terminated).toBe(true);
   expect(await tokenize("let a", "a.ts")).toHaveLength(1);
+});
+
+/** A worker that never gets to the end of anything. */
+class StuckWorker extends FakeWorker {
+  postMessage(request: Request) {
+    this.requests.push(request);
+  }
+}
+const newest = () => FakeWorker.started.at(-1)!;
+
+test("a file that takes too long stays plain and is not tried again; the next one gets another worker", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  await tokenize("let a", "a.ts");
+  const worker = newest();
+  worker.postMessage = StuckWorker.prototype.postMessage;
+  vi.useFakeTimers();
+  const result = tokenize("let secret", "a.ts");
+  await vi.advanceTimersByTimeAsync(LIMIT_MS - 100);
+  expect(worker.terminated).toBe(false);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(worker.terminated).toBe(true);
+  expect(await result).toBeNull();
+  expect(logged.mock.calls.flat().join(" ")).toContain("a.ts");
+  expect(logged.mock.calls.flat().join(" ")).not.toContain("secret");
+  vi.useRealTimers();
+
+  const started = FakeWorker.started.length;
+  expect(await tokenize("let secret", "b.ts")).toBeNull();
+  expect(FakeWorker.started).toHaveLength(started);
+  expect(await tokenize("let secret = 1", "a.ts")).toHaveLength(1);
+  expect(newest()).not.toBe(worker);
+});
+
+test("a file that waited behind a stuck one is colored, though the stuck one was no longer wanted", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await tokenize("let a", "a.ts");
+  const worker = newest();
+  worker.postMessage = StuckWorker.prototype.postMessage;
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const stuck = tokenize("let stuck", "a.ts", stop.signal);
+  await vi.advanceTimersByTimeAsync(10);
+  stop.abort();
+  expect(await stuck).toBeNull();
+  const next = tokenize("let next", "a.ts");
+  await vi.advanceTimersByTimeAsync(LIMIT_MS + 100);
+  expect(worker.terminated).toBe(true);
+  expect(await next).toHaveLength(1);
+  vi.useRealTimers();
+  expect(await tokenize("let next", "a.ts")).toHaveLength(1);
+  expect(await tokenize("let stuck", "a.ts")).toBeNull();
+});
+
+test("what waits with the content that got stuck is not tried either", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await tokenize("let a", "a.ts");
+  newest().postMessage = StuckWorker.prototype.postMessage;
+  const started = FakeWorker.started.length;
+  vi.useFakeTimers();
+  const twice = Promise.all([tokenize("let again", "a.ts"), tokenize("let again", "a.ts")]);
+  await vi.advanceTimersByTimeAsync(LIMIT_MS + 100);
+  expect(FakeWorker.started).toHaveLength(started);
+  expect(await twice).toEqual([null, null]);
+});
+
+test("a worker that is starting gets more time", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await tokenize("let a", "a.ts");
+  newest().onerror!({ message: "gone" });
+  vi.stubGlobal("Worker", StuckWorker);
+  vi.useFakeTimers();
+  const result = tokenize("let slow", "a.ts");
+  await vi.advanceTimersByTimeAsync(START_MS + LIMIT_MS - 100);
+  expect(newest().terminated).toBe(false);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(newest().terminated).toBe(true);
+  expect(await result).toBeNull();
 });

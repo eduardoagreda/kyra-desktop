@@ -49,50 +49,92 @@ function languageOf(path: string): Language | undefined {
   return dot < 0 ? undefined : languages.get(name.slice(dot + 1).toLowerCase());
 }
 
-type Pending = { resolve: (tokens: Token[][] | null) => void; reject: (error: Error) => void };
-
 /** How long the worker stays with nothing to do: it takes memory, and a new one over a second to warm up. */
 export const IDLE_MS = 60_000;
+/** How long one file may take. The slowest seen took a fraction of this; more is a grammar that got stuck. */
+export const LIMIT_MS = 10_000;
+/** What the first file of a worker may take besides: until then nothing is loaded or warm. */
+export const START_MS = 20_000;
 
-/** A worker and what it has been given. */
-type Shiki = { worker: Worker; grammars: Set<string>; pending: Map<number, Pending> };
+type Job = {
+  path: string;
+  code: string;
+  language: string;
+  grammar: LanguageRegistration[];
+  resolve: (tokens: Token[][] | null) => void;
+  reject: (error: Error) => void;
+};
 
-let shiki: Shiki | null = null;
+let shiki: { worker: Worker; grammars: Set<string> } | null = null;
+/** One job at a time is in the worker, so that when it gets stuck it is known on what. */
+let working: { id: number; job: Job } | null = null;
+let waiting: Job[] = [];
 let lastId = 0;
-let idle: ReturnType<typeof setTimeout> | undefined;
+/** Ends the worker: when a job takes too long, or when there have been none for a while. */
+let timer: ReturnType<typeof setTimeout> | undefined;
 
-function stop(mine: Shiki) {
-  mine.worker.terminate();
-  if (shiki === mine) shiki = null;
+/** The last files that got the worker stuck; each would take it again for the whole limit. */
+const stuck: Pick<Job, "code" | "language">[] = [];
+const MAX_STUCK = 10;
+const isStuck = (code: string, language: string) =>
+  stuck.some((file) => file.language === language && file.code === code);
+
+function stop() {
+  clearTimeout(timer);
+  shiki?.worker.terminate();
+  shiki = null;
 }
 
-function start(): Shiki {
+function start() {
   const worker = new Worker(new URL("./highlight.worker.ts", import.meta.url), { type: "module" });
-  const mine: Shiki = { worker, grammars: new Set(), pending: new Map() };
   worker.onmessage = ({ data }: MessageEvent<Answer>) => {
-    const request = mine.pending.get(data.id);
-    settled(mine, data.id);
-    if ("error" in data) request?.reject(new Error(data.error));
-    else request?.resolve(data.tokens);
+    if (data.id !== working?.id) return;
+    const { job } = working;
+    if ("error" in data) job.reject(new Error(data.error));
+    else job.resolve(data.tokens);
+    next();
   };
   worker.onerror = (event) => {
-    // The next file starts another one.
-    stop(mine);
-    for (const { reject } of mine.pending.values()) reject(new Error(event.message || "the worker did not start"));
+    if (worker !== shiki?.worker) return;
+    stop();
+    working?.job.reject(new Error(event.message || "the worker did not start"));
+    next();
   };
-  return mine;
+  return { worker, grammars: new Set<string>() };
 }
 
-function settled(mine: Shiki, id: number) {
-  mine.pending.delete(id);
-  if (mine !== shiki || mine.pending.size > 0) return;
-  clearTimeout(idle);
-  idle = setTimeout(() => stop(mine), IDLE_MS);
+function tookTooLong() {
+  const { job } = working!;
+  console.error(`coloring ${job.path} took too long`);
+  stuck.push({ code: job.code, language: job.language });
+  if (stuck.length > MAX_STUCK) stuck.shift();
+  stop();
+  job.resolve(null);
+  next();
+}
+
+/** The worker is done with a job: gives it the next one. */
+function next() {
+  clearTimeout(timer);
+  while (waiting.length > 0 && isStuck(waiting[0].code, waiting[0].language)) waiting.shift()!.resolve(null);
+  const job = waiting.shift();
+  working = job ? { id: ++lastId, job } : null;
+  if (!working || !job) {
+    if (shiki) timer = setTimeout(stop, IDLE_MS);
+    return;
+  }
+  timer = setTimeout(tookTooLong, shiki ? LIMIT_MS : START_MS + LIMIT_MS);
+  const { worker, grammars } = (shiki ??= start());
+  const { code, language } = job;
+  const grammar = grammars.has(language) ? null : job.grammar;
+  grammars.add(language);
+  worker.postMessage({ id: working.id, code, language, grammar } satisfies Request);
 }
 
 /**
  * The tokens of each line of `code`, the ones of a line adding up to it; null when the language of `path` is not
- * known or `signal` aborts. The work is done in a worker, so it never holds back what is typed meanwhile.
+ * known, `signal` aborts or it takes too long. The work is done in a worker, so it never holds back what is typed
+ * meanwhile.
  */
 export async function tokenize(code: string, path: string, signal?: AbortSignal): Promise<Token[][] | null> {
   const language = languageOf(path);
@@ -100,19 +142,15 @@ export async function tokenize(code: string, path: string, signal?: AbortSignal)
   const grammar = (await language.load()).default;
   if (signal?.aborted) return null;
 
-  clearTimeout(idle);
-  const mine = (shiki ??= start());
-  const id = ++lastId;
   return new Promise((resolve, reject) => {
-    mine.pending.set(id, { resolve, reject });
-    const send = (request: Request) => mine.worker.postMessage(request);
-    send({ id, code, language: language.name, grammar: mine.grammars.has(language.name) ? null : grammar });
-    mine.grammars.add(language.name);
+    const job: Job = { path, code, language: language.name, grammar, resolve, reject };
     signal?.addEventListener("abort", () => {
-      if (!mine.pending.has(id)) return;
-      send({ id, cancel: true });
-      settled(mine, id);
       resolve(null);
+      waiting = waiting.filter((other) => other !== job);
+      // It stays at work until the worker says that it let go of it.
+      if (working?.job === job) shiki?.worker.postMessage({ id: working.id, cancel: true } satisfies Request);
     });
+    waiting.push(job);
+    if (!working) next();
   });
 }

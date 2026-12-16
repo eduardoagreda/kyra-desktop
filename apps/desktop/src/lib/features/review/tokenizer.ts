@@ -9,8 +9,8 @@ import type { Token } from "./highlight";
 export type Request =
   | { id: number; code: string; language: string; grammar: LanguageRegistration[] | null }
   | { id: number; cancel: true };
-/** A canceled request gets no answer. */
-export type Answer = { id: number; tokens: Token[][] } | { id: number; error: string };
+/** Every request gets one; without tokens, it was canceled. */
+export type Answer = { id: number; tokens: Token[][] | null } | { id: number; error: string };
 
 const THEME = "catppuccin-mocha";
 /** How long it works before it looks for a `cancel`. */
@@ -25,7 +25,12 @@ export function createTokenizer(answer: (answer: Answer) => void) {
   let highlighter: Promise<HighlighterCore> | null = null;
   const wanted = new Set<number>();
 
-  async function tokenize(id: number, code: string, language: string, grammar: LanguageRegistration[] | null) {
+  async function tokenize(
+    id: number,
+    code: string,
+    language: string,
+    grammar: LanguageRegistration[] | null,
+  ): Promise<Token[][] | null> {
     highlighter ??= createHighlighterCore({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine() });
     const shiki = await highlighter;
     if (grammar) await shiki.loadLanguage(grammar);
@@ -36,7 +41,7 @@ export function createTokenizer(answer: (answer: Answer) => void) {
     let state: ReturnType<typeof shiki.getLastGrammarState> | undefined;
     let turn = performance.now();
     while (tokens.length < lines.length) {
-      if (!wanted.has(id)) return;
+      if (!wanted.has(id)) return null;
       const part = lines.slice(tokens.length, tokens.length + LINES_AT_ONCE);
       const found = shiki.codeToTokensBase(part.join("\n"), {
         lang: language,
@@ -50,7 +55,7 @@ export function createTokenizer(answer: (answer: Answer) => void) {
       await messages();
       turn = performance.now();
     }
-    if (wanted.has(id)) answer({ id, tokens });
+    return tokens;
   }
 
   return async (request: Request) => {
@@ -58,7 +63,7 @@ export function createTokenizer(answer: (answer: Answer) => void) {
     const { id, code, language, grammar } = request;
     wanted.add(id);
     try {
-      await tokenize(id, code, language, grammar);
+      answer({ id, tokens: await tokenize(id, code, language, grammar) });
     } catch (error) {
       answer({ id, error: String(error) });
     } finally {
