@@ -16,7 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Keeps a diff to what the list reads: no color, whole paths, a submodule as its two commit ids whatever
 /// uncommitted work it holds, and one algorithm. Naming it matters even though it is git's default: a configured one
@@ -165,15 +165,17 @@ pub fn base(git: &Git, root: &Path) -> Result<Base> {
 pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
     let base = base(git, root)?;
     let untracked = untracked_paths(git, root)?;
+    let started = SystemTime::now();
     let loose = uncommitted_paths(git, root, &untracked)?;
-    let entries = Comparison::with(git, root, &base.commit).entries()?;
+    let whole = Comparison::with(git, root, &base.commit);
+    let entries = whole.entries()?;
     // Deleted from the index but present on disk: a modification, or nothing if the file is the base's.
     let lost: Vec<&Entry> = entries
         .iter()
         .filter(|entry| entry.kind == ChangeKind::Deleted && untracked.contains(&entry.path))
         .collect();
     let mut recreated = recreated(git, root, &lost)?;
-    let touched = touched_binaries(git, root, &entries, &recreated)?;
+    let touched = touched_binaries(&whole, &entries, &loose, started);
     let known: HashSet<Vec<u8>> = entries.iter().map(|entry| entry.path.clone()).collect();
     let mut files = Vec::new();
     for mut entry in entries {
@@ -183,7 +185,7 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
         let mut uncommitted = loose.contains(&entry.path);
         match recreated.remove(&entry.path) {
             Some(Recreated::Same) => continue,
-            Some(Recreated::Changed { counts, .. }) => {
+            Some(Recreated::Changed(counts)) => {
                 (entry.kind, entry.counts, uncommitted) = (ChangeKind::Modified, counts, true);
             }
             None => {}
@@ -531,8 +533,7 @@ impl<'a> Comparison<'a> {
 }
 
 /// Does the list see `path` as deleted? Not when git paired it with the new name of a rename: then whatever is at
-/// `path` now is a file of its own. Only the whole diff knows, made
-/// as the list makes it.
+/// `path` now is a file of its own. Only the whole diff knows, made as the list makes it.
 pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &[u8]) -> Result<bool> {
     let entries = Comparison::with(git, root, commit).entries()?;
     Ok(entries
@@ -543,11 +544,7 @@ pub(super) fn is_deleted(git: &Git, root: &Path, commit: &str, path: &[u8]) -> R
 /// What a file the index lost is next to the base.
 enum Recreated {
     Same,
-    /// `compared` as in `Entry`.
-    Changed {
-        counts: Counts,
-        compared: bool,
-    },
+    Changed(Counts),
 }
 
 /// The `lost` entries that are on disk, compared with the base all together. One that went away since has no
@@ -561,53 +558,86 @@ fn recreated(git: &Git, root: &Path, lost: &[&Entry]) -> Result<HashMap<Vec<u8>,
     }
     // A file that cannot be read has no counts; the rest of the list does not depend on it.
     for entry in closed {
-        let unknown = Recreated::Changed {
-            counts: (None, None),
-            compared: false,
-        };
-        found.insert(entry.path.clone(), unknown);
+        found.insert(entry.path.clone(), Recreated::Changed((None, None)));
     }
     for entry in compared {
         if entry.kind == ChangeKind::Deleted {
             found.remove(&entry.path);
         } else {
-            let changed = Recreated::Changed {
-                counts: entry.counts,
-                compared: entry.compared,
-            };
-            found.insert(entry.path, changed);
+            found.insert(entry.path, Recreated::Changed(entry.counts));
         }
     }
     Ok(found)
 }
 
-/// The binaries on disk that are as the base has them. A diff lists one like a changed one when only its timestamp is
-/// another; asked through an index that holds the base's, git looks at the content and the mode.
+/// The tracked binaries that are as the base has them, by what git already said: a diff lists one like a changed one when
+/// only its timestamp is another. The index has to hold the same as the base, and `loose`, read after `started`, has to
+/// leave it out. Nothing is compared here: only the repo's own index tells git the mode and the line ends of a file.
 fn touched_binaries(
+    comparison: &Comparison,
+    entries: &[Entry],
+    loose: &HashSet<Vec<u8>>,
+    started: SystemTime,
+) -> HashSet<Vec<u8>> {
+    let is_candidate = |entry: &&Entry| {
+        let is_binary = entry.compared && entry.counts.0.is_none();
+        let is_modified = entry.kind == ChangeKind::Modified && entry.on_disk;
+        is_binary
+            && is_modified
+            && !loose.contains(&entry.path)
+            && !changed_since(&on_disk(comparison.root, &entry.path), started)
+    };
+    let mut touched: HashSet<Vec<u8>> = entries
+        .iter()
+        .filter(is_candidate)
+        .map(|entry| entry.path.clone())
+        .collect();
+    if touched.is_empty() {
+        return touched;
+    }
+    // When git cannot tell, they stay in the list.
+    let Ok(staged) = comparison.diff(&[], &["--cached", "--no-renames"], &[]) else {
+        return HashSet::new();
+    };
+    for entry in raw_entries(&staged).0 {
+        touched.remove(&entry.path);
+    }
+    touched
+}
+
+/// Could the file at `path` have changed in any way after `started`? Its own time can be set back; this one cannot.
+fn changed_since(path: &Path, started: SystemTime) -> bool {
+    let started = started.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let started = (started.as_secs() as i64, i64::from(started.subsec_nanos()));
+    fs::symlink_metadata(path).map_or(true, |meta| (meta.ctime(), meta.ctime_nsec()) >= started)
+}
+
+/// The binaries among the `files` the index lost that are as the base has them. `compared`, from an index without
+/// timestamps, lists every one.
+fn same_binaries(
     git: &Git,
     root: &Path,
-    entries: &[Entry],
-    recreated: &HashMap<Vec<u8>, Recreated>,
+    files: &[&Entry],
+    compared: &[Entry],
 ) -> Result<HashSet<Vec<u8>>> {
-    let is_binary = |entry: &&Entry| match recreated.get(&entry.path) {
-        Some(Recreated::Changed { counts, compared }) => *compared && counts.0.is_none(),
-        Some(Recreated::Same) => false,
-        None => {
-            let is_candidate = entry.kind == ChangeKind::Modified && entry.on_disk;
-            is_candidate && entry.compared && entry.counts.0.is_none()
-        }
-    };
-    let binaries: Vec<&Entry> = entries.iter().filter(is_binary).collect();
-    if binaries.is_empty() {
+    let binaries: HashSet<&[u8]> = compared
+        .iter()
+        .filter(|entry| entry.kind == ChangeKind::Modified)
+        .filter(|entry| entry.compared && entry.counts.0.is_none())
+        .map(|entry| &entry.path[..])
+        .collect();
+    let mut files = files.to_vec();
+    files.retain(|entry| binaries.contains(&entry.path[..]));
+    if files.is_empty() {
         return Ok(HashSet::new());
     }
-    let index = BaseIndex::new(git, &binaries)?;
+    let index = BaseIndex::new(git, &files)?;
     // When git cannot tell, or not in time (it reads them whole), they stay in the list.
     let Ok(out) = index.git.run(root, &["ls-files", "-m", "-z"]) else {
         return Ok(HashSet::new());
     };
     let changed: HashSet<&[u8]> = out.split(|b| *b == 0).collect();
-    let paths = binaries.iter().map(|entry| &entry.path);
+    let paths = files.iter().map(|entry| &entry.path);
     Ok(paths
         .filter(|path| !changed.contains(&path[..]))
         .cloned()
@@ -619,7 +649,10 @@ fn compare(git: &Git, root: &Path, files: &[&Entry]) -> Result<Vec<Entry>> {
         return Ok(Vec::new());
     }
     let index = BaseIndex::new(git, files)?;
-    Comparison::with_index(&index.git, root).entries()
+    let mut compared = Comparison::with_index(&index.git, root).entries()?;
+    let same = same_binaries(git, root, files, &compared)?;
+    compared.retain(|entry| !same.contains(&entry.path));
+    Ok(compared)
 }
 
 /// Splits `entries` into those git will be able to read on disk and those it will not; one that is gone is in
