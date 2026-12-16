@@ -592,5 +592,6 @@ fn has_exited(pid: u32) -> io::Result<bool> {
             Err(error)
         };
     }
-    Ok(info.si_pid != 0)
+    // SAFETY: `waitid` filled `info` for a child, or left it all zero.
+    Ok(unsafe { info.si_pid() } != 0)
 }

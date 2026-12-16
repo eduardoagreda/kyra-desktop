@@ -3,6 +3,7 @@
 
 #[cfg(target_os = "linux")]
 pub use super::linux::{phys_footprint, process_cwd, process_name, process_table};
+#[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
