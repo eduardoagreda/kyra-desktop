@@ -1,0 +1,285 @@
+<!-- One document on screen, rendered. Another document is another DocText, so what a document drew (blocks, diagrams,
+     images) is let go when it is closed. -->
+<script lang="ts">
+  import { onMount, untrack } from "svelte";
+  import type { DocSource } from "../../platform/review";
+  import { terminalFont } from "../../platform/theme";
+  import Diagram from "./Diagram.svelte";
+  import { nearScreen, shiftAbove, watchImages } from "./images";
+  import { linkTarget, pendingText, renderBlocks, samePlace, type Block } from "./markdown";
+  import type { OpenDoc } from "./review";
+
+  let {
+    doc,
+    paths,
+    onScrolled,
+    onOpen,
+    onWeb,
+    loadImage,
+  }: {
+    doc: OpenDoc;
+    /** Every document the lane can read: where a link may open in place. */
+    paths: string[];
+    onScrolled: (scrollTop: number) => void;
+    onOpen: (path: string) => void;
+    onWeb: (url: string) => void;
+    /** An image of this document as a data URL, or null when there is nothing to show. */
+    loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
+  } = $props();
+
+  // Each part on its own: a scroll changes only the place, and must not draw the document again.
+  const path = untrack(() => doc.entry.path);
+  const source = $derived(doc.entry.source);
+  const text = $derived(doc.view.text);
+  const before = $derived(doc.view.before);
+  // Svelte may work out a derived value more than once for one change, and a big document takes a tenth of a second each.
+  let last: { text: string; before: string | null; blocks: Block[] } | null = null;
+  const blocks = $derived.by(() => {
+    if (last?.text !== text || last.before !== before) last = { text, before, blocks: renderBlocks(text, before) };
+    return last.blocks;
+  });
+
+  let pane = $state<HTMLElement>();
+
+  /** Being drawn now. An image that is far from the screen is not: it is read when it comes near. */
+  let diagrams = $state(0);
+  let pictures = $state(0);
+  const pending = $derived(pendingText(diagrams, pictures));
+  const isPending = $derived(pending !== null);
+  /** It is taking long enough to say so. */
+  let slow = $state(false);
+  $effect(() => {
+    if (!isPending) return;
+    const timer = setTimeout(() => (slow = true), 400);
+    return () => {
+      clearTimeout(timer);
+      slow = false;
+    };
+  });
+  async function loadPicture(href: string) {
+    pictures++;
+    try {
+      return await loadImage(source, path, href);
+    } finally {
+      pictures--;
+    }
+  }
+
+  let images: ReturnType<typeof watchImages> | undefined;
+  const heights = new WeakMap<Element, number>();
+  // An image or a diagram above the place being read comes late and has another height than what it replaces.
+  const resizes = new ResizeObserver((entries) => {
+    if (!pane) return;
+    const resized = entries.flatMap(({ target }) => {
+      const { top, height } = target.getBoundingClientRect();
+      const before = heights.get(target);
+      heights.set(target, height);
+      return before === undefined || before === height || !target.isConnected ? [] : [{ top, before, after: height }];
+    });
+    const shift = shiftAbove(resized.sort((a, b) => a.top - b.top), pane.getBoundingClientRect().top);
+    if (shift !== 0) pane.scrollTop += shift;
+  });
+  /** Tells when a block that is already drawn changes its height. */
+  const measured = (block: HTMLElement) => {
+    $effect(() => {
+      resizes.observe(block);
+      return () => resizes.unobserve(block);
+    });
+  };
+  onMount(() => {
+    pane!.scrollTop = untrack(() => doc.scrollTop);
+    images = watchImages(pane!, (href) => untrack(() => loadPicture(href)), (near) => nearScreen(pane!, near));
+    return () => {
+      images?.stop();
+      resizes.disconnect();
+    };
+  });
+
+  const top = (index: number) => pane!.children[index].getBoundingClientRect().top - pane!.getBoundingClientRect().top;
+  /** The block at the top of the pane before the document is drawn again, and how far from the top it is. */
+  let reading: { blocks: Block[]; index: number; offset: number } | null = null;
+  let drawn: Block[] = [];
+  $effect.pre(() => {
+    void blocks;
+    reading = null;
+    // From the start of the document there is no place to keep: what is new on top should be seen.
+    if (!pane || pane.scrollTop <= 0) return;
+    const index = [...pane.children].findIndex((block) => block.getBoundingClientRect().bottom > pane!.getBoundingClientRect().top);
+    if (index >= 0) reading = { blocks: drawn, index, offset: top(index) };
+  });
+  // Only the blocks that changed are drawn again; the images in the others are already there.
+  $effect(() => {
+    drawn = blocks;
+    untrack(() => images)?.scan();
+    if (reading && blocks.length > 0) pane!.scrollTop += top(samePlace(reading.blocks, blocks, reading.index)) - reading.offset;
+  });
+
+  /** Every click on a link is ours: nothing a document says is followed by the webview itself. */
+  function clicked(event: MouseEvent) {
+    const link = event.target instanceof Element ? event.target.closest("a") : null;
+    if (!link || !pane?.contains(link)) return;
+    event.preventDefault();
+    if (event.type !== "click") return;
+    const href = link.dataset.href;
+    if (href === undefined) return;
+    const target = linkTarget(href, path, paths);
+    if (target.kind === "web") onWeb(target.url);
+    else if (target.kind === "doc") onOpen(target.path);
+  }
+</script>
+
+<!-- It takes the focus so that the keyboard can scroll it. Its links are anchors, which take the keys themselves. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
+<article
+  class="doc"
+  aria-label={path}
+  tabindex="0"
+  bind:this={pane}
+  onscroll={() => pane && onScrolled(Math.max(0, pane.scrollTop))}
+  onclick={clicked}
+  onauxclick={clicked}
+  style:--mono={terminalFont.fontFamily}
+>
+  {#each blocks as block (block.key)}
+    {#if block.mermaid !== null}
+      <div {@attach measured}><Diagram source={block.mermaid} changed={block.changed} onBusy={(by) => (diagrams += by)} /></div>
+    {:else}
+      <div class="block" {@attach measured}>{@html block.html}</div>
+    {/if}
+  {/each}
+</article>
+{#if slow && pending}<p class="pending" role="status">{pending}</p>{/if}
+
+<style>
+  .pending {
+    position: absolute;
+    right: 14px;
+    bottom: 12px;
+    margin: 0;
+    padding: 4px 10px;
+    border: 1px solid var(--k-border);
+    border-radius: 6px;
+    background: var(--k-raised);
+    color: var(--k-muted);
+    pointer-events: none;
+  }
+  .doc {
+    min-height: 0;
+    padding: 8px 14px 24px;
+    overflow: auto;
+    /* The place is kept here, for the webviews that cannot; both at once would move it twice. */
+    overflow-anchor: none;
+    background: var(--k-canvas);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  /* The place of the browser's own scroll is the one the review remembers: nothing here moves by itself. */
+  .doc > :global(.block > :first-child) {
+    margin-top: 0;
+  }
+  .doc :global(h1),
+  .doc :global(h2),
+  .doc :global(h3),
+  .doc :global(h4) {
+    margin: 1.1em 0 0.4em;
+    line-height: 1.25;
+  }
+  .doc :global(h1) {
+    font-size: 1.5em;
+  }
+  .doc :global(h2) {
+    font-size: 1.25em;
+  }
+  .doc :global(h3) {
+    font-size: 1.1em;
+  }
+  .doc :global(p),
+  .doc :global(ul),
+  .doc :global(ol) {
+    margin: 0.5em 0;
+  }
+  .doc :global(ul),
+  .doc :global(ol) {
+    padding-left: 1.6em;
+  }
+  .doc :global(li.task) {
+    list-style: none;
+    margin-left: -1.4em;
+  }
+  .doc :global(li.task input) {
+    margin: 0 0.5em 0 0;
+  }
+  .doc :global(a) {
+    color: var(--k-accent-soft);
+    text-decoration: underline;
+  }
+  .doc :global(a:not([href])) {
+    color: inherit;
+    text-decoration: none;
+  }
+  .doc :global(blockquote) {
+    margin: 0.5em 0;
+    padding: 0 0 0 12px;
+    border-left: 3px solid var(--k-border);
+    color: var(--k-muted);
+  }
+  /* A monospace font, and no wrapping: an ASCII diagram only lines up if its rows do. */
+  .doc :global(pre),
+  .doc :global(code) {
+    font-family: var(--mono);
+    font-size: 0.92em;
+    font-variant-ligatures: none;
+  }
+  .doc :global(pre) {
+    margin: 0.5em 0;
+    padding: 8px 10px;
+    overflow-x: auto;
+    background: var(--k-surface);
+    line-height: 1.3;
+    white-space: pre;
+    overflow-wrap: normal;
+  }
+  .doc :global(:not(pre) > code) {
+    padding: 1px 4px;
+    background: var(--k-surface);
+  }
+  .doc :global(table) {
+    margin: 0.5em 0;
+    border-collapse: collapse;
+  }
+  .doc :global(th),
+  .doc :global(td) {
+    padding: 3px 10px;
+    border: 1px solid var(--k-border);
+  }
+  .doc :global(img) {
+    max-width: 100%;
+    height: auto;
+  }
+  /* Kept before it loads, so the text does not jump when it does. */
+  .doc :global(img[data-src]) {
+    display: inline-block;
+    min-width: 12em;
+    min-height: 8em;
+    background: var(--k-surface);
+    color: var(--k-muted);
+  }
+  .doc :global(.alt) {
+    color: var(--k-muted);
+    font-style: italic;
+  }
+  .doc :global(hr) {
+    border: 0;
+    border-top: 1px solid var(--k-border);
+  }
+  /* What changed: the item, the row or the block, not the whole list or table. A fence marks its code, and its box shows it. */
+  .doc :global(.changed),
+  .doc :global(pre:has(> .changed)) {
+    background: var(--k-added-line);
+    box-shadow: inset 3px 0 0 var(--k-added-text);
+  }
+  .doc :global(pre > .changed) {
+    background: none;
+    box-shadow: none;
+  }
+</style>
