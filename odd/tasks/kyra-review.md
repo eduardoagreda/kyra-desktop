@@ -38,8 +38,8 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T1 | S5, S8 | Task 1: crate `kyra-gitdir` | none | delegada | hecha | `bc7af35` |
 | T2 | S2, S8 | Task 2: git y lista de cambios | none | delegada | hecha; revisión nativa aprobada | `965d9e4`, `6fe6759` |
 | T3 | S2 | Task 3: un archivo completo | none | delegada | hecha; revisión nativa aprobada | `c325440`, `335a575`, `d75c888`, `f166172`, `0dc0a7e`, `9b39256` |
-| T3b | S2, S8 | Corregir los avisos de la revisión nativa y los menores de T2 y T3 | item 4 (procesos y esperas) | delegada | en curso | |
-| T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | pendiente | |
+| T3b | S2, S8 | Corregir los avisos de la revisión nativa y los menores de T2 y T3 | item 4 (procesos y esperas) | delegada | hecha; revisión nativa aprobada | `68a0873`, `e064507`, `0f0e8eb`, `eafed71`, `4e1cef2`, `5c5b08e`, `0b9b841`, `8ddd85a`, `75004de`, `7f5d0dc`, `373755e`, `b0b4eea` |
+| T4 | S7, S8 | Task 4: vigilancia y comandos | item 4 (concurrencia) | delegada | en curso | |
 | T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | pendiente | |
 | T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | pendiente | |
 | T7 | S6 | Task 7: documentos de ambos checkouts | none | delegada | pendiente | |
@@ -79,4 +79,5 @@ Pronóstico: ~3,500 líneas escritas. Un commit por tarea; la integración es un
 - **L23 (2026-12-15, autor, verbatim):** "sí, generemos el Kyra.app de prueba después de la tarea 8, poque si me gustaría ir viendo también el documento .md". Al cerrar T8 se genera un `Kyra.app` de prueba; el definitivo sigue en T13. Se pide permiso antes de reemplazar el de `/Applications` y antes de reiniciar el servicio de sesiones.
 - **L24 (2026-12-15, autor, verbatim):** "Perdón en la 9...". Corrige L23: el `Kyra.app` de prueba se genera al cerrar T9, para probar el flujo completo con el worktree que crea el agente.
 - **L25 (2026-12-15, autor, verbatim):** "Si, me parece bien las notificaciones en el plan 3". Acordado para el Plan 3, fuera de este: cuando un agente espera respuesta, marca en su carril siempre; si Kyra no está al frente, notificación de macOS y número en el ícono del Dock; sin sonido por defecto, activable en la configuración.
-- **Siguiente paso:** la última tanda de T3b, su revisión y su revisión nativa; después, T4.
+- **L26 (2026-12-15):** T3b cerrada. La última tanda (`8ddd85a` a `b0b4eea`) fue aprobada por su revisor y por la revisión nativa en 3 tramos (`63f0187`, `3831803`, `31fbd57`), cada uno autorizado por el autor. 321 pruebas de Rust en verde. Para la revisión final quedan menores: un `git reset` en medio de una lectura puede omitir un binario hasta la siguiente, y los dos avisos del último tramo sobre los límites de tiempo.
+- **Siguiente paso:** T4. Al cerrar T9, el `Kyra.app` de prueba.
