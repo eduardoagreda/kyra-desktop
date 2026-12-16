@@ -33,14 +33,28 @@ export type ReviewBackend = {
   unwatch(): Promise<void>;
 };
 
+export type ReviewTimers = {
+  setTimer: (fn: () => void, ms: number) => unknown;
+  clearTimer: (handle: unknown) => void;
+};
+
 const NOT_A_REPO = "Not a git repository";
 const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
+
+const realTimers: ReviewTimers = {
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** Delay before trying a failed watch again: 1 s doubling, capped at 30 s. */
+const watchRetryMs = (failures: number) => Math.min(1000 * 2 ** failures, 30_000);
 
 /** What a lane remembers beyond what it shows. */
 type Memory = {
   changed: Set<string>;
   /** The file the user picked and has not seen yet. */
   asked: string | null;
+  listFailed: boolean;
 };
 
 /** One stretch of a lane being on screen. An answer that finds another session in its place is late. */
@@ -50,9 +64,11 @@ type Session = {
   listDue: boolean;
   fileDue: boolean;
   reading: boolean;
+  watchFailures: number;
+  retry: unknown;
 };
 
-const freshMemory = (): Memory => ({ changed: new Set(), asked: null });
+const freshMemory = (): Memory => ({ changed: new Set(), asked: null, listFailed: false });
 
 const nothingRead = (root: string | null) => ({
   root,
@@ -104,6 +120,7 @@ function shown(open: OpenFile | null, file: ChangedFile, view: FileView): OpenFi
 export function createReview(
   backend: ReviewBackend,
   onChange: (state: ReviewState) => void,
+  timers: ReviewTimers = realTimers,
 ) {
   let state: ReviewState = { lanes: {} };
   const memories = new Map<string, Memory>();
@@ -146,10 +163,12 @@ export function createReview(
     } catch (error) {
       if (s !== session) return;
       s.reading = false;
+      memory.listFailed = true;
       return fail(s, "review_changes", error);
     }
     if (s !== session) return;
     s.reading = false;
+    memory.listFailed = false;
 
     const before = state.lanes[s.laneId];
     const now = new Map(changes.files.map((file) => [file.path, file]));
@@ -192,8 +211,8 @@ export function createReview(
     if (memory.asked !== asked) return;
     memory.asked = null;
     memory.changed.delete(file.path);
-    const { file: open } = state.lanes[s.laneId];
-    update(s.laneId, { file: shown(open, file, view), problem: null });
+    const { file: open, problem } = state.lanes[s.laneId];
+    update(s.laneId, { file: shown(open, file, view), problem: memory.listFailed ? problem : null });
   }
 
   /** Reads what is due in `root`, one thing at a time, for whichever session is there when each read ends. */
@@ -227,12 +246,17 @@ export function createReview(
       // What changed before the watch began was not told.
       .then(() => refresh(s))
       .catch((error) => {
-        if (s === session) console.error("review_watch failed", error);
+        if (s !== session) return;
+        console.error("review_watch failed", error);
+        s.retry = timers.setTimer(() => {
+          if (s === session) watch(s);
+        }, watchRetryMs(s.watchFailures++));
       });
   }
 
   function stop(s: Session) {
     session = null;
+    if (s.retry !== undefined) timers.clearTimer(s.retry);
     // Not waited for: it can take seconds.
     backend.unwatch().catch((error) => console.error("review_unwatch failed", error));
     update(s.laneId, {});
@@ -247,7 +271,7 @@ export function createReview(
     if (!wanted) return;
     const { laneId } = onScreen!;
     const fileDue = memories.get(laneId)!.asked !== null;
-    const s: Session = { laneId, root, listDue: true, fileDue, reading: false };
+    const s: Session = { laneId, root, listDue: true, fileDue, reading: false, watchFailures: 0, retry: undefined };
     session = s;
     watch(s);
     void read(s);
