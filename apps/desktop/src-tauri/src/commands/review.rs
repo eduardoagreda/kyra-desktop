@@ -1,11 +1,14 @@
 //! Review commands: the repos around some folders, what a checkout changed, one file of it, the documents of a lane, and
-//! the live watch.
+//! the live watch; and the web address a document opens in the browser.
 
 use super::session::{blocking, CommandError};
-use crate::review::docs::{doc_view, docs, Baselines, DocEntry, DocSource, DocView, Opened};
+use crate::review::docs::{
+    doc_view, docs, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
+};
+use crate::review::image::image;
 use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
 use crate::review::{file_view, Changes, FileView, Git, ReviewWatcher};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use kyra_gitdir::{repo_at, Repo};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -138,6 +141,18 @@ impl ReviewState {
         )
     }
 
+    /// An image of the document `doc_path`, read from the checkout `source` names (see `review::image`).
+    pub fn image(
+        &self,
+        root: &str,
+        source: DocSource,
+        doc_path: &str,
+        href: &str,
+    ) -> Result<Option<String>> {
+        let repo = checkout_at(root)?;
+        image(&root_of(&repo, source), doc_path, href)
+    }
+
     /// Drops what the lane's first open saw.
     pub fn forget(&self, lane: &str) {
         self.baselines().forget(lane);
@@ -237,6 +252,58 @@ pub async fn review_doc(
 ) -> Result<DocView, CommandError> {
     let state = state.inner().clone();
     blocking(move || state.doc(&lane_id, &root, &base, &path, old_path.as_deref(), source)).await
+}
+
+/// An image a document refers to, as a data URL for an `<img>`; `None` when there is nothing to show.
+#[tauri::command]
+pub async fn review_image(
+    state: State<'_, ReviewState>,
+    root: String,
+    source: DocSource,
+    doc_path: String,
+    href: String,
+) -> Result<Option<String>, CommandError> {
+    let state = state.inner().clone();
+    blocking(move || state.image(&root, source, &doc_path, &href)).await
+}
+
+/// `url` when it is a web address to hand to the browser: `http` or `https`, with a host, and nothing a shell or `open`
+/// could read as anything else (no blank, no control character). It starts with `http`, so it is never an option.
+pub fn web_url(url: &str) -> Result<&str> {
+    let rest = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| {
+            let head = url.get(..scheme.len())?;
+            head.eq_ignore_ascii_case(scheme)
+                .then(|| &url[scheme.len()..])
+        })
+        .context("only http and https addresses are opened")?;
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("the address has a blank or a control character");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    if host.is_empty() {
+        bail!("the address has no host");
+    }
+    Ok(url)
+}
+
+/// Opens a web address in the browser.
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<(), CommandError> {
+    blocking(move || {
+        let url = web_url(&url)?;
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .status()
+            .context("could not run open")?;
+        if !status.success() {
+            bail!("open could not open the address");
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The lane is gone: what its first open saw is no longer needed.
