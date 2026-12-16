@@ -1,0 +1,265 @@
+// The review of each lane: what changed, the open file and the watch that keeps both fresh. No Svelte or Tauri
+// here; the app injects the backend, so every order of answers is testable.
+
+import type { ChangedFile, Changes, FileView } from "../../platform/review";
+import { ROW_PX, changeStarts, keepPlace } from "./window";
+
+export type OpenFile = {
+  file: ChangedFile;
+  view: FileView;
+  /** No longer among the changes. */
+  stale: boolean;
+  scrollTop: number;
+};
+
+export type LaneReview = {
+  open: boolean;
+  root: string | null;
+  changes: Changes | null;
+  file: OpenFile | null;
+  problem: string | null;
+  /** Something asked for is not on screen yet. Refreshing what is already there doesn't count. */
+  loading: boolean;
+};
+
+export type ReviewState = { lanes: Record<string, LaneReview> };
+
+export type ReviewBackend = {
+  changes(root: string): Promise<Changes>;
+  file(root: string, base: string, path: string, oldPath: string | null): Promise<FileView>;
+  watch(root: string, onChange: () => void): Promise<void>;
+  unwatch(): Promise<void>;
+};
+
+const NOT_A_REPO = "Not a git repository";
+const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
+
+/** One stretch of a lane being on screen. An answer that finds another session in its place is late. */
+type Session = {
+  laneId: string;
+  root: string;
+  listDue: boolean;
+  fileDue: boolean;
+  reading: boolean;
+};
+
+const nothingRead = (root: string | null) => ({
+  root,
+  changes: null,
+  file: null,
+  problem: root === null ? NOT_A_REPO : null,
+});
+
+function sameView(a: FileView, b: FileView): boolean {
+  if (a.kind !== "text" || b.kind !== "text") return a.kind === b.kind;
+  return (
+    a.partial === b.partial &&
+    a.lines.length === b.lines.length &&
+    a.lines.every((line, row) => {
+      const other = b.lines[row];
+      return line.text === other.text && line.kind === other.kind && line.old === other.old && line.new === other.new;
+    })
+  );
+}
+
+/** The first file as the list shows it: uncommitted ones on top, each group by path. */
+const firstFile = (files: ChangedFile[]) => files.find((file) => file.uncommitted) ?? files[0];
+
+/** The file to read next: the open one while it has changes, else the first. */
+function nextFile(review: LaneReview): ChangedFile | undefined {
+  const files = review.changes?.files ?? [];
+  const path = review.file?.file.path;
+  return path === undefined ? firstFile(files) : files.find((file) => file.path === path);
+}
+
+/** `open` with what was just read: the same file keeps its place, another one starts at its first change. */
+function shown(open: OpenFile | null, file: ChangedFile, view: FileView): OpenFile {
+  if (open?.file.path === file.path) {
+    if (sameView(open.view, view)) return { ...open, file, stale: false };
+    if (open.view.kind === "text" && view.kind === "text") {
+      const scrollTop = keepPlace(open.view.lines, view.lines, open.scrollTop);
+      return { file, view, stale: false, scrollTop };
+    }
+  }
+  const [first = 0] = view.kind === "text" ? changeStarts(view.lines) : [];
+  return { file, view, stale: false, scrollTop: first * ROW_PX };
+}
+
+export function createReview(
+  backend: ReviewBackend,
+  onChange: (state: ReviewState) => void,
+) {
+  let state: ReviewState = { lanes: {} };
+  let onScreen: { laneId: string; root: string | null } | null = null;
+  let isVisible = true;
+  let session: Session | null = null;
+  /** The reads under way, one chain per checkout: two reads of git never overlap there. */
+  const chains = new Map<string, Promise<void>>();
+
+  const busy = (s: Session) => s.listDue || s.fileDue || s.reading;
+
+  function update(laneId: string, patch: Partial<LaneReview>) {
+    const before = state.lanes[laneId];
+    if (!before) return;
+    const lane = { ...before, ...patch };
+    const files = lane.changes?.files ?? [];
+    const active = session?.laneId === laneId && busy(session) ? session : null;
+    const missing = lane.changes === null || (lane.file === null && files.length > 0);
+    lane.loading = active !== null && missing;
+    state = { lanes: { ...state.lanes, [laneId]: lane } };
+    onChange(state);
+  }
+
+  function fail(s: Session, what: string, error: unknown) {
+    console.error(`${what} failed`, error);
+    update(s.laneId, { problem: UNREADABLE });
+  }
+
+  async function readList(s: Session) {
+    s.listDue = false;
+    s.reading = true;
+    let changes: Changes;
+    try {
+      changes = await backend.changes(s.root);
+    } catch (error) {
+      if (s !== session) return;
+      s.reading = false;
+      return fail(s, "review_changes", error);
+    }
+    if (s !== session) return;
+    s.reading = false;
+
+    const before = state.lanes[s.laneId];
+    const now = new Set(changes.files.map((file) => file.path));
+    const file = before.file && { ...before.file, stale: !now.has(before.file.file.path) };
+    // Always, though nothing in its entry changed: a submodule changes without telling, and the base may have moved.
+    s.fileDue = nextFile({ ...before, changes, file }) !== undefined;
+    update(s.laneId, { changes, file, problem: s.fileDue ? before.problem : null });
+  }
+
+  async function readFile(s: Session) {
+    s.fileDue = false;
+    const review = state.lanes[s.laneId];
+    const file = nextFile(review);
+    if (!file) return;
+    s.reading = true;
+    let view: FileView;
+    try {
+      view = await backend.file(s.root, review.changes!.base.commit, file.path, file.oldPath);
+    } catch (error) {
+      if (s !== session) return;
+      s.reading = false;
+      return fail(s, "review_file", error);
+    }
+    if (s !== session) return;
+    s.reading = false;
+    const { file: open } = state.lanes[s.laneId];
+    update(s.laneId, { file: shown(open, file, view), problem: null });
+  }
+
+  /** Reads what is due in `root`, one thing at a time, for whichever session is there when each read ends. */
+  async function readAll(root: string) {
+    try {
+      while (session?.root === root && (session.fileDue || session.listDue)) {
+        await (session.fileDue ? readFile(session) : readList(session));
+      }
+    } finally {
+      chains.delete(root);
+    }
+  }
+
+  function read(s: Session): Promise<void> {
+    const running = chains.get(s.root);
+    if (running) return running;
+    const chain = readAll(s.root);
+    chains.set(s.root, chain);
+    return chain;
+  }
+
+  function refresh(s: Session) {
+    if (s !== session) return;
+    s.listDue = true;
+    void read(s);
+  }
+
+  function watch(s: Session) {
+    backend
+      .watch(s.root, () => refresh(s))
+      // What changed before the watch began was not told.
+      .then(() => refresh(s))
+      .catch((error) => {
+        if (s === session) console.error("review_watch failed", error);
+      });
+  }
+
+  function stop(s: Session) {
+    session = null;
+    // Not waited for: it can take seconds.
+    backend.unwatch().catch((error) => console.error("review_unwatch failed", error));
+    update(s.laneId, {});
+  }
+
+  /** Makes the session match what is on screen. */
+  function sync() {
+    const root = onScreen?.root ?? null;
+    const wanted = isVisible && onScreen && root !== null && state.lanes[onScreen.laneId]?.open;
+    if (wanted && session?.laneId === onScreen!.laneId && session.root === root) return;
+    if (session) stop(session);
+    if (!wanted) return;
+    const { laneId } = onScreen!;
+    const s: Session = { laneId, root, listDue: true, fileDue: false, reading: false };
+    session = s;
+    watch(s);
+    void read(s);
+    update(laneId, {});
+  }
+
+  return {
+    state: () => state,
+
+    toggle(laneId: string) {
+      const lane = state.lanes[laneId];
+      if (lane) {
+        update(laneId, { open: !lane.open });
+      } else {
+        const here = onScreen?.laneId === laneId;
+        const read = here ? nothingRead(onScreen!.root) : { root: null, changes: null, file: null, problem: null };
+        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, loading: false } } };
+        onChange(state);
+      }
+      sync();
+    },
+
+    /** The lane on screen and the checkout it reviews; null root: not a git repository. */
+    show(laneId: string | null, root: string | null) {
+      onScreen = laneId === null ? null : { laneId, root };
+      const lane = laneId === null ? undefined : state.lanes[laneId];
+      // What was read in another checkout says nothing about this one.
+      if (lane && (lane.root !== root || (root === null && lane.problem === null))) {
+        if (session?.laneId === laneId) stop(session!);
+        update(laneId!, nothingRead(root));
+      }
+      sync();
+    },
+
+    visible(value: boolean) {
+      isVisible = value;
+      sync();
+    },
+
+    scrolled(scrollTop: number) {
+      const lane = onScreen && state.lanes[onScreen.laneId];
+      if (!lane?.open || !lane.file || lane.file.scrollTop === scrollTop) return;
+      update(onScreen!.laneId, { file: { ...lane.file, scrollTop } });
+    },
+
+    forget(laneId: string) {
+      const { [laneId]: _, ...lanes } = state.lanes;
+      const known = laneId in state.lanes;
+      state = { lanes };
+      if (onScreen?.laneId === laneId) onScreen = null;
+      sync();
+      if (known) onChange(state);
+    },
+  };
+}
