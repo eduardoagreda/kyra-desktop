@@ -367,8 +367,8 @@ export function createReview(
       try {
         await backend.mark(s.root, shown.head, files);
       } catch (error) {
-        if (s !== session) return;
         console.error("review_mark failed", error);
+        if (s !== session) return;
         return update(s.laneId, { problem: NOT_MARKED });
       }
       // Through the same chain as every read, whatever the watch says.

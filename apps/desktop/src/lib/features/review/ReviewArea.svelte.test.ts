@@ -113,16 +113,33 @@ test("the button is off while its own call runs, and on again after it, also whe
   mark = () => new Promise<void>((resolve, reject) => (finish = (fail) => (fail ? reject(new Error("x")) : resolve())));
   markButton().click();
   await tick();
-  expect(markButton().disabled).toBe(true);
+  expect(markButton().getAttribute("aria-disabled")).toBe("true");
   markButton().click();
   finish(false);
   await tick();
-  expect(markButton().disabled).toBe(false);
+  expect(markButton().getAttribute("aria-disabled")).toBe("false");
   markButton().click();
   await tick();
   finish(true);
   await tick();
+  expect(markButton().getAttribute("aria-disabled")).toBe("false");
+});
+
+test("the button keeps the keyboard while it marks, and runs one mark at a time", async () => {
+  let marks = 0;
+  let finish!: () => void;
+  mark = () => new Promise<void>((resolve) => (marks++, (finish = resolve)));
+  markButton().focus();
+  markButton().click();
+  await tick();
+  // A control that is `disabled` drops the focus, and a mark that failed or left files would not give it back.
   expect(markButton().disabled).toBe(false);
+  expect(document.activeElement).toBe(markButton());
+  markButton().click();
+  expect(marks).toBe(1);
+  finish();
+  await tick();
+  expect(document.activeElement).toBe(markButton());
 });
 
 test("the texts say what is left to read when the base is not the usual one", async () => {

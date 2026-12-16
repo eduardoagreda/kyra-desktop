@@ -36,6 +36,7 @@
 
   let marking = $state(false);
   async function mark() {
+    if (marking) return;
     marking = true;
     try {
       await onMark();
@@ -85,7 +86,8 @@
       {#if total.added + total.removed > 0}
         <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
       {/if}
-      <button type="button" disabled={marking} onclick={mark}>Mark as reviewed</button>
+      <!-- Not `disabled`: that would drop the keyboard while it marks. -->
+      <button type="button" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>
     </header>
     <div class="list">
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
@@ -144,10 +146,10 @@
     font: inherit;
     cursor: pointer;
   }
-  header button:hover:not(:disabled) {
+  header button:hover:not([aria-disabled="true"]) {
     border-color: var(--k-accent);
   }
-  header button:disabled {
+  header button[aria-disabled="true"] {
     opacity: 0.45;
     cursor: default;
   }
