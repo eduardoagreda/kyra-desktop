@@ -1144,3 +1144,77 @@ test("going back to the document on screen drops the one asked for before", asyn
   await opening;
   expect(h.lane()).toMatchObject({ doc: { entry: { path: "a.md" }, chosen: true } });
 });
+
+/** A list with this base, told by the watch, and the documents asked for again. */
+async function moved(h: Awaited<ReturnType<typeof withDocs>>, commit: string, entries: DocEntry[]) {
+  await h.notify();
+  await h.answerList(list([entry("a.ts")], commit));
+  await h.answerFile(text(...body));
+  await h.answerDocs(entries);
+}
+/** Lane `a` comes back on screen, with nothing changed since. */
+async function back(h: Awaited<ReturnType<typeof withDocs>>, commit: string, entries: DocEntry[]) {
+  h.review.toggle("a");
+  await h.answerList(list([entry("a.ts")], commit));
+  await h.answerFile(text(...body));
+  await h.answerDocs(entries);
+}
+
+test("a comparison whose answer was dropped is asked for again when the lane comes back", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  await moved(h, "c2", [docEntry("a.md")]);
+  h.review.toggle("a");
+  await h.answerDoc(docText("dropped"));
+  const reads = h.docViews.length;
+  await back(h, "c2", [docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads + 1);
+  await h.answerDoc(docText("first", "since c2"));
+  expect(h.lane().doc?.view).toEqual(docText("first", "since c2"));
+});
+
+test("a mark that ends with the review hidden still starts the open document's comparison again", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  const marking = h.review.mark();
+  h.review.toggle("a");
+  h.marks.at(-1)!.resolve();
+  await marking;
+  const reads = h.docViews.length;
+  await back(h, "c1", [docEntry("a.md")]);
+  expect(h.docViews).toHaveLength(reads + 1);
+});
+
+test("a text read before a mark does not count as read after it", async () => {
+  const h = await withDocs([docEntry("a.md")]);
+  await moved(h, "c2", [docEntry("a.md")]);
+  const marking = h.review.mark();
+  h.marks.at(-1)!.resolve();
+  await tick();
+  await h.answerDoc(docText("before the mark"));
+  const reads = h.docViews.length;
+  await h.answerList(list([entry("a.ts")], "c2"));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("a.md")]);
+  await marking;
+  expect(h.docViews).toHaveLength(reads + 1);
+});
+
+test("going back to the document on screen asks again for the text that was on its way", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  await moved(h, "c2", [docEntry("a.md"), docEntry("b.md")]);
+  const opening = h.review.openDoc("b.md");
+  const returning = h.review.openDoc("a.md");
+  expect(h.docViews.at(-1)).toMatchObject({ path: "a.md", base: "c2" });
+  await h.answerDoc(docText("first", "since c2"));
+  h.docViews.at(-2)!.resolve(docText("# B"));
+  await Promise.all([opening, returning]);
+  expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" }, view: docText("first", "since c2") });
+});
+
+test("the text of a document that went away while it was read is dropped", async () => {
+  const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
+  const opening = h.review.openDoc("b.md");
+  await refreshed(h, [docEntry("a.md")]);
+  h.docViews.at(-1)!.resolve(docText("# B"));
+  await opening;
+  expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" } });
+});

@@ -70,7 +70,7 @@ export function createSpace(
 
     if ((code && answered) || !review) announcing = false;
     // Known once git has answered and so have the documents, or git said why it cannot.
-    const problem = review && problemOf(review, failed);
+    const problem = review && (problemOf(review, failed) ?? review.docsProblem);
     const isKnown = (answered || failed) && (review?.docsAnswered === true || !!problem);
     let notice: string | null = null;
     if (announcing && !code && review) notice = isKnown ? (problem ?? "No changes") : PENDING;

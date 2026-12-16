@@ -93,10 +93,12 @@ type Memory = {
   docsKnown: boolean;
   /** The default as of the last listing. */
   docFirst: string | null;
-  /** The base the open document was read against. */
+  /** The base the document on screen was read against. */
   docBase: string | null;
-  /** A mark started the documents' comparison again: the open one is read once more. */
-  docStale: boolean;
+  /** Counts the marks: each starts the documents' comparison again. */
+  marks: number;
+  /** The marks there were when the document on screen was read. */
+  docMarks: number;
   /** Counts the reads of a document's text; an answer of another number is late. */
   docRead: number;
 };
@@ -128,7 +130,8 @@ const freshMemory = (): Memory => ({
   docsKnown: false,
   docFirst: null,
   docBase: null,
-  docStale: false,
+  marks: 0,
+  docMarks: 0,
   docRead: 0,
 });
 
@@ -315,6 +318,16 @@ export function createReview(
     return reading ?? entries[0];
   }
 
+  /** Whether the document on screen is `entry` as it is now, compared with what it is compared with now. */
+  function isCurrent({ doc, changes }: LaneReview, memory: Memory, entry: DocEntry): boolean {
+    return (
+      doc?.entry.path === entry.path &&
+      doc.entry.stamp === entry.stamp &&
+      memory.docBase === (changes?.base.commit ?? null) &&
+      memory.docMarks === memory.marks
+    );
+  }
+
   /** Reads the text of `entry` and puts it on screen if it is still the one wanted when it comes. */
   async function readDoc(s: Session, entry: DocEntry) {
     const memory = memories.get(s.laneId)!;
@@ -322,21 +335,24 @@ export function createReview(
     // Without the changes there is nothing to compare with; their next answer asks again.
     if (base === undefined) return;
     const read = ++memory.docRead;
-    memory.docBase = base;
+    const { marks } = memory;
     let view: DocView;
     try {
       view = await backend.doc(s.laneId, s.root, base, entry.path, entry.oldPath, entry.source);
     } catch (error) {
       if (s !== session || read !== memory.docRead) return;
       console.error("review_doc failed", error);
-      memory.docBase = null;
       return update(s.laneId, { docsProblem: DOCS_UNREADABLE });
     }
     if (s !== session || read !== memory.docRead) return;
     // Meanwhile the author went back to the document that was already on screen.
     if (memory.docChosen !== null && memory.docChosen !== entry.path) return;
+    const { doc: open, docs } = state.lanes[s.laneId];
+    // Meanwhile it went away.
+    if (!docs.some(({ path }) => path === entry.path)) return;
     memory.docChanged.delete(entry.path);
-    const { doc: open } = state.lanes[s.laneId];
+    memory.docBase = base;
+    memory.docMarks = marks;
     const same = open?.entry.path === entry.path;
     update(s.laneId, {
       doc: { entry, view, scrollTop: same ? open.scrollTop : 0, chosen: memory.docChosen === entry.path },
@@ -377,21 +393,14 @@ export function createReview(
     for (const path of memory.docChanged) if (!entries.some((entry) => entry.path === path)) memory.docChanged.delete(path);
 
     const docs = sameEntries(before.docs, entries) ? before.docs : entries;
-    const base = before.changes?.base.commit ?? null;
-    const unchanged =
-      wanted !== undefined &&
-      open?.entry.path === wanted.path &&
-      open.entry.stamp === wanted.stamp &&
-      memory.docBase === base &&
-      !memory.docStale;
+    const unchanged = wanted !== undefined && isCurrent(before, memory, wanted);
     if (wanted === undefined) memory.docRead++;
     update(s.laneId, {
       docs,
       docsProblem: null,
-      doc: wanted === undefined ? null : unchanged ? (sameEntry(open.entry, wanted) ? open : { ...open, entry: wanted }) : open,
+      doc: wanted === undefined ? null : unchanged && open ? (sameEntry(open.entry, wanted) ? open : { ...open, entry: wanted }) : open,
     });
     if (wanted === undefined || unchanged) return;
-    memory.docStale = false;
     await readDoc(s, wanted);
   }
 
@@ -541,9 +550,12 @@ export function createReview(
       memory.docChosen = path;
       memory.docChanged.delete(path);
       if (lane.doc?.entry.path === path) {
-        return update(onScreen!.laneId, { doc: { ...lane.doc, chosen: true } });
+        update(onScreen!.laneId, { doc: { ...lane.doc, chosen: true } });
+        // What was on its way for it, if anything, was dropped when another one was asked for.
+        if (isCurrent(lane, memory, entry)) return;
+      } else {
+        update(onScreen!.laneId, {});
       }
-      update(onScreen!.laneId, {});
       await readDoc(session, entry);
     },
 
@@ -557,6 +569,7 @@ export function createReview(
       if (!s || !shown) return;
       // Only the uncommitted files need a stamp: the base moves up to the commit shown, and that clears the rest.
       const files = shown.files.filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
+      const memory = memories.get(s.laneId)!;
       try {
         await backend.mark(s.root, shown.head, files);
       } catch (error) {
@@ -564,8 +577,8 @@ export function createReview(
         if (s !== session) return;
         return update(s.laneId, { problem: NOT_MARKED });
       }
-      // The documents' comparison starts again with the mark, so the open one is read once more.
-      if (s === session) memories.get(s.laneId)!.docStale = true;
+      // The documents' comparison starts again with the mark, whatever is on screen by now.
+      memory.marks++;
       // Through the same chain as every read, whatever the watch says.
       if (s === session) refresh(s);
       await chains.get(s.root);
