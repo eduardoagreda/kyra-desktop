@@ -6,8 +6,10 @@
   import FileList from "./FileList.svelte";
   import type { DocSource } from "../../platform/review";
   import DocPane from "./DocPane.svelte";
+  import Divider from "../workspace/Divider.svelte";
   import { hasCode, heading, problemOf, totals } from "./files";
   import { focusAfter, isHeld, type Place } from "./focus";
+  import { MAX_SHARE, MIN_SHARE, shareAt, stepShare } from "./layout";
   import type { DocPlace, LaneReview } from "./review";
 
   let {
@@ -21,6 +23,11 @@
     onDocScrolled,
     onWeb,
     loadImage,
+    stacked = false,
+    pane = "docs",
+    docsShare = 0.45,
+    onDocsShare = () => {},
+    onDocsShareEnd = () => {},
   }: {
     review: LaneReview;
     /** The lane's checkout could not be looked for. */
@@ -36,6 +43,14 @@
     /** An http or https address in a document was clicked. */
     onWeb: (url: string) => void;
     loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
+    /** "One at a time": the code and the documents take turns, `pane` is the one that shows. Both stay mounted. */
+    stacked?: boolean;
+    pane?: "code" | "docs";
+    /** Side by side: the share of the width that the documents have. */
+    docsShare?: number;
+    /** The divider is being dragged to this share, and was let go. */
+    onDocsShare?: (share: number) => void;
+    onDocsShareEnd?: () => void;
   } = $props();
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
@@ -47,6 +62,21 @@
   const unseen = $derived(new Set(unseenPaths.split("\0")));
   const total = $derived(totals(changes?.files ?? []));
   const problem = $derived(problemOf(review, failed));
+  const hideCode = $derived(stacked && pane === "docs");
+  /** Without code the documents are alone and always show. */
+  const hideDocs = $derived(stacked && withCode && pane === "code");
+  const split = $derived(withCode && !stacked);
+
+  const dragDocs = (x: number) => {
+    const { left, width } = whole.getBoundingClientRect();
+    onDocsShare(shareAt(x, { left, width }));
+  };
+  const keyDocs = (key: string) => {
+    const next = stepShare(docsShare, key);
+    if (next === null) return false;
+    onDocsShare(next);
+    return true;
+  };
 
   let marking = $state(false);
   async function mark() {
@@ -103,9 +133,17 @@
   <button type="button" class="mark" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>
 {/snippet}
 
-<div class="review" class:solo={!withCode} bind:this={whole}>
+<div
+  class="review"
+  class:solo={!withCode}
+  class:stacked
+  class:split
+  style:--code="{1 - docsShare}fr"
+  style:--docs="{docsShare}fr"
+  bind:this={whole}
+>
   {#if changes && withCode}
-    <section class="changes" aria-label="Review" bind:this={area}>
+    <section class="changes" class:hidden={hideCode} inert={hideCode} aria-label="Review" bind:this={area}>
       <header>
         <h1>{heading(changes.base)}</h1>
         {#if review.loading}<span class="loading" role="status">Loading…</span>{/if}
@@ -127,24 +165,56 @@
   {/if}
   {#if !withCode && problem}<p class="problem solo-problem" role="alert">{problem}</p>{/if}
   {#if !withCode && changes && changes.documents.length > 0}<header class="solo-mark">{@render markButton()}</header>{/if}
-  <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} />
+  {#if split}
+    <Divider
+      orientation="vertical"
+      label="Resize the document"
+      now={Math.round(docsShare * 100)}
+      min={Math.round(MIN_SHARE * 100)}
+      max={Math.round(MAX_SHARE * 100)}
+      onMove={dragDocs}
+      onKey={keyDocs}
+      onRelease={onDocsShareEnd}
+    />
+  {/if}
+  <div class="docs" class:hidden={hideDocs} inert={hideDocs}>
+    <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} />
+  </div>
 </div>
 
 <style>
   .review {
     display: grid;
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-columns: minmax(0, var(--code)) auto minmax(0, var(--docs));
     min-width: 0;
     min-height: 0;
+  }
+  /* The code and the documents in the same place: the one that is not shown only stops being seen. */
+  .review.stacked:not(.solo) {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .review.stacked:not(.solo) > :global(*) {
+    grid-area: 1 / 1;
+  }
+  .hidden {
+    visibility: hidden;
+  }
+  .docs {
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+  }
+  /* The divider is the line between them. */
+  .docs :global(.documents) {
+    border-left: 0;
   }
   /* Nothing changed: the documents have the whole area. */
   .review.solo {
     display: flex;
     flex-direction: column;
   }
-  .review.solo :global(.documents) {
+  .review.solo .docs {
     flex: 1;
-    border-left: 0;
   }
   /* The list has a fixed share: if it grew with its files, the code below would move while it is being read. */
   .changes {
