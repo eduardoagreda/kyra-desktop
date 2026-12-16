@@ -35,8 +35,14 @@ export const terminalFont = {
 
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
-/** `:root` block exposing each palette color as `--k-<name>` for component styles. */
-export function cssVariables(): string {
+const onLinux = () => navigator.userAgent.includes("Linux");
+
+/**
+ * `:root` block exposing each palette color as `--k-<name>` for component styles. GTK draws a select with its own
+ * background whatever the style says, and a light one would hide our light text.
+ */
+export function cssVariables(linux = onLinux()): string {
   const lines = Object.entries(palette).map(([name, value]) => `  --k-${kebab(name)}: ${value};`);
+  if (linux) lines.push("  color-scheme: dark;");
   return `:root {\n${lines.join("\n")}\n}`;
 }
