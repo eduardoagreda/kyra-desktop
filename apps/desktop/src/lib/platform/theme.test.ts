@@ -27,6 +27,11 @@ describe("theme", () => {
     expect(css).toContain(`--k-accent-strong: ${palette.accentStrong};`);
   });
 
+  it("asks only Linux to draw its own controls dark", () => {
+    expect(cssVariables(true)).toContain("color-scheme: dark;");
+    expect(cssVariables(false)).not.toContain("color-scheme");
+  });
+
   it("no component hardcodes a color outside the theme", () => {
     expect(Object.keys(components).length).toBeGreaterThanOrEqual(7);
     const offenders = Object.entries(components)

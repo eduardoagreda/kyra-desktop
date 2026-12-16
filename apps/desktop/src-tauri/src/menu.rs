@@ -1,33 +1,54 @@
 //! The app menu: the standard macOS items, except that Cmd+W closes the shown view instead of the window
-//! and Cmd+Q asks the frontend to confirm instead of quitting.
+//! and Cmd+Q asks the frontend to confirm instead of quitting. On Linux the shortcuts are Ctrl+Shift, as in other
+//! terminals, and the menu has no item whose shortcut the programs in the terminal need.
 
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Runtime};
 
+#[cfg(target_os = "macos")]
+macro_rules! shortcut {
+    ($key:literal) => {
+        concat!("CmdOrCtrl+", $key)
+    };
+}
+/// Ctrl and a letter belong to the terminal: Ctrl+D ends a session, Ctrl+W deletes a word, Ctrl+L clears.
+#[cfg(not(target_os = "macos"))]
+macro_rules! shortcut {
+    ($key:literal) => {
+        concat!("Ctrl+Shift+", $key)
+    };
+}
+
 /// Menu id of the Close item; the frontend listens for `CLOSE_VIEW_EVENT`.
 pub const CLOSE_VIEW_ID: &str = "close-view";
 pub const CLOSE_VIEW_EVENT: &str = "close-view";
-pub const CLOSE_VIEW_ACCELERATOR: &str = "CmdOrCtrl+W";
+pub const CLOSE_VIEW_ACCELERATOR: &str = shortcut!("W");
 
 /// Menu id of New Terminal; the frontend opens one where the shown terminal is on `NEW_TERMINAL_EVENT`.
 pub const NEW_TERMINAL_ID: &str = "new-terminal";
 pub const NEW_TERMINAL_EVENT: &str = "new-terminal";
-pub const NEW_TERMINAL_ACCELERATOR: &str = "CmdOrCtrl+T";
+pub const NEW_TERMINAL_ACCELERATOR: &str = shortcut!("T");
 
 /// Menu id of Go to Folder; the frontend focuses the folder field on `FOCUS_FOLDER_EVENT`.
 pub const FOCUS_FOLDER_ID: &str = "focus-folder";
 pub const FOCUS_FOLDER_EVENT: &str = "focus-folder";
-pub const FOCUS_FOLDER_ACCELERATOR: &str = "CmdOrCtrl+L";
+pub const FOCUS_FOLDER_ACCELERATOR: &str = shortcut!("L");
 
 /// Menu id of Review; the frontend shows or hides the shown lane's review on `TOGGLE_REVIEW_EVENT`.
 pub const TOGGLE_REVIEW_ID: &str = "toggle-review";
 pub const TOGGLE_REVIEW_EVENT: &str = "toggle-review";
-pub const TOGGLE_REVIEW_ACCELERATOR: &str = "CmdOrCtrl+D";
+pub const TOGGLE_REVIEW_ACCELERATOR: &str = shortcut!("D");
 
 /// Menu id of Quit; the frontend listens for `QUIT_REQUESTED_EVENT`, confirms, then exits the app itself.
 pub const QUIT_REQUESTED_ID: &str = "quit-requested";
 pub const QUIT_REQUESTED_EVENT: &str = "quit-requested";
-pub const QUIT_ACCELERATOR: &str = "CmdOrCtrl+Q";
+pub const QUIT_ACCELERATOR: &str = shortcut!("Q");
+
+/// Menu ids of Copy and Paste where they are not native items: the webview does them, on `shortcut!`.
+#[cfg(not(target_os = "macos"))]
+const COPY_ID: &str = "copy";
+#[cfg(not(target_os = "macos"))]
+const PASTE_ID: &str = "paste";
 
 /// One menu entry. There is deliberately no Close Window: on Kyra's single window it quits the app.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +80,25 @@ pub enum Entry {
 
 /// The menu as data: submenu titles and their entries, in order.
 pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
+    if cfg!(target_os = "macos") {
+        mac_layout(app_name)
+    } else {
+        linux_layout(app_name)
+    }
+}
+
+/// Without Undo (Ctrl+Z), Redo (Ctrl+Y) and Minimize (Ctrl+M): GTK would take those keys from the terminal.
+fn linux_layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
+    use Entry::*;
+    vec![
+        (app_name.to_string(), vec![About, Separator, Quit]),
+        ("File".into(), vec![NewTerminal, FocusFolder, CloseView]),
+        ("Edit".into(), vec![Copy, Paste]),
+        ("View".into(), vec![Review]),
+    ]
+}
+
+fn mac_layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
     use Entry::*;
     vec![
         (
@@ -95,8 +135,22 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 Entry::Undo => submenu.undo(),
                 Entry::Redo => submenu.redo(),
                 Entry::Cut => submenu.cut(),
+                #[cfg(target_os = "macos")]
                 Entry::Copy => submenu.copy(),
+                #[cfg(target_os = "macos")]
                 Entry::Paste => submenu.paste(),
+                #[cfg(not(target_os = "macos"))]
+                Entry::Copy => submenu.item(
+                    &MenuItemBuilder::with_id(COPY_ID, "Copy")
+                        .accelerator(shortcut!("C"))
+                        .build(app)?,
+                ),
+                #[cfg(not(target_os = "macos"))]
+                Entry::Paste => submenu.item(
+                    &MenuItemBuilder::with_id(PASTE_ID, "Paste")
+                        .accelerator(shortcut!("V"))
+                        .build(app)?,
+                ),
                 Entry::SelectAll => submenu.select_all(),
                 Entry::Minimize => submenu.minimize(),
                 Entry::Zoom => submenu.maximize(),
@@ -142,9 +196,37 @@ pub fn forwarded_event(id: &str) -> Option<&'static str> {
 
 /// Forwards New Terminal, Go to Folder, Close, Review and Quit to the frontend; every other item is handled natively.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    #[cfg(target_os = "linux")]
+    if let Some(command) = editing_command(id) {
+        edit(app, command);
+    }
     if let Some(event) = forwarded_event(id) {
         if let Err(error) = app.emit(event, ()) {
             eprintln!("kyra: cannot forward {id} to the window: {error}");
+        }
+    }
+}
+
+/// What the webview calls the edit of a menu item.
+#[cfg(target_os = "linux")]
+fn editing_command(id: &str) -> Option<&'static str> {
+    match id {
+        COPY_ID => Some("Copy"),
+        PASTE_ID => Some("Paste"),
+        _ => None,
+    }
+}
+
+/// Tauri's own Copy and Paste press Ctrl+C and Ctrl+V for the user, which the terminal takes for itself.
+#[cfg(target_os = "linux")]
+fn edit<R: Runtime>(app: &AppHandle<R>, command: &'static str) {
+    use tauri::Manager;
+    use webkit2gtk::WebViewExt;
+    for window in app.webview_windows().values() {
+        let done =
+            window.with_webview(move |webview| webview.inner().execute_editing_command(command));
+        if let Err(error) = done {
+            eprintln!("kyra: cannot {command}: {error}");
         }
     }
 }
@@ -157,13 +239,51 @@ mod tests {
         layout("Kyra").into_iter().flat_map(|(_, e)| e).collect()
     }
 
+    /// The shortcut of `key` as the author chose it for each system.
+    fn on(key: &str) -> String {
+        if cfg!(target_os = "macos") {
+            format!("CmdOrCtrl+{key}")
+        } else {
+            format!("Ctrl+Shift+{key}")
+        }
+    }
+
+    #[test]
+    fn on_linux_no_item_takes_a_key_the_terminal_needs() {
+        let all: Vec<Entry> = linux_layout("Kyra")
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect();
+        // The ones GTK binds to Ctrl and a letter.
+        for taken in [
+            Entry::Undo,
+            Entry::Redo,
+            Entry::Cut,
+            Entry::SelectAll,
+            Entry::Minimize,
+        ] {
+            assert!(!all.contains(&taken), "{taken:?}");
+        }
+        for kept in [
+            Entry::Quit,
+            Entry::NewTerminal,
+            Entry::FocusFolder,
+            Entry::CloseView,
+            Entry::Copy,
+            Entry::Paste,
+            Entry::Review,
+        ] {
+            assert!(all.contains(&kept), "{kept:?}");
+        }
+    }
+
     #[test]
     fn exactly_one_close_item_is_bound_to_cmd_w_and_emits_close_view() {
         assert_eq!(
             entries().iter().filter(|e| **e == Entry::CloseView).count(),
             1
         );
-        assert_eq!(CLOSE_VIEW_ACCELERATOR, "CmdOrCtrl+W");
+        assert_eq!(CLOSE_VIEW_ACCELERATOR, on("W"));
         assert_eq!(CLOSE_VIEW_ID, "close-view");
         assert_eq!(CLOSE_VIEW_EVENT, "close-view");
     }
@@ -177,7 +297,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(NEW_TERMINAL_ACCELERATOR, "CmdOrCtrl+T");
+        assert_eq!(NEW_TERMINAL_ACCELERATOR, on("T"));
         assert_eq!(forwarded_event(NEW_TERMINAL_ID), Some("new-terminal"));
         let file = layout("Kyra")
             .into_iter()
@@ -199,24 +319,30 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(FOCUS_FOLDER_ACCELERATOR, "CmdOrCtrl+L");
+        assert_eq!(FOCUS_FOLDER_ACCELERATOR, on("L"));
         assert_eq!(forwarded_event(FOCUS_FOLDER_ID), Some("focus-folder"));
     }
 
     #[test]
     fn exactly_one_review_item_is_bound_to_cmd_d_and_asks_the_frontend() {
         assert_eq!(entries().iter().filter(|e| **e == Entry::Review).count(), 1);
-        assert_eq!(TOGGLE_REVIEW_ACCELERATOR, "CmdOrCtrl+D");
+        assert_eq!(TOGGLE_REVIEW_ACCELERATOR, on("D"));
         assert_eq!(forwarded_event(TOGGLE_REVIEW_ID), Some("toggle-review"));
         let titles: Vec<String> = layout("Kyra").into_iter().map(|(title, _)| title).collect();
-        assert_eq!(titles, ["Kyra", "File", "Edit", "View", "Window"]);
+        let mac = ["Kyra", "File", "Edit", "View", "Window"];
+        let expected = if cfg!(target_os = "macos") {
+            &mac[..]
+        } else {
+            &mac[..4]
+        };
+        assert_eq!(titles, expected);
         assert_eq!(layout("Kyra")[3].1, vec![Entry::Review]);
     }
 
     #[test]
     fn exactly_one_quit_item_is_bound_to_cmd_q_and_asks_the_frontend() {
         assert_eq!(entries().iter().filter(|e| **e == Entry::Quit).count(), 1);
-        assert_eq!(QUIT_ACCELERATOR, "CmdOrCtrl+Q");
+        assert_eq!(QUIT_ACCELERATOR, on("Q"));
         assert_eq!(forwarded_event(QUIT_REQUESTED_ID), Some("quit-requested"));
         assert_eq!(forwarded_event(CLOSE_VIEW_ID), Some("close-view"));
         let native = ["about", "hide", "copy", "paste", ""];
@@ -231,7 +357,10 @@ mod tests {
 
     #[test]
     fn quit_and_the_edit_items_stay_so_cmd_q_and_copy_paste_keep_working() {
-        let all = entries();
+        let all: Vec<Entry> = mac_layout("Kyra")
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect();
         for kept in [
             Entry::Quit,
             Entry::Undo,
