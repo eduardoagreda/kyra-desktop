@@ -50,18 +50,20 @@ export type LanesState = {
   lanes: Lane[];
   /** Ids the daemon forgot; a list that was in flight when the × was clicked must not revive them. */
   forgotten: string[];
+  /** A listing has come: until then, no lane being missing says anything. */
+  listed: boolean;
 };
 
-export const initialLanes: LanesState = { lanes: [], forgotten: [] };
+export const initialLanes: LanesState = { lanes: [], forgotten: [], listed: false };
 
 export function lanesReducer(state: LanesState, ev: LaneEvent): LanesState {
   if (ev.kind === "forgotten") {
     const forgotten = state.forgotten.includes(ev.id) ? state.forgotten : [...state.forgotten, ev.id];
-    return { lanes: lanesOf(state.lanes, ev), forgotten };
+    return { ...state, lanes: lanesOf(state.lanes, ev), forgotten };
   }
   if (ev.kind === "listed") {
     const sessions = ev.sessions.filter((info) => !state.forgotten.includes(info.id));
-    return { ...state, lanes: lanesOf(state.lanes, { ...ev, sessions }) };
+    return { ...state, lanes: lanesOf(state.lanes, { ...ev, sessions }), listed: true };
   }
   return { ...state, lanes: lanesOf(state.lanes, ev) };
 }

@@ -7,6 +7,7 @@
     lanes,
     home,
     shownId,
+    reviewing = {},
     onSelect,
     onClose,
   }: {
@@ -15,6 +16,8 @@
     home: string;
     /** The lane whose terminal the pane shows; highlighted. */
     shownId: string | null;
+    /** The checkout a lane reviews, by lane, when it is not the terminal's. */
+    reviewing?: Record<string, string>;
     onSelect: (id: string) => void;
     onClose: (id: string) => void;
   } = $props();
@@ -40,6 +43,9 @@
         <span class="title">{laneHeading(lane, home)}</span>
         {#if git}
           <span class="git">{git}</span>
+        {/if}
+        {#if reviewing[lane.id]}
+          <span class="reviewing">reviewing {reviewing[lane.id]}</span>
         {/if}
         <span class="status">{laneStatus(lane)}</span>
         <span class="cwd">{path}</span>
@@ -105,6 +111,7 @@
   }
   .title,
   .git,
+  .reviewing,
   .cwd,
   .status,
   .started {
@@ -118,7 +125,8 @@
   .started {
     opacity: 0.65;
   }
-  .git {
+  .git,
+  .reviewing {
     color: var(--k-accent-soft);
   }
   .dot {
