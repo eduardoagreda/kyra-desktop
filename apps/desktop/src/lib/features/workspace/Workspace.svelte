@@ -6,6 +6,8 @@
     appDefaults,
     appQuit,
     folderSuggestions,
+    lostDismiss,
+    lostSessions,
     onCloseView,
     onNewTerminal,
     onOpenSettings,
@@ -38,7 +40,8 @@
   import type { Preferences } from "../../platform/protocol";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
-  import { laneTitle } from "../lanes/place";
+  import LostPane from "../lanes/LostPane.svelte";
+  import { lanePath, laneTitle, reviewablePlaces } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import SettingsDialog from "../settings/SettingsDialog.svelte";
@@ -132,6 +135,8 @@
   const workspace = createWorkspace(
     {
       restore: sessionRestore,
+      lost: lostSessions,
+      dismiss: lostDismiss,
       list: sessionList,
       create: sessionCreate,
       forget: sessionForget,
@@ -142,8 +147,7 @@
     (next) => {
       const listing = next.lanes !== current?.lanes;
       current = next;
-      const places = next.lanes.lanes.map((lane) => ({ id: lane.id, folder: lane.liveCwd ?? lane.cwd }));
-      onScreen.update(places, next.view.shown);
+      onScreen.update(reviewablePlaces(next.lanes.lanes), next.view.shown);
       arrange();
       if (!listing) return;
       following.update({
@@ -389,12 +393,17 @@
       {/snippet}
       {#snippet terminals()}
         {#each mountedSessions(current.view) as sessionId (sessionId)}
-          <Terminal
-            bind:this={terminal}
-            {sessionId}
-            exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
-            onExited={(code) => workspace.exited(sessionId, code)}
-          />
+          {@const lane = lanes.find((l) => l.id === sessionId)}
+          {#if lane?.status === "lost"}
+            <LostPane folder={lanePath(lane, home)} />
+          {:else}
+            <Terminal
+              bind:this={terminal}
+              {sessionId}
+              exited={lane?.status !== "running"}
+              onExited={(code) => workspace.exited(sessionId, code)}
+            />
+          {/if}
         {:else}
           <p class="empty">Open a terminal, or pick a session from the list.</p>
         {/each}

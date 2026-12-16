@@ -143,7 +143,7 @@
     background: var(--k-idle);
   }
   .dot.lost {
-    background: var(--k-danger);
+    background: var(--k-idle);
   }
   .empty {
     padding: 8px;
