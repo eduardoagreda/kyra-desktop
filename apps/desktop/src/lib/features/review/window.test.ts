@@ -56,6 +56,13 @@ test("lines removed above pull it up, and changes below leave it alone", () => {
   expect(keepPlace(before, lines(...numbered(40), "+x", "+y"), 20 * ROW_PX + 3)).toBe(20 * ROW_PX + 3);
 });
 
+test("a line above an edit stays, also when the edit brings the same text", () => {
+  const before = lines("-x", "-y", "twin", "a", "b");
+  const after = lines("-x", "-y", "twin", "+twin", "b");
+  expect(keepPlace(before, after, 2 * ROW_PX)).toBe(2 * ROW_PX);
+  expect(keepPlace(lines("twin", "a", "b", "c"), lines("twin", "a", "+twin", "c"), 0)).toBe(0);
+});
+
 test("a line whose text repeats keeps its place when lines are inserted above", () => {
   const body = ["a", "}", "b", "}", "c", "}", "d"];
   const after = lines("+1", "+2", ...body);
