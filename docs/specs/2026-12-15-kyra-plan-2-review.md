@@ -56,7 +56,7 @@ Medido el 2026-12-15: `icarus-api` tiene 22 worktrees, `simpli-2-router` 12 y `a
 - Kyra es de solo lectura sobre los repos.
 - El contenido de los archivos nunca va a los logs de Kyra.
 - Presupuesto de RAM: `docs/perf/ram-baseline.md`. Los casos 1 y 3 no pueden pasar del valor registrado más 15 %.
-  Se miden sin abrir la revisión. Lo que quede en memoria tras abrirla y cerrarla se mide y se registra aparte; no
+  Se miden en un checkout sin cambios. Lo que quede en memoria tras ver la revisión y ocultarla se mide y se registra aparte; no
   justifica una segunda ventana web **(diseñador)**.
 - La UI va en inglés; los identificadores y comentarios, también.
 - Reiniciar el proceso de sesiones cierra las terminales del autor: se pregunta antes de hacerlo.
@@ -75,14 +75,17 @@ Lo ocurrido con Kyra cerrada no se pierde: al abrir la revisión se compara otra
 
 ### 5.1 Abrir la revisión y acomodos
 
-- Un elemento del menú **View → Review**, con atajo, abre y cierra la revisión del carril mostrado. Propuesta: Cmd+R
+- La revisión **aparece sola** con el primer cambio del carril mostrado y se va sola un segundo después de que no queda
+  ninguno. Sin cambios, la terminal se ve completa, como siempre **(autor)**.
+- **View → Review**, con Cmd+D, la oculta o la vuelve a mostrar **(autor)**. Oculta, no reaparece sola aunque lleguen
+  cambios nuevos. Si no hay nada que mostrar, Cmd+D da un aviso breve sobre la terminal, sin recortarla
   **(diseñador)**.
 - **Side by side** (por defecto, **autor**): código y `.md` lado a lado; la terminal baja a una franja inferior.
 - **One at a time** (opcional, **autor**): Terminal, Code y Docs ocupan todo el espacio por turnos.
 - Los dos acomodos usan los mismos paneles. Cambiar de uno a otro conserva el archivo, el documento y la posición.
 - En ambos, la terminal es la misma sesión viva: no se vuelve a conectar ni pierde su historial.
-- Abrir la revisión no le quita el foco a la terminal **(diseñador)**.
-- La revisión se abre y se cierra **por carril**. Al volver a un carril que la tenía abierta, aparece como estaba: mismo
+- Que la revisión aparezca o se abra no le quita el foco a la terminal **(diseñador)**.
+- La revisión se oculta y se muestra **por carril**. Al volver a un carril que la tenía a la vista, aparece como estaba: mismo
   archivo, mismo documento y misma posición. Dura mientras Kyra esté abierta **(diseñador)**.
 - Las divisiones se pueden arrastrar y Kyra recuerda su tamaño. La franja de la terminal nunca baja de 8 filas
   **(diseñador)**.
