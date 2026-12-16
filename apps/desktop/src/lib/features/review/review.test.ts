@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, Line, ShownFile } from "../../platform/review";
+import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, InMain, Line, ShownFile } from "../../platform/review";
 import { createReview, type ReviewState } from "./review";
 import { ROW_PX } from "./window";
 
@@ -32,6 +32,7 @@ function harness() {
   const files: (Pending<FileView> & { base: string; path: string; oldPath: string | null })[] = [];
   const docLists: (Pending<DocEntry[]> & { lane: string })[] = [];
   const docViews: (Pending<DocView> & { lane: string; base: string; path: string; oldPath: string | null; source: DocSource })[] = [];
+  const mains: Pending<InMain | null>[] = [];
   const forgotten: string[] = [];
   const watches: (Pending<void> & { notify: () => void })[] = [];
   const marks: (Pending<void> & { head: string | null; files: ShownFile[] })[] = [];
@@ -61,6 +62,7 @@ function harness() {
       changes: (root, whole) => read<Changes>(root, (pending) => lists.push({ ...pending, whole })),
       file: (root, base, path, oldPath) =>
         read<FileView>(root, (pending) => files.push({ ...pending, base, path, oldPath })),
+      inMain: (root) => new Promise<InMain | null>((resolve, reject) => mains.push({ root, resolve, reject })),
       mark: (root, head, files) =>
         new Promise<void>((resolve, reject) => marks.push({ root, head, files, resolve, reject })),
       watch: (root, notify) =>
@@ -110,7 +112,7 @@ function harness() {
   }
   return {
     review, lane, lists, files, watches, marks, timers, states, hooks, answerList, answerFile, notify, opened,
-    docLists, docViews, forgotten, answerDocs, answerDoc,
+    docLists, docViews, mains, forgotten, answerDocs, answerDoc,
     mostAtOnce: () => mostAtOnce,
     unwatches: () => unwatches,
   };
@@ -1337,4 +1339,59 @@ test("without an open review on screen the whole branch is not asked for", () =>
   const h = harness();
   h.review.toggleWhole();
   expect(h.lists).toHaveLength(0);
+});
+
+const there = (files: number, total: number): InMain => ({ files, total, asOfMs: 1 });
+
+test("how much of the branch is in main comes after the list, which never waits for it", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  expect(h.mains).toHaveLength(0);
+  await h.answerList(list([entry("a.ts")]));
+  await h.answerFile(text(...body));
+  expect(h.lane()).toMatchObject({ inMain: null, loading: false });
+  expect(h.mains.map(({ root }) => root)).toEqual(["/r"]);
+  h.mains[0].resolve(there(1, 1));
+  await tick();
+  expect(h.lane().inMain).toEqual(there(1, 1));
+});
+
+test("however often the review changes, main is asked about once at a time and once more at the end", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  for (let i = 0; i < 3; i++) {
+    await h.notify();
+    await h.answerList(list([entry("a.ts")]));
+    await h.answerFile(text(...body));
+  }
+  expect(h.mains).toHaveLength(1);
+  h.mains[0].resolve(there(0, 1));
+  await tick();
+  expect(h.mains).toHaveLength(2);
+  h.mains[1].resolve(there(1, 1));
+  await tick();
+  expect(h.mains).toHaveLength(2);
+  expect(h.lane().inMain).toEqual(there(1, 1));
+});
+
+test("what could not be compared with main is not told from an older answer", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  h.mains[0].resolve(there(1, 1));
+  await tick();
+  await h.notify();
+  await h.answerList(list([entry("a.ts")]));
+  h.mains[1].reject(new Error("no"));
+  await tick();
+  expect(h.lane()).toMatchObject({ inMain: null, problem: null });
+});
+
+test("an answer about another checkout is not shown", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  h.review.show("a", "/other");
+  h.mains[0].resolve(there(1, 1));
+  await tick();
+  expect(h.lane()).toMatchObject({ root: "/other", inMain: null });
 });

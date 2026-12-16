@@ -121,7 +121,7 @@ pub(super) fn empty_tree(git: &Git, root: &Path) -> Result<String> {
 }
 
 /// First main-branch candidate that exists: `origin/HEAD`'s target, else the usual names.
-fn main_ref(git: &Git, root: &Path) -> Result<Option<String>> {
+pub(super) fn main_ref(git: &Git, root: &Path) -> Result<Option<String>> {
     let origin_head = git.run_with(
         root,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
@@ -800,7 +800,7 @@ fn count(field: Option<&[u8]>) -> Option<u32> {
     std::str::from_utf8(field?).ok()?.parse().ok()
 }
 
-fn lossy(bytes: &[u8]) -> String {
+pub(super) fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 

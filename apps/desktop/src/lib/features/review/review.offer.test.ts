@@ -21,6 +21,7 @@ async function reviewing(answer: Changes) {
     {
       changes: async () => current,
       file: async () => view,
+      inMain: async () => null,
       mark: async () => {},
       watch: async (_, onChange) => void (notify = onChange),
       unwatch: async () => {},

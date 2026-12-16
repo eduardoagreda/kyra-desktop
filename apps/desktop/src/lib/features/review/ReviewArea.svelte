@@ -7,7 +7,7 @@
   import type { DocSource } from "../../platform/review";
   import DocPane from "./DocPane.svelte";
   import Divider from "../workspace/Divider.svelte";
-  import { hasCode, heading, problemOf, totals } from "./files";
+  import { hasCode, heading, inMainText, problemOf, totals } from "./files";
   import { focusAfter, isHeld, type Place } from "./focus";
   import { MAX_SHARE, MIN_SHARE, shareAt, stepShare } from "./layout";
   import type { DocPlace, LaneReview } from "./review";
@@ -61,6 +61,8 @@
   const unseenPaths = $derived(review.unseen.join("\0"));
   const unseen = $derived(new Set(unseenPaths.split("\0")));
   const total = $derived(totals(changes?.files ?? []));
+  const date = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const inMain = $derived(changes && inMainText(changes.base, review.inMain, (ms) => date.format(ms)));
   const problem = $derived(problemOf(review, failed));
   const hideCode = $derived(stacked && pane === "docs");
   /** Without code the documents are alone and always show. */
@@ -151,6 +153,7 @@
         {#if total.added + total.removed > 0}
           <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
         {/if}
+        {#if inMain}<span class="in-main" title={inMain.title}>{inMain.text}</span>{/if}
         {@render markButton()}
       </header>
       <div class="list">
@@ -248,7 +251,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .file-count {
+  .file-count,
+  .in-main {
     flex: none;
     color: var(--k-muted);
   }
