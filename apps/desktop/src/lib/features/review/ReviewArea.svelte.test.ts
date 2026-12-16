@@ -58,7 +58,7 @@ test("a file with the focus keeps it when it moves to the other group", async ()
   await change({ changes: changes(entry("a.txt"), entry("b.txt", false)) });
   expect(document.activeElement).not.toBe(before);
   expect(document.activeElement).toBe(button("b.txt"));
-  expect(groupOf(document.activeElement)).toBe("Committed on this branch");
+  expect(groupOf(document.activeElement)).toBe("Committed on this branch · 1");
 });
 
 test("it keeps it too when its new place is far from what is drawn", async () => {
@@ -148,7 +148,7 @@ test("the texts say what is left to read when the base is not the usual one", as
   expect(document.querySelector("h1")?.textContent).toBe("Changes vs main");
   await change({ changes: { ...changes(entry("a.txt"), entry("b.txt", false)), base: { commit: "c", label: "main", unusual: true } } });
   expect(document.querySelector("h1")?.textContent).toBe("Changes to review");
-  expect(groupOf(button("b.txt"))).toBe("Committed");
+  expect(groupOf(button("b.txt"))).toBe("Committed · 1");
 });
 
 test("when marking empties the review the button is gone and the keyboard goes back to the terminal", async () => {
@@ -235,4 +235,19 @@ test("with only documents changed, the whole branch leaves no empty bar where th
   expect(document.querySelector(".solo-mark button.mark")).not.toBeNull();
   await change({ whole: true });
   expect(document.querySelector(".solo-mark")).toBeNull();
+});
+
+test("the header says how many files changed, and each group how many of them are its own", async () => {
+  const count = () => document.querySelector(".changes header .file-count")?.textContent;
+  const titles = () => Array.from(document.querySelectorAll(".files h3"), (title) => title.textContent);
+  const { base, files } = changes(entry("a.txt"), entry("b.txt", false), entry("c.txt", false));
+  // The documents are in their own pane: they are not among the files listed, nor counted.
+  await change({ changes: { base, files, head: "h", documents: [entry("odd/plan.md")] } });
+  expect(count()).toBe("3 files");
+  expect(titles()).toEqual(["Uncommitted · 1", "Committed on this branch · 2"]);
+  await change({ whole: true });
+  expect(count()).toBe("3 files");
+  // Without a line to count, as with an image, the files still are.
+  await change({ whole: false, changes: changes({ ...entry("a.png"), added: null, removed: null }) });
+  expect(count()).toBe("1 file");
 });

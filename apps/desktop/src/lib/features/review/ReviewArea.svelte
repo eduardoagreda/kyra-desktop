@@ -147,6 +147,7 @@
       <header>
         <h1>{heading(changes.base, review.whole)}</h1>
         {#if review.loading}<span class="loading" role="status">Loading…</span>{/if}
+        <span class="file-count">{changes.files.length} {changes.files.length === 1 ? "file" : "files"}</span>
         {#if total.added + total.removed > 0}
           <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
         {/if}
@@ -246,6 +247,10 @@
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .file-count {
+    flex: none;
+    color: var(--k-muted);
   }
   header button {
     padding: 2px 10px;
