@@ -53,29 +53,26 @@ function harness() {
 beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
 afterEach(() => vi.restoreAllMocks());
 
-test("nothing is asked until a review is opened, and then the top folder of the checkout is reviewed", async () => {
+test("the review of the lane on screen is on from the start, and only that lane is asked about", async () => {
   const h = harness();
   h.update("a", { a: "/r/sub", b: "/x" });
-  expect(h.asked).toHaveLength(0);
-  h.onScreen.toggle();
   expect(h.folders()).toEqual(["/r/sub"]);
   expect(h.lane()).toMatchObject({ open: true, root: null, problem: null });
   await h.answer(repo("/r"));
   expect(h.lane()).toMatchObject({ root: "/r", changes, file: { view: file } });
-  expect(h.watched).toEqual(["/r"]);
+  expect([h.watched, h.lane("b")]).toEqual([["/r"], undefined]);
 });
 
 test("without a lane on screen nothing opens", () => {
   const h = harness();
   h.update(null, { a: "/r" });
-  h.onScreen.toggle();
+  expect(h.onScreen.toggle(false)).toBe(false);
   expect([h.review.state().lanes, h.asked.length]).toEqual([{}, 0]);
 });
 
 test("the same folder is asked about once", async () => {
   const h = harness();
   h.update("a", { a: "/r" });
-  h.onScreen.toggle();
   for (let i = 0; i < 5; i++) h.update("a", { a: "/r" });
   await h.answer(repo("/r"));
   for (let i = 0; i < 5; i++) h.update("a", { a: "/r" });
@@ -85,7 +82,6 @@ test("the same folder is asked about once", async () => {
 test("a lane that moves keeps what it shows until its new checkout is known", async () => {
   const h = harness();
   h.update("a", { a: "/r" });
-  h.onScreen.toggle();
   await h.answer(repo("/r"));
   h.update("a", { a: "/r/sub" });
   expect(h.folders()).toEqual(["/r", "/r/sub"]);
@@ -102,7 +98,6 @@ test("a lane that moves keeps what it shows until its new checkout is known", as
 test("only the answer about the folder the lane is in now counts", async () => {
   const h = harness();
   h.update("a", { a: "/one" });
-  h.onScreen.toggle();
   h.update("a", { a: "/two" });
   await h.answer(repo("/two"), 1);
   await h.answer(null, 0);
@@ -112,7 +107,6 @@ test("only the answer about the folder the lane is in now counts", async () => {
 test("a folder outside any repo says so, and is asked about again in case it becomes one", async () => {
   const h = harness();
   h.update("a", { a: "/tmp" });
-  h.onScreen.toggle();
   expect(h.saidNoRepo()).toBe(0);
   await h.answer(null);
   expect(h.lane()).toMatchObject({ root: null, problem: "Not a git repository" });
@@ -126,7 +120,6 @@ test("a folder outside any repo says so, and is asked about again in case it bec
 test("a question that fails erases nothing, is told and is asked again", async () => {
   const h = harness();
   h.update("a", { a: "/r" });
-  h.onScreen.toggle();
   h.asked[0].reject(new Error("x"));
   await tick();
   expect([h.failures.at(-1), h.saidNoRepo()]).toEqual(["a", 0]);
@@ -144,7 +137,6 @@ test("a question that fails erases nothing, is told and is asked again", async (
 test("a failed lookup is forgotten when the lane goes back to a folder whose checkout is known", async () => {
   const h = harness();
   h.update("a", { a: "/r" });
-  h.onScreen.toggle();
   await h.answer(repo("/r"));
   h.update("a", { a: "/r/sub" });
   h.asked[1].reject(new Error("x"));
@@ -158,48 +150,69 @@ test("going to another lane stops the first, and coming back shows it at once wi
   const h = harness();
   const lanes = { a: "/r", b: "/x" };
   h.update("a", lanes);
-  h.onScreen.toggle();
   await h.answer(repo("/r"));
   h.update("b", lanes);
   expect(h.watched).toEqual(["/r", "-"]);
-  expect(h.asked).toHaveLength(1);
+  await h.answer(repo("/x"));
   h.update("a", lanes);
-  expect(h.watched).toEqual(["/r", "-", "/r"]);
-  expect(h.asked).toHaveLength(1);
+  expect(h.watched).toEqual(["/r", "-", "/x", "-", "/r"]);
+  expect(h.folders()).toEqual(["/r", "/x"]);
 });
 
 test("an answer for a lane that is no longer on screen is not shown on another", async () => {
   const h = harness();
   const lanes = { a: "/r", b: "/x" };
   h.update("a", lanes);
-  h.onScreen.toggle();
   h.update("b", lanes);
-  await h.answer(repo("/r"));
+  await h.answer(repo("/r"), 0);
   expect(h.watched).toEqual([]);
   h.update("a", lanes);
   await h.answer(repo("/r"));
   expect(h.lane().root).toBe("/r");
 });
 
-test("closing stops the watch, and opening again looks once more where the lane is", async () => {
+test("a hidden review asks and watches nothing until it is shown again, with the same file at its place", async () => {
+  const h = harness();
+  const lanes = { a: "/r", b: "/x" };
+  h.update("a", lanes);
+  await h.answer(repo("/r"));
+  h.onScreen.scrolled("a", "a.ts", 50);
+  expect(h.onScreen.toggle(true)).toBe(false);
+  expect([h.lane().open, h.watched]).toEqual([false, ["/r", "-"]]);
+  h.update("a", { ...lanes, a: "/r/sub" });
+  h.update("b", lanes);
+  h.update("a", lanes);
+  expect([h.lane().open, h.lane("b").open, h.folders()]).toEqual([false, true, ["/r", "/x"]]);
+  expect(h.onScreen.toggle(false)).toBe(true);
+  expect(h.lane()).toMatchObject({ open: true, root: "/r", changes, file: { scrollTop: 50 } });
+  expect([h.watched.at(-1), h.folders()]).toEqual(["/r", ["/r", "/x", "/r"]]);
+});
+
+test("a review with nothing on screen stays on, and looks again where the lane is", async () => {
   const h = harness();
   h.update("a", { a: "/r" });
-  h.onScreen.toggle();
   await h.answer(repo("/r"));
-  h.onScreen.toggle();
-  expect([h.lane().open, h.watched.at(-1)]).toEqual([false, "-"]);
+  expect(h.onScreen.toggle(false)).toBe(true);
+  expect([h.lane().open, h.watched, h.asked.length]).toEqual([true, ["/r"], 2]);
+});
+
+test("nothing is asked or watched while the window is hidden", async () => {
+  const h = harness();
+  h.onScreen.visible(false);
   h.update("a", { a: "/r" });
-  expect(h.asked).toHaveLength(1);
-  h.onScreen.toggle();
-  expect(h.lane()).toMatchObject({ open: true, root: "/r", changes });
-  expect(h.watched.at(-1)).toBe("/r");
-  expect(h.asked).toHaveLength(2);
+  h.update("a", { a: "/r" });
+  expect(h.asked).toHaveLength(0);
+  h.onScreen.visible(true);
+  await h.answer(repo("/r"));
+  expect([h.asked.length, h.watched]).toEqual([1, ["/r"]]);
+  h.onScreen.visible(false);
+  h.update("a", { a: "/r/sub" });
+  expect([h.asked.length, h.watched]).toEqual([1, ["/r", "-"]]);
 });
 
 test("the review of a lane that was removed is forgotten", async () => {
   const h = harness();
   h.update("a", { a: "/r", b: "/x" });
-  h.onScreen.toggle();
   await h.answer(repo("/r"));
   h.update(null, { b: "/x" });
   expect(h.review.state().lanes).toEqual({});
@@ -210,10 +223,8 @@ test("a scroll reaches only the lane and the file it was made on", async () => {
   const h = harness();
   const lanes = { a: "/r", b: "/x" };
   h.update("a", lanes);
-  h.onScreen.toggle();
   await h.answer(repo("/r"));
   h.update("b", lanes);
-  h.onScreen.toggle();
   await h.answer(repo("/x"));
   h.onScreen.scrolled("a", "a.ts", 50);
   h.onScreen.scrolled("b", "other.ts", 60);

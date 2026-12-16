@@ -13,6 +13,7 @@ export function createOnScreen(
   onFailure: (laneId: string | null) => void,
 ) {
   let lane: LanePlace | null = null;
+  let isVisible = true;
   /** The last answer about each lane: the folder it was about and the checkout there. */
   const answers = new Map<string, { folder: string | null; root: string | null }>();
   let asking: LanePlace | null = null;
@@ -46,7 +47,7 @@ export function createOnScreen(
     const root = last?.root ?? null;
     // While there is no checkout to show, no lane is on screen: without a root the review would say there is no repo.
     review.show(root === null ? null : lane.id, root);
-    if (root === null || last?.folder !== lane.folder) return void ask(lane);
+    if (root === null || last?.folder !== lane.folder) return void (isVisible && ask(lane));
     asking = null;
     // A lookup may have failed in another folder, before the lane came back.
     onFailure(null);
@@ -62,17 +63,30 @@ export function createOnScreen(
         answers.delete(id);
         review.forget(id);
       }
+      // The review of every lane is on until the user hides it.
+      if (lane && !review.state().lanes[lane.id]) review.toggle(lane.id);
       sync();
     },
 
-    /** Opens or closes the review of the lane on screen. */
-    toggle() {
-      if (!lane) return;
+    /** Nothing is asked or watched while nobody can see the window. */
+    visible(value: boolean) {
+      isVisible = value;
+      review.visible(value);
+      sync();
+    },
+
+    /**
+     * The user asked for the review of the lane on screen, or to hide it if it `hasArea` there. One that is on with
+     * nothing to show stays on. Returns whether the user has to be told when there is nothing to show.
+     */
+    toggle(hasArea: boolean): boolean {
+      if (!lane) return false;
       // What is around the folder may have changed while nobody looked.
       const last = answers.get(lane.id);
       if (last) answers.set(lane.id, { ...last, folder: null });
-      review.toggle(lane.id);
+      if (hasArea || !review.state().lanes[lane.id]?.open) review.toggle(lane.id);
       sync();
+      return !hasArea;
     },
 
     /** The user scrolled `path` in the pane of `laneId`. */

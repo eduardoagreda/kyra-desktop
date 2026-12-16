@@ -139,8 +139,7 @@
   // One is enough: `mountedSessions` gives the lane on screen or nothing.
   let terminal = $state<Terminal>();
   function toggleReview() {
-    onScreen.toggle();
-    if (shown !== null && reviews.lanes[shown]?.open) layout.announce();
+    if (onScreen.toggle(space.area !== null)) layout.announce();
     void recoverFocus();
   }
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
@@ -164,7 +163,7 @@
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
-    const followVisibility = () => review.visible(pageVisibility.isVisible());
+    const followVisibility = () => onScreen.visible(pageVisibility.isVisible());
     followVisibility();
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => void closeLane(id));
@@ -183,7 +182,7 @@
       return () => {};
     });
     const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
-      toasts.push(`listening for Cmd+R: ${cause instanceof Error ? cause.message : String(cause)}`);
+      toasts.push(`listening for Cmd+D: ${cause instanceof Error ? cause.message : String(cause)}`);
       return () => {};
     });
     const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
@@ -197,7 +196,7 @@
       stopFocusFolderListening.then((stop) => stop());
       stopReviewListening.then((stop) => stop());
       stopFollowingVisibility();
-      review.visible(false);
+      onScreen.visible(false);
       stopAutoRefresh();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
