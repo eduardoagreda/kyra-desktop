@@ -116,7 +116,7 @@ fn an_edit_a_new_file_and_a_commit_each_notify() {
 }
 
 #[test]
-fn a_burst_of_writes_notifies_once_or_twice_not_per_file() {
+fn a_burst_of_writes_notifies_at_most_three_times_not_per_file() {
     let repo = ignoring("target/\n");
     let watched = Watched::new(repo.path());
     for i in 0..500 {
@@ -315,6 +315,45 @@ fn an_ignored_odd_document_notifies_in_both_checkouts() {
 }
 
 #[test]
+fn a_build_inside_a_document_folder_is_silent_only_where_git_ignores_it() {
+    let repo = ignoring("node_modules/\ndocs/.site/\nodd/\n.DS_Store\n");
+    let worktree = repo.worktree("wt");
+    for reviewed in [repo.path(), &worktree] {
+        let watched = Watched::new(reviewed);
+        for root in [repo.path(), &worktree] {
+            // The main checkout never looks at the worktree.
+            if reviewed == repo.path() && root != reviewed {
+                continue;
+            }
+            let write = |path: &str| {
+                let path = root.join(path);
+                fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+                fs::write(path, format!("{reviewed:?}\n")).expect("write");
+            };
+            write("docs/guide.md");
+            write("odd/tasks/plan.md");
+            watched.hears("the documents");
+            watched.settle();
+            for i in 0..50 {
+                write(&format!("docs/node_modules/a/{i}.js"));
+                write(&format!("docs/.site/{i}.html"));
+                write(&format!("odd/tasks/.cache/{i}"));
+            }
+            write("docs/.DS_Store");
+            watched.is_silent("a build inside the documents");
+            write("docs/.shown/a.html");
+            watched.hears("a hidden folder that is not ignored");
+            watched.settle();
+            for document in ["odd/tasks/plan.md", "odd/.hidden.md"] {
+                write(document);
+                watched.hears("an ignored document");
+                watched.settle();
+            }
+        }
+    }
+}
+
+#[test]
 fn odd_created_after_the_watch_began_notifies() {
     let repo = ignoring("odd/\n");
     let worktree = repo.worktree("wt");
@@ -375,6 +414,23 @@ fn a_reset_while_a_notification_is_being_handled_is_told_after_it() {
 }
 
 #[test]
+fn a_notification_that_panics_does_not_end_the_watch() {
+    let repo = ignoring("target/\n");
+    let seen = repo_at(repo.path()).expect("a checkout");
+    let (tx, calls) = channel();
+    let _watcher = ReviewWatcher::start(git(), &seen, move || {
+        tx.send(()).expect("send");
+        panic!("on purpose");
+    })
+    .expect("watch");
+    for text in ["two\n", "three\n"] {
+        while calls.recv_timeout(Duration::from_millis(700)).is_ok() {}
+        repo.write("a.ts", text);
+        assert!(calls.recv_timeout(HEARD).is_ok(), "{text:?} was missed");
+    }
+}
+
+#[test]
 fn a_git_that_cannot_answer_still_notifies() {
     let repo = ignoring("target/\n");
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -406,6 +462,52 @@ fn work_inside_a_submodule_is_silent_and_its_commits_are_not() {
         &[&name[..], &["commit", "-q", "-a", "-m", "m"]].concat(),
     );
     watched.hears("a commit in a submodule");
+}
+
+#[test]
+fn commits_in_a_submodule_or_a_branch_called_logs_are_told() {
+    let source = ignoring("target/\n");
+    let repo = ignoring("target/\n");
+    let from = source.path().to_str().expect("utf-8");
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    for name in ["vendor/logs", "plain"] {
+        repo.git(&[&add[..], &[from, name]].concat());
+    }
+    git_in(
+        &repo.path().join("plain"),
+        &["checkout", "-q", "-b", "logs/x"],
+    );
+    repo.commit("submodules");
+    let watched = Watched::new(repo.path());
+    let name = ["-c", "user.name=K", "-c", "user.email=k@example.invalid"];
+    for sub in ["vendor/logs", "plain"] {
+        let commit = ["commit", "-q", "--allow-empty", "-m", "m"];
+        git_in(&repo.path().join(sub), &[&name[..], &commit].concat());
+        watched.hears(sub);
+        watched.settle();
+    }
+}
+
+#[test]
+fn stopping_it_asks_git_nothing_more() {
+    let repo = ignoring("target/\n");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let log = tmp.path().join("runs");
+    let body = format!(
+        "case \"$*\" in *' config '*) echo config >> '{0}'; sleep 2;; *) echo other >> '{0}'; sleep 2;; esac",
+        log.display()
+    );
+    let seen = repo_at(repo.path()).expect("a checkout");
+    let watcher = ReviewWatcher::start(fake_git(tmp.path(), &body), &seen, || {}).expect("watch");
+    let runs = || fs::read_to_string(&log).unwrap_or_default();
+    // A name with its accent apart takes two questions: one about the repo, then one about the name.
+    wait_for("the first question", || {
+        repo.write("cafe\u{301}", "x\n");
+        runs().ends_with("config\n")
+    });
+    let before = runs();
+    drop(watcher);
+    assert_eq!(runs(), before, "git was asked after the stop");
 }
 
 #[test]

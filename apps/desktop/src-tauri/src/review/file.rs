@@ -78,7 +78,7 @@ pub enum FileView {
     Gone,
 }
 
-/// `path` under `root`; refuses absolute paths, any `..` and any spelling git does not use.
+/// `path` under `root`; refuses absolute paths, any `..`, any spelling git does not use and git's own folder.
 pub fn inside(root: &Path, path: &str) -> Result<PathBuf> {
     relative(path)?;
     Ok(root.join(path))
@@ -90,7 +90,18 @@ fn relative(path: &str) -> Result<()> {
     if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
         bail!("{path:?} is not a path inside the checkout");
     }
+    if path.split('/').any(is_git_dir) {
+        bail!("{path:?} is inside git's own folder");
+    }
     Ok(())
+}
+
+/// Can `.git` be opened by this name? What is in there is no file of the checkout, and its config can hold passwords.
+/// A Mac's disk ignores case and, when it is HFS+, these invisible characters. Git refuses the same names.
+fn is_git_dir(name: &str) -> bool {
+    let is_invisible = |c: &char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let seen: String = name.chars().filter(|c| !is_invisible(c)).collect();
+    seen.eq_ignore_ascii_case(".git")
 }
 
 /// Only a commit or tree id, or `HEAD`, names the base: nothing git could read as an option or a range.

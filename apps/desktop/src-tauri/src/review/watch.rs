@@ -18,6 +18,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::mem;
 use std::os::unix::ffi::OsStrExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
@@ -39,6 +40,8 @@ const MOST: usize = 20_000;
 const BELIEVED: Duration = Duration::from_secs(10);
 /// Whoever stops the watcher may wait for one question to git, so it gets less time than other runs.
 const ASKING: Duration = Duration::from_secs(3);
+/// At most one error of the file events is logged in this time.
+const COMPLAINING: Duration = Duration::from_secs(60);
 /// The folders of documents, which count even when git ignores them.
 const DOCUMENTS: [&str; 2] = ["odd", "docs"];
 
@@ -144,7 +147,9 @@ impl Places {
             return counts(
                 own.iter().any(|name| rest == Path::new(name))
                     || is_shared_ref(rest)
-                    || rest.strip_prefix("modules").is_ok_and(moves_submodule),
+                    || rest
+                        .strip_prefix("modules")
+                        .is_ok_and(|rest| moves_submodule(&self.git_dir.join("modules"), rest)),
             );
         }
         if let Ok(rest) = path.strip_prefix(&self.common_dir) {
@@ -159,12 +164,38 @@ impl Places {
                 Verdict::Ask
             };
         }
-        counts(path.strip_prefix(&self.main_root).is_ok_and(is_document))
+        match path.strip_prefix(&self.main_root) {
+            Ok(rest) if is_document(rest) => Verdict::Counts,
+            Ok(rest) if is_among_documents(rest) => Verdict::Ask,
+            _ => Verdict::Silent,
+        }
+    }
+
+    /// The checkout whose git answers for `path`.
+    fn checkout_of(&self, path: &Path) -> &Path {
+        if path.starts_with(&self.root) {
+            &self.root
+        } else {
+            &self.main_root
+        }
     }
 }
 
-fn is_document(rest: &Path) -> bool {
+fn is_among_documents(rest: &Path) -> bool {
     DOCUMENTS.iter().any(|folder| rest.starts_with(folder))
+}
+
+/// Does `rest` count even when git ignores it? Not what tools leave next to the documents: packages, and what is in a
+/// hidden folder. Of a hidden name itself nothing tells if it is a folder, so only a `.md` is taken for a document.
+fn is_document(rest: &Path) -> bool {
+    let is_hidden = |name: &OsStr| name.as_bytes().starts_with(b".");
+    let is_markdown = rest.extension() == Some(OsStr::new("md"));
+    is_among_documents(rest)
+        && !rest.iter().any(|name| name == "node_modules")
+        && !rest
+            .parent()
+            .is_some_and(|folder| folder.iter().any(is_hidden))
+        && (is_markdown || !rest.file_name().is_some_and(is_hidden))
 }
 
 fn is_lock(path: &Path) -> bool {
@@ -177,12 +208,24 @@ fn is_shared_ref(rest: &Path) -> bool {
 }
 
 /// Can it move the commit of a submodule, or of another repository inside the checkout? Its uncommitted work is not a
-/// change of this one. `rest` goes through the name of the submodule, which may have several parts.
-fn moves_submodule(rest: &Path) -> bool {
-    let has = |name: &str| rest.iter().any(|part| part == name);
-    !is_lock(rest)
-        && !has("logs")
-        && (has("refs") || rest.ends_with("HEAD") || rest.ends_with("packed-refs"))
+/// change of this one. `rest`, inside `dir`, goes through the name of the submodule, which may have several parts.
+fn moves_submodule(dir: &Path, rest: &Path) -> bool {
+    let refs = rest.iter().position(|part| part == "refs");
+    if is_lock(rest) || !(refs.is_some() || rest.ends_with("HEAD") || rest.ends_with("packed-refs"))
+    {
+        return false;
+    }
+    // Not its reflog: `logs` at the top of a git dir, which is where `HEAD` is. Any other `logs` is part of a name, and
+    // after `refs` it is always one of a branch. Few events get here, so looking at the disk is cheap.
+    let before_refs = rest.iter().take(refs.unwrap_or(usize::MAX));
+    let mut folder = dir.to_path_buf();
+    for part in before_refs {
+        if part == "logs" && folder.join("HEAD").is_file() {
+            return false;
+        }
+        folder.push(part);
+    }
+    true
 }
 
 /// What git said it ignores, as absolute paths.
@@ -233,7 +276,20 @@ struct Pending {
     /// To ask about.
     unknown: HashMap<PathBuf, Said>,
     ignored: Ignored,
+    complained: Option<Instant>,
     stopped: bool,
+}
+
+impl Pending {
+    /// What to log about `error`, unless another one was logged a moment ago. It names paths, never what files hold.
+    fn complaint(&mut self, now: Instant, error: &notify::Error) -> Option<String> {
+        let recent = |at: Instant| now.duration_since(at) < COMPLAINING;
+        if self.complained.is_some_and(recent) {
+            return None;
+        }
+        self.complained = Some(now);
+        Some(format!("kyra: some file events were lost: {error}"))
+    }
 }
 
 /// Events taken to be told or asked about.
@@ -256,7 +312,7 @@ impl Inbox {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs on the thread of the events: no disk and no git here, or the Mac drops events while it is busy.
+    /// Runs on the thread of the events: no git and hardly any disk here, or the Mac drops events while it is busy.
     fn take_in(&self, event: notify::Result<Event>) {
         let now = Instant::now();
         let mut pending = self.pending();
@@ -269,7 +325,12 @@ impl Inbox {
         }
         match event {
             // Events were lost: anything may have changed.
-            Err(_) => self.add(&mut pending, now, None),
+            Err(error) => {
+                if let Some(complaint) = pending.complaint(now, &error) {
+                    eprintln!("{complaint}");
+                }
+                self.add(&mut pending, now, None);
+            }
             Ok(event) if event.need_rescan() => self.add(&mut pending, now, None),
             Ok(event) => {
                 let said = Said {
@@ -369,33 +430,41 @@ impl Inbox {
             // until now is older than the reading this notification starts, so it is not lost.
             pending.ignored = Ignored::default();
             drop(pending);
-            on_change();
+            // Its panic is already in the log. It must not end this thread, or nothing would be told any more.
+            let _ = catch_unwind(AssertUnwindSafe(&on_change));
         }
     }
 
     /// Is any of `unknown` a change?
     fn any_counts(&self, git: &Git, unknown: &HashMap<PathBuf, Said>) -> bool {
-        match self.not_ignored(git, unknown) {
-            Ok(found) => !found.is_empty(),
-            Err(error) => {
-                eprintln!("kyra: could not ask git what it ignores: {error:#}");
-                true
-            }
-        }
+        let (root, main_root) = (&self.places.root, &self.places.main_root);
+        // The main checkout only has something to ask about when a worktree is reviewed.
+        let main_root = Some(main_root).filter(|main_root| *main_root != root);
+        [root].into_iter().chain(main_root).any(|root| {
+            self.not_ignored(git, root, unknown).map_or_else(
+                |error| {
+                    eprintln!("kyra: could not ask git what it ignores: {error:#}");
+                    true
+                },
+                |found| !found.is_empty(),
+            )
+        })
     }
 
-    /// Those of `unknown` that are a change, relative to the checkout. Learns what git ignores on the way.
+    /// Those of `unknown` that are a change in the checkout `root`, relative to it. Learns what git ignores on the way.
+    /// None once the watcher is stopped: nobody waits for the answer.
     fn not_ignored<'a>(
         &self,
         git: &Git,
+        root: &Path,
         unknown: &'a HashMap<PathBuf, Said>,
     ) -> Result<Vec<&'a Path>> {
-        let root = &self.places.root;
         let is_folder = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.is_dir());
         let mut asked = HashMap::new();
         let mut targets = Vec::new();
         let mut repositories = HashMap::new();
-        for (path, said) in unknown {
+        let here = |path: &Path| self.places.checkout_of(path) == root;
+        for (path, said) in unknown.iter().filter(|(path, _)| here(path)) {
             let Some(target) = target(root, path, &mut repositories) else {
                 continue;
             };
@@ -417,7 +486,15 @@ impl Inbox {
         if targets.is_empty() {
             return Ok(targets);
         }
-        let ignored = check_ignore(git, root, &asked)?;
+        let is_composed = |path: &&Path| path.to_str().is_none_or(is_nfc);
+        // Git knows a file by the composed form of its accents, unless the repo says otherwise.
+        let composes =
+            !asked.keys().all(is_composed) && !self.pending().stopped && composes_names(git, root)?;
+        // Whoever stops the watcher waits for one question at most.
+        if self.pending().stopped {
+            return Ok(Vec::new());
+        }
+        let ignored = check_ignore(git, root, &asked, composes)?;
         let mut pending = self.pending();
         let Pending {
             ignored: known,
@@ -458,7 +535,8 @@ fn target<'a>(
         Some(at) => {
             let repository = rest.ancestors().nth(rest.components().count() - at)?;
             let inner = rest.strip_prefix(repository.join(".git")).ok()?;
-            if !inner.as_os_str().is_empty() && !moves_submodule(inner) {
+            let git_dir = root.join(repository).join(".git");
+            if !inner.as_os_str().is_empty() && !moves_submodule(&git_dir, inner) {
                 return None;
             }
             repository
@@ -473,26 +551,19 @@ fn target<'a>(
     (!outside.any(is_repository)).then_some(target)
 }
 
-/// Those of `asked` that git ignores.
+/// Those of `asked` that git ignores. `composes`: it knows them by the composed form of their accents.
 fn check_ignore<'a>(
     git: &Git,
     root: &Path,
     asked: &HashMap<&'a Path, Kind>,
+    composes: bool,
 ) -> Result<HashSet<&'a Path>> {
-    let mut composes = None;
     let mut input = Vec::new();
     let mut names = HashMap::new();
     for (path, kind) in asked {
         let mut text = path.as_os_str().as_bytes().to_vec();
-        if let Some(name) = path.to_str().filter(|name| !is_nfc(name)) {
-            // Git knows this file by the composed form of its accents, unless the repo says otherwise.
-            let composes = match composes {
-                Some(known) => known,
-                None => *composes.insert(composes_names(git, root)?),
-            };
-            if composes {
-                text = name.nfc().collect::<String>().into_bytes();
-            }
+        if let (true, Some(name)) = (composes, path.to_str()) {
+            text = name.nfc().collect::<String>().into_bytes();
         }
         // `./`, or a name that starts with `:` would be read as an option.
         let end: &[u8] = if *kind == Kind::RemovedFolder {
@@ -557,8 +628,10 @@ mod tests {
             "/r/.git/packed-refs",
             "/r/.git/refs/heads/a/b",
             "/r/.git/modules/libs/sub/HEAD",
+            "/r/.git/modules/vendor/logs/HEAD",
+            "/r/.git/modules/sub/refs/remotes/origin/logs/x",
         ];
-        assert_eq!(judged(&main(), &counting), [Verdict::Counts; 6]);
+        assert_eq!(judged(&main(), &counting), [Verdict::Counts; 8]);
         let silent = [
             "/r/.git",
             "/r/.git/HEAD.lock",
@@ -570,9 +643,27 @@ mod tests {
             "/r/.git/logs/refs/heads/a",
             "/r/.git/worktrees/w/HEAD",
             "/r/.git/modules/sub/index",
-            "/r/.git/modules/sub/logs/HEAD",
         ];
-        assert_eq!(judged(&main(), &silent), [Verdict::Silent; 11]);
+        assert_eq!(judged(&main(), &silent), [Verdict::Silent; 10]);
+    }
+
+    #[test]
+    fn the_reflog_of_a_submodule_is_silent_whatever_the_submodules_are_called() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut places = main();
+        places.git_dir = tmp.path().into();
+        for name in ["sub", "vendor/logs"] {
+            let git_dir = tmp.path().join("modules").join(name);
+            fs::create_dir_all(&git_dir).expect("mkdir");
+            fs::write(git_dir.join("HEAD"), "").expect("write");
+            let judge = |path: &str| places.judge(&git_dir.join(path));
+            for path in ["HEAD", "refs/heads/logs/x", "refs/remotes/origin/logs/x"] {
+                assert_eq!(judge(path), Verdict::Counts, "{name}: {path}");
+            }
+            for path in ["logs/HEAD", "logs/refs/heads/a", "logs/refs/heads/logs/x"] {
+                assert_eq!(judge(path), Verdict::Silent, "{name}: {path}");
+            }
+        }
     }
 
     #[test]
@@ -624,6 +715,21 @@ mod tests {
     }
 
     #[test]
+    fn errors_of_the_events_are_told_once_a_minute() {
+        let lost = || notify::Error::generic("no events").add_path("/r/a".into());
+        let mut pending = Pending::default();
+        let start = Instant::now();
+        let mut told = |after: u64| pending.complaint(start + Duration::from_secs(after), &lost());
+        let first = told(0).expect("the first one");
+        assert!(
+            first.contains("no events") && first.contains("/r/a"),
+            "{first}"
+        );
+        assert_eq!((told(1), told(59)), (None, None));
+        assert!(told(61).is_some());
+    }
+
+    #[test]
     fn what_waits_for_git_is_bounded_and_then_counts() {
         let inbox = inbox();
         for i in 0..=MOST {
@@ -668,7 +774,7 @@ mod tests {
         fs::write(root.join(".gitignore"), "out/\nup/*\n!up/keep.txt\n").expect("write");
         let git = Git::locate().expect("git is installed");
         let mut inbox = inbox();
-        inbox.places.root = root.clone();
+        (inbox.places.root, inbox.places.main_root) = (root.clone(), root.clone());
         let counts = |folder: &str, moved: bool| {
             let said = Said {
                 removed_folder: true,
@@ -784,11 +890,13 @@ mod tests {
                 .collect();
             let every = || FILES.iter().chain(&["up/.gitignore"]).map(Path::new);
             let mut inbox = inbox();
-            inbox.places.root = root.clone();
+            (inbox.places.root, inbox.places.main_root) = (root.clone(), root.clone());
             let ask = |inbox: &Inbox, paths: Vec<&Path>| -> HashSet<PathBuf> {
                 let said = |path: &Path| (root.join(path), Said::default());
                 let unknown = paths.into_iter().map(said).collect();
-                let found = inbox.not_ignored(&git, &unknown).expect("git answers");
+                let found = inbox
+                    .not_ignored(&git, &root, &unknown)
+                    .expect("git answers");
                 found.into_iter().map(Path::to_path_buf).collect()
             };
             let expected = |path: &&Path| listed.contains(*path);

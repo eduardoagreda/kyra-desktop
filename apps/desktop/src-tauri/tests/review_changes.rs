@@ -2,7 +2,7 @@
 
 use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
 use kyra_desktop_lib::review::file::file_view;
-use kyra_desktop_lib::review::{Base, ChangeKind, ChangedFile, Changes, Git};
+use kyra_desktop_lib::review::{Base, ChangeKind, ChangedFile, Changes, FileView, Git, LineKind};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -189,12 +189,41 @@ fn on_main_without_a_remote_only_loose_changes_are_listed() {
     assert_eq!(
         list.base,
         Base {
-            commit: "HEAD".to_owned(),
+            commit: repo.git(&["rev-parse", "HEAD"]),
             label: None
         }
     );
     assert_eq!(paths(&list), ["a.ts"]);
     assert!(file(&list, "a.ts").uncommitted);
+}
+
+#[test]
+fn committing_one_of_two_edits_changes_the_base_and_the_view_but_not_the_stamp() {
+    let repo = TestRepo::new();
+    let added = |base: &str| {
+        let view = file_view(&git(), repo.path(), base, "a.ts", None).expect("file_view");
+        let FileView::Text { lines, .. } = view else {
+            panic!("{view:?}");
+        };
+        let added = lines.iter().filter(|line| line.kind == LineKind::Add);
+        added.map(|line| line.text.clone()).collect::<Vec<_>>()
+    };
+    // From a repo without commits on: its base is one that the view takes too.
+    repo.write("a.ts", "one\n");
+    let empty = changes_of(&repo);
+    assert_eq!(added(&empty.base.commit), ["one"]);
+    repo.commit("one");
+    assert_ne!(changes_of(&repo).base, empty.base);
+    repo.write("a.ts", "one\ntwo\n");
+    repo.git(&["add", "a.ts"]);
+    repo.write("a.ts", "one\ntwo\nthree\n");
+    let before = changes_of(&repo);
+    assert_eq!(added(&before.base.commit), ["two", "three"]);
+    repo.git(&["commit", "-q", "-m", "two"]);
+    let after = changes_of(&repo);
+    assert_eq!(file(&before, "a.ts").stamp, file(&after, "a.ts").stamp);
+    assert_ne!(before.base, after.base);
+    assert_eq!(added(&after.base.commit), ["three"]);
 }
 
 #[test]
@@ -664,7 +693,7 @@ fn a_branch_that_shares_no_commit_with_main_shows_only_loose_changes() {
     repo.write("b.ts", "one\ntwo\n");
     let list = changes_of(&repo);
     let only_loose = Base {
-        commit: "HEAD".to_owned(),
+        commit: repo.git(&["rev-parse", "HEAD"]),
         label: None,
     };
     assert_eq!(list.base, only_loose);
