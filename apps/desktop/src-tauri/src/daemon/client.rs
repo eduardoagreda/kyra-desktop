@@ -6,6 +6,7 @@ use kyra_protocol::{read_frame, write_frame, FrameError, Message, Request, Sessi
 use serde::Serialize;
 use std::fs::{DirBuilder, OpenOptions};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -38,6 +39,8 @@ pub struct DaemonClient {
     home: PathBuf,
     bin: PathBuf,
     spawned_pid: Mutex<Option<u32>>,
+    /// Pid of the process that answered last; a daemon this client did not start may be the one.
+    serving: Mutex<Option<libc::pid_t>>,
     /// Held while a dead daemon is being replaced, so racing requests start one, not one each.
     respawn: Mutex<()>,
     on_respawn: Option<OnRespawn>,
@@ -48,16 +51,19 @@ impl DaemonClient {
     /// Connects to the daemon in `home`, spawning `bin serve` detached (own session) when none answers.
     pub fn connect_or_spawn(home: &Path, bin: &Path) -> Result<Self> {
         let socket = home.join("sessiond.sock");
-        let spawned_pid = if probe(&socket).is_ok() {
-            None
-        } else {
-            Some(start_daemon(home, bin, &socket)?)
+        let (spawned_pid, serving) = match probe(&socket) {
+            Ok(serving) => (None, serving),
+            Err(_) => {
+                let started = start_daemon(home, bin, &socket)?;
+                (started.ours().then_some(started.pid), started.serving)
+            }
         };
         Ok(Self {
             socket,
             home: home.to_path_buf(),
             bin: bin.to_path_buf(),
             spawned_pid: Mutex::new(spawned_pid),
+            serving: Mutex::new(serving),
             respawn: Mutex::new(()),
             on_respawn: None,
             input_timeout: REQUEST_TIMEOUT,
@@ -86,6 +92,11 @@ impl DaemonClient {
         *relock(&self.spawned_pid)
     }
 
+    /// Pid of the process that answered the last liveness check, when the system can tell.
+    pub fn serving_pid(&self) -> Option<libc::pid_t> {
+        *relock(&self.serving)
+    }
+
     /// Sends one request on a fresh connection and returns the daemon's single reply. A request that
     /// cannot connect was never sent, so it is sent once more after starting a new daemon.
     pub fn request(&self, req: Request) -> Result<Message> {
@@ -105,18 +116,35 @@ impl DaemonClient {
         }
     }
 
-    /// Starts a new daemon unless one answers by the time this caller holds the gate.
+    /// Starts a new daemon unless one answers by the time this caller holds the gate. The restart is
+    /// reported only when the service answering is not the one that answered before: a start that lost
+    /// the lock to it changed nothing.
     fn revive(&self) -> Result<()> {
         let _gate = relock(&self.respawn);
         if probe(&self.socket).is_ok() {
             return Ok(());
         }
-        let pid = start_daemon(&self.home, &self.bin, &self.socket).map_err(|cause| {
+        let started = start_daemon(&self.home, &self.bin, &self.socket).map_err(|cause| {
             anyhow::Error::from(DaemonUnreachable).context(format!("{cause:#}"))
         })?;
-        *relock(&self.spawned_pid) = Some(pid);
-        if let Some(on_respawn) = &self.on_respawn {
-            on_respawn();
+        let changed = {
+            let mut serving = relock(&self.serving);
+            // Without a pid on either side nothing can be compared, so it counts as a restart.
+            let changed =
+                started.ours() || started.serving.is_none() || *serving != started.serving;
+            *serving = started.serving;
+            changed
+        };
+        if started.ours() {
+            *relock(&self.spawned_pid) = Some(started.pid);
+        } else if changed {
+            // Someone else's daemon answers now: the pid we started is not the one in use.
+            *relock(&self.spawned_pid) = None;
+        }
+        if changed {
+            if let Some(on_respawn) = &self.on_respawn {
+                on_respawn();
+            }
         }
         Ok(())
     }
@@ -194,13 +222,28 @@ fn relock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Spawns `bin serve` and waits until it answers on `socket`; returns its pid.
-fn start_daemon(home: &Path, bin: &Path, socket: &Path) -> Result<u32> {
+/// A daemon this client started, and the process that answered once the socket was up.
+struct Started {
+    pid: u32,
+    serving: Option<libc::pid_t>,
+}
+
+impl Started {
+    /// A second daemon that lost the lock exits, and the first keeps answering: then these differ.
+    /// With no pid from the system there is nothing to tell, so the start counts as ours.
+    fn ours(&self) -> bool {
+        self.serving
+            .is_none_or(|serving| libc::pid_t::try_from(self.pid) == Ok(serving))
+    }
+}
+
+/// Spawns `bin serve` and waits until it answers on `socket`.
+fn start_daemon(home: &Path, bin: &Path, socket: &Path) -> Result<Started> {
     let pid = spawn_daemon(home, bin)?;
     let start = Instant::now();
     loop {
         match probe(socket) {
-            Ok(()) => return Ok(pid),
+            Ok(serving) => return Ok(Started { pid, serving }),
             Err(error) if start.elapsed() >= SPAWN_DEADLINE => {
                 return Err(error).with_context(|| {
                     format!(
@@ -232,8 +275,56 @@ fn round_trip(socket: &Path, req: &Request) -> Result<Message> {
 
 /// Alive means it answered a real request: a bare connect-and-close shows up in the daemon as a
 /// client that hung up before setup.
-fn probe(socket: &Path) -> Result<()> {
-    round_trip(socket, &Request::List).map(drop)
+fn probe(socket: &Path) -> Result<Option<libc::pid_t>> {
+    let mut stream = connect(socket)?;
+    let serving = peer_pid(&stream);
+    write_frame(&mut stream, &Request::List).context("cannot send the request")?;
+    read_frame::<_, Message>(&mut stream).context("cannot read the reply")?;
+    Ok(serving)
+}
+
+/// Pid of the process that listens on the other end of `stream`, if the system says.
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: `pid` and `len` outlive the call and `len` is the size of `pid`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            std::ptr::addr_of_mut!(pid).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && pid > 0).then_some(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` outlive the call and `len` is the size of `cred`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::addr_of_mut!(cred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && cred.pid > 0).then_some(cred.pid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn peer_pid(_stream: &UnixStream) -> Option<libc::pid_t> {
+    None
 }
 
 /// Forwards frames until the stream ends and returns why it ended.
