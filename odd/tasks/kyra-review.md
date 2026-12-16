@@ -28,6 +28,14 @@ Diseño aprobado: `docs/specs/2026-12-15-kyra-plan-2-review.md` (§ = sección) 
   Aceptación: §3. Casos 1 y 3 de `docs/perf/ram-baseline.md` dentro de +15 %. Desde L36 la revisión está activa en el carril en pantalla, así que se mide con ella; con cambios a la vista se mide y registra aparte.
 - **S11 — Pendientes menores del Plan 1.** (`kyra-foundation` L73)
   Aceptación: §5.8. Reiniciar el proceso de sesiones solo con permiso del autor: cierra sus terminales.
+- **S12 — Se queda hasta leerla.** "no me da espacio el agente a terminar de leer el código que generó porque si se aprueba se hace el commit y como ya se hizo el commit se quita el espacio de lectura de código y documentación" · "Si, me parece algo bien, pero que no sólo se marque archivo por archivo, sino que se marque todo de una vez" (L41, L43)
+  Aceptación:
+  1. Ni un commit, ni un merge, ni integrar la rama, ni crear otra rama desde ahí, ni cerrar Kyra vacían la revisión.
+  2. Un botón "Mark as reviewed" en la cabecera marca todo lo que está en pantalla de una vez, con commit o sin él. No hay marca por archivo (supuesto: el punto de "sin ver" por archivo sigue como está).
+  3. Solo se marca lo que se mostraba: lo que llegó o cambió después del clic sigue en la revisión. Un archivo marcado vuelve si su contenido cambia, y no vuelve porque se le haga commit.
+  4. Se recuerda por checkout, en un archivo de Kyra; nunca se escribe en el repo.
+  5. Reescribir la rama (rebase) no llena la revisión con los commits que ya estaban en la principal.
+  6. La primera vez que se ve un checkout, la base es la de siempre (S2).
 
 Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (paso 5), choques entre carriles (paso 4), eventos del agente (paso 3), ramas apiladas.
 
@@ -43,6 +51,7 @@ Fuera de este feature: editar o aceptar cambios, enlazar decisión con código (
 | T5 | S2, S7 | Task 5: estado de la revisión | item 4 (orden asíncrono) | delegada | hecha; revisión nativa aprobada | `a8b65a1`, `a2f6716`, `692b03f`, `5cf92b5`, `9c9b518`, `3f56d37`, `4d972a9`, `020ac60`, `220dcd0`, `59509de` |
 | T6 | S1, S2 | Task 6: revisión en pantalla | none | delegada | hecha; revisión nativa aprobada | `8e8a5a4`, `b2be33d`, `b5a33ca`, `b6cfc8b`, `7b546a1`, `ffcf730`, `e37dbf2`, `414f70a`, `b84fd55`, `3b8df5d`, `48b738d`, `36c5339`, `4352dce`, `5e72dd8`, `5365cd3`, `70af9b9`, `8448721` |
 | T7 | S6 | Task 7: documentos de ambos checkouts | none | delegada (sesión larga: contexto del padre) | hecha; sin integrar a `main` hasta que el autor la lea | `8e51885`, `692183f` |
+| T7b | S12 | La revisión se queda hasta marcarla como leída (L43) | none | delegada (sesión larga: contexto del padre) | en curso | |
 | T8 | S1, S6 | Task 8: documentos en pantalla | item 2 (contenido no confiable en la webview) | delegada | pendiente | |
 | T9 | S5 | Task 9: seguir el worktree | none | delegada | pendiente | |
 | T10 | S3, S4 | Task 10: Settings y "One at a time" | item 1 (formato de preferencias guardadas) | delegada | pendiente | |
@@ -96,4 +105,5 @@ Pronóstico: ~3,500 líneas escritas. La integración es un merge local a `main`
 - **L40 (2026-12-16):** Acentos: causa encontrada y corregida en `FIX-Kyra_lost_accents`. Cmd+←, Cmd+↑ (también con Shift) y el clic derecho mueven el cursor del textarea oculto de xterm sin que xterm lo sepa; WebKit inserta la letra ahí y xterm lee el final, donde hay un espacio guardado como U+00A0. Reproducido en un WKWebView real con las mismas dos palabras del mensaje del autor (`m\xa0s`, `deber\xa0a`): 6 de 86 casos fallaban, 0 con el arreglo.
 - **L41 (2026-12-16, autor, verbatim):** "No, vamos con la tarea 7, lo que si veo es que no me da espacio el agente a terminar de leer el código que generó porque si se aprueba se hace el commit y como ya se hizo el commit se quita el espacio de lectura de código y documentación. Avancemos por favor". Causa en el código: con el carril en la rama principal la base es `HEAD` (`changes.rs`, `base`), y una rama ya integrada tampoco tiene diferencias; en una rama sin integrar los commits siguen a la vista. Toca S1 y S2; falta que el autor decida hasta cuándo se queda lo leído. No bloquea T7.
 - **L42 (2026-12-16):** T7 hecha: 22 tests propios, `cargo test --workspace` y 352 de vitest en verde. La revisión del padre encontró dos huecos, corregidos con test en rojo antes: un `.md` que solo `main` versiona se colaba como reciente, y se listaban los documentos de un repo anidado. No se integra a `main` todavía: con la app instalada, integrar vacía la revisión (L41).
-- **Siguiente paso:** decisión del autor sobre L41 (propuesta: la revisión se queda hasta marcarla como leída); después T8. Antes de T8, preguntar al autor si la revisión también aparece cuando hay un `.md` para leer y todavía no cambió código. Al integrar T9, el `Kyra.app` de prueba.
+- **L43 (2026-12-16, autor, verbatim):** "Si, me parece algo bien, pero que no sólo se marque archivo por archivo, sino que se marque todo de una vez". Responde a la propuesta de L41: la revisión se queda hasta marcarla como leída. Agrega S12 y T7b, antes de T8, en `FEATURE-Kyra_review_until_read`, creada desde la rama de T7.
+- **Siguiente paso:** T7b. Antes de T8, preguntar al autor si la revisión también aparece cuando hay un `.md` para leer y todavía no cambió código. Al integrar T9, el `Kyra.app` de prueba.
