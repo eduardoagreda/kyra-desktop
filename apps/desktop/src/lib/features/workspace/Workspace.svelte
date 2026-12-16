@@ -42,7 +42,9 @@
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import SettingsDialog from "../settings/SettingsDialog.svelte";
+  import { hasCode } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
+  import type { Pane } from "../review/layout";
   import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
   import { createReview, realTimers } from "../review/review";
@@ -52,6 +54,7 @@
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import FolderInput from "./FolderInput.svelte";
+  import Stage from "./Stage.svelte";
   import { startAutoRefresh, type Visibility } from "./autorefresh";
   import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
@@ -226,6 +229,15 @@
 
   // One is enough: `mountedSessions` gives the lane on screen or nothing.
   let terminal = $state<Terminal>();
+  /** "One at a time": the pane each lane shows; a lane the user did not touch shows its terminal. */
+  let panes = $state<Record<string, Pane>>({});
+  async function pickPane(pane: Pane) {
+    if (shown === null) return;
+    panes = { ...panes, [shown]: pane };
+    if (pane !== "terminal") return;
+    await tick();
+    terminal?.focus();
+  }
   function toggleReview() {
     if (onScreen.toggle(space.area !== null)) layout.announce();
     void recoverFocus();
@@ -343,34 +355,51 @@
   </aside>
 
   <section>
-    {#if shown !== null && space.area}
-      <div class="review">
-        {#key shown}
-          <ReviewArea
-            review={space.area}
-            failed={failedLaneId === shown}
-            onOpen={(path) => void review.openFile(path)}
-            onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
-            onFocusLost={() => terminal?.focus()}
-            onMark={() => review.mark()}
-            onOpenDoc={(path) => void review.openDoc(path)}
-            onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
-            onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
-            loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
+    <Stage
+      layout={prefs.reviewLayout}
+      sizes={{ docsShare: prefs.docsShare, terminalStripPx: prefs.terminalStripPx }}
+      reviewing={shown !== null && space.area !== null}
+      hasCode={space.area !== null && hasCode(space.area)}
+      chosen={shown === null ? undefined : panes[shown]}
+      onPane={pickPane}
+      onSizes={changePreferences}
+    >
+      {#snippet reviewArea(view)}
+        {#if shown !== null && space.area}
+          {#key shown}
+            <ReviewArea
+              review={space.area}
+              failed={failedLaneId === shown}
+              onOpen={(path) => void review.openFile(path)}
+              onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
+              onFocusLost={() => terminal?.focus()}
+              onMark={() => review.mark()}
+              onOpenDoc={(path) => void review.openDoc(path)}
+              onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
+              onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
+              loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
+              stacked={view.stacked}
+              pane={view.pane}
+              docsShare={view.docsShare}
+              onDocsShare={view.onDocsShare}
+              onDocsShareEnd={view.onDocsShareEnd}
+            />
+          {/key}
+        {/if}
+      {/snippet}
+      {#snippet terminals()}
+        {#each mountedSessions(current.view) as sessionId (sessionId)}
+          <Terminal
+            bind:this={terminal}
+            {sessionId}
+            exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
+            onExited={(code) => workspace.exited(sessionId, code)}
           />
-        {/key}
-      </div>
-    {/if}
-    {#each mountedSessions(current.view) as sessionId (sessionId)}
-      <Terminal
-        bind:this={terminal}
-        {sessionId}
-        exited={lanes.find((l) => l.id === sessionId)?.status !== "running"}
-        onExited={(code) => workspace.exited(sessionId, code)}
-      />
-    {:else}
-      <p class="empty">Open a terminal, or pick a session from the list.</p>
-    {/each}
+        {:else}
+          <p class="empty">Open a terminal, or pick a session from the list.</p>
+        {/each}
+      {/snippet}
+    </Stage>
     <!-- Always there: a screen reader only tells what changes in it. -->
     <div class="notice" role="status">{#if space.notice}<p>{space.notice}</p>{/if}</div>
   </section>
@@ -459,16 +488,6 @@
   section > :global(*) {
     flex: 1;
     min-height: 0;
-  }
-  .review {
-    display: grid;
-  }
-  /* 136 px of rows (8 of 17 px, or 9 of the 15 px they have now) and the 4 px around them in Terminal.svelte.
-     Only its height changes: it is the same terminal, still connected. */
-  .review + :global(.terminal) {
-    flex: none;
-    height: calc(136px + 2 * 4px);
-    border-top: 1px solid var(--k-border);
   }
   /* Over the terminal, and over the layers xterm has. */
   .notice {
