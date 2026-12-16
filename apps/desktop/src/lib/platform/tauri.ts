@@ -70,6 +70,13 @@ export const TOGGLE_REVIEW_EVENT = "toggle-review";
 export const onToggleReview = (handler: () => void): Promise<UnlistenFn> =>
   listen(TOGGLE_REVIEW_EVENT, () => handler());
 
+/** The app menu's Settings… item (Cmd+,) emits this. */
+export const OPEN_SETTINGS_EVENT = "open-settings";
+
+/** Calls `handler` on every Cmd+,; resolves to the function that stops listening. */
+export const onOpenSettings = (handler: () => void): Promise<UnlistenFn> =>
+  listen(OPEN_SETTINGS_EVENT, () => handler());
+
 /** The backend found the session service gone and started a new one; earlier sessions are lost. */
 export const DAEMON_RESTARTED_EVENT = "daemon-restarted";
 

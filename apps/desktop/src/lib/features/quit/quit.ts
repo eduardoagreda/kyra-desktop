@@ -1,9 +1,8 @@
 // Cmd+Q: ask (unless told not to), stop the agents when chosen, then exit. Tauri is injected, so every
 // path is testable; the dialog component only renders `QuitDialogState` and forwards the choice.
 
-import type { AgentInfo, Preferences } from "../../platform/protocol";
-
-export const DEFAULT_PREFERENCES: Preferences = { confirmQuit: true, stopAgents: true };
+import { DEFAULT_PREFERENCES, type PreferencesStore } from "../../platform/preferences";
+import type { AgentInfo } from "../../platform/protocol";
 
 export type QuitDialogState = { agents: AgentInfo[] };
 export type QuitChoice = { stopAgents: boolean; dontAsk: boolean };
@@ -12,8 +11,8 @@ export type QuitDeps = {
   agents: () => Promise<AgentInfo[]>;
   stop: (sessionId: string) => Promise<void>;
   exit: () => Promise<void>;
-  load: () => Promise<Preferences>;
-  save: (preferences: Preferences) => Promise<void>;
+  /** Shared with the settings dialog: saving the quit choice must not drop the other preferences. */
+  preferences: Pick<PreferencesStore, "get" | "update">;
   /** Opens the dialog, or closes it with `null`. */
   show: (dialog: QuitDialogState | null) => void;
   notify: (message: string) => void;
@@ -63,7 +62,7 @@ export function createQuitFlow(deps: QuitDeps) {
     async requested() {
       if (phase !== "idle") return;
       phase = "asking";
-      const preferences = await deps.load().catch(() => DEFAULT_PREFERENCES);
+      const preferences = await deps.preferences.get().catch(() => DEFAULT_PREFERENCES);
       agents = await deps.agents().catch((cause) => {
         deps.notify(`listing the agents: ${describe(cause)}`);
         return [];
@@ -77,8 +76,8 @@ export function createQuitFlow(deps: QuitDeps) {
       if (phase !== "asking") return;
       deps.show(null);
       if (choice.dontAsk) {
-        await deps
-          .save({ confirmQuit: false, stopAgents: choice.stopAgents })
+        await deps.preferences
+          .update({ confirmQuit: false, stopAgents: choice.stopAgents })
           .catch((cause) => deps.notify(`saving the quit preference: ${describe(cause)}`));
       }
       await finish(choice.stopAgents);
