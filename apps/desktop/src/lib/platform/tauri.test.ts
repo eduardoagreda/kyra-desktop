@@ -16,6 +16,7 @@ const {
   FOCUS_FOLDER_EVENT,
   DAEMON_RESTARTED_EVENT,
   CommandRefused,
+  OPEN_SETTINGS_EVENT,
   QUIT_REQUESTED_EVENT,
   TOGGLE_REVIEW_EVENT,
   agentStop,
@@ -24,6 +25,7 @@ const {
   onNewTerminal,
   onFocusFolder,
   onDaemonRestarted,
+  onOpenSettings,
   onQuitRequested,
   onToggleReview,
   preferencesSave,
@@ -58,11 +60,34 @@ describe("quit wiring", () => {
   it("the agent and preference commands carry their arguments by the backend's names", async () => {
     invoke.mockResolvedValue(undefined);
     await agentStop("s1");
-    await preferencesSave({ confirmQuit: false, stopAgents: true });
+    const preferences = {
+      confirmQuit: false,
+      stopAgents: true,
+      reviewLayout: "one-at-a-time" as const,
+      docsShare: 0.5,
+      terminalStripPx: 200,
+    };
+    await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([
       ["agent_stop", { id: "s1" }],
-      ["preferences_save", { preferences: { confirmQuit: false, stopAgents: true } }],
+      ["preferences_save", { preferences }],
     ]);
+  });
+});
+
+describe("onOpenSettings", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+  });
+
+  it("listens to the menu's open-settings event and sends no command of its own", async () => {
+    let opened = 0;
+    await onOpenSettings(() => opened++);
+    listeners.get(OPEN_SETTINGS_EVENT)!();
+    expect(OPEN_SETTINGS_EVENT).toBe("open-settings");
+    expect(opened).toBe(1);
+    expect(invoke).toHaveBeenCalledTimes(0);
   });
 });
 

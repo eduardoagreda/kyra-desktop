@@ -33,6 +33,7 @@
     worktreeMemoryLoad,
     worktreeMemorySave,
   } from "../../platform/tauri";
+  import { createPreferences } from "../../platform/preferences";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
   import { laneTitle } from "../lanes/place";
@@ -180,13 +181,13 @@
     if (id !== undefined) void workspace.confirmClose(id);
   }
 
+  const preferences = createPreferences({ load: preferencesLoad, save: preferencesSave });
   let quitDialog = $state<QuitDialogState | null>(null);
   const quit = createQuitFlow({
     agents: agentSummary,
     stop: agentStop,
     exit: appQuit,
-    load: preferencesLoad,
-    save: preferencesSave,
+    preferences,
     show: (dialog) => (quitDialog = dialog),
     notify: toasts.push,
   });

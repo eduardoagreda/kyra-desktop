@@ -51,5 +51,15 @@ export type AttachEvent =
 
 export type Defaults = { shell: string; home: string };
 
-/** What Cmd+Q does, from the app's own preferences file. */
-export type Preferences = { confirmQuit: boolean; stopAgents: boolean };
+export type ReviewLayout = "side-by-side" | "one-at-a-time";
+
+/** What Cmd+Q does and how the review is laid out, from the app's own preferences file. */
+export type Preferences = {
+  confirmQuit: boolean;
+  stopAgents: boolean;
+  reviewLayout: ReviewLayout;
+  /** The share of the review's width that the document has, beside the code. */
+  docsShare: number;
+  /** The height of the terminal's strip under the review, in px. */
+  terminalStripPx: number;
+};
