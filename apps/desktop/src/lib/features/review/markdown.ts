@@ -62,6 +62,20 @@ md.core.ruler.after("inline", "task_lists", ({ tokens, Token }) => {
   }
 });
 
+// The pane is too narrow for the columns of a table: each row is drawn as a card, and each cell says its column.
+md.core.ruler.after("inline", "column_labels", ({ tokens, md, env }) => {
+  let labels: string[] = [];
+  let column = 0;
+  tokens.forEach((token, i) => {
+    if (token.type === "thead_open") labels = [];
+    else if (token.type === "tr_open") column = 0;
+    else if (token.type === "th_open") labels.push(md.renderer.renderInlineAsText(tokens[i + 1].children ?? [], md.options, env));
+    else if (token.type === "td_open") token.attrSet("data-label", labels[column++] ?? "");
+  });
+});
+md.renderer.rules.td_open = (tokens, idx, options, _env, self) => `${self.renderToken(tokens, idx, options)}<div class="value">`;
+md.renderer.rules.td_close = (tokens, idx, options, _env, self) => `</div>${self.renderToken(tokens, idx, options)}`;
+
 const eol = (text: string) => text.replace(/\r\n?/g, "\n");
 
 type Group = { tokens: Token[]; lines: [number, number] | null };
