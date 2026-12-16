@@ -17,13 +17,13 @@ Rama: `FEATURE-Kyra_linux` desde `main`. Entrega: merge local a `main`, sin push
 
 | ID | Specs | Qué | Riesgo | Ruta | Estado | Commit |
 |---|---|---|---|---|---|---|
-| L1 | S1 | Ubuntu de prueba y primera compilación: qué falla de verdad | none | inline | en curso | |
-| L2 | S2 | Procesos desde `/proc` | item 4 (a qué procesos se les manda una señal) | inline | pendiente | |
-| L3 | S3 | Enlaces, git y carpetas | none | inline | pendiente | |
-| L4 | S4 | Atajos | item 3 | inline | escrita; falta verla en Linux | |
-| L5 | S5 | Vigilancia con inotify | item 4 | inline | pendiente | |
-| L6 | S6 | Paquete para Arch (`PKGBUILD`) | item 5 | inline | pendiente | |
-| L7 | S1, S7 | Prueba en pantalla en Linux y suite en macOS | none | inline | pendiente | |
+| L1 | S1 | Ubuntu de prueba y primera compilación: qué falla de verdad | none | inline | hecha | `2848416` |
+| L2 | S2 | Procesos desde `/proc` | item 4 (a qué procesos se les manda una señal) | inline | hecha | `07ca45a` |
+| L3 | S3 | Enlaces, git y carpetas | none | inline | hecha | `07ca45a`, `3ea91c9` |
+| L4 | S4 | Atajos | item 3 | inline | hecha; vista en Arch con Wayland | `81656b5` |
+| L5 | S5 | Vigilancia con inotify | item 4 | inline | hecha | `7409728` |
+| L6 | S6 | Paquete para Arch (`PKGBUILD`) | item 5 | inline | hecha; paquete entregado al compañero | `6771622`, `4438579` |
+| L7 | S1, S7 | Prueba en pantalla en Linux y suite en macOS | none | inline | en curso: falta la respuesta del compañero | |
 
 ## Log
 
@@ -33,4 +33,6 @@ Rama: `FEATURE-Kyra_linux` desde `main`. Entrega: merge local a `main`, sin push
 - **L4 (2026-12-16, autor, verbatim):** "Sí, vamos con Ctrl+Shift en Linux" y "Y que queden igual en mi mac". El menú de Linux no lleva Undo, Redo ni Minimize: GTK tomaría Ctrl+Z, Ctrl+Y y Ctrl+M de la terminal.
 - **L5 (2026-12-16, autor, verbatim):** "Porque no lo voy a probar yo, se lo compartiré a un compañero que usa linux yo tengo la Mac". Corrige L2: el equipo con Garuda es del compañero. Se comparte el archivo y no el repo.
 - **L6 (2026-12-16):** en Linux la vigilancia avisaba también de cada lectura, y la revisión se habría recargado sin fin: corregido. `core.precomposeunicode` de un repo copiado de un Mac se obedecía en Linux: corregido (RED y GREEN en Ubuntu). Sin explicar aún: `a_clone_without_all_its_history_is_never_completed` falla con git 2.43; falta correrla con git 2.56.
-- **Siguiente paso:** compilar en Ubuntu y anotar lo que falla.
+- **L7 (2026-12-16):** visto en pantalla en Arch x86_64 con sway: carpetas, terminal, acentos, revisión, documento, mermaid y todos los atajos. Con 42.000 carpetas en `node_modules`, la vigilancia arranca en 0,9 s, suma 22 MB y avisa de un cambio en 0,3 s. Sin probar: AltGr y teclas muertas, y un Hyprland real.
+- **L8 (2026-12-16):** RDD (554 líneas) aprobada. Sus tres avisos, corregidos: git se busca también en `PATH`, abrir un enlace no espera a que se cierre el navegador, y el paquete se arma desde el commit actual. El paquete `r305` que el autor ya compartió es anterior a esos arreglos y a T10, T11 y T12.
+- **Siguiente paso:** la respuesta del compañero; después, un paquete nuevo con todo.
