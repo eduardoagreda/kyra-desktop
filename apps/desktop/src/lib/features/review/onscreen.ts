@@ -1,5 +1,5 @@
-// Which lane's review is on screen and which checkout it reviews: the one around the lane's folder, asked again when
-// the lane moves. The backend is injected, so every order of answers is testable.
+// Which lane's review is on screen and which checkout it reviews: the one `rootOf` says of the repo around the lane's
+// folder, asked again when the lane moves. The backend is injected, so every order of answers is testable.
 
 import type { Repo } from "../../platform/review";
 import type { createReview, DocPlace } from "./review";
@@ -15,11 +15,17 @@ export function createOnScreen(
   review: ReturnType<typeof createReview>,
   onFailure: (laneId: string | null) => void,
   onLooking: (laneId: string | null) => void,
+  /** The checkout of `repo` that `laneId` reviews; by default the one its terminal is in. */
+  rootOf: (laneId: string, repo: Repo) => string = (_, repo) => repo.current.root,
 ) {
   let lane: LanePlace | null = null;
   let isVisible = true;
-  /** The last answer about each lane: the folder it was about and the checkout there. */
-  const answers = new Map<string, { folder: string | null; root: string | null }>();
+  /** The last answer about each lane: the folder it was about and the repo there. */
+  const answers = new Map<string, { folder: string | null; repo: Repo | null }>();
+  const rootOfAnswer = (id: string) => {
+    const repo = answers.get(id)?.repo;
+    return repo ? rootOf(id, repo) : null;
+  };
   let asking: LanePlace | null = null;
   let looking: string | null = null;
 
@@ -33,16 +39,15 @@ export function createOnScreen(
     if (asking?.id === id && asking.folder === folder) return;
     const question = (asking = { id, folder });
     // With no earlier answer nothing is on screen yet, so there is nothing that could be taken for this checkout's.
-    setLooking(answers.get(id)?.root ? id : null);
+    setLooking(rootOfAnswer(id) ? id : null);
     try {
       const [repo] = await repos([folder]);
       if (asking !== question) return;
       asking = null;
       setLooking(null);
-      const root = repo?.current.root ?? null;
-      answers.set(id, { folder, root });
+      answers.set(id, { folder, repo });
       onFailure(null);
-      review.show(id, root);
+      review.show(id, rootOfAnswer(id));
     } catch (error) {
       if (asking !== question) return;
       asking = null;
@@ -60,7 +65,7 @@ export function createOnScreen(
       return review.show(null, null);
     }
     const last = answers.get(lane.id);
-    const root = last?.root ?? null;
+    const root = rootOfAnswer(lane.id);
     // While there is no checkout to show, no lane is on screen: without a root the review would say there is no repo.
     review.show(root === null ? null : lane.id, root);
     if (root === null || last?.folder !== lane.folder) return void (isVisible && ask(lane));
@@ -84,6 +89,15 @@ export function createOnScreen(
       if (lane && !review.state().lanes[lane.id]) review.toggle(lane.id);
       sync();
     },
+
+    /** The repos around the folders of lanes, learned some other way: they stand for asking, and for what changed since. */
+    seen(found: { id: string; folder: string; repo: Repo }[]) {
+      for (const { id, folder, repo } of found) answers.set(id, { folder, repo });
+      sync();
+    },
+
+    /** What decides the checkout of a lane changed. */
+    refresh: sync,
 
     /** Nothing is asked or watched while nobody can see the window. */
     visible(value: boolean) {

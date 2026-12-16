@@ -137,3 +137,12 @@ test("a running lane takes the new listing's place as is, even when it says noth
   s = lanesReducer(s, { kind: "listed", sessions: [info("a")] });
   expect(s.lanes[0].liveCwd).toBeNull();
 });
+
+test("no listing has come until one does, and forgetting a lane does not undo it", () => {
+  expect(initialLanes.listed).toBe(false);
+  let s = lanesReducer(initialLanes, { kind: "created", info: info("a") });
+  expect(s.listed).toBe(false);
+  s = lanesReducer(s, { kind: "listed", sessions: [info("a")] });
+  s = lanesReducer(s, { kind: "forgotten", id: "a" });
+  expect(s.listed).toBe(true);
+});

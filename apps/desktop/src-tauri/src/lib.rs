@@ -5,9 +5,13 @@ pub mod daemon;
 pub mod lifecycle;
 pub mod menu;
 pub mod review;
+pub mod worktree_memory;
 
 use commands::session::{self, AppState};
-use commands::{agents, defaults, preferences, quit, review as review_commands, suggest};
+use commands::{
+    agents, defaults, preferences, quit, review as review_commands, suggest,
+    worktree_memory as worktree_memory_commands,
+};
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, RunEvent};
@@ -55,6 +59,8 @@ pub fn run() {
             agents::agent_stop,
             preferences::preferences_load,
             preferences::preferences_save,
+            worktree_memory_commands::worktree_memory_load,
+            worktree_memory_commands::worktree_memory_save,
             quit::app_quit,
             review_commands::review_repos,
             review_commands::review_changes,
