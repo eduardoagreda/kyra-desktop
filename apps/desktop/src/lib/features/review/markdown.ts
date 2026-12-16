@@ -144,7 +144,8 @@ export function renderBlocks(text: string, before: string | null): Block[] {
 
 /** Where the block `index` of `before` is in `after`: the nearest one with the same content, else the same number. */
 export function samePlace(before: Block[], after: Block[], index: number): number {
-  const content = (block: Block | undefined) => block?.html.replace(/ class="changed"/g, "");
+  // Its source, without which one it is: the HTML also says whether it changed.
+  const content = (block: Block | undefined) => block?.key.slice(block.key.indexOf(" "));
   const wanted = content(before[index]);
   for (let away = 0; away < Math.max(before.length, after.length); away++) {
     for (const at of [index - away, index + away]) if (after[at] && content(after[at]) === wanted) return at;
