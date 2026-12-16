@@ -7,19 +7,20 @@ afterEach(() => void vi.useRealTimers());
 
 const entry = { path: "a", oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1" } as const;
 const lane = (files: number | null, over: Partial<LaneReview> = {}): LaneReview => ({
-  open: true, root: "/r", file: null, unseen: [], problem: null, loading: false,
+  open: true, root: "/r", file: null, unseen: [], problem: null, loading: false, answered: true,
   changes: files === null ? null : { base: { commit: "c", label: null }, files: Array(files).fill(entry) },
   ...over,
 });
 const code = lane(1);
 const none = lane(0);
-const pending = lane(null, { loading: true });
+const pending = lane(null, { loading: true, answered: false });
 
 function harness() {
   const seen: Space[] = [];
-  const space = createSpace((next) => seen.push(next));
+  const left: string[] = [];
+  const space = createSpace((next) => seen.push(next), (id) => left.push(id));
   return {
-    ...space,
+    ...space, left,
     now: () => seen.at(-1) ?? { area: null, notice: null },
     /** How many times the area came or went: each one resizes the terminal. */
     resizes: () => seen.filter(({ area }, i) => (area === null) !== ((seen[i - 1]?.area ?? null) === null)).length,
@@ -55,11 +56,40 @@ test("changes made and undone quickly resize the terminal once", () => {
   expect(h.resizes()).toBe(1);
 });
 
+test("changes remembered from before show at once, and go at once if the first answer is that there are none", () => {
+  const h = harness();
+  const remembered = lane(1, { answered: false });
+  h.update("a", remembered, false);
+  expect(h.now().area).toBe(remembered);
+  h.update("a", none, false);
+  expect([h.now().area, h.left]).toEqual([null, ["a"]]);
+});
+
+test("asked for with changes remembered that are gone, the review says so once it is known", () => {
+  const h = harness();
+  h.update("a", lane(1, { answered: false }), false);
+  h.announce();
+  expect(h.now().notice).toBeNull();
+  h.update("a", none, false);
+  expect(h.now()).toEqual({ area: null, notice: "No changes" });
+});
+
+test("the area stays while a new checkout has not answered, even if it was about to go", () => {
+  const h = harness();
+  h.update("a", code, false);
+  h.update("a", none, false);
+  h.update("a", pending, false);
+  vi.advanceTimersByTime(SETTLE_MS * 3);
+  expect(h.now().area).toBe(code);
+  h.update("a", { ...code }, false);
+  expect(h.resizes()).toBe(1);
+});
+
 test("another lane gets its own layout at once", () => {
   const h = harness();
   h.update("a", code, false);
   h.update("b", none, false);
-  expect(h.now().area).toBeNull();
+  expect([h.now().area, h.left]).toEqual([null, ["a"]]);
   h.update("a", code, false);
   expect(h.now().area).toBe(code);
   vi.advanceTimersByTime(SETTLE_MS);
@@ -69,10 +99,10 @@ test("another lane gets its own layout at once", () => {
 test.each([
   ["No changes", none, false],
   ["Not a git repository", lane(null, { root: null, problem: "Not a git repository" }), false],
-  ["Could not read the changes. Kyra will try again.", lane(null), true],
+  ["Could not read the changes. Kyra will try again.", pending, true],
 ])("turning the review on with nothing to show says '%s' for a moment, once it is known", (message, review, failed) => {
   const h = harness();
-  h.update("a", pending, false);
+  h.update("a", { ...review, answered: false }, false);
   h.announce();
   vi.advanceTimersByTime(NOTICE_MS * 2);
   expect(h.now().notice).toBeNull();

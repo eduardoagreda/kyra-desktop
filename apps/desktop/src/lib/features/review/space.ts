@@ -11,12 +11,18 @@ export const NOTICE_MS = 2000;
 /** `area`: the review to draw, or null for a terminal at full size. */
 export type Space = { area: LaneReview | null; notice: string | null };
 
-export function createSpace(onChange: (space: Space) => void, timers: ReviewTimers = realTimers) {
+/** `onLeft` gets the lane whose review was on screen and is not any more. */
+export function createSpace(
+  onChange: (space: Space) => void,
+  onLeft: (laneId: string) => void,
+  timers: ReviewTimers = realTimers,
+) {
   let space: Space = { area: null, notice: null };
   let laneId: string | null = null;
   let review: LaneReview | null = null;
   let failed = false;
-  /** The user turned the review on and has not been told yet, or not for long enough. */
+  let answered = false;
+  /** The user asked for the review and has not been told yet, or not for long enough. */
   let announcing = false;
   let settling: unknown;
   let telling: unknown;
@@ -27,16 +33,23 @@ export function createSpace(onChange: (space: Space) => void, timers: ReviewTime
 
   function set(next: Space) {
     if (next.area === space.area && next.notice === space.notice) return;
+    const left = space.area !== null && next.area === null;
     space = next;
+    if (left) onLeft(laneId!);
     onChange(space);
   }
 
   function sync() {
     const code = review && hasCode(review) ? review : null;
+    const isFirstAnswer = !answered && review?.answered;
+    answered = review?.answered ?? false;
     let { area } = space;
-    if (code || !review) {
+    if (code || !review || isFirstAnswer) {
       settling = stop(settling);
       area = code;
+    } else if (!answered) {
+      // Another checkout, not read yet: it may have changes too.
+      settling = stop(settling);
     } else if (area && settling === undefined) {
       settling = timers.setTimer(() => {
         settling = undefined;
@@ -44,8 +57,9 @@ export function createSpace(onChange: (space: Space) => void, timers: ReviewTime
       }, SETTLE_MS);
     }
 
-    if (code || !review) announcing = false;
-    const notice = announcing && review ? (problemOf(review, failed) ?? (review.changes && "No changes")) : null;
+    if ((code && answered) || !review) announcing = false;
+    const isKnown = announcing && !code && (answered || failed);
+    const notice = isKnown && review ? (problemOf(review, failed) ?? "No changes") : null;
     if (notice === null) telling = stop(telling);
     else telling ??= timers.setTimer(() => {
       announcing = false;
@@ -67,7 +81,7 @@ export function createSpace(onChange: (space: Space) => void, timers: ReviewTime
       sync();
     },
 
-    /** The user turned the review on: if there is nothing to show, it says so as soon as it is known. */
+    /** The user asked for the review: if there is nothing to show, it says so as soon as it is known. */
     announce() {
       announcing = true;
       telling = stop(telling);
