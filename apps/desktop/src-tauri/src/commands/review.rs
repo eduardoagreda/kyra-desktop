@@ -283,7 +283,7 @@ pub fn web_url(url: &str) -> Result<&str> {
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
-    if host.is_empty() {
+    if host.is_empty() || host.starts_with(':') {
         bail!("the address has no host");
     }
     Ok(url)

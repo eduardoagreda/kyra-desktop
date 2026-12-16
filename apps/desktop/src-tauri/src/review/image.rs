@@ -110,6 +110,7 @@ fn is_svg(bytes: &[u8]) -> bool {
         return false;
     };
     let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut doctype = false;
     loop {
         rest = rest.trim_start();
         let skipped = if rest.starts_with("<?") {
@@ -120,11 +121,12 @@ fn is_svg(bytes: &[u8]) -> bool {
             .get(..9)
             .is_some_and(|head| head.eq_ignore_ascii_case("<!DOCTYPE"))
         {
-            // An internal subset has its own `>`s.
-            match (rest.find('['), rest.find('>')) {
-                (Some(open), Some(close)) if open < close => rest.find("]>").map(|end| end + 2),
-                (_, close) => close.map(|end| end + 1),
+            // One is enough, and a file made of them would be searched to its end for each.
+            if doctype {
+                return false;
             }
+            doctype = true;
+            doctype_end(rest)
         } else {
             break;
         };
@@ -136,6 +138,18 @@ fn is_svg(bytes: &[u8]) -> bool {
     rest.strip_prefix("<svg")
         .and_then(|after| after.chars().next())
         .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, '>' | '/'))
+}
+
+/// Where the doctype `text` starts with ends. An internal subset, in brackets, has its own `>`s.
+fn doctype_end(text: &str) -> Option<usize> {
+    let close = text.find('>')?;
+    if !text[..close].contains('[') {
+        return Some(close + 1);
+    }
+    text.match_indices(']').find_map(|(at, _)| {
+        let after = text[at + 1..].trim_start();
+        after.starts_with('>').then(|| text.len() - after.len() + 1)
+    })
 }
 
 fn base64(bytes: &[u8]) -> String {

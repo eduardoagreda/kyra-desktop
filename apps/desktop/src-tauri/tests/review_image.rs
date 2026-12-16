@@ -191,6 +191,7 @@ fn only_http_and_https_open_in_the_browser() {
         "https://example.com/a?b=c#d",
         "HTTPS://Example.com/x",
         "http://localhost:3000",
+        "http://[::1]:3000/",
     ] {
         assert_eq!(web_url(good).unwrap(), good);
     }
@@ -216,7 +217,26 @@ fn only_http_and_https_open_in_the_browser() {
         "http://example.com\0",
         "http://example.com/\u{7f}",
         "http://@/",
+        "http://:80/",
+        "https://user@:443",
     ] {
         assert!(web_url(bad).is_err(), "{bad:?} should be refused");
     }
+}
+
+#[test]
+fn a_doctype_may_have_a_subset_with_a_blank_before_its_end() {
+    let repo = TestRepo::new();
+    let subset = "<!DOCTYPE svg [\n<!ENTITY a \"]\">\n]\n>\n<svg></svg>";
+    repo.write("docs/a.svg", subset);
+    assert!(shown(repo.path(), "docs/a.md", "a.svg").is_some());
+}
+
+#[test]
+fn a_file_of_nothing_but_doctypes_is_refused_at_once() {
+    let repo = TestRepo::new();
+    repo.write("docs/a.svg", "<!DOCTYPE>".repeat(200_000));
+    let start = std::time::Instant::now();
+    assert_eq!(shown(repo.path(), "docs/a.md", "a.svg"), None);
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
 }
