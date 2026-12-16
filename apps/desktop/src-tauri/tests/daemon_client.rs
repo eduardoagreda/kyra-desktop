@@ -36,6 +36,15 @@ fn connect_or_spawn_starts_the_daemon_when_none_runs() {
 }
 
 #[test]
+fn the_serving_pid_is_the_daemon_this_client_started() {
+    let mut cleanup = Cleanup::new();
+    let client = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin()).expect("spawn");
+    cleanup.pids.extend(client.spawned_pid());
+    let spawned = client.spawned_pid().expect("started by us");
+    assert_eq!(client.serving_pid(), i32::try_from(spawned).ok());
+}
+
+#[test]
 fn connect_or_spawn_reuses_a_running_daemon() {
     let mut cleanup = Cleanup::new();
     let first = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin()).expect("first");
