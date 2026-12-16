@@ -46,8 +46,10 @@ export function createOnScreen(
     const root = last?.root ?? null;
     // While there is no checkout to show, no lane is on screen: without a root the review would say there is no repo.
     review.show(root === null ? null : lane.id, root);
-    if (root === null || last?.folder !== lane.folder) void ask(lane);
-    else asking = null;
+    if (root === null || last?.folder !== lane.folder) return void ask(lane);
+    asking = null;
+    // A lookup may have failed in another folder, before the lane came back.
+    onFailure(null);
   }
 
   return {
