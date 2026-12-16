@@ -5,6 +5,7 @@ pub mod docs;
 pub mod file;
 pub mod git;
 pub mod image;
+pub mod in_main;
 pub mod reviewed;
 pub mod watch;
 

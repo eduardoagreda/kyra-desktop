@@ -175,7 +175,7 @@ test("an offered follow waits for the author; accepting it switches the lane tha
   let toAccept: (laneId: string, c: Checkout) => void = () => {};
   const review = createReview(
     {
-      changes: async () => changes, file: async () => view, mark: async () => {}, watch: async () => {},
+      changes: async () => changes, file: async () => view, inMain: async () => null, mark: async () => {}, watch: async () => {},
       unwatch: async () => {}, docs: async () => [], doc: async () => ({ text: "", before: null, against: null }),
       forget: async () => {},
     },
