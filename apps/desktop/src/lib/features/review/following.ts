@@ -50,13 +50,15 @@ const nameOf = (checkout: Checkout | undefined) => checkout?.name ?? "main check
 
 export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
   let memory = emptyMemory();
-  let saved: WorktreeMemory | null = null;
+  /** What is on disk may not be what should be: after a change, or a save that failed. */
+  let dirty = false;
   /** `loading`: nothing is planned or saved, an empty memory would make every repo new. `unsaved`: it could not be read, so what is written would erase it. */
   let status: "loading" | "ready" | "unsaved" = "loading";
   let snapshot: FollowSnapshot | null = null;
   let isVisible = true;
-  /** Listings are numbered when asked; an answer of an older one is dropped. */
-  let issued = 0;
+  /** One call at a time, or with a slow disk each would be out of date before it answers; `again`: one more after it. */
+  let asking = false;
+  let again = false;
   let saving: Promise<void> | null = null;
   const seenRepos = new Map<string, { folder: string; repo: Repo }>();
   const fresh = new Map<string, Set<string>>();
@@ -67,7 +69,7 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
 
   /** `laneId` was given a checkout: what was waiting or said about the one before is over. */
   function settle(laneId: string) {
-    offered.delete(laneId);
+    if (offered.delete(laneId)) dirty = true;
     if (told.delete(laneId)) hooks.removed(laneId, null);
   }
 
@@ -76,22 +78,36 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     return known ? { id, repo: known.repo, hasAgent: false } : null;
   };
 
+  /** As it is saved: a worktree still offered is not known yet, so that it is offered again after a restart. */
+  function toSave(): WorktreeMemory {
+    if (offered.size === 0) return memory;
+    const waiting = new Set(offered.values());
+    const known = Object.entries(memory.known).map(([main, roots]) => [main, roots.filter((root) => !waiting.has(root))]);
+    return { ...memory, known: Object.fromEntries(known) };
+  }
+
   function persist() {
-    if (status !== "ready" || memory === saved || saving) return;
-    const writing = memory;
+    if (status !== "ready" || !dirty || saving) return;
+    dirty = false;
+    let failed = false;
     saving = backend
-      .save(writing)
-      .then(() => void (saved = writing))
-      .catch((error) => console.error("worktree_memory_save failed", error))
+      .save(toSave())
+      .catch((error) => {
+        // The next listing tries again.
+        console.error("worktree_memory_save failed", error);
+        failed = true;
+      })
       .finally(() => {
         saving = null;
-        if (memory !== writing) persist();
+        if (failed) dirty = true;
+        else persist();
       });
   }
 
   function set(next: WorktreeMemory) {
     if (next === memory) return;
     memory = next;
+    dirty = true;
     persist();
   }
 
@@ -102,32 +118,48 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     let next = memory;
     for (const id of Object.keys(memory.choices)) if (!ids.has(id)) next = forgetLane(next, id);
     for (const id of seenRepos.keys()) if (!ids.has(id)) seenRepos.delete(id);
+    for (const id of offered.keys()) if (!ids.has(id) && offered.delete(id)) dirty = true;
     set(next);
   }
 
   async function run() {
     if (status === "loading" || !snapshot) return;
     dropGone();
+    persist();
     if (!isVisible) return;
+    if (asking) {
+      again = true;
+      return;
+    }
     const asked = snapshot.lanes.filter((lane) => lane.running);
     if (asked.length === 0) return;
-    const listing = ++issued;
-    let found: (Repo | null)[];
+    asking = true;
+    again = false;
+    let found: (Repo | null)[] | null = null;
     try {
       found = await backend.repos(asked.map(({ folder }) => folder));
     } catch (error) {
       // Nothing is concluded from a listing that failed: its repos are not repos whose worktrees are gone.
       console.error("review_repos failed", error);
-      return;
     }
-    if (listing !== issued || !snapshot) return;
+    asking = false;
+    if (found) apply(asked, found);
+    if (again) void run();
+  }
 
+  function apply(asked: FollowSnapshot["lanes"], found: (Repo | null)[]) {
+    if (!snapshot) return;
     const now = new Map(snapshot.lanes.map((lane) => [lane.id, lane]));
     const lanes: (FollowLane & { folder: string })[] = [];
     asked.forEach(({ id, folder, foreground }, index) => {
       const repo = found[index];
       // A lane that went away or moved meanwhile is about something else now.
-      if (!repo || now.get(id)?.folder !== folder) return;
+      if (now.get(id)?.folder !== folder) return;
+      if (!repo) {
+        // In the same folder as before it is a repo that could not be read; in another one, the lane left it.
+        if (seenRepos.get(id)?.folder !== folder) seenRepos.delete(id);
+        return;
+      }
       lanes.push({ id, folder, repo, hasAgent: foreground !== null && AGENTS.includes(foreground) });
     });
     for (const { id, folder, repo } of lanes) seenRepos.set(id, { folder, repo });
@@ -139,7 +171,9 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       const checkout = repo.checkouts.find((c) => c.root === root);
       // Something is on screen: it is offered, and the choice waits for the author.
       if (checkout && hooks.offer(laneId, checkout)) {
-        next = setChoice(next, laneId, repo.mainRoot, memory.choices[laneId]?.[repo.mainRoot] ?? null);
+        const before = memory.choices[laneId]?.[repo.mainRoot];
+        const stays = before && repo.checkouts.some((c) => c.root === before.root);
+        next = setChoice(next, laneId, repo.mainRoot, stays ? before : null);
         offered.set(laneId, root);
       } else settle(laneId);
     }
@@ -147,6 +181,7 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       const root = offered.get(id);
       if (root === undefined || repo.checkouts.some((c) => c.root === root)) continue;
       offered.delete(id);
+      dirty = true;
       hooks.offer(id, null);
     }
     for (const { mainRoot, roots } of plan.fresh) fresh.set(mainRoot, new Set([...(fresh.get(mainRoot) ?? []), ...roots]));
@@ -173,7 +208,6 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     async start() {
       try {
         memory = await backend.load();
-        saved = memory;
         status = "ready";
       } catch (error) {
         // Working in memory only: what is written now would erase what could not be read.
@@ -203,9 +237,10 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     pick(laneId: string, root: string | null) {
       const lane = laneOf(laneId);
       if (!lane) return;
-      set(choose(memory, laneId, lane.repo.mainRoot, root));
       fresh.delete(lane.repo.mainRoot);
       settle(laneId);
+      set(choose(memory, laneId, lane.repo.mainRoot, root));
+      persist();
       hooks.offer(laneId, null);
       hooks.refresh();
       hooks.changed();
@@ -215,9 +250,9 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     accept(laneId: string, checkout: Checkout) {
       const lane = laneOf(laneId);
       if (!lane) return;
-      set(setChoice(memory, laneId, lane.repo.mainRoot, { root: checkout.root, by: "kyra" }));
       fresh.get(lane.repo.mainRoot)?.delete(checkout.root);
       settle(laneId);
+      set(setChoice(memory, laneId, lane.repo.mainRoot, { root: checkout.root, by: "kyra" }));
       hooks.refresh();
       hooks.changed();
     },

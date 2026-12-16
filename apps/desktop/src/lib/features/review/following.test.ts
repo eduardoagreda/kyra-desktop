@@ -25,6 +25,7 @@ function harness(options: { load?: WorktreeMemory | Error; offers?: boolean } = 
   const loads: { resolve: (m: WorktreeMemory) => void; reject: (e: Error) => void }[] = [];
   const asked: { folders: string[]; resolve: (r: (Repo | null)[]) => void; reject: (e: Error) => void }[] = [];
   const saves: WorktreeMemory[] = [];
+  const disk = { fails: false };
   const toasts: string[] = [];
   const removed: [string, string][] = [];
   const offers: [string, Checkout | null][] = [];
@@ -40,11 +41,14 @@ function harness(options: { load?: WorktreeMemory | Error; offers?: boolean } = 
     {
       repos: (folders) => new Promise((resolve, reject) => asked.push({ folders, resolve, reject })),
       load: () => new Promise((resolve, reject) => loads.push({ resolve, reject })),
-      save: async (m) => void saves.push(m),
+      save: async (m) => {
+        if (disk.fails) throw new Error("disk full");
+        saves.push(m);
+      },
     },
     hooks,
   );
-  return { following, hooks, loads, asked, saves, toasts, removed, offers };
+  return { following, hooks, loads, asked, saves, disk, toasts, removed, offers };
 }
 const answer = async (h: ReturnType<typeof harness>, repos: (Repo | null)[], index = h.asked.length - 1) => {
   h.asked[index].resolve(repos);
@@ -115,17 +119,6 @@ test("a follow is saved, and a listing with nothing new saves nothing more", asy
   await answer(h, [repoOf("/r-wt")]);
   expect(h.saves).toHaveLength(1);
   expect(h.following.reviewing()).toEqual({ a: "wt" });
-});
-
-test("an answer about an older listing is dropped", async () => {
-  const h = await ready();
-  h.following.update(snap({ a: "claude" }));
-  h.following.update(snap({ a: "claude" }));
-  await answer(h, [repoOf("/r-wt")], 1);
-  expect(h.saves).toHaveLength(1);
-  await answer(h, [repoOf("/r-wt", "/r-other")], 0);
-  expect(h.saves).toHaveLength(1);
-  expect(h.following.memory().known["/r"]).toEqual(["/r", "/r-wt"]);
 });
 
 test("a listing that failed drops nothing", async () => {
@@ -247,4 +240,63 @@ test("what was said of a removed worktree is taken back once the lane reviews an
   await answer(h, [repoOf("/r-new")]);
   expect(h.following.rootOf("a", repoOf("/r-new"))).toBe("/r-new");
   expect(h.removed.at(-1)).toEqual(["a", null]);
+});
+
+test("a save that failed is tried again at the next listing", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: null }));
+  await answer(h, [repoOf("/r-wt")]);
+  h.disk.fails = true;
+  h.following.pick("a", "/r-wt");
+  await tick();
+  const before = h.saves.length;
+  h.disk.fails = false;
+  h.following.update(snap({ a: null }));
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.saves).toHaveLength(before + 1);
+  expect(h.saves.at(-1)!.choices).toEqual({ a: { "/r": { root: "/r-wt", by: "author" } } });
+});
+
+test("one call at a time: an answer slower than the listings still counts, and then it asks once more", async () => {
+  const h = await ready();
+  for (let i = 0; i < 3; i++) h.following.update(snap({ a: "claude" }));
+  expect(h.asked).toHaveLength(1);
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r-wt");
+  expect(h.asked).toHaveLength(2);
+  h.asked[1].reject(new Error("io"));
+  await tick();
+  expect(h.asked).toHaveLength(2);
+});
+
+test("an offer nobody answered is made again after a restart, and an answered one is not", async () => {
+  const h = await ready(known, { offers: true });
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  expect(h.offers).toHaveLength(1);
+  expect((h.saves.at(-1) ?? known).known["/r"]).toEqual(["/r"]);
+  h.following.pick("a", null);
+  await tick();
+  expect(h.saves.at(-1)!.known["/r"]).toEqual(["/r", "/r-wt"]);
+});
+
+test("an offer does not bring back the choice of a worktree removed at the same time", async () => {
+  const before: WorktreeMemory = { known: { "/r": ["/r", "/r-old"] }, choices: { a: { "/r": { root: "/r-old", by: "kyra" } } } };
+  const h = await ready(before, { offers: true });
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-new")]);
+  expect(h.offers).toHaveLength(1);
+  expect(h.following.memory().choices).toEqual({});
+});
+
+test("a lane that left the repo has no picker of it, and one whose repo could not be read keeps it", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: null }));
+  await answer(h, [repoOf("/r-wt")]);
+  h.following.update(snap({ a: null }));
+  await answer(h, [null]);
+  expect(h.following.picker("a")).not.toBeNull();
+  h.following.update({ lanes: [{ id: "a", folder: "/elsewhere", running: true, foreground: null }], listed: true });
+  await answer(h, [null]);
+  expect(h.following.picker("a")).toBeNull();
 });
