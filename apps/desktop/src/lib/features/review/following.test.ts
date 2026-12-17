@@ -424,3 +424,11 @@ test("an answer asked before the lane moved does not take the other repo's new w
   expect(h.following.rootOf("a", repoOf())).toBe("/s-new");
   expect(h.removed).toEqual([]);
 });
+
+test("sent back from a removed checkout, the note names the one the lane reviews now", async () => {
+  const h = await inOther();
+  h.following.accept("a", checkout("/r-wt", "wt"), false);
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt"), other()]);
+  expect(h.removed.at(-1)).toEqual(["a", "Worktree s-wt was removed. Reviewing r · " + repoOf("/r-wt").checkouts[1].name + "."]);
+});

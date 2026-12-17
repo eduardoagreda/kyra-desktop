@@ -235,7 +235,9 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       // One that could not be read is not one whose checkout is gone.
       if (!away || other?.mainRoot !== away.mainRoot || other.checkouts.some((c) => c.root === away.root)) continue;
       next = setAway(next, id, null);
-      left.push({ laneId: id, root: away.root, home: baseName(repo.mainRoot) });
+      const root = reviewedRoot({ id, repo, hasAgent: false }, next);
+      const now = root === repo.mainRoot ? "" : ` · ${nameOf(repo.checkouts.find((c) => c.root === root))}`;
+      left.push({ laneId: id, root: away.root, home: `${baseName(repo.mainRoot)}${now}` });
     }
 
     set(next);
