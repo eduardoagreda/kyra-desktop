@@ -774,8 +774,12 @@ fn input(client: &mut Client, id: &str, text: &str) {
     assert_eq!(client.request(&request), Message::Ok);
 }
 
-/// An interactive shell without rc files, so it runs foreground jobs in their own process group.
+/// An interactive shell without rc files, so it runs foreground jobs in their own process group. Chosen by system and
+/// not by what is installed, so that a failure is the same on every computer.
+#[cfg(target_os = "macos")]
 const SHELL: [&str; 3] = ["/bin/zsh", "-f", "-i"];
+#[cfg(not(target_os = "macos"))]
+const SHELL: [&str; 4] = ["/bin/bash", "--noprofile", "--norc", "-i"];
 
 #[test]
 fn a_shell_that_changes_folder_is_listed_in_its_new_folder() {
@@ -813,8 +817,10 @@ fn a_foreground_program_is_named_and_the_bare_shell_is_not() {
     let bare = list_until(&mut client, "located", |s| s.live_cwd.is_some());
     assert_eq!(bare.foreground, None, "the shell itself at its prompt");
     input(&mut client, &info.id, "sleep 30\n");
-    let busy = list_until(&mut client, "running sleep", |s| s.foreground.is_some());
-    assert_eq!(busy.foreground.as_deref(), Some("sleep"));
+    // A program just started still has the shell's name for an instant, until it takes the shell's place.
+    let busy = list_until(&mut client, "running sleep", |s| {
+        s.foreground.as_deref() == Some("sleep")
+    });
     assert_eq!(
         busy.live_cwd, bare.live_cwd,
         "sleep runs where the shell is"
@@ -846,12 +852,9 @@ fn a_program_run_through_a_symlink_is_named_after_the_symlink() {
     let info = client.create(&SHELL);
     list_until(&mut client, "located", |s| s.live_cwd.is_some());
     input(&mut client, &info.id, &format!("{} 30\n", link.display()));
-    let busy = list_until(&mut client, "running the tool", |s| s.foreground.is_some());
-    assert_eq!(
-        busy.foreground.as_deref(),
-        Some("kyratool"),
-        "the name typed, not the target's"
-    );
+    list_until(&mut client, "named as typed, not as its target", |s| {
+        s.foreground.as_deref() == Some("kyratool")
+    });
     assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
 }
 
