@@ -66,6 +66,8 @@ pub fn run() {
             worktree_memory_commands::worktree_memory_save,
             quit::app_quit,
             review_commands::review_repos,
+            review_commands::review_neighbours,
+            review_commands::review_work,
             review_commands::review_changes,
             review_commands::review_in_main,
             review_commands::review_mark,

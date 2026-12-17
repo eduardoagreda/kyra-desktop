@@ -841,6 +841,13 @@ fn is_gone(error: &io::Error) -> bool {
 }
 
 /// Every path with a change that is not committed: staged, unstaged or untracked.
+/// The files of `root` that are not committed, on disk or deleted from it.
+pub(super) fn uncommitted_files(git: &Git, root: &Path) -> Result<Vec<PathBuf>> {
+    let untracked = untracked_paths(git, root)?;
+    let paths = uncommitted_paths(git, root, &untracked)?;
+    Ok(paths.iter().map(|path| on_disk(root, path)).collect())
+}
+
 fn uncommitted_paths(
     git: &Git,
     root: &Path,
