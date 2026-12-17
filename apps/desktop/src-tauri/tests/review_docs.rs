@@ -112,7 +112,8 @@ fn what_only_main_versions_is_not_a_document_of_the_worktree() {
     repo.commit("main moves on");
     write_aged(&wt, "docs/mine.md", "mine\n", 500);
     let list = listing(&wt);
-    assert_eq!(paths(&list), ["docs/mine.md"]);
+    // The guide is the project's documentation, listed after the lane's own.
+    assert_eq!(paths(&list), ["docs/mine.md", "docs/guide.md"]);
     assert_eq!(entry(&list, "docs/mine.md").source, DocSource::Worktree);
 }
 
@@ -138,8 +139,11 @@ fn the_documents_of_a_repo_inside_this_one_are_left_out() {
     write_aged(&wt, "docs/nested/inner.md", "inner\n", 100);
     fs::write(wt.join("docs/nested/.git"), "gitdir: elsewhere\n").unwrap();
     repo.write("docs/own.md", "own\n");
-    assert_eq!(paths(&listing(&wt)), ["docs/own.md"]);
-    assert_eq!(paths(&listing(repo.path())), ["docs/own.md"]);
+    assert_eq!(paths(&listing(&wt)), ["docs/own.md", "docs/guide.md"]);
+    assert_eq!(
+        paths(&listing(repo.path())),
+        ["docs/own.md", "docs/guide.md"]
+    );
 }
 
 #[test]
@@ -320,6 +324,43 @@ fn a_versioned_doc_compares_with_the_base_and_an_ignored_one_with_its_other_copy
 }
 
 #[test]
+fn a_versioned_doc_read_without_a_base_compares_with_the_usual_base_of_its_checkout() {
+    let repo = project();
+    let wt = repo.worktree("feature");
+    fs::write(wt.join("docs/guide.md"), "# Guide, edited\n").unwrap();
+    let state = ReviewState::default();
+    let root = wt.to_str().unwrap();
+    let none = state
+        .doc(
+            "lane",
+            root,
+            None,
+            "docs/guide.md",
+            None,
+            DocSource::Worktree,
+        )
+        .unwrap();
+    assert_eq!(none.text, "# Guide, edited\n");
+    assert_eq!(none.before.as_deref(), Some("# Guide\n"));
+    assert_eq!(none.against, Some(Against::Base));
+    let base = base_of(&wt);
+    let given = state
+        .doc(
+            "lane",
+            root,
+            Some(&base),
+            "docs/guide.md",
+            None,
+            DocSource::Worktree,
+        )
+        .unwrap();
+    assert_eq!(
+        (given.text, given.before, given.against),
+        (none.text, none.before, none.against)
+    );
+}
+
+#[test]
 fn without_another_copy_it_compares_with_the_text_seen_at_first_open() {
     let repo = project();
     let wt = repo.worktree("feature");
@@ -350,7 +391,7 @@ fn a_document_born_after_the_first_open_is_all_new() {
         .doc(
             "lane",
             wt_text,
-            &base_of(&wt),
+            Some(&base_of(&wt)),
             "odd/born.md",
             None,
             DocSource::Worktree,
@@ -528,7 +569,7 @@ fn baselines_are_kept_per_lane_and_dropped_by_forget() {
             .doc(
                 lane,
                 wt_text,
-                &base,
+                Some(&base),
                 "odd/plan.md",
                 None,
                 DocSource::Worktree,
@@ -559,7 +600,14 @@ fn a_baseline_over_its_cap_is_never_taken_for_a_new_document() {
     state.docs("lane", wt_text).unwrap();
     let before = |path: &str| {
         state
-            .doc("lane", wt_text, &base, path, None, DocSource::Worktree)
+            .doc(
+                "lane",
+                wt_text,
+                Some(&base),
+                path,
+                None,
+                DocSource::Worktree,
+            )
             .unwrap()
             .before
     };
@@ -603,12 +651,40 @@ fn a_document_is_in_one_place_only_by_whether_git_versions_it() {
     listed.sort_unstable();
     assert_eq!(
         listed,
-        ["NOTES.md", "docs/decision.md", "odd/plan.md", "odd/same.md"]
+        [
+            "NOTES.md",
+            "docs/decision.md",
+            "docs/guide.md",
+            "odd/plan.md",
+            "odd/same.md"
+        ]
     );
     for path in ["NOTES.md", "docs/decision.md", "odd/plan.md"] {
         assert!(entry(&list, path).changed, "{path}");
     }
     assert!(!entry(&list, "odd/same.md").changed);
+}
+
+#[test]
+fn the_versioned_documentation_of_the_repo_is_listed_but_never_taken_for_the_lanes() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "# Readme\n");
+    repo.write("SOL/SOL-1234/scope.md", "# Scope\n");
+    repo.write("docs/WIKI.md", "# Wiki\n");
+    repo.write("app.ts", "0\n");
+    repo.commit("base");
+    let wt = repo.worktree("sol-1234");
+    fs::write(wt.join("docs/WIKI.md"), "# Wiki of sol-1234\n").unwrap();
+    fs::write(wt.join("app.ts"), "1\n").unwrap();
+    assert_eq!(code(&wt), ["app.ts", "docs/WIKI.md"]);
+    let list = listing(&wt);
+    for path in ["README.md", "SOL/SOL-1234/scope.md", "docs/WIKI.md"] {
+        let found = entry(&list, path);
+        assert!(!found.changed && found.recent_ms.is_none(), "{path}");
+        assert!(!found.matches || path.contains("1234"), "{path}");
+    }
+    assert!(entry(&list, "SOL/SOL-1234/scope.md").matches);
+    assert_eq!(entry(&list, "docs/WIKI.md").source, DocSource::Worktree);
 }
 
 #[test]

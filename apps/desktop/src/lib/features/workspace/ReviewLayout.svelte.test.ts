@@ -12,6 +12,7 @@ const entry: DocEntry = { path: "plan.md", source: "worktree", matches: true, ch
 const lane = (withCode: boolean): LaneReview => ({
   open: true,
   root: "/r",
+  docRoot: "/r",
   changes: changes(withCode ? [file] : []),
   file: withCode
     ? { file, view: { kind: "text", partial: false, lines: [{ kind: "add", old: null, new: 1, text: "x" }] }, stale: false, scrollTop: 0 }

@@ -54,6 +54,24 @@
         One at a time
       </label>
     </fieldset>
+    <fieldset>
+      <legend>Tree of documents</legend>
+      {#each [["popover", "Over the document, when its name is clicked"], ["beside", "Beside the document"], ["sidebar", "In the left column"]] as const as [value, text] (value)}
+        <label>
+          <input type="radio" name="doc-tree" checked={preferences.docTree === value} onchange={() => onChange({ docTree: value })} />
+          {text}
+        </label>
+      {/each}
+    </fieldset>
+    <fieldset>
+      <legend>What each lane shows</legend>
+      {#each [["icons", "Icons beside its name"], ["line", "A line with icons and names"]] as const as [value, text] (value)}
+        <label>
+          <input type="radio" name="lane-shows" checked={preferences.laneShows === value} onchange={() => onChange({ laneShows: value })} />
+          {text}
+        </label>
+      {/each}
+    </fieldset>
     <label>
       <input type="checkbox" checked={preferences.confirmQuit} onchange={(e) => onChange({ confirmQuit: e.currentTarget.checked })} />
       Ask before quitting

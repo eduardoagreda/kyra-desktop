@@ -20,7 +20,7 @@ const open = (path: string, text: string, over: Partial<OpenDoc> = {}, before: s
   entry: entry(path), view: { text, before, against: before === null ? null : "base" }, scrollTop: 0, chosen: false, ...over,
 });
 const lane = (over: Partial<LaneReview> = {}): LaneReview => ({
-  open: true, root: "/r", changes: null, file: null, unseen: [], problem: null, loading: false, answered: true,
+  open: true, root: "/r", docRoot: "/r", changes: null, file: null, unseen: [], problem: null, loading: false, answered: true,
   docs: [entry("odd/a.md"), entry("odd/b.md")], doc: open("odd/a.md", "# A"), unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
   ...over,
 });
@@ -187,14 +187,39 @@ test("a scroll tells which document and where, and a different document is anoth
   expect(pane().scrollTop).toBe(0);
 });
 
-test("the list marks what is unseen, and picking one opens it", async () => {
-  await change(lane({ unseenDocs: ["odd/b.md"] }));
-  const select = document.querySelector("select")!;
-  expect([...select.options].map((option) => option.textContent)).toEqual(["odd/a.md", "● odd/b.md"]);
-  expect(select.value).toBe("odd/a.md");
-  select.value = "odd/b.md";
-  select.dispatchEvent(new Event("change", { bubbles: true }));
+const toggle = () => document.querySelector<HTMLButtonElement>("button.current")!;
+const treeDocs = () => [...document.querySelectorAll<HTMLButtonElement>(".tree button.doc")];
+
+test("the tree opens over the document, marks what is unseen and what is the lane's, and picking one opens it", async () => {
+  await change(lane({ unseenDocs: ["odd/b.md"], docs: [entry("odd/a.md"), entry("odd/b.md"), entry("README.md", { matches: false })] }));
+  expect(toggle().textContent).toContain("odd/a.md");
+  expect(document.querySelector(".tree")).toBeNull();
+  toggle().click();
+  flushSync();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(treeDocs().map((b) => b.dataset.path)).toEqual(["odd/a.md", "odd/b.md", "README.md"]);
+  expect(treeDocs().map((b) => b.textContent!.replace(/\s+/g, " ").trim())).toEqual(["a.md SOL", "● b.md SOL", "README.md"]);
+  expect(treeDocs()[0].getAttribute("aria-current")).toBe("true");
+  treeDocs()[1].click();
+  flushSync();
   expect(opened).toEqual(["odd/b.md"]);
+  expect(document.querySelector(".tree")).toBeNull();
+});
+
+test("Escape and a click elsewhere close the tree without opening anything", async () => {
+  await change(lane());
+  toggle().click();
+  flushSync();
+  document.querySelector(".popover")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  flushSync();
+  expect(document.querySelector(".tree")).toBeNull();
+  expect(document.activeElement).toBe(toggle());
+  toggle().click();
+  flushSync();
+  document.querySelector("article.doc")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  flushSync();
+  expect(document.querySelector(".tree")).toBeNull();
+  expect(opened).toEqual([]);
 });
 
 test("where it comes from, and that the main checkout does not have it yet", async () => {
@@ -407,4 +432,34 @@ test("the webview keeps whole pixels of a scroll, and what that loses does not a
   Object.defineProperty(pane(), "scrollTop", { configurable: true, get: () => top, set: (to: number) => (top = Math.floor(to)) });
   await vi.waitFor(() => expect([...pane().children].map(shown)).toEqual(Array(11).fill("visible")));
   expect(Math.abs(pane().children[10].getBoundingClientRect().top + 10)).toBeLessThanOrEqual(1);
+});
+
+test("while the author scrolls nothing is drawn and the place is left alone, and it goes on once the scroll stops", async () => {
+  vi.useFakeTimers();
+  try {
+    skipping((block) => (block.textContent!.includes("long") ? 500 : 50));
+    const place = { key: "0 here", offset: -10 };
+    await change(lane({ doc: open("odd/b.md", "long one\n\nlong two\n\nhere\n\nlong three", { scrollTop: 110, place }) }));
+    const before = [...pane().children].map(shown);
+    const scroll = async (to: number, ms: number) => {
+      pane().scrollTop = to;
+      pane().dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    await scroll(130, 100);
+    await scroll(160, 100);
+    expect([...pane().children].map(shown)).toEqual(before);
+    expect(pane().scrollTop).toBe(160);
+    await vi.advanceTimersByTimeAsync(200);
+    expect([...pane().children].map(shown)).toEqual(Array(4).fill("visible"));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a document read from another checkout than the code says which one", async () => {
+  await change(lane({ root: "/x/web-worktrees/sol-1234", docRoot: "/x/api" }));
+  expect(document.querySelector(".mark.from")?.textContent).toBe("From api");
+  await change(lane());
+  expect(document.querySelector(".mark.from")).toBeNull();
 });

@@ -62,6 +62,12 @@ export type Defaults = { shell: string; home: string };
 
 export type ReviewLayout = "side-by-side" | "one-at-a-time";
 
+/** Where the tree of a lane's documents is: over the document when its name is clicked, beside it, or in the left column. */
+export type DocTree = "popover" | "beside" | "sidebar";
+
+/** How a lane says what it shows: small icons beside its name, or a line of icons with their names. */
+export type LaneShows = "icons" | "line";
+
 /** What Cmd+Q does and how the review is laid out, from the app's own preferences file. */
 export type Preferences = {
   confirmQuit: boolean;
@@ -71,4 +77,6 @@ export type Preferences = {
   docsShare: number;
   /** The height of the terminal's strip under the review, in px. */
   terminalStripPx: number;
+  docTree: DocTree;
+  laneShows: LaneShows;
 };

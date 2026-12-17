@@ -67,6 +67,8 @@ describe("quit wiring", () => {
       reviewLayout: "one-at-a-time" as const,
       docsShare: 0.5,
       terminalStripPx: 200,
+      docTree: "beside" as const,
+      laneShows: "line" as const,
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([
@@ -226,6 +228,7 @@ describe("review commands", () => {
     await reviewDocs("l1", "/r");
     await reviewDoc("l1", "/r", "HEAD", "odd/a.md", "odd/b.md", "main");
     await reviewDoc("l1", "/r", "HEAD", "odd/a.md", null, "worktree");
+    await reviewDoc("l1", "/r", null, "odd/a.md", null, "worktree");
     await reviewForget("l1");
     await reviewUnwatch();
     expect(invoke.mock.calls).toEqual([
@@ -238,6 +241,7 @@ describe("review commands", () => {
       ["review_docs", { laneId: "l1", root: "/r" }],
       ["review_doc", { laneId: "l1", root: "/r", base: "HEAD", path: "odd/a.md", oldPath: "odd/b.md", source: "main" }],
       ["review_doc", { laneId: "l1", root: "/r", base: "HEAD", path: "odd/a.md", oldPath: null, source: "worktree" }],
+      ["review_doc", { laneId: "l1", root: "/r", base: null, path: "odd/a.md", oldPath: null, source: "worktree" }],
       ["review_forget", { laneId: "l1" }],
       ["review_unwatch", undefined],
     ]);
