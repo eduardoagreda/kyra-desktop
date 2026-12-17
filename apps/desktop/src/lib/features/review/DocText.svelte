@@ -44,6 +44,15 @@
   const SLICE_MS = 8;
   /** How much text is laid out at once, unless one block has more. */
   const GROUP_CHARS = 4000;
+  /** How long after the author's last scroll the drawing goes on: moving the place under a scroll that is going on jerks it. */
+  const QUIET_MS = 150;
+  let scrolledAt = -Infinity;
+  /** Where Kyra itself last put the place: its scroll is not the author's. */
+  let ownTop: number | null = null;
+  const moveTo = (scrollTop: number) => {
+    pane!.scrollTop = scrollTop;
+    ownTop = pane!.scrollTop;
+  };
 
   /** Being drawn now. An image that is far from the screen is not: it is read when it comes near. */
   let diagrams = $state(0);
@@ -85,7 +94,7 @@
       return before === undefined || before === height || !target.isConnected ? [] : [{ top, before, after: height }];
     });
     const shift = shiftAbove(resized.sort((a, b) => a.top - b.top), pane.getBoundingClientRect().top);
-    if (shift !== 0) pane.scrollTop += shift;
+    if (shift !== 0) moveTo(pane.scrollTop + shift);
   });
   /** Tells when a block that is already drawn changes its height. */
   const measured = (block: HTMLElement) => {
@@ -100,7 +109,7 @@
     if (index >= 0) drawFrom(index, place!.offset);
     // A number of pixels means something only when everything above has its height.
     else if (scrollTop > 0) for (const block of pane!.children) draw(block);
-    pane!.scrollTop = index < 0 ? scrollTop : top(index) - place!.offset;
+    moveTo(index < 0 ? scrollTop : top(index) - place!.offset);
     images = watchImages(pane!, (href) => untrack(() => loadPicture(href)), (near) => nearScreen(pane!, near));
     return () => {
       images?.stop();
@@ -128,10 +137,12 @@
    * its height moves the text. It stops every few ms so that nothing waits for it. `owed`: the webview keeps whole pixels
    * of a scroll, so each stop leaves a bit that the next one puts right.
    */
-  function drawRest(owed = 0) {
+  function drawRest(owed = 0, wait = 0) {
     clearTimeout(drawing);
     drawing = setTimeout(() => {
       if (!pane) return;
+      const quiet = Date.now() - scrolledAt;
+      if (quiet < QUIET_MS) return drawRest(0, QUIET_MS - quiet);
       const { children } = pane;
       const reading = Math.max(0, atTop());
       const above = [...children].slice(0, reading + 1).reverse();
@@ -153,7 +164,7 @@
         top(reading);
       } while (left.length > 0 && performance.now() < until);
       const isScrolled = pane.scrollTop > 0;
-      if (isScrolled) pane.scrollTop += top(reading) - from;
+      if (isScrolled) moveTo(pane.scrollTop + top(reading) - from);
       // The place was put right here, so the observer must not do it again. Last: a scrollbar that a block of code needs
       // comes in a second layout.
       for (const { block, before } of done) {
@@ -161,7 +172,7 @@
         if (known !== undefined) heights.set(block, known + block.getBoundingClientRect().height - before);
       }
       if (left.length > 0) drawRest(isScrolled ? top(reading) - from : 0);
-    });
+    }, wait);
   }
   const drawnKeys = () => untrack(() => blocks).map((block) => block.key);
   /** The block at the top of the pane, or -1. They are one below the other, and a scroll must not measure them all. */
@@ -178,6 +189,8 @@
   }
   function scrolled() {
     if (!pane) return;
+    if (ownTop === null || Math.abs(pane.scrollTop - ownTop) >= 1) scrolledAt = Date.now();
+    ownTop = null;
     const index = pane.scrollTop > 0 ? atTop() : -1;
     onScrolled(Math.max(0, pane.scrollTop), index < 0 || !drawn[index] ? null : { key: drawn[index].key, offset: top(index) });
   }
@@ -200,7 +213,7 @@
     if (!reading || blocks.length === 0) return;
     const index = samePlace(reading.blocks, blocks, reading.index);
     drawFrom(index, reading.offset);
-    pane!.scrollTop += top(index) - reading.offset;
+    moveTo(pane!.scrollTop + top(index) - reading.offset);
   });
 
   /** Every click on a link is ours: nothing a document says is followed by the webview itself. */
