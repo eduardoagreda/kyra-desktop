@@ -154,4 +154,11 @@ fn a_commit_and_a_deletion_have_a_time_too() {
     fs::remove_file(repo.path().join("a.txt")).expect("remove");
     let deleted = work(repo.path()).expect("work");
     assert!(deleted.any && deleted.latest_ms > 0);
+
+    let repo = TestRepo::new();
+    repo.write("deep/down/a.txt", "a\n");
+    repo.commit("first");
+    fs::remove_dir_all(repo.path().join("deep")).expect("remove");
+    let deleted = work(repo.path()).expect("work");
+    assert!(deleted.any && deleted.latest_ms > 0);
 }
