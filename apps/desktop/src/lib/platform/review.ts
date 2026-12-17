@@ -20,6 +20,18 @@ export type Repo = {
   checkouts: Checkout[];
 };
 
+/** A repo beside the one of a lane. `matches`: its checkouts that share a worktree's name, a branch or a SOL number. */
+export type Neighbour = Repo & { matches: string[] };
+
+/** What there is to review in a checkout. */
+export type Work = {
+  /** Something is not committed, or not in the main branch. */
+  any: boolean;
+  head: string | null;
+  /** When the last of it was written, ms since the epoch; 0 when unknown. */
+  latestMs: number;
+};
+
 export type Base = {
   commit: string;
   /** Null: only uncommitted changes are shown. */
@@ -106,10 +118,17 @@ export type DocView = {
 /** The checkout a lane reviews in a repo, and who decided it: the author in the picker, or Kyra following the agent. */
 export type Choice = { root: string; by: "author" | "kyra" };
 
+/** A lane whose terminal is in the repo `home` reviews `root`, a checkout of the repo `mainRoot`. */
+export type Away = { home: string; mainRoot: string; root: string };
+
 /** What Kyra remembers about worktrees, kept on disk. */
 export type WorktreeMemory = {
   /** Every repo's checkouts as last seen, by the repo's main checkout. */
   known: Record<string, string[]>;
   /** laneId → main checkout of a repo → the checkout that lane reviews there. */
   choices: Record<string, Record<string, Choice>>;
+  /** laneId → the checkout of another repo it reviews. */
+  away?: Record<string, Away>;
+  /** laneId → checkout of another repo → what it was at when the author dismissed its notice. */
+  dismissed?: Record<string, Record<string, string>>;
 };
