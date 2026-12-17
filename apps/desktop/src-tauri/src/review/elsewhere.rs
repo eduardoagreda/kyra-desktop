@@ -26,7 +26,7 @@ const USUAL_BRANCHES: [&str; 9] = [
 ];
 
 /// Folders of the home that macOS asks the user about as soon as a program looks inside.
-const PRIVATE_FOLDERS: [&str; 8] = [
+pub(super) const PRIVATE_FOLDERS: [&str; 8] = [
     "Desktop",
     "Documents",
     "Downloads",
@@ -59,13 +59,13 @@ pub struct Work {
 }
 
 #[derive(Default)]
-struct Names {
+pub(super) struct Names {
     words: BTreeSet<String>,
-    sols: BTreeSet<String>,
+    pub(super) sols: BTreeSet<String>,
 }
 
 impl Names {
-    fn add(&mut self, checkout: &Checkout) {
+    pub(super) fn add(&mut self, checkout: &Checkout) {
         let branch = checkout.branch.as_deref().map(str::to_lowercase);
         let branch = branch.filter(|branch| !USUAL_BRANCHES.contains(&branch.as_str()));
         let name = checkout.name.as_deref().map(str::to_lowercase);
@@ -117,7 +117,7 @@ pub fn neighbours(roots: &[String], home: Option<&Path>) -> Vec<Neighbour> {
         .collect()
 }
 
-fn ms(time: SystemTime) -> u64 {
+pub(super) fn ms(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |age| age.as_millis() as u64)
 }

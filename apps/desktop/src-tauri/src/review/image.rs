@@ -20,7 +20,12 @@ pub fn image(root: &Path, doc_path: &str, href: &str) -> Result<Option<String>> 
     let Ok(abs) = inside(root, &rel) else {
         return Ok(None);
     };
-    let Disk::File { head, len } = read_disk_up_to(root, &abs, IMAGE_LIMIT)? else {
+    data_url(root, &abs)
+}
+
+/// The image at `abs`, under `root`, as a data URL, with the limits of `image`.
+pub(super) fn data_url(root: &Path, abs: &Path) -> Result<Option<String>> {
+    let Disk::File { head, len } = read_disk_up_to(root, abs, IMAGE_LIMIT)? else {
         return Ok(None);
     };
     if len > IMAGE_LIMIT || head.len() as u64 > IMAGE_LIMIT {
