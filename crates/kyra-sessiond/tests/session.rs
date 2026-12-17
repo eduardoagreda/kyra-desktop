@@ -217,10 +217,7 @@ fn a_program_that_asks_is_answered_and_its_status_is_told_until_it_ends() {
         (told.state, told.need, told.seen),
         (AgentState::Blocked, Some(AgentNeed::Permission), false)
     );
-    assert!(contains(
-        &spawned.output.lock().unwrap(),
-        b"7   5   0   1   ;   ?"
-    ));
+    spawned.wait_for_output(b"7   5   0   1   ;   ?");
     spawned.session.see(told.change);
     assert!(status().expect("status").seen);
     assert_eq!(spawned.session.info().agent, None, "never saved to disk");
