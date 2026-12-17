@@ -220,8 +220,7 @@ export function createReview(
   backend: ReviewBackend,
   onChange: (state: ReviewState) => void,
   timers: ReviewTimers = realTimers,
-  /** The author said yes to the offer of `checkout` for `laneId`, or nothing is on screen any more and it is as if they had. */
-  /** `byAuthor`: false when nobody was reading, so Kyra took the offer by itself. */
+  /** The author said yes to the offer of `checkout` for `laneId`, or nothing is on screen any more and it is as if they had: then `byAuthor` is false. */
   onAccepted: (laneId: string, checkout: Checkout, byAuthor: boolean) => void = () => {},
 ) {
   let state: ReviewState = { lanes: {} };

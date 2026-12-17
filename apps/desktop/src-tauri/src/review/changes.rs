@@ -465,18 +465,8 @@ impl<'a> Comparison<'a> {
     fn names(&self) -> Result<Vec<Entry>> {
         let list = ["config", "--name-only", "-z", "--get-regexp", "^filter\\."];
         let keys = self.git.run_with(self.root, &list, &[], &[0, 1])?;
-        let drivers: BTreeSet<&str> = keys
-            .split(|b| *b == 0)
-            .filter_map(|key| std::str::from_utf8(key).ok()?.rsplit_once('.'))
-            .map(|(driver, _)| driver)
-            .collect();
-        let off: Vec<String> = drivers
-            .iter()
-            .flat_map(|driver| {
-                ["clean=", "process=", "required=false"].map(|set| format!("{driver}.{set}"))
-            })
-            .collect();
-        let off: Vec<&str> = off.iter().flat_map(|set| ["-c", set.as_str()]).collect();
+        let off = filters_off(keys.split(|b| *b == 0));
+        let off: Vec<&str> = off.iter().map(String::as_str).collect();
         Ok(raw_entries(&self.diff(&off, &["--no-renames"], &[])?).0)
     }
 
@@ -840,10 +830,57 @@ fn is_gone(error: &io::Error) -> bool {
     )
 }
 
-/// The files of `root` that are not committed, on disk or deleted from it.
+/// The settings that turn off the filters `keys` configure, such as `filter.lfs.clean`.
+fn filters_off<'k>(keys: impl Iterator<Item = &'k [u8]>) -> Vec<String> {
+    let drivers: BTreeSet<&str> = keys
+        .filter_map(|key| std::str::from_utf8(key).ok()?.rsplit_once('.'))
+        .map(|(driver, _)| driver)
+        .collect();
+    let off = |driver: &&str| {
+        ["clean=", "process=", "required=false"].map(|set| format!("{driver}.{set}"))
+    };
+    let off = drivers.iter().flat_map(off);
+    off.flat_map(|set| ["-c".to_owned(), set]).collect()
+}
+
+/// The filters that the repo's own configuration brings. Those of the user's stay: without Git LFS, a file it just
+/// wrote could look changed.
+fn own_filters_off(git: &Git, root: &Path) -> Result<Vec<String>> {
+    let list = [
+        "config",
+        "--show-scope",
+        "--name-only",
+        "-z",
+        "--get-regexp",
+    ];
+    let list = [&list[..], &["^filter\\."]].concat();
+    let found = git.run_with(root, &list, &[], &[0, 1])?;
+    // `<scope>`, `<key>`.
+    let fields: Vec<&[u8]> = found.split(|b| *b == 0).collect();
+    let own = fields
+        .chunks(2)
+        .filter(|field| field.len() == 2 && matches!(field[0], b"local" | b"worktree"));
+    Ok(filters_off(own.map(|field| field[1])))
+}
+
+/// The files of `root` that are not committed, on disk or deleted from it. Nobody may have opened this repo: no program
+/// that its own configuration names is run.
 pub(super) fn uncommitted_files(git: &Git, root: &Path) -> Result<Vec<PathBuf>> {
-    let untracked = untracked_paths(git, root)?;
-    let paths = uncommitted_paths(git, root, &untracked)?;
+    let off = own_filters_off(git, root)?;
+    let off: Vec<&str> = off.iter().map(String::as_str).collect();
+    let paths = match unless_failed(status(git, root, &off, &[]))? {
+        Some(paths) => paths,
+        // The names alone, which need no content that git cannot read.
+        None => {
+            let head = match commit_id(git, root, "HEAD")? {
+                Some(id) => id,
+                None => empty_tree(git, root)?,
+            };
+            let tracked = Comparison::with(git, root, &head).names()?;
+            let tracked = tracked.into_iter().map(|entry| entry.path);
+            tracked.chain(untracked_paths(git, root)?).collect()
+        }
+    };
     Ok(paths.iter().map(|path| on_disk(root, path)).collect())
 }
 
@@ -853,7 +890,7 @@ fn uncommitted_paths(
     root: &Path,
     untracked: &BTreeSet<Vec<u8>>,
 ) -> Result<HashSet<Vec<u8>>> {
-    if let Some(paths) = unless_failed(status(git, root, &[]))? {
+    if let Some(paths) = unless_failed(status(git, root, &[], &[]))? {
         return Ok(paths);
     }
     // The same from its two halves, which can leave out the content git cannot read.
@@ -872,7 +909,7 @@ fn uncommitted_paths(
     let mut paths = untracked.clone();
     if !binary.is_empty() {
         let changed = match size_of(&binary) <= NAMES_LIMIT {
-            true => unless_failed(status(git, root, &binary))?,
+            true => unless_failed(status(git, root, &EXACT_NAMES, &binary))?,
             false => None,
         };
         // Better one too many than one that hides.
@@ -883,9 +920,8 @@ fn uncommitted_paths(
     Ok(paths.into_iter().collect())
 }
 
-/// What `git status` says of `paths`, or of everything.
-fn status(git: &Git, root: &Path, paths: &[&[u8]]) -> Result<HashSet<Vec<u8>>> {
-    let settings: &[&str] = if paths.is_empty() { &[] } else { &EXACT_NAMES };
+/// What `git status` says of `paths`, or of everything. `settings` go before it.
+fn status(git: &Git, root: &Path, settings: &[&str], paths: &[&[u8]]) -> Result<HashSet<Vec<u8>>> {
     let mut args = settings.to_vec();
     args.extend(["status", "--porcelain=v2", "-z", "--untracked-files=all"]);
     args.extend(["--no-renames", IGNORE_DIRTY, "--"]);
