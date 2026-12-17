@@ -8,7 +8,16 @@
   import type { OpenFile } from "./review";
   import { changeStarts, nextChange, previousChange, ROW_PX, visibleRows } from "./window";
 
-  let { file, onScrolled }: { file: OpenFile; onScrolled: (scrollTop: number) => void } = $props();
+  let {
+    file,
+    onScrolled,
+    repo = null,
+  }: {
+    file: OpenFile;
+    onScrolled: (scrollTop: number) => void;
+    /** The repo of the code, with its color, when the lane's SOL has code in more than one. */
+    repo?: { name: string; color: string } | null;
+  } = $props();
 
   const view = $derived(file.view);
   const path = untrack(() => file.file.path);
@@ -77,7 +86,14 @@
 </script>
 
 <section class="code" aria-label="Code">
-  <header>
+  <header class:repo={repo !== null} style:--repo={repo?.color}>
+    {#if repo}
+      <span class="repo-name"
+        ><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4.5 3.5 1 7 4.5 10.5M9.5 3.5 13 7 9.5 10.5" /></svg>{repo.name}<span
+          class="dot">·</span
+        ></span
+      >
+    {/if}
     <h2 title={renamed === null ? path : `${renamed} → ${path}`}>
       {#if renamed !== null}<span class="folder">{renamed}</span><span class="arrow">→</span>{/if}<span class="folder">{folder}</span><span
         class="name">{name}</span
@@ -174,6 +190,30 @@
     padding: 0 6px 0 10px;
     border-bottom: 1px solid var(--k-border);
     background: var(--k-surface);
+  }
+  header.repo {
+    border-top: 3px solid var(--repo);
+  }
+  .repo-name {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    color: var(--repo);
+    font: 600 12px ui-monospace, monospace;
+  }
+  .repo-name svg {
+    width: 13px;
+    height: 13px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .dot {
+    color: var(--k-muted);
+    font-weight: 400;
   }
   h2 {
     display: flex;

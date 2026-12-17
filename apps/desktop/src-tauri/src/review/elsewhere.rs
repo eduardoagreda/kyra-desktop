@@ -80,20 +80,13 @@ impl Names {
     }
 }
 
-/// The repos whose main checkout is beside the one of `roots`, which are checkouts of one repo: the terminal's and the
-/// reviewed one. `home`: the user's home folder.
-pub fn neighbours(roots: &[String], home: Option<&Path>) -> Vec<Neighbour> {
-    let own: Vec<Repo> = roots.iter().filter_map(|r| repo_at(Path::new(r))).collect();
-    let Some(main_root) = own.first().map(|repo| &repo.main_root) else {
-        return Vec::new();
-    };
+/// The repos whose main checkout is in the folder of `main_root`'s, but for its own. `home`: the user's home folder.
+fn beside(main_root: &Path, home: Option<&Path>) -> Vec<Repo> {
     let Some(Ok(entries)) = main_root.parent().map(fs::read_dir) else {
         return Vec::new();
     };
-    let mut names = Names::default();
-    own.iter().for_each(|repo| names.add(&repo.current));
     let in_home = main_root.parent() == home;
-    entries
+    let mut repos: Vec<Repo> = entries
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let is_private = |name: &str| PRIVATE_FOLDERS.contains(&name);
@@ -105,14 +98,80 @@ pub fn neighbours(roots: &[String], home: Option<&Path>) -> Vec<Neighbour> {
             if folder == *main_root || !folder.join(".git").is_dir() {
                 return None;
             }
-            let repo = repo_at(&folder).filter(|repo| repo.main_root != *main_root)?;
+            repo_at(&folder).filter(|repo| repo.main_root != *main_root)
+        })
+        .collect();
+    repos.sort_by(|a, b| a.main_root.cmp(&b.main_root));
+    repos
+}
+
+/// The repos whose main checkout is beside the one of `roots`, which are checkouts of one repo: the terminal's and the
+/// reviewed one. `home`: the user's home folder.
+pub fn neighbours(roots: &[String], home: Option<&Path>) -> Vec<Neighbour> {
+    let own: Vec<Repo> = roots.iter().filter_map(|r| repo_at(Path::new(r))).collect();
+    let Some(main_root) = own.first().map(|repo| &repo.main_root) else {
+        return Vec::new();
+    };
+    let mut names = Names::default();
+    own.iter().for_each(|repo| names.add(&repo.current));
+    beside(main_root, home)
+        .into_iter()
+        .map(|repo| {
             let matches = repo.checkouts.iter().filter(|checkout| {
                 let mut theirs = Names::default();
                 theirs.add(checkout);
                 names.meet(&theirs)
             });
             let matches = matches.map(|checkout| checkout.root.clone()).collect();
-            Some(Neighbour { repo, matches })
+            Neighbour { repo, matches }
+        })
+        .collect()
+}
+
+/// The SOL numbers a document's path has, or else those of the checkouts of `roots`.
+pub fn sols_of(roots: &[String], path: Option<&str>) -> BTreeSet<String> {
+    let of_path = path.map(sol_numbers).unwrap_or_default();
+    if !of_path.is_empty() {
+        return of_path;
+    }
+    let mut names = Names::default();
+    for repo in roots.iter().filter_map(|r| repo_at(Path::new(r))) {
+        names.add(&repo.current);
+    }
+    names.sols
+}
+
+/// Where the code of a SOL is in one repo.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SolCode {
+    pub repo: Repo,
+    /// The checkout of the SOL used last there.
+    pub checkout: Checkout,
+}
+
+/// Each repo, the one of `roots` first and then those beside it, with the checkout of any of `sols` used last there:
+/// one whose worktree or branch has the number.
+pub fn sol_code(roots: &[String], sols: &BTreeSet<String>, home: Option<&Path>) -> Vec<SolCode> {
+    let Some(own) = roots.iter().find_map(|r| repo_at(Path::new(r))) else {
+        return Vec::new();
+    };
+    let siblings = beside(&own.main_root, home);
+    std::iter::once(own)
+        .chain(siblings)
+        .filter_map(|repo| {
+            let of_sol = |checkout: &&Checkout| {
+                let mut names = Names::default();
+                names.add(checkout);
+                !names.sols.is_disjoint(sols)
+            };
+            let checkout = repo
+                .checkouts
+                .iter()
+                .filter(of_sol)
+                .max_by_key(|c| c.activity_ms)?
+                .clone();
+            Some(SolCode { repo, checkout })
         })
         .collect()
 }

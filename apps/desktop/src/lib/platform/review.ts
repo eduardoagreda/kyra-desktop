@@ -23,6 +23,12 @@ export type Repo = {
 /** A repo beside the one of a lane. `matches`: its checkouts that share a worktree's name, a branch or a SOL number. */
 export type Neighbour = Repo & { matches: string[] };
 
+/** The code of a SOL in one repo: its checkout used last, and how much its branch changed (null when unknown). */
+export type SolRepo = { repo: Repo; checkout: Checkout; files: number | null; added: number | null; removed: number | null };
+
+/** The SOL a lane is about and where its code is, the lane's repo first. Empty when there is no SOL. */
+export type Sol = { sols: string[]; code: SolRepo[] };
+
 /** What there is to review in a checkout. */
 export type Work = {
   /** Something is not committed, or not in the main branch. */

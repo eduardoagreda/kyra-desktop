@@ -33,6 +33,8 @@ describe("preferences", () => {
       reviewLayout: "side-by-side",
       docsShare: 0.45,
       terminalStripPx: 144,
+      docTree: "popover",
+      laneShows: "icons",
     });
   });
 

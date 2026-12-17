@@ -19,7 +19,8 @@ works, and you decide.
 ## What it does
 
 **Terminals that stay**
-- One lane per terminal, with its folder, branch and worktree.
+- One lane per terminal, with its folder, branch and worktree. The lane on screen has a bar on its edge and the others are dimmed.
+- Icons in each lane say what it shows: its terminal, the code of a repo and a document. Settings can show them as a line with their names.
 - A separate process holds the terminals, so they keep running when the app closes.
 - If that process stops, the lanes it had stay in the list, in gray, with the folder each one was in.
 
@@ -27,11 +28,13 @@ works, and you decide.
 - The changes of the lane's branch compared with the main one, updated as files are saved.
 - How many files changed, and whether the branch is in main already, even when its pull request was squashed.
 - "Mark as reviewed" leaves only what changed since. "Show whole branch" brings everything back.
-- It follows the worktree an agent creates, or you pick one.
+- It follows the worktree an agent creates, or you pick one. A click on the lane on screen brings it back to what its terminal has.
+- Opening the document of an issue (`SOL-1234`) takes the review to its code, in every repository that has a worktree for it, each one a click away in its own color.
 
 **Documents beside the code**
 - The Markdown files of the work (`odd/`, `docs/`) with tables, images, Mermaid diagrams and what changed in them.
 - Side by side with the code, or one at a time.
+- All the documentation the repository versions, in a tree of its folders: over the document, beside it or in the left column, as chosen in Settings.
 - The captures and videos of the end-to-end tests, found by the issue number (`SOL-1234`) in the branch or worktree name.
 
 Kyra only reads your repositories. It never commits, fetches or writes in them.

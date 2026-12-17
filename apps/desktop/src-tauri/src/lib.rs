@@ -68,6 +68,7 @@ pub fn run() {
             quit::app_quit,
             review_commands::review_repos,
             review_commands::review_neighbours,
+            review_commands::review_sol,
             review_commands::review_work,
             review_commands::review_changes,
             review_commands::review_in_main,

@@ -28,7 +28,10 @@ export type OpenDoc = {
 
 export type LaneReview = {
   open: boolean;
+  /** The checkout the code under review is read from. */
   root: string | null;
+  /** The checkout the documents are read from: `root`, unless a document sent the code somewhere else. */
+  docRoot: string | null;
   changes: Changes | null;
   file: OpenFile | null;
   /** Paths changed since they were last opened. */
@@ -63,7 +66,8 @@ export type ReviewBackend = {
   inMain(root: string): Promise<InMain | null>;
   mark(root: string, head: string | null, files: ShownFile[]): Promise<void>;
   docs(laneId: string, root: string): Promise<DocEntry[]>;
-  doc(laneId: string, root: string, base: string, path: string, oldPath: string | null, source: DocSource): Promise<DocView>;
+  /** A null `base`: the backend works out the usual one of `root`, for documents of a checkout other than the code's. */
+  doc(laneId: string, root: string, base: string | null, path: string, oldPath: string | null, source: DocSource): Promise<DocView>;
   forget(laneId: string): Promise<void>;
   watch(root: string, onChange: () => void): Promise<void>;
   unwatch(): Promise<void>;
@@ -88,7 +92,10 @@ export const realTimers: ReviewTimers = {
 const watchRetryMs = (failures: number) => Math.min(1000 * 2 ** failures, 30_000);
 
 /** What a lane remembers beyond what it shows. */
-type Memory = {
+type Memory = CodeMemory & DocMemory;
+
+/** The part of the memory that belongs to the checkout of the code. */
+type CodeMemory = {
   changed: Set<string>;
   /** The file the user picked and has not seen yet. */
   asked: string | null;
@@ -97,6 +104,12 @@ type Memory = {
   left: boolean;
   /** Where the open file was when its text went missing. */
   place: { lines: Line[]; scrollTop: number } | null;
+  /** The changes on screen are those of the whole branch. */
+  listedWhole: boolean;
+};
+
+/** The part of the memory that belongs to the checkout of the documents. */
+type DocMemory = {
   /** The document the author picked. */
   docChosen: string | null;
   /** Documents changed, new, or the default, since they were last open. */
@@ -105,22 +118,24 @@ type Memory = {
   docsKnown: boolean;
   /** The default as of the last listing. */
   docFirst: string | null;
-  /** The base the document on screen was read against. */
+  /** The base the document on screen was read against; null when the backend worked it out. */
   docBase: string | null;
-  /** Counts the marks: each starts the documents' comparison again. */
+  /** Counts the marks: each starts the documents' comparison again. A mark does not move the base of another checkout. */
   marks: number;
   /** The marks there were when the document on screen was read. */
   docMarks: number;
   /** Counts the reads of a document's text; an answer of another number is late. */
   docRead: number;
-  /** The changes on screen are those of the whole branch. */
-  listedWhole: boolean;
+  /** The documents were listed, or could not be, since they came on screen. */
+  docsListed: boolean;
 };
 
 /** One stretch of a lane being on screen. An answer that finds another session in its place is late. */
 type Session = {
   laneId: string;
   root: string;
+  /** Where the documents are read from; `root` unless told otherwise. */
+  docRoot: string;
   listDue: boolean;
   fileDue: boolean;
   reading: boolean;
@@ -136,12 +151,16 @@ type Session = {
   mainRunning: boolean;
 };
 
-const freshMemory = (): Memory => ({
+const freshCodeMemory = (): CodeMemory => ({
   changed: new Set(),
   asked: null,
   listFailed: false,
   left: false,
   place: null,
+  listedWhole: false,
+});
+
+const freshDocMemory = (): DocMemory => ({
   docChosen: null,
   docChanged: new Set(),
   docsKnown: false,
@@ -150,20 +169,29 @@ const freshMemory = (): Memory => ({
   marks: 0,
   docMarks: 0,
   docRead: 0,
-  listedWhole: false,
+  docsListed: false,
 });
 
-const nothingRead = (root: string | null) => ({
+const freshMemory = (): Memory => ({ ...freshCodeMemory(), ...freshDocMemory() });
+
+/** What the lane shows of its code, none of it read yet. */
+const nothingOfCode = (root: string | null) => ({
   root,
   changes: null,
   file: null,
   problem: root === null ? NOT_A_REPO : null,
-  docs: [],
-  doc: null,
-  docsProblem: null,
   offered: null,
   whole: false,
   inMain: null,
+});
+
+/** What the lane shows of its documents, none of them read yet. */
+const nothingOfDocs = { docs: [], doc: null, docsProblem: null };
+
+const nothingRead = (root: string | null, docRoot: string | null = root) => ({
+  ...nothingOfCode(root),
+  ...nothingOfDocs,
+  docRoot,
 });
 
 /** Something the reader may be in the middle of. A file can stay open with nothing to review, when no area is drawn. */
@@ -225,7 +253,7 @@ export function createReview(
 ) {
   let state: ReviewState = { lanes: {} };
   const memories = new Map<string, Memory>();
-  let onScreen: { laneId: string; root: string | null } | null = null;
+  let onScreen: { laneId: string; root: string | null; docRoot: string | null } | null = null;
   let isVisible = true;
   let session: Session | null = null;
   /** The reads under way, one chain per checkout: two reads of git never overlap there. */
@@ -382,26 +410,28 @@ export function createReview(
   }
 
   /** Whether the document on screen is `entry` as it is now, compared with what it is compared with now. */
-  function isCurrent({ doc, changes }: LaneReview, memory: Memory, entry: DocEntry): boolean {
+  function isCurrent({ doc, changes, root, docRoot }: LaneReview, memory: Memory, entry: DocEntry): boolean {
+    const apart = docRoot !== root;
     return (
       doc?.entry.path === entry.path &&
       doc.entry.stamp === entry.stamp &&
-      memory.docBase === (changes?.base.commit ?? null) &&
-      memory.docMarks === memory.marks
+      // Documents of another checkout are compared with its own base, which neither the changes nor a mark move.
+      (apart ? memory.docBase === null : memory.docBase === (changes?.base.commit ?? null) && memory.docMarks === memory.marks)
     );
   }
 
   /** Reads the text of `entry` and puts it on screen if it is still the one wanted when it comes. */
   async function readDoc(s: Session, entry: DocEntry) {
     const memory = memories.get(s.laneId)!;
-    const base = state.lanes[s.laneId].changes?.base.commit;
+    // Another checkout than the code's has changes of its own, which the backend works out: nothing to wait for.
+    const base = s.docRoot !== s.root ? null : state.lanes[s.laneId].changes?.base.commit;
     // Without the changes there is nothing to compare with; their next answer asks again.
     if (base === undefined) return;
     const read = ++memory.docRead;
     const { marks } = memory;
     let view: DocView;
     try {
-      view = await backend.doc(s.laneId, s.root, base, entry.path, entry.oldPath, entry.source);
+      view = await backend.doc(s.laneId, s.docRoot, base, entry.path, entry.oldPath, entry.source);
     } catch (error) {
       if (s !== session || read !== memory.docRead) return;
       console.error("review_doc failed", error);
@@ -427,19 +457,20 @@ export function createReview(
     const memory = memories.get(s.laneId)!;
     let entries: DocEntry[];
     try {
-      entries = await backend.docs(s.laneId, s.root);
+      entries = await backend.docs(s.laneId, s.docRoot);
     } catch (error) {
       if (s !== session) return;
-      s.docsAnswered = true;
+      s.docsAnswered = memory.docsListed = true;
       console.error("review_docs failed", error);
       return update(s.laneId, { docsProblem: DOCS_UNREADABLE });
     }
     if (s !== session) return;
-    s.docsAnswered = true;
+    s.docsAnswered = memory.docsListed = true;
 
     const before = state.lanes[s.laneId];
     // Shown only when it would have an area: with nothing else to look at, a document nobody asked for stays unread.
-    const worth = hasCode(before) || entries.some(isOfLane);
+    // Those of another checkout were asked for, so they are worth it.
+    const worth = s.docRoot !== s.root || hasCode(before) || entries.some(isOfLane);
     const wanted = worth ? pickDoc(before, memory, entries) : undefined;
     const open = before.doc;
     const known = new Map(before.docs.map((entry) => [entry.path, entry]));
@@ -536,18 +567,23 @@ export function createReview(
   function sync() {
     const root = onScreen?.root ?? null;
     const wanted = isVisible && onScreen && root !== null && state.lanes[onScreen.laneId]?.open;
-    if (wanted && session?.laneId === onScreen!.laneId && session.root === root) return;
+    const docRoot = onScreen?.docRoot ?? root;
+    if (wanted && session?.laneId === onScreen!.laneId && session.root === root && session.docRoot === docRoot) return;
     if (session) stop(session);
     if (!wanted) return;
     const { laneId } = onScreen!;
     const fileDue = memories.get(laneId)!.asked !== null;
     const s: Session = {
-      laneId, root, listDue: true, fileDue, reading: false, answered: false, watchFailures: 0, retry: undefined,
-      docsDue: false, docsAnswered: false, docsRunning: null, mainDue: false, mainRunning: false,
+      laneId, root, docRoot: docRoot!, listDue: true, fileDue, reading: false, answered: false, watchFailures: 0,
+      retry: undefined, docsDue: false, docsAnswered: memories.get(laneId)!.docsListed, docsRunning: null, mainDue: false,
+      mainRunning: false,
     };
     session = s;
+    // Only the code's checkout is watched: the documents of another one are read again on the next refresh.
     watch(s);
     void read(s);
+    // Apart from the code, they have no changes to wait for.
+    if (docRoot !== root) wakeDocs(s);
     update(laneId, {});
   }
 
@@ -561,8 +597,8 @@ export function createReview(
       } else {
         const here = onScreen?.laneId === laneId;
         const read = here
-          ? nothingRead(onScreen!.root)
-          : { root: null, changes: null, file: null, problem: null, docs: [], doc: null, docsProblem: null, offered: null, whole: false, inMain: null };
+          ? nothingRead(onScreen!.root, onScreen!.docRoot)
+          : { ...nothingOfCode(null), problem: null, ...nothingOfDocs, docRoot: null };
         memories.set(laneId, freshMemory());
         state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], unseenDocs: [], loading: false, answered: false, docsAnswered: false } } };
         update(laneId, {});
@@ -591,15 +627,25 @@ export function createReview(
       if (onScreen) accept(onScreen.laneId, true);
     },
 
-    /** The lane on screen and the checkout it reviews; null root: not a git repository. */
-    show(laneId: string | null, root: string | null) {
-      onScreen = laneId === null ? null : { laneId, root };
+    /**
+     * The lane on screen and the checkout it reviews; null root: not a git repository. Its documents are read from
+     * `docRoot`, which is `root` unless a document sent the code to another checkout: then they stay where they are.
+     */
+    show(laneId: string | null, root: string | null, docRoot: string | null = root) {
+      onScreen = laneId === null ? null : { laneId, root, docRoot };
       const lane = laneId === null ? undefined : state.lanes[laneId];
       // What was read in another checkout says nothing about this one.
-      if (lane && (lane.root !== root || (root === null && !lane.answered))) {
+      if (lane && (lane.root !== root || lane.docRoot !== docRoot || (root === null && !lane.answered))) {
         if (session?.laneId === laneId) stop(session!);
-        memories.set(laneId!, freshMemory());
-        update(laneId!, nothingRead(root));
+        const memory = memories.get(laneId!)!;
+        if (lane.docRoot === docRoot && docRoot !== null) {
+          // Only the code moved: the open document stays as it is, where the author left it.
+          Object.assign(memory, freshCodeMemory());
+          update(laneId!, nothingOfCode(root));
+        } else {
+          memories.set(laneId!, freshMemory());
+          update(laneId!, nothingRead(root, docRoot));
+        }
       }
       sync();
     },

@@ -432,3 +432,32 @@ test("sent back from a removed checkout, the note names the one the lane reviews
   await answer(h, [repoOf("/r-wt"), other()]);
   expect(h.removed.at(-1)).toEqual(["a", "Worktree s-wt was removed. Reviewing r · " + repoOf("/r-wt").checkouts[1].name + "."]);
 });
+
+test("going to the code of a SOL reviews it in its own repo or in another, and following the terminal comes back", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  h.following.go("a", other("/s-wt"), "/s-wt");
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/s-wt");
+  h.following.go("a", repoOf("/r-wt"), "/r-wt");
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r-wt");
+  expect(h.following.memory().away).toEqual({});
+  expect(h.hooks.refresh).toHaveBeenCalled();
+  h.following.go("a", other("/s-wt"), "/s-wt");
+  h.following.pick("a", null);
+  h.following.pick("a", null);
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r");
+});
+
+test("following the terminal from another repo comes back to the terminal's own checkout at once", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  h.following.go("a", repoOf("/r-wt"), "/r-wt");
+  h.following.go("a", other("/s-wt"), "/s-wt");
+  h.following.followTerminal("a");
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r");
+  expect(h.following.memory().away).toEqual({});
+  h.following.followTerminal("a");
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r");
+});

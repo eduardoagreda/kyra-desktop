@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
-import type { Changes, DocEntry, DocSource, DocView, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Work, WorktreeMemory } from "./review";
+import type { Changes, DocEntry, DocSource, DocView, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Sol, Work, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -105,6 +105,8 @@ export const worktreeMemorySave = (memory: WorktreeMemory) => call<void>("worktr
 export const reviewRepos = (folders: string[]) => call<(Repo | null)[]>("review_repos", { folders });
 /** The repos beside the one `roots` are checkouts of. */
 export const reviewNeighbours = (roots: string[]) => call<Neighbour[]>("review_neighbours", { roots });
+/** The SOL of the document at `path`, or else of the checkouts `roots`, and where its code is. */
+export const reviewSol = (roots: string[], path: string | null) => call<Sol>("review_sol", { roots, path });
 /** What there is to review in each of `roots`, in the same order; null where it could not be read. */
 export const reviewWork = (roots: string[]) => call<(Work | null)[]>("review_work", { roots });
 /** What is left to review in `root`, the top folder of a checkout; `whole`: every change of its branch, marked as reviewed or not. */
@@ -126,11 +128,14 @@ export const reviewFile = (root: string, base: string, path: string, oldPath: st
  * until `reviewForget`. Uses the list `reviewChanges` just made for `root`.
  */
 export const reviewDocs = (laneId: string, root: string) => call<DocEntry[]>("review_docs", { laneId, root });
-/** One document of `reviewDocs`, with the `base.commit`, `path`, `oldPath` and `source` it gave. */
+/**
+ * One document of `reviewDocs`, with the `base.commit`, `path`, `oldPath` and `source` it gave. A null `base` is
+ * compared with the usual one of `root`, for documents of a checkout other than the code under review.
+ */
 export const reviewDoc = (
   laneId: string,
   root: string,
-  base: string,
+  base: string | null,
   path: string,
   oldPath: string | null,
   source: DocSource,

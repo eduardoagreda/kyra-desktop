@@ -21,6 +21,30 @@ pub enum ReviewLayout {
     OneAtATime,
 }
 
+/// Where the tree of a lane's documents is.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DocTree {
+    /// Over the document, when its name is clicked.
+    #[default]
+    Popover,
+    /// Beside the document, always in sight.
+    Beside,
+    /// In the left column, under the lanes.
+    Sidebar,
+}
+
+/// How a lane says what it shows: its terminal, its code and its document.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaneShows {
+    /// Small icons beside the lane's name.
+    #[default]
+    Icons,
+    /// A line of icons with their names.
+    Line,
+}
+
 /// What Cmd+Q does and how the review is laid out. A missing, unknown or damaged field keeps its default and
 /// never costs the others theirs.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
@@ -34,6 +58,8 @@ pub struct Preferences {
     pub docs_share: f64,
     /// The height of the terminal's strip under the review, in px.
     pub terminal_strip_px: u32,
+    pub doc_tree: DocTree,
+    pub lane_shows: LaneShows,
 }
 
 impl Default for Preferences {
@@ -44,6 +70,8 @@ impl Default for Preferences {
             review_layout: ReviewLayout::default(),
             docs_share: 0.45,
             terminal_strip_px: 144,
+            doc_tree: DocTree::default(),
+            lane_shows: LaneShows::default(),
         }
     }
 }
@@ -71,6 +99,8 @@ impl<'de> Deserialize<'de> for Preferences {
             terminal_strip_px: field::<u32>(&map, "terminalStripPx")
                 .filter(|px| *px <= MAX_STRIP_PX)
                 .unwrap_or(default.terminal_strip_px),
+            doc_tree: field(&map, "docTree").unwrap_or(default.doc_tree),
+            lane_shows: field(&map, "laneShows").unwrap_or(default.lane_shows),
         })
     }
 }
@@ -145,6 +175,8 @@ mod tests {
             review_layout: ReviewLayout::OneAtATime,
             docs_share: 0.6,
             terminal_strip_px: 200,
+            doc_tree: DocTree::Sidebar,
+            lane_shows: LaneShows::Line,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -184,6 +216,42 @@ mod tests {
         assert!(!loaded.confirm_quit);
         assert_eq!(loaded.review_layout, ReviewLayout::SideBySide);
         assert_eq!(loaded.docs_share, 0.6);
+    }
+
+    #[test]
+    fn the_tree_of_documents_is_over_the_document_unless_another_place_was_chosen() {
+        assert_eq!(load_from("{}").doc_tree, DocTree::Popover);
+        assert_eq!(
+            load_from(r#"{"docTree":"beside"}"#).doc_tree,
+            DocTree::Beside
+        );
+        let loaded = load_from(r#"{"docTree":"x","docsShare":0.6}"#);
+        assert_eq!(
+            (loaded.doc_tree, loaded.docs_share),
+            (DocTree::Popover, 0.6)
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            doc_tree: DocTree::Sidebar,
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""docTree": "sidebar""#), "{text}");
+    }
+
+    #[test]
+    fn a_lane_says_what_it_shows_with_icons_unless_a_line_was_chosen() {
+        assert_eq!(load_from("{}").lane_shows, LaneShows::Icons);
+        assert_eq!(
+            load_from(r#"{"laneShows":"line"}"#).lane_shows,
+            LaneShows::Line
+        );
+        let loaded = load_from(r#"{"laneShows":"x","docTree":"beside"}"#);
+        assert_eq!(
+            (loaded.lane_shows, loaded.doc_tree),
+            (LaneShows::Icons, DocTree::Beside)
+        );
     }
 
     #[test]
