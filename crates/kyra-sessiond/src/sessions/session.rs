@@ -2,11 +2,13 @@
 
 use super::agent;
 use super::scrollback::Scrollback;
+use super::status::{StatusTracker, ANSWER};
 use crate::place::{self, ProcessEntry};
 use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
 use anyhow::{Context, Result};
 use kyra_protocol::{AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -40,9 +42,12 @@ pub struct Session {
     spec: SpawnSpec,
     created_at: String,
     process: Arc<PtyProcess>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: PtyWriter,
     shared: Arc<Mutex<Shared>>,
+    status: Arc<Mutex<StatusTracker>>,
 }
+
+type PtyWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
 /// State touched by the reader, the waiter and `attach`; one lock keeps replay and live stream gap-free.
 struct Shared {
@@ -82,7 +87,8 @@ impl Session {
         };
         let process = Arc::new(PtyProcess::spawn(&spec, &env)?);
         let reader = process.reader()?;
-        let writer = process.writer()?;
+        let writer: PtyWriter = Arc::new(Mutex::new(process.writer()?));
+        let status = Arc::new(Mutex::new(StatusTracker::default()));
         let shared = Arc::new(Mutex::new(Shared {
             scrollback: Scrollback::default(),
             status: SessionStatus::Running,
@@ -98,7 +104,7 @@ impl Session {
             id.clone(),
             reader,
             Arc::clone(&shared),
-            on_output,
+            listen(&id, &process, &writer, &status, on_output),
             drained_tx,
         );
         spawn_waiter(
@@ -114,15 +120,14 @@ impl Session {
             spec,
             created_at,
             process,
-            writer: Mutex::new(writer),
+            writer,
             shared,
+            status,
         })
     }
 
     pub fn write_input(&self, data: &[u8]) -> io::Result<()> {
-        let mut writer = relock(&self.writer);
-        writer.write_all(data)?;
-        writer.flush()
+        write(&self.writer, data)
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
@@ -153,6 +158,7 @@ impl Session {
             live_cwd: None,
             foreground: None,
             git: None,
+            agent: None,
         }
     }
 
@@ -167,12 +173,19 @@ impl Session {
             .and_then(place::process_cwd)
             .or_else(|| place::process_cwd(shell));
         info.foreground = front.and_then(place::process_name);
+        // A program caught while it dies has no name any more, and its last words no longer hold.
+        let named = front.filter(|_| info.foreground.is_some());
+        info.agent = relock(&self.status).status(named);
         info.git = info
             .live_cwd
             .as_deref()
             .and_then(place::git_place)
             .map(Box::new);
         info
+    }
+
+    pub fn see(&self, change: u64) {
+        relock(&self.status).see(change);
     }
 
     /// The shell's pid and the foreground leader when it is not the shell; `None` once the session ended.
@@ -264,6 +277,46 @@ impl Session {
     pub fn subscriber_count(&self) -> usize {
         relock(&self.shared).subscribers.len()
     }
+}
+
+fn write(writer: &PtyWriter, data: &[u8]) -> io::Result<()> {
+    let mut writer = relock(writer);
+    writer.write_all(data)?;
+    writer.flush()
+}
+
+/// Reads what programs report about themselves out of the output, then hands it to `on_output`.
+fn listen(
+    id: &SessionId,
+    process: &Arc<PtyProcess>,
+    writer: &PtyWriter,
+    status: &Arc<Mutex<StatusTracker>>,
+    on_output: OnOutput,
+) -> OnOutput {
+    let (id, process) = (id.clone(), Arc::clone(process));
+    let (writer, status) = (Arc::clone(writer), Arc::clone(status));
+    let answering = Arc::new(AtomicBool::new(false));
+    Box::new(move |data| {
+        if relock(&status).feed(data, || process.foreground_pid()) {
+            answer(&id, &writer, &answering);
+        }
+        on_output(data);
+    })
+}
+
+/// Answers from its own thread: a program that is not reading its input would otherwise stop the reader,
+/// and with it the output that program is waiting to write. One answer at a time.
+fn answer(id: &SessionId, writer: &PtyWriter, answering: &Arc<AtomicBool>) {
+    if answering.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (id, writer, done) = (id.clone(), Arc::clone(writer), Arc::clone(answering));
+    thread::spawn(move || {
+        if let Err(error) = write(&writer, ANSWER) {
+            crate::daemon_log!("session {id}: cannot answer a status query: {error}");
+        }
+        done.store(false, Ordering::SeqCst);
+    });
 }
 
 fn spawn_reader(

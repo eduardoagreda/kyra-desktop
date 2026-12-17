@@ -4,6 +4,7 @@ mod agent;
 mod registry;
 mod scrollback;
 mod session;
+mod status;
 
 pub use agent::STOP_GRACE;
 pub use registry::{ChangeListener, Registry, RegistryError};
