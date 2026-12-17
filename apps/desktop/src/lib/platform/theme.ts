@@ -20,7 +20,13 @@ export const palette = {
   addedText: "#6fdd8b",
   removedLine: "rgb(221 89 97 / 18%)",
   removedText: "#ff9aa2",
+  repoBlue: "#4fb3ff",
+  repoPink: "#f27ec8",
 } as const;
+
+/** The colors that tell the repos of a SOL apart, in the order of their cards; they repeat when there are more. */
+export const repoColors = [palette.repoBlue, palette.repoPink] as const;
+export const repoColor = (index: number) => repoColors[index % repoColors.length];
 
 export const terminalTheme = {
   background: palette.canvas,

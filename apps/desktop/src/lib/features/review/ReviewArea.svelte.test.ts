@@ -23,11 +23,13 @@ let review = $state.raw<LaneReview>(null!);
 let lost = 0;
 let mark: () => Promise<void>;
 let repo = $state<string | null>(null);
+let codeRepo = $state<{ name: string; color: string } | null>(null);
 let app: Record<string, unknown>;
 beforeEach(() => {
   lost = 0;
   mark = async () => {};
   repo = null;
+  codeRepo = null;
   review = {
     open: true, root: "/r", docRoot: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
@@ -41,6 +43,9 @@ beforeEach(() => {
       },
       get repo() {
         return repo;
+      },
+      get codeRepo() {
+        return codeRepo;
       },
       failed: false, onOpen() {}, onScrolled() {}, onFocusLost: () => lost++, onMark: () => mark(), ...docHandlers,
     },
@@ -276,4 +281,14 @@ test("the header names the repo when it is not the terminal's, with code or with
   repo = null;
   await change({});
   expect(title()).toBeNull();
+});
+
+test("when the SOL has code in several repos, the header of the code names its repo in its color", async () => {
+  const header = () => document.querySelector<HTMLElement>(".code header")!;
+  expect(header().querySelector(".repo-name")).toBeNull();
+  codeRepo = { name: "web", color: "#4fb3ff" };
+  flushSync();
+  expect(header().querySelector(".repo-name")?.textContent).toBe("web·");
+  expect(header().classList.contains("repo")).toBe(true);
+  expect(header().style.getPropertyValue("--repo")).toBe("#4fb3ff");
 });

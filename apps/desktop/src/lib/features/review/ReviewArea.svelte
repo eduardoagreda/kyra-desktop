@@ -34,6 +34,7 @@
     onDocsShareEnd = () => {},
     tree = "popover",
     picked = 0,
+    codeRepo = null,
   }: {
     review: LaneReview;
     /** The lane's checkout could not be looked for. */
@@ -64,6 +65,8 @@
     tree?: DocTree;
     /** Counts the documents picked in the left column. */
     picked?: number;
+    /** The repo of the code on screen and its color, when the lane's SOL has code in more than one repo. */
+    codeRepo?: { name: string; color: string } | null;
   } = $props();
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
@@ -176,7 +179,7 @@
       </div>
       {#if review.file}
         {#key openPath}
-          <CodePane file={review.file} onScrolled={(top) => openPath !== null && onScrolled(openPath, top)} />
+          <CodePane file={review.file} repo={codeRepo} onScrolled={(top) => openPath !== null && onScrolled(openPath, top)} />
         {/key}
       {/if}
     </section>

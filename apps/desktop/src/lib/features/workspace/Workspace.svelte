@@ -30,6 +30,7 @@
     reviewImage,
     reviewMark,
     reviewNeighbours,
+    reviewSol,
     reviewRepos,
     reviewUnwatch,
     reviewWatch,
@@ -61,6 +62,10 @@
   import { createReview, realTimers } from "../review/review";
   import WorktreePicker from "../review/WorktreePicker.svelte";
   import ReviewArea from "../review/ReviewArea.svelte";
+  import SolCode from "../review/SolCode.svelte";
+  import { createSolPath } from "../review/solpath";
+  import type { SolRepo } from "../../platform/review";
+  import { repoColor } from "../../platform/theme";
   import DocTree from "../review/DocTree.svelte";
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
@@ -114,6 +119,19 @@
       arrange();
     },
     (laneId, repo) => following.rootOf(laneId, repo),
+    (laneId, root) => solPath.docRootOf(laneId, root),
+  );
+  /** The SOL of each lane: what the left column shows of it changes when this does. */
+  let solVersion = $state(0);
+  const solPath = createSolPath(
+    { sol: reviewSol },
+    {
+      go: (laneId, repo, root) => following.go(laneId, repo, root),
+      changed: () => {
+        solVersion++;
+        onScreen.refresh();
+      },
+    },
   );
   /** Worktrees: what the picker, the offer and the lane list show changes when this does. */
   let followVersion = $state(0);
@@ -227,7 +245,19 @@
   let docsPicked = $state(0);
   function pickFromColumn(path: string) {
     docsPicked++;
+    openDocument(path);
+  }
+  /** Opens a document of the lane on screen; one of a SOL takes the review to its code. */
+  function openDocument(path: string) {
     void review.openDoc(path);
+    const lane = shown === null ? null : following.place(shown).lane;
+    const codeRoot = space.area?.root;
+    if (lane && codeRoot) void solPath.opened(lane.id, lane.home.current.root, codeRoot, path);
+  }
+  function goToCode(code: SolRepo) {
+    if (shown === null) return;
+    following.go(shown, code.repo, code.checkout.root);
+    void recoverTerminalFocus();
   }
   let settingsOpen = $state(false);
   function openSettings() {
@@ -251,6 +281,21 @@
     return lane ? laneTitle(lane, home) : "terminal";
   };
   const shown = $derived(current.view.shown);
+  const sol = $derived.by(() => {
+    void solVersion;
+    return shown === null ? null : solPath.of(shown);
+  });
+  $effect(() => {
+    const lane = shown === null ? null : following.place(shown).lane;
+    const codeRoot = space.area?.root;
+    if (lane && codeRoot) void solPath.look(lane.id, lane.home.current.root, codeRoot);
+  });
+  /** Which repo of the SOL the code on screen is in, when there is more than one to tell apart. */
+  const codeRepo = $derived.by(() => {
+    const index = sol?.code.findIndex((code) => code.checkout.root === space.area?.root) ?? -1;
+    if (!sol || index < 0 || sol.code.length < 2) return null;
+    return { name: sol.code[index].repo.mainRoot.split("/").filter(Boolean).at(-1) ?? "", color: repoColor(index) };
+  });
   const columnDocs = $derived(prefs.docTree === "sidebar" && shown !== null && space.area !== null && space.area.docs.length > 0 ? space.area : null);
   const picker = $derived.by(() => {
     void followVersion;
@@ -264,7 +309,9 @@
   const notice = $derived.by(() => {
     void followVersion;
     const lane = shown === null ? null : following.place(shown).lane;
-    return lane && elsewhere.notice(lane.id, lane.home.mainRoot);
+    const told = lane && elsewhere.notice(lane.id, lane.home.mainRoot);
+    // A repo with code of the lane's SOL has its card already.
+    return told && !sol?.code.some((code) => code.repo.mainRoot === told.repo.mainRoot) ? told : null;
   });
   const note = $derived(shown === null ? null : (removedNotes[shown] ?? null));
   const whole = $derived.by(() => {
@@ -299,6 +346,7 @@
   }
   function pickCheckout(root: string | null) {
     if (shown === null) return;
+    if (root === null) solPath.leave(shown);
     following.pick(shown, root);
     void recoverTerminalFocus();
   }
@@ -413,6 +461,7 @@
       <FolderInput bind:this={folderInput} bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" {home} />
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
+    <h2 class="heading">Terminals</h2>
     <LaneList {lanes} {home} shownId={shown} {reviewing} onSelect={workspace.select} onClose={closeLane} />
     <WorktreePicker
       {picker}
@@ -425,6 +474,7 @@
       {whole}
       onWhole={switchWhole}
     />
+    {#if sol}<SolCode {sol} reviewing={space.area?.root ?? null} onPick={goToCode} />{/if}
     {#if columnDocs}
       <section class="column-docs" aria-label="Documents of the lane">
         <h2>Documents</h2>
@@ -459,10 +509,10 @@
               onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
               onFocusLost={() => terminal?.focus()}
               onMark={() => review.mark()}
-              onOpenDoc={(path) => void review.openDoc(path)}
+              onOpenDoc={openDocument}
               onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
               onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
-              loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
+              loadImage={(source, docPath, href) => reviewImage(space.area!.docRoot ?? space.area!.root!, source, docPath, href)}
               evidence={{ list: reviewEvidence, image: reviewEvidenceImage, play: reviewEvidencePlay }}
               stacked={view.stacked}
               pane={view.pane}
@@ -470,6 +520,7 @@
               onDocsShare={view.onDocsShare}
               onDocsShareEnd={view.onDocsShareEnd}
               tree={prefs.docTree}
+              {codeRepo}
               picked={docsPicked}
             />
           {/key}
@@ -600,6 +651,15 @@
   .empty {
     padding: 16px;
     opacity: 0.6;
+  }
+  .heading {
+    margin: 0;
+    padding: 8px 10px 2px;
+    color: var(--k-muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
   .column-docs {
     flex: none;

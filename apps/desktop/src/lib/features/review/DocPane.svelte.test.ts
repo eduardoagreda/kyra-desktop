@@ -456,3 +456,10 @@ test("while the author scrolls nothing is drawn and the place is left alone, and
     vi.useRealTimers();
   }
 });
+
+test("a document read from another checkout than the code says which one", async () => {
+  await change(lane({ root: "/x/web-worktrees/sol-1234", docRoot: "/x/api" }));
+  expect(document.querySelector(".mark.from")?.textContent).toBe("From api");
+  await change(lane());
+  expect(document.querySelector(".mark.from")).toBeNull();
+});
