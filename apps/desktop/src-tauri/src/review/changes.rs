@@ -484,19 +484,43 @@ impl<'a> Comparison<'a> {
     fn unreadable<'e>(&self, entries: &'e [Entry]) -> Result<HashSet<&'e [u8]>> {
         let on_disk: Vec<&Entry> = entries.iter().filter(|entry| entry.on_disk).collect();
         let (_, mut found) = readable(self.root, &on_disk);
-        let ids = lines(entries.iter().map(|entry| &entry.old_id[..]), b'\n');
-        let objects = ["cat-file", "--batch-check"];
-        let objects = self.git.run_with(self.root, &objects, &ids, &[0])?;
-        let missing: HashSet<&[u8]> = objects
-            .split(|b| *b == b'\n')
-            .filter_map(|line| line.strip_suffix(b" missing"))
-            .collect();
+        let missing = self.missing(entries)?;
         found.extend(entries.iter().filter(|entry| {
             // An addition has no old content, and a submodule's commit is never here.
             let is_needed = entry.kind != ChangeKind::Added && entry.old_mode != SUBMODULE;
-            is_needed && !entry.same_content && missing.contains(&entry.old_id[..])
+            is_needed && !entry.same_content && missing.contains(&entry.old_id)
         }));
         Ok(found.into_iter().map(|entry| &entry.path[..]).collect())
+    }
+
+    /// The ids of old contents that are not on this computer.
+    fn missing(&self, entries: &[Entry]) -> Result<HashSet<Vec<u8>>> {
+        let ids = lines(entries.iter().map(|entry| &entry.old_id[..]), b'\n');
+        let asked = ["cat-file", "--batch-check"];
+        let asked = self.git.run_with(self.root, &asked, &ids, &[0]);
+        if let Some(objects) = unless_failed(asked)? {
+            let lines = objects.split(|b| *b == b'\n');
+            return Ok(lines
+                .filter_map(|line| line.strip_suffix(b" missing"))
+                .map(<[u8]>::to_vec)
+                .collect());
+        }
+        // Git 2.39, the one of Xcode 16, fails for the first one missing. Going over all that the index and the commit
+        // hold, it does name them.
+        let mut walk = vec![
+            "rev-list",
+            "--objects",
+            "--no-walk",
+            "--missing=print",
+            "--indexed-objects",
+        ];
+        walk.extend(self.commit);
+        let objects = self.git.run(self.root, &walk)?;
+        let lines = objects.split(|b| *b == b'\n');
+        Ok(lines
+            .filter_map(|line| line.strip_prefix(b"?"))
+            .map(<[u8]>::to_vec)
+            .collect())
     }
 
     /// `paths` to count together: first those without a filter, then those of each filter, as one that fails says

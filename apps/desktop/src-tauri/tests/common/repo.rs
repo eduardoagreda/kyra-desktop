@@ -125,6 +125,8 @@ pub fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
+        // Git tidies up on its own after a commit or a clone, and its lock file comes and goes while a test looks.
+        .args(["-c", "maintenance.auto=false"])
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0");

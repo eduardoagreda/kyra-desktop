@@ -122,9 +122,10 @@ fn an_ended_attach_stream_closes_the_input_connection() {
     let fake = FakeDaemon::start();
     let (client, attachments) = attached(&fake);
     let conn = input_connection(&fake, &client, &attachments);
-    let attach = fake
-        .connection_of(|request| matches!(request, Request::Attach { .. }))
-        .expect("the attach connection");
+    // `attach` returns once its frame is sent, which the fake may read after the first input.
+    let attach = || fake.connection_of(|request| matches!(request, Request::Attach { .. }));
+    wait_for("the attach to reach the fake", || attach().is_some());
+    let attach = attach().expect("the attach connection");
     fake.close(attach);
     wait_for("the input connection to close", || fake.closed(conn));
     assert!(!attachments.contains(ID));

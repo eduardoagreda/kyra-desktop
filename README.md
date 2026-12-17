@@ -99,9 +99,8 @@ Tauri 2 and Rust, with Svelte 5, TypeScript and xterm.js for the interface.
 | `crates/kyra-protocol` | The messages between the two |
 | `crates/kyra-gitdir` | Finds the repository, branch and worktrees of a folder |
 | `docs/` | The design and the memory measurements |
-| `odd/` | How each part was decided and built, step by step |
 
-`docs/` and `odd/` are mostly in Spanish. `odd/` is published on purpose: it shows how Kyra was born.
+`docs/` is mostly in Spanish.
 
 ## The name
 
@@ -109,4 +108,4 @@ Kyra is the author's husky.
 
 ## License
 
-MIT
+[MIT](LICENSE)
