@@ -347,7 +347,14 @@ fn marking_makes_the_first_open_texts_of_the_checkout_start_again() {
     let base = list(&state, &repo).base.commit;
     let open = |lane: &str| {
         state
-            .doc(lane, root, &base, "odd/plan.md", None, DocSource::Worktree)
+            .doc(
+                lane,
+                root,
+                Some(&base),
+                "odd/plan.md",
+                None,
+                DocSource::Worktree,
+            )
             .unwrap()
             .before
     };

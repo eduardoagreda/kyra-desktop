@@ -20,7 +20,7 @@ const open = (path: string, text: string, over: Partial<OpenDoc> = {}, before: s
   entry: entry(path), view: { text, before, against: before === null ? null : "base" }, scrollTop: 0, chosen: false, ...over,
 });
 const lane = (over: Partial<LaneReview> = {}): LaneReview => ({
-  open: true, root: "/r", changes: null, file: null, unseen: [], problem: null, loading: false, answered: true,
+  open: true, root: "/r", docRoot: "/r", changes: null, file: null, unseen: [], problem: null, loading: false, answered: true,
   docs: [entry("odd/a.md"), entry("odd/b.md")], doc: open("odd/a.md", "# A"), unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
   ...over,
 });

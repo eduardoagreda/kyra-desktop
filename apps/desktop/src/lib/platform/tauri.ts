@@ -128,11 +128,14 @@ export const reviewFile = (root: string, base: string, path: string, oldPath: st
  * until `reviewForget`. Uses the list `reviewChanges` just made for `root`.
  */
 export const reviewDocs = (laneId: string, root: string) => call<DocEntry[]>("review_docs", { laneId, root });
-/** One document of `reviewDocs`, with the `base.commit`, `path`, `oldPath` and `source` it gave. */
+/**
+ * One document of `reviewDocs`, with the `base.commit`, `path`, `oldPath` and `source` it gave. A null `base` is
+ * compared with the usual one of `root`, for documents of a checkout other than the code under review.
+ */
 export const reviewDoc = (
   laneId: string,
   root: string,
-  base: string,
+  base: string | null,
   path: string,
   oldPath: string | null,
   source: DocSource,

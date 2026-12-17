@@ -29,7 +29,7 @@ beforeEach(() => {
   mark = async () => {};
   repo = null;
   review = {
-    open: true, root: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
+    open: true, root: "/r", docRoot: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
     docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
   };
