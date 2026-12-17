@@ -33,6 +33,7 @@ test("a listed lane carries command, folder, start time and its daemon status", 
     liveCwd: null,
     foreground: null,
     git: null,
+    agent: null,
   });
   expect(s.lanes[1]).toMatchObject({ status: "exited", exitCode: 7 });
   expect(s.lanes[2]).toMatchObject({ status: "exited", exitCode: null });
@@ -166,4 +167,17 @@ test("a lost listing never changes a lane that is already there, nor revives a f
   s = lanesReducer(s, { kind: "forgotten", id: "gone" });
   s = lanesReducer(s, { kind: "lostListed", sessions: [info("a"), info("c"), info("gone")] });
   expect(Object.fromEntries(s.lanes.map((l) => [l.id, l.status]))).toEqual({ a: "lost", c: "running" });
+});
+
+test("a status seen stays seen in a listing asked for before, until another status comes", () => {
+  const done = (change: number) => ({ ...info("a"), foreground: "claude", agent: { state: "done" as const, change, seen: false } });
+  let s = lanesReducer(initialLanes, { kind: "listed", sessions: [done(2)] });
+  s = lanesReducer(s, { kind: "seen", id: "a", change: 1 });
+  expect(s.lanes[0].agent?.seen).toBe(false);
+  s = lanesReducer(s, { kind: "seen", id: "a", change: 2 });
+  s = lanesReducer(s, { kind: "listed", sessions: [done(2)] });
+  expect(s.lanes[0].agent?.seen).toBe(true);
+  s = lanesReducer(s, { kind: "listed", sessions: [done(4)] });
+  expect(s.lanes[0].agent?.seen).toBe(false);
+  expect(lanesReducer(s, { kind: "lost", ids: ["a"] }).lanes[0].agent).toBeNull();
 });

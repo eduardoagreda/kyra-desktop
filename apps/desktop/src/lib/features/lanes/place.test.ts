@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { GitPlace } from "../../platform/protocol";
+import type { AgentStatus, GitPlace } from "../../platform/protocol";
 import type { Lane } from "./lanes";
-import { gitLine, laneHeading, lanePath, laneStatus, laneTitle, reviewablePlaces } from "./place";
+import { gitLine, laneHeading, laneLook, lanePath, laneStatus, laneTitle, reviewablePlaces } from "./place";
 
 const HOME = "/Users/x";
 
@@ -16,6 +16,7 @@ function lane(over: Partial<Lane> = {}): Lane {
     liveCwd: null,
     foreground: null,
     git: null,
+    agent: null,
     ...over,
   };
 }
@@ -104,6 +105,30 @@ describe("laneStatus", () => {
     expect(laneStatus(lane())).toBe("running");
     expect(laneStatus(lane({ status: "exited", exitCode: 2 }))).toBe("exited 2");
     expect(laneStatus(lane({ status: "exited", exitCode: null }))).toBe("exited ?");
+  });
+});
+
+describe("what an agent says it is doing", () => {
+  const said = (state: AgentStatus["state"], over: Partial<AgentStatus> = {}) =>
+    lane({ foreground: "claude", agent: { state, change: 1, seen: false, ...over } });
+
+  it.each([
+    [said("working"), "working", "claude · working"],
+    [said("done"), "done", "claude · done"],
+    [said("done", { seen: true }), "seen", "claude · done"],
+    [said("error"), "error", "claude · error"],
+    [said("blocked", { need: "permission" }), "needs", "claude · needs permission"],
+    [said("blocked", { need: "question" }), "needs", "claude · needs an answer"],
+    [said("blocked", { need: "auth" }), "needs", "claude · needs you to sign in"],
+    [said("blocked"), "needs", "claude · needs you"],
+    [said("idle"), "running", "running · claude"],
+    [lane({ foreground: "codex" }), "running", "running · codex"],
+    [lane({ foreground: "vim" }), "terminal", "running · vim"],
+    [lane(), "terminal", "running"],
+    [{ ...said("working"), status: "exited", exitCode: 1 } as Lane, "exited", "exited 1"],
+    [lane({ status: "lost" }), "lost", "lost"],
+  ])("case %#: looks and reads as it should", (lane, look, text) => {
+    expect([laneLook(lane), laneStatus(lane)]).toEqual([look, text]);
   });
 });
 

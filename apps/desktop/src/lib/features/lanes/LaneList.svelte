@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Lane } from "./lanes";
-  import { gitLine, laneHeading, lanePath, laneStatus } from "./place";
+  import LaneIcon from "./LaneIcon.svelte";
+  import { gitLine, laneHeading, laneLook, lanePath, laneStatus } from "./place";
   import { formatStarted } from "./started";
 
   let {
@@ -35,11 +36,12 @@
     {@const started = formatStarted(lane.createdAt, now)}
     {@const git = gitLine(lane)}
     {@const path = lanePath(lane, home)}
-    <li>
+    {@const look = laneLook(lane)}
+    <li class={look}>
       <button class:active={lane.id === shownId}
         aria-current={lane.id === shownId ? "true" : undefined} onclick={() => onSelect(lane.id)}
         title={lane.liveCwd ?? lane.cwd}>
-        <span class="dot {lane.status}" aria-hidden="true"></span>
+        <LaneIcon {look} />
         <span class="title">{laneHeading(lane, home)}</span>
         {#if git}
           <span class="git">{git}</span>
@@ -78,7 +80,7 @@
   }
   button {
     display: grid;
-    grid-template-columns: auto 1fr;
+    grid-template-columns: 14px 1fr;
     gap: 0 6px;
     width: 100%;
     padding: 6px 28px 6px 8px;
@@ -129,21 +131,40 @@
   .reviewing {
     color: var(--k-accent-soft);
   }
-  .dot {
-    grid-row: 1;
-    align-self: center;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
+  .terminal .title {
+    color: var(--k-muted);
   }
-  .dot.running {
-    background: var(--k-success);
+  .done .title,
+  .needs .title {
+    font-weight: 700;
   }
-  .dot.exited {
-    background: var(--k-idle);
+  .working .status,
+  .done .status,
+  .needs .status,
+  .error .status {
+    opacity: 1;
   }
-  .dot.lost {
-    background: var(--k-idle);
+  .working .status {
+    color: var(--k-accent-soft);
+  }
+  .done .status {
+    color: var(--k-success);
+  }
+  .error .status {
+    color: var(--k-removed-text);
+  }
+  .needs .status {
+    color: var(--k-attention);
+  }
+  .needs {
+    background: var(--k-attention-wash);
+  }
+  .needs::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: var(--k-attention);
   }
   .empty {
     padding: 8px;

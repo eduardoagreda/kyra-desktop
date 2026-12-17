@@ -36,6 +36,7 @@
     sessionKill,
     sessionList,
     sessionRestore,
+    sessionSeen,
     worktreeMemoryLoad,
     worktreeMemorySave,
   } from "../../platform/tauri";
@@ -158,6 +159,7 @@
       create: sessionCreate,
       forget: sessionForget,
       kill: sessionKill,
+      seen: sessionSeen,
       agents: agentSummary,
       defaults: appDefaults,
     },
@@ -320,8 +322,14 @@
     );
     void following.start();
     workspace.restore();
-    const refresh = () => workspace.refresh();
+    const refresh = () => {
+      workspace.attend(true);
+      return workspace.refresh();
+    };
+    const away = () => workspace.attend(false);
+    workspace.attend(document.hasFocus());
     window.addEventListener("focus", refresh);
+    window.addEventListener("blur", away);
     const stopAutoRefresh = startAutoRefresh(workspace.poll, pageVisibility, {
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
@@ -367,6 +375,7 @@
     });
     return () => {
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("blur", away);
       stopRestartListening.then((stop) => stop());
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());

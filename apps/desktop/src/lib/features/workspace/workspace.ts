@@ -16,6 +16,8 @@ export type WorkspaceBackend = {
   lost: () => Promise<SessionInfo[]>;
   /** Removes a lost session for good. */
   dismiss: (id: string) => Promise<void>;
+  /** The user saw the status numbered `change` of what runs in a session. */
+  seen: (id: string, change: number) => Promise<void>;
   /** Agents in front of running sessions, as the daemon detects them. */
   agents: () => Promise<AgentInfo[]>;
   defaults: () => Promise<Defaults>;
@@ -43,10 +45,23 @@ export function createWorkspace(
   let applied = 0;
   // Lanes killed from their ×: forgotten as soon as a listing or an exit shows them ended.
   const closing = new Set<string>();
+  /** The user is looking at Kyra: what ends on the lane on screen is seen as it ends. */
+  let attending = false;
+
+  /** `next` with the end of the shown lane's work seen, and the daemon told of it. */
+  function withSeen(next: WorkspaceState): WorkspaceState {
+    const agent = next.lanes.lanes.find((l) => l.id === next.view.shown)?.agent;
+    const id = next.view.shown;
+    if (!attending || id === null || agent?.state !== "done" || agent.seen) return next;
+    const change = agent.change;
+    // If the daemon is not told, this window still knows; only a reopened Kyra would show it as unseen again.
+    backend.seen(id, change).catch((error) => console.error("session_seen failed", error));
+    return { ...next, lanes: lanesReducer(next.lanes, { kind: "seen", id, change }) };
+  }
 
   function set(next: WorkspaceState) {
     if (next.lanes === state.lanes && next.view === state.view) return;
-    state = next;
+    state = withSeen(next);
     onChange(state);
     for (const lane of state.lanes.lanes) {
       if (lane.status === "exited" && closing.delete(lane.id)) void forget(lane.id);
@@ -175,6 +190,12 @@ export function createWorkspace(
       }
       const lane = state.lanes.lanes.find((l) => l.id === state.view.shown);
       await newTerminal(shell, lane ? (lane.liveCwd ?? lane.cwd) : fallback);
+    },
+
+    /** Whether the user is looking at Kyra's window. */
+    attend(on: boolean) {
+      attending = on;
+      set(withSeen(state));
     },
 
     select: (sessionId: string) => view({ kind: "show", sessionId }),

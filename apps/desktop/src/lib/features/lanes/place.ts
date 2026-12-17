@@ -44,11 +44,41 @@ export function gitLine(lane: Lane): string | null {
   return git.worktree ? `${git.worktree} · ${head}` : head;
 }
 
-/** `running`, `running · claude` with a program in front of the shell, or `exited <code>`. */
+const AGENTS = ["claude", "codex"];
+export const isAgent = (program: string | null) => program !== null && AGENTS.includes(program);
+
+/** How a lane looks in the list. `running`: a program that says nothing of itself, or that waits for a first request. */
+export type LaneLook = "terminal" | "running" | "working" | "done" | "seen" | "needs" | "error" | "exited" | "lost";
+
+export function laneLook(lane: Lane): LaneLook {
+  if (lane.status !== "running") return lane.status;
+  switch (lane.agent?.state) {
+    case "working":
+    case "error":
+      return lane.agent.state;
+    case "blocked":
+      return "needs";
+    case "done":
+      return lane.agent.seen ? "seen" : "done";
+    case "idle":
+      return "running";
+    default:
+      return isAgent(lane.foreground) ? "running" : "terminal";
+  }
+}
+
+const NEEDS = { permission: "needs permission", question: "needs an answer", auth: "needs you to sign in" };
+
+/** `claude · working` for a program that says what it does, `running · vim` for one that does not, `running` for the
+ * shell alone, or `exited <code>`. */
 export function laneStatus(lane: Lane): string {
   if (lane.status === "exited") return `exited ${lane.exitCode ?? "?"}`;
   if (lane.status === "lost") return "lost";
-  return lane.foreground ? `running · ${lane.foreground}` : "running";
+  if (!lane.foreground) return "running";
+  const agent = lane.agent;
+  if (!agent || agent.state === "idle") return `running · ${lane.foreground}`;
+  const doing = agent.state === "blocked" ? (agent.need ? NEEDS[agent.need] : "needs you") : agent.state;
+  return `${lane.foreground} · ${doing}`;
 }
 
 /** The folders the review may look at: a lost lane has no live terminal, so none of its folder is followed. */
