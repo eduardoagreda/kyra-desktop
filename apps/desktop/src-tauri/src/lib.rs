@@ -54,6 +54,7 @@ pub fn run() {
             session::session_resize,
             session::session_kill,
             session::session_forget,
+            session::session_seen,
             session::lost_sessions,
             session::lost_dismiss,
             defaults::app_defaults,

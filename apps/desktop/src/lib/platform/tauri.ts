@@ -27,6 +27,8 @@ export const sessionDetach = (id: string) => call<void>("session_detach", { id }
 export const sessionKill = (id: string) => call<void>("session_kill", { id });
 /** Drops an exited session from the daemon for good; the daemon refuses a running one. */
 export const sessionForget = (id: string) => call<void>("session_forget", { id });
+/** The user saw the status numbered `change`; a later one stays unseen. */
+export const sessionSeen = (id: string, change: number) => call<void>("session_seen", { id, change });
 /** Terminals that were running when the session service last stopped and that it no longer has. */
 export const lostSessions = () => call<SessionInfo[]>("lost_sessions");
 /** Removes a lost terminal for good; it does not come back when Kyra reopens. */

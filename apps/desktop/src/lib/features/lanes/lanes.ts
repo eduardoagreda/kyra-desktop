@@ -1,6 +1,6 @@
 // Lane state: one lane per daemon session, a pure reducer so it is testable without Svelte or Tauri.
 
-import type { GitPlace, SessionInfo } from "../../platform/protocol";
+import type { AgentStatus, GitPlace, SessionInfo } from "../../platform/protocol";
 
 export type Lane = {
   id: string;
@@ -16,6 +16,8 @@ export type Lane = {
   /** Plain name of the program in front of the shell, e.g. `claude`. */
   foreground: string | null;
   git: GitPlace | null;
+  /** What that program says it is doing; null when it says nothing. */
+  agent: AgentStatus | null;
 };
 
 export type LaneEvent =
@@ -25,6 +27,8 @@ export type LaneEvent =
   | { kind: "lost"; ids: string[] }
   /** Sessions a stopped session service had running; each comes back once, as a lost lane. */
   | { kind: "lostListed"; sessions: SessionInfo[] }
+  /** The user saw the status numbered `change`. */
+  | { kind: "seen"; id: string; change: number }
   | { kind: "forgotten"; id: string };
 
 function toLane(info: SessionInfo): Lane {
@@ -39,6 +43,7 @@ function toLane(info: SessionInfo): Lane {
     liveCwd: info.live_cwd ?? null,
     foreground: info.foreground ?? null,
     git: info.git ?? null,
+    agent: info.agent ?? null,
   };
 }
 
@@ -46,6 +51,12 @@ function toLane(info: SessionInfo): Lane {
 function withLastPlace(fresh: Lane, kept: Lane | undefined): Lane {
   if (!kept || fresh.status !== "exited" || fresh.liveCwd !== null) return fresh;
   return { ...fresh, liveCwd: kept.liveCwd, git: kept.git, foreground: null };
+}
+
+/** A listing asked for before the user saw a status must not bring it back as unseen. */
+function withSeen(fresh: Lane, kept: Lane | undefined): Lane {
+  if (!fresh.agent || !kept?.agent?.seen || kept.agent.change !== fresh.agent.change) return fresh;
+  return { ...fresh, agent: { ...fresh.agent, seen: true } };
 }
 
 export type LanesState = {
@@ -84,7 +95,7 @@ function lanesOf(state: Lane[], ev: LaneEvent): Lane[] {
         if (byId.has(info.id)) continue;
         const fresh = toLane(info);
         const kept = known.get(info.id);
-        byId.set(info.id, kept?.status === "exited" && fresh.status === "running" ? kept : withLastPlace(fresh, kept));
+        byId.set(info.id, kept?.status === "exited" && fresh.status === "running" ? kept : withSeen(withLastPlace(fresh, kept), kept));
       }
       for (const lane of state) if (!byId.has(lane.id)) byId.set(lane.id, lane);
       return [...byId.values()];
@@ -95,8 +106,12 @@ function lanesOf(state: Lane[], ev: LaneEvent): Lane[] {
       return state.map((lane) =>
         lane.id === ev.id ? { ...lane, status: "exited", exitCode: ev.code } : lane,
       );
+    case "seen":
+      return state.map((lane) =>
+        lane.id === ev.id && lane.agent?.change === ev.change ? { ...lane, agent: { ...lane.agent, seen: true } } : lane,
+      );
     case "lost":
-      return state.map((lane) => (ev.ids.includes(lane.id) ? { ...lane, status: "lost", foreground: null } : lane));
+      return state.map((lane) => (ev.ids.includes(lane.id) ? { ...lane, status: "lost", foreground: null, agent: null } : lane));
     case "lostListed": {
       // A lane that is already there stays as it is, whatever it is: it was lost before, or it lives.
       const seen = new Set(state.map((lane) => lane.id));
@@ -104,7 +119,7 @@ function lanesOf(state: Lane[], ev: LaneEvent): Lane[] {
       for (const info of ev.sessions) {
         if (seen.has(info.id)) continue;
         seen.add(info.id);
-        added.push({ ...toLane(info), status: "lost", exitCode: null, liveCwd: null, foreground: null });
+        added.push({ ...toLane(info), status: "lost", exitCode: null, liveCwd: null, foreground: null, agent: null });
       }
       return added.length === 0 ? state : [...state, ...added];
     }

@@ -50,6 +50,9 @@ function fakeBackend(sessions: SessionInfo[], createError?: Error, defaultsError
       calls.push(`kill ${id}`);
       if (knobs.killError) throw knobs.killError;
     },
+    seen: async (id, change) => {
+      calls.push(`seen ${id} ${change}`);
+    },
     agents: async () => {
       calls.push("agents");
       if (knobs.agents instanceof Error) throw knobs.agents;
@@ -417,5 +420,44 @@ describe("workspace", () => {
       await Promise.resolve();
       expect(calls.filter((c) => c.startsWith("forget"))).toHaveLength(0);
     });
+  });
+});
+
+describe("what an agent finished", () => {
+  const says = (id: string, state: "working" | "done", change: number): SessionInfo => ({
+    ...info(id),
+    foreground: "claude",
+    agent: { state, change, seen: false },
+  });
+  const unseen = (state: WorkspaceState) => state.lanes.lanes.filter((l) => l.agent && !l.agent.seen).map((l) => l.id);
+  const seen = (calls: string[]) => calls.filter((call) => call.startsWith("seen"));
+
+  it("is seen on the lane on screen, and on another one when the user goes to it", async () => {
+    const { backend, calls } = fakeBackend([says("a", "done", 2), says("b", "done", 5)]);
+    const states: WorkspaceState[] = [];
+    const workspace = createWorkspace(backend, (s) => states.push(s), () => {});
+    workspace.attend(true);
+    await workspace.restore();
+    workspace.select("a");
+    expect(unseen(workspace.state())).toEqual([]);
+    expect(seen(calls)).toEqual(["seen b 5", "seen a 2"]);
+  });
+
+  it("waits while the user is in another app, and is seen when they come back", async () => {
+    const { backend, calls } = fakeBackend([says("a", "done", 2)]);
+    const workspace = createWorkspace(backend, () => {}, () => {});
+    await workspace.restore();
+    expect(unseen(workspace.state())).toEqual(["a"]);
+    workspace.attend(true);
+    expect(unseen(workspace.state())).toEqual([]);
+    expect(seen(calls)).toEqual(["seen a 2"]);
+  });
+
+  it("is only about work that ended", async () => {
+    const { backend, calls } = fakeBackend([says("a", "working", 1)]);
+    const workspace = createWorkspace(backend, () => {}, () => {});
+    workspace.attend(true);
+    await workspace.restore();
+    expect(seen(calls)).toEqual([]);
   });
 });

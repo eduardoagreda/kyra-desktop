@@ -2,6 +2,7 @@
 // injected, so every order of answers is testable.
 
 import type { Checkout, Repo } from "../../platform/review";
+import { isAgent } from "../lanes/place";
 import type { ElsewhereLane, Notice } from "./elsewhere";
 import {
   awayOf,
@@ -60,7 +61,6 @@ export type Picker = {
   home: string | null;
 };
 
-const AGENTS = ["claude", "codex"];
 /** A folder on a disk that does not answer must not stop the follow of every lane. */
 const GIVE_UP_MS = 30_000;
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -200,7 +200,7 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
         withdraw(id);
         return;
       }
-      lanes.push({ id, folder, repo, hasAgent: foreground !== null && AGENTS.includes(foreground) });
+      lanes.push({ id, folder, repo, hasAgent: isAgent(foreground) });
     });
     for (const { id, folder, repo } of lanes) seenRepos.set(id, { folder, repo });
 
@@ -317,7 +317,7 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
 
     /** What looking for work in other repos needs to know about `laneId`, and the only lane with an agent, if one is. */
     place(laneId: string): { lane: ElsewhereLane | null; soleAgent: string | null } {
-      const agents = (snapshot?.lanes ?? []).filter((l) => l.running && l.foreground !== null && AGENTS.includes(l.foreground));
+      const agents = (snapshot?.lanes ?? []).filter((l) => l.running && isAgent(l.foreground));
       const known = laneOf(laneId);
       const lane = known && {
         id: laneId,
