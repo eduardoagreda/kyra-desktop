@@ -10,6 +10,7 @@
   import { hasCode, heading, inMainText, problemOf, totals } from "./files";
   import { focusAfter, isHeld, type Place } from "./focus";
   import { MAX_SHARE, MIN_SHARE, shareAt, stepShare } from "./layout";
+  import type { EvidenceBackend } from "./evidence";
   import type { DocPlace, LaneReview } from "./review";
 
   let {
@@ -23,6 +24,7 @@
     onDocScrolled,
     onWeb,
     loadImage,
+    evidence = null,
     repo = null,
     stacked = false,
     pane = "docs",
@@ -44,6 +46,7 @@
     /** An http or https address in a document was clicked. */
     onWeb: (url: string) => void;
     loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
+    evidence?: EvidenceBackend | null;
     /** The repo reviewed, when it is not the terminal's. */
     repo?: string | null;
     /** "One at a time": the code and the documents take turns, `pane` is the one that shows. Both stay mounted. */
@@ -191,7 +194,7 @@
     />
   {/if}
   <div class="docs" class:hidden={hideDocs} inert={hideDocs}>
-    <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} />
+    <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} {evidence} />
   </div>
 </div>
 

@@ -132,3 +132,21 @@ export type WorktreeMemory = {
   /** laneId → checkout of another repo → what it was at when the author dismissed its notice. */
   dismissed?: Record<string, Record<string, string>>;
 };
+
+/** A capture or a video of the end-to-end tests. `path` is what to ask for it with. */
+export type EvidenceItem = { name: string; path: string; /** Of a video: the test it is from. */ test: string | null };
+
+/** The captures of one test; `title` is null when nothing says which. */
+export type EvidenceTest = { title: string | null; captures: EvidenceItem[] };
+
+export type EvidenceRun = {
+  name: string;
+  /** The folder beside the repo, or the repo, it was found in. */
+  place: string;
+  latestMs: number;
+  tests: EvidenceTest[];
+  videos: EvidenceItem[];
+};
+
+/** What the end-to-end tests of a checkout's SOL left on disk, the latest run first. */
+export type Evidence = { sols: string[]; runs: EvidenceRun[] };
