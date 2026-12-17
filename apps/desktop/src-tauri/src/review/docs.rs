@@ -1,5 +1,6 @@
 //! The documents (`.md`) a lane can read beside its code: those git does not version, which is where the decisions of a
-//! task are, and all of `odd/`. Any other versioned one belongs to the project and is only code. They are read from the disk of the reviewed checkout and of
+//! task are, and all of `odd/`. Any other versioned one is the project's documentation: it is listed too, for the author
+//! to find, but it is never taken for the lane's own, and what the branch did to it stays in the list of code. They are read from the disk of the reviewed checkout and of
 //! the main one, because git does not report the ones it ignores, and the author keeps the documents of every task in
 //! the main checkout. One path is one entry: a versioned document is read only where it is reviewed, and an
 //! unversioned one is paired by its path with the other checkout's copy. Nothing is ever copied or written.
@@ -396,6 +397,20 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
             here.insert(key.clone(), copy);
         }
     }
+    // The documentation the repo versions anywhere, for the author to find in the tree.
+    let unlisted: Vec<&String> = tracked
+        .iter()
+        .filter(|key| !here.contains_key(*key))
+        .collect();
+    for key in unlisted {
+        if here.len() >= MAX_DOCS {
+            break;
+        }
+        // Most are spelled as git prints them: asking the disk for that is one call, looking for another form is many.
+        if let Some(copy) = found_at(current, key).or_else(|| copy_of(current, key)) {
+            here.insert(key.clone(), copy);
+        }
+    }
     // What git tracks is read only where it is reviewed: in the main checkout it may belong to other work.
     let there = if reviewed_is_main {
         BTreeMap::new()
@@ -414,9 +429,8 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
     let mut candidates = Vec::new();
     for key in keys {
         let versioned = tracked.contains(key);
-        if !is_document(key, versioned) {
-            continue;
-        }
+        // Read as code too: what the branch did to it is in the list of code.
+        let of_repo = !is_document(key, versioned);
         let mine = here.get(key);
         let theirs = there.get(key);
         let (source, root, copy, recent_from, stamp) = match (mine, theirs) {
@@ -446,14 +460,14 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
             (None, None) => continue,
         };
         // A new worktree gives every file a new date: only what the branch changed is recent among the versioned.
-        let touched = !versioned || changed.contains_key(key);
+        let touched = !versioned || (changed.contains_key(key) && !of_repo);
         candidates.push(Candidate {
             entry: DocEntry {
                 path: key.clone(),
                 old_path: changed.get(key).cloned().flatten(),
                 source,
                 matches: false,
-                changed: changed.contains_key(key),
+                changed: changed.contains_key(key) && !of_repo,
                 recent_ms: touched.then_some(recent_from),
                 not_in_main: false,
                 stamp,
@@ -478,7 +492,13 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
                 && !entry.versioned
                 && ignored.contains(&entry.path);
             if !names.is_empty() {
-                entry.matches = names.match_with(&entry.path, &header(&c.root, &c.rel));
+                // Only by its path: there can be hundreds, and what they say is about the whole project.
+                let header = if is_document(&entry.path, entry.versioned) {
+                    header(&c.root, &c.rel)
+                } else {
+                    String::new()
+                };
+                entry.matches = names.match_with(&entry.path, &header);
             }
             entry
         })
