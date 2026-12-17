@@ -6,6 +6,7 @@ use crate::review::changes::changes;
 use crate::review::docs::{
     doc_view, docs, only_code, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
 };
+use crate::review::elsewhere::{neighbours, work, Neighbour, Work};
 use crate::review::image::image;
 use crate::review::in_main::{in_main, InMain};
 use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
@@ -90,6 +91,17 @@ impl ReviewState {
     pub fn in_main(&self, root: &str) -> Result<Option<InMain>> {
         let root = checkout_at(root)?.current.root;
         in_main(&self.git()?, &root)
+    }
+
+    /// What there is to review in each of `roots`, in the same order; `None` where it could not be read.
+    pub fn work(&self, roots: &[String]) -> Vec<Option<Work>> {
+        let ask = |root: &String| work(&self.git()?, &checkout_at(root)?.current);
+        let said = |root: &String| {
+            ask(root)
+                .inspect_err(|error| eprintln!("kyra: no answer about {root}: {error:#}"))
+                .ok()
+        };
+        roots.iter().map(said).collect()
     }
 
     /// Keeps `list` for the documents, and gives it without them.
@@ -228,6 +240,25 @@ impl ReviewState {
 #[tauri::command]
 pub async fn review_repos(folders: Vec<String>) -> Result<Vec<Option<Repo>>, CommandError> {
     blocking(move || Ok(repos(&folders))).await
+}
+
+/// The repos beside the one `roots` are checkouts of.
+#[tauri::command]
+pub async fn review_neighbours(roots: Vec<String>) -> Result<Vec<Neighbour>, CommandError> {
+    blocking(move || {
+        let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+        Ok(neighbours(&roots, home.as_deref()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn review_work(
+    state: State<'_, ReviewState>,
+    roots: Vec<String>,
+) -> Result<Vec<Option<Work>>, CommandError> {
+    let state = state.inner().clone();
+    blocking(move || Ok(state.work(&roots))).await
 }
 
 #[tauri::command]

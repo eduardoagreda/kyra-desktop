@@ -77,3 +77,21 @@ fn a_damaged_memory_file_is_kept_aside() {
     assert_eq!(fs::read_to_string(kept).expect("kept"), "{not json");
     assert_eq!(load(dir.path()).expect("load"), sample());
 }
+
+#[test]
+fn what_a_lane_reviews_in_another_repo_and_what_was_dismissed_are_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let json = r#"{"known":{},"choices":{},
+        "away":{"l":{"home":"/r","mainRoot":"/s","root":"/s-wt"}},
+        "dismissed":{"l":{"/s-wt":"main 1234"}}}"#;
+    fs::write(dir.path().join(FILE), json).expect("seed");
+    let memory = load(dir.path()).expect("load");
+    assert_eq!(memory.away["l"].root, "/s-wt");
+    save(dir.path(), &memory).expect("save");
+    let saved = fs::read(dir.path().join(FILE)).expect("read");
+    let saved: serde_json::Value = serde_json::from_slice(&saved).expect("json");
+    assert_eq!(
+        saved,
+        serde_json::from_str::<serde_json::Value>(json).unwrap()
+    );
+}
