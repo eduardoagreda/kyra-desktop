@@ -31,7 +31,7 @@ function harness() {
   const lists: Pending<Changes>[] = [];
   const files: (Pending<FileView> & { base: string; path: string; oldPath: string | null })[] = [];
   const docLists: (Pending<DocEntry[]> & { lane: string })[] = [];
-  const docViews: (Pending<DocView> & { lane: string; base: string; path: string; oldPath: string | null; source: DocSource })[] = [];
+  const docViews: (Pending<DocView> & { lane: string; base: string | null; path: string; oldPath: string | null; source: DocSource })[] = [];
   const mains: Pending<InMain | null>[] = [];
   const forgotten: string[] = [];
   const watches: (Pending<void> & { notify: () => void })[] = [];
@@ -1394,4 +1394,102 @@ test("an answer about another checkout is not shown", async () => {
   h.mains[0].resolve(there(1, 1));
   await tick();
   expect(h.lane()).toMatchObject({ root: "/other", inMain: null });
+});
+
+// ---- documents read from another checkout than the code ----
+
+test("documents of another checkout are listed and read there, with no base, without waiting for the code's changes", async () => {
+  const h = harness();
+  h.review.show("a", "/code", "/docs");
+  h.review.toggle("a");
+  // The documents do not wait for the changes.
+  expect(h.docLists.map(({ lane, root }) => [lane, root])).toEqual([["a", "/docs"]]);
+  expect(h.lists.map(({ root }) => root)).toEqual(["/code"]);
+  await h.answerDocs([docEntry("odd/sol-1.md")]);
+  expect(h.docViews).toHaveLength(1);
+  expect(h.docViews[0]).toMatchObject({ lane: "a", root: "/docs", base: null, path: "odd/sol-1.md" });
+  await h.answerDoc(docText("# One"));
+  expect(h.lane()).toMatchObject({ root: "/code", docRoot: "/docs", changes: null, doc: { entry: { path: "odd/sol-1.md" } } });
+  // The code is read from its own checkout.
+  await h.answerList(list([entry("a.ts")]));
+  expect(h.files.at(-1)).toMatchObject({ root: "/code", path: "a.ts" });
+  expect(h.lane().doc).toMatchObject({ entry: { path: "odd/sol-1.md" } });
+});
+
+test("the docRoot of a lane is its root unless told otherwise", async () => {
+  const h = harness();
+  h.review.show("a", "/r");
+  h.review.toggle("a");
+  expect(h.lane()).toMatchObject({ root: "/r", docRoot: "/r" });
+  h.review.show("a", "/r", undefined);
+  expect(h.lane()).toMatchObject({ root: "/r", docRoot: "/r" });
+});
+
+test("moving the code to another checkout keeps the documents of the same docRoot, and resets the code", async () => {
+  const h = harness();
+  h.review.show("a", "/code1", "/docs");
+  h.review.toggle("a");
+  await h.answerList(list([entry("a.ts")]));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("odd/x.md"), docEntry("odd/y.md")]);
+  await h.answerDoc(docText("# X"));
+  h.review.docScrolled(120, { key: "k", offset: 4 });
+  h.review.show("a", "/code2", "/docs");
+  expect(h.lane()).toMatchObject({
+    root: "/code2",
+    docRoot: "/docs",
+    changes: null,
+    file: null,
+    docs: [docEntry("odd/x.md"), docEntry("odd/y.md")],
+    doc: { entry: { path: "odd/x.md" }, scrollTop: 120, place: { key: "k", offset: 4 } },
+    docsAnswered: true,
+  });
+  await h.answerList(list([entry("b.ts")], "c2"));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("odd/x.md"), docEntry("odd/y.md")]);
+  // Nothing about the document changed: it is not read again.
+  expect(h.docViews).toHaveLength(1);
+  expect(h.lane()).toMatchObject({
+    root: "/code2",
+    changes: { base: { commit: "c2" } },
+    file: { file: { path: "b.ts" } },
+    doc: { entry: { path: "odd/x.md" }, scrollTop: 120 },
+  });
+});
+
+test("an answer for a docRoot or a root the lane has left never lands", async () => {
+  const h = harness();
+  h.review.show("a", "/code1", "/docs1");
+  h.review.toggle("a");
+  h.review.show("a", "/code2", "/docs2");
+  expect(h.docLists.map(({ root }) => root)).toEqual(["/docs1", "/docs2"]);
+  // The old ones come late.
+  h.docLists[0].resolve([docEntry("odd/old.md")]);
+  h.lists[0].resolve(list([entry("old.ts")]));
+  await tick();
+  expect(h.lane()).toMatchObject({ docs: [], doc: null, changes: null });
+  h.docLists[1].resolve([docEntry("odd/new.md")]);
+  await tick();
+  h.docViews.at(-1)!.resolve(docText("# New"));
+  await tick();
+  expect(h.lane()).toMatchObject({ docs: [docEntry("odd/new.md")], doc: { entry: { path: "odd/new.md" } }, changes: null });
+  // A late text of the old docRoot, too.
+  h.review.show("a", "/code2", "/docs3");
+  h.docViews[0]?.resolve(docText("# Late"));
+  await tick();
+  expect(h.lane()).toMatchObject({ docRoot: "/docs3", doc: null, docs: [] });
+});
+
+test("without a docRoot, another root resets the documents as before", async () => {
+  const h = harness();
+  h.review.show("a", "/rootA");
+  h.review.toggle("a");
+  await h.answerList(list([entry("a.ts")]));
+  await h.answerFile(text(...body));
+  await h.answerDocs([docEntry("odd/x.md")]);
+  await h.answerDoc(docText("# X"));
+  expect(h.lane().doc).not.toBeNull();
+  h.review.show("a", "/rootB");
+  expect(h.lane()).toMatchObject({ root: "/rootB", docRoot: "/rootB", docs: [], doc: null, changes: null, docsAnswered: false });
+  expect(h.docViews.at(-1)).toMatchObject({ root: "/rootA" });
 });

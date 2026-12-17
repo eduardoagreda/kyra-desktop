@@ -185,11 +185,13 @@ impl ReviewState {
         Ok(entries)
     }
 
+    /// One document. Without a `base` it is compared with the usual one of `root`: the documents of a checkout may be
+    /// read from another one than the code under review, which has no changes of its own to give a base.
     pub fn doc(
         &self,
         lane: &str,
         root: &str,
-        base: &str,
+        base: Option<&str>,
         path: &str,
         old_path: Option<&str>,
         source: DocSource,
@@ -198,10 +200,15 @@ impl ReviewState {
         let opened = self
             .baselines()
             .text_at_open(lane, &repo.current.root, path);
+        let git = self.git()?;
+        let usual = match base {
+            Some(_) => None,
+            None => Some(crate::review::changes::base(&git, &repo.current.root)?.commit),
+        };
         doc_view(
-            &self.git()?,
+            &git,
             &repo,
-            base,
+            base.or(usual.as_deref()).unwrap_or_default(),
             path,
             old_path,
             source,
@@ -429,13 +436,23 @@ pub async fn review_doc(
     state: State<'_, ReviewState>,
     lane_id: String,
     root: String,
-    base: String,
+    base: Option<String>,
     path: String,
     old_path: Option<String>,
     source: DocSource,
 ) -> Result<DocView, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.doc(&lane_id, &root, &base, &path, old_path.as_deref(), source)).await
+    blocking(move || {
+        state.doc(
+            &lane_id,
+            &root,
+            base.as_deref(),
+            &path,
+            old_path.as_deref(),
+            source,
+        )
+    })
+    .await
 }
 
 /// An image a document refers to, as a data URL for an `<img>`; `None` when there is nothing to show.
