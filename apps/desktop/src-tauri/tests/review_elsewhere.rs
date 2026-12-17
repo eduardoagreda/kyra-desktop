@@ -140,3 +140,18 @@ fn a_checkout_that_cannot_be_read_says_nothing() {
     assert_eq!(work(dir.path()), None);
     assert_eq!(work(&dir.path().join("gone")), None);
 }
+
+#[test]
+fn a_commit_and_a_deletion_have_a_time_too() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit("first");
+    let root = repo.worktree("wt");
+    git_in(&root, &["commit", "-q", "--allow-empty", "-m", "the work"]);
+    let committed = work(&root).expect("work");
+    assert!(committed.any && committed.latest_ms > 0);
+
+    fs::remove_file(repo.path().join("a.txt")).expect("remove");
+    let deleted = work(repo.path()).expect("work");
+    assert!(deleted.any && deleted.latest_ms > 0);
+}

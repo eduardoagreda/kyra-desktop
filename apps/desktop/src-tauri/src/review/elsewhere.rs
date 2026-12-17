@@ -129,7 +129,10 @@ pub fn work(git: &Git, checkout: &Checkout) -> Result<Work> {
     let moved = head.as_ref().is_some_and(|head| *head != base.commit);
     let moved_at = moved.then(|| checkout.git_dir.join("logs/HEAD"));
     let latest = loose.iter().chain(&moved_at).filter_map(|path| {
-        let time = fs::symlink_metadata(path).ok()?.modified().ok()?;
+        // What was deleted has no time of its own; the folder it was in has that of the deletion.
+        let folder = |_| fs::symlink_metadata(path.parent().unwrap_or(path));
+        let meta = fs::symlink_metadata(path).or_else(folder);
+        let time = meta.ok()?.modified().ok()?;
         Some(ms(time))
     });
     Ok(Work {

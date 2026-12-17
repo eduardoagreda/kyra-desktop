@@ -219,3 +219,41 @@ test("a listing that comes late does not make a new branch an old one", async ()
   await settle();
   expect(elsewhere.notice("b", "/api")?.checkout.branch).toBe("y");
 });
+
+test("what the only agent was told about stays when another agent starts", async () => {
+  const h = harness();
+  const jobs = (activityMs: number) => [beside({ ...repo("/jobs"), checkouts: [checkout("/jobs", "main", activityMs)] })];
+  h.repos = jobs(0);
+  await h.look(lane(), "a");
+  h.repos = jobs(h.time + 1);
+  h.works = { "/jobs": work("c1", h.time + 1) };
+  expect(await h.look(lane(), "a")).toBe("/jobs");
+  expect(await h.look(lane(), null)).toBe("/jobs");
+  h.works = { "/jobs": work("c1", 0, false) };
+  expect(await h.look(lane(), null)).toBeNull();
+});
+
+test("many matches hide neither the notice on screen nor the repo where the only agent works", async () => {
+  const h = harness();
+  const matches = Array.from({ length: 8 }, (_, i) => beside({ ...repo(`/m${i}`), checkouts: [checkout(`/m${i}`, "x", i)] }, `/m${i}`));
+  h.repos = matches;
+  h.works = { "/m7": work() };
+  expect(await h.look(lane(), "a")).toBe("/m7");
+  h.repos = matches.map((m) => (m.mainRoot === "/m7" ? m : { ...m, checkouts: [{ ...m.checkouts[0], activityMs: 100 }] }));
+  expect(await h.look(lane(), "a")).toBe("/m7");
+  h.repos = [...matches, beside({ ...repo("/jobs"), checkouts: [checkout("/jobs", "main", h.time + 1)] })];
+  h.works = { "/m7": work("c1", 0, false), "/jobs": work("c1", h.time + 1) };
+  expect(await h.look(lane(), "a")).toBe("/jobs");
+});
+
+test("an answer on its way does not bring back a notice that was just answered", async () => {
+  const h = harness();
+  h.repos = [beside(repo("/jobs"), "/jobs")];
+  h.works = { "/jobs": work() };
+  await h.look();
+  h.time += LOOK_MS;
+  h.elsewhere.look(lane(), null);
+  h.elsewhere.clear("a");
+  await settle();
+  expect(h.elsewhere.notice("a", "/api")).toBeNull();
+});

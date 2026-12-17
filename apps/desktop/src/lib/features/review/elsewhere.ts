@@ -36,9 +36,11 @@ export type ElsewhereHooks = {
 };
 
 export const LOOK_MS = 15_000;
-const GIVE_UP_MS = 30_000;
-/** The most checkouts git is asked about at once. */
-const ASKED_LIMIT = 6;
+/** Git has its own limits, so a slow disk answers before this: asking again sooner would only add to its work. */
+const GIVE_UP_MS = 120_000;
+/** The most checkouts git is asked about at once: of those that match, and of the others. */
+const MATCHES_LIMIT = 6;
+const OTHERS_LIMIT = 3;
 
 export function createElsewhere(backend: ElsewhereBackend, hooks: ElsewhereHooks, now: () => number = Date.now) {
   let shown: ElsewhereLane | null = null;
@@ -77,11 +79,15 @@ export function createElsewhere(backend: ElsewhereBackend, hooks: ElsewhereHooks
     found.forEach(note);
     const since = sole?.id === lane.id ? sole.since : Infinity;
     const isFresh = (root: string, from: number) => (fresh.get(root)?.at ?? -1) >= from;
-    const candidates = found
+    const told = () => notices.get(lane.id)?.checkout.root;
+    const relevant = found
       .flatMap((repo) => repo.checkouts.map((checkout) => ({ repo, checkout, matches: repo.matches.includes(checkout.root) })))
-      .filter(({ checkout: { root, activityMs }, matches }) => root !== lane.away && (matches || activityMs > since || isFresh(root, since)))
-      .sort((a, b) => Number(b.matches) - Number(a.matches) || b.checkout.activityMs - a.checkout.activityMs)
-      .slice(0, ASKED_LIMIT);
+      .filter(({ checkout: { root, activityMs }, matches }) => root !== lane.away && (matches || root === told() || activityMs > since || isFresh(root, since)))
+      .sort((a, b) => Number(b.checkout.root === told()) - Number(a.checkout.root === told()) || b.checkout.activityMs - a.checkout.activityMs);
+    const candidates = [
+      ...relevant.filter(({ matches }) => matches).slice(0, MATCHES_LIMIT),
+      ...relevant.filter(({ matches }) => !matches).slice(0, OTHERS_LIMIT),
+    ];
     const works = candidates.length === 0 ? [] : await backend.work(candidates.map(({ checkout }) => checkout.root));
     if (isLate()) return;
 
@@ -94,7 +100,7 @@ export function createElsewhere(backend: ElsewhereBackend, hooks: ElsewhereHooks
       if (!work) return isTold ? [{ notice: before, latest: 0 }] : [];
       const at = `${checkout.branch ?? ""} ${work.head ?? ""}`;
       if (hooks.dismissedAt(lane.id, root) === at) return [];
-      const counts = matches ? work.any || isFresh(root, 0) : isFresh(root, since) || (work.any && work.latestMs > since);
+      const counts = matches || isTold ? work.any || isFresh(root, 0) : isFresh(root, since) || (work.any && work.latestMs > since);
       if (!counts || !(lane.hasAgent || isTold)) return [];
       return [{ notice: { home: lane.home.mainRoot, repo, checkout, at }, latest: work.latestMs }];
     });
@@ -131,6 +137,8 @@ export function createElsewhere(backend: ElsewhereBackend, hooks: ElsewhereHooks
 
     /** The notice of `laneId` was answered, or the lane is gone. */
     clear(laneId: string) {
+      // What is on its way was asked before the answer.
+      asking = null;
       tell(laneId, null);
     },
   };
