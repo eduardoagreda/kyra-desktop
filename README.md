@@ -32,6 +32,7 @@ works, and you decide.
 **Documents beside the code**
 - The Markdown files of the work (`odd/`, `docs/`) with tables, images, Mermaid diagrams and what changed in them.
 - Side by side with the code, or one at a time.
+- The captures and videos of the end-to-end tests, found by the issue number (`SOL-1234`) in the branch or worktree name.
 
 Kyra only reads your repositories. It never commits, fetches or writes in them.
 

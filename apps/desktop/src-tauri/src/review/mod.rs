@@ -3,6 +3,7 @@
 pub mod changes;
 pub mod docs;
 pub mod elsewhere;
+pub mod evidence;
 pub mod file;
 pub mod git;
 pub mod image;
