@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
-import type { Changes, DocEntry, DocSource, DocView, FileView, InMain, Neighbour, Repo, ShownFile, Work, WorktreeMemory } from "./review";
+import type { Changes, DocEntry, DocSource, DocView, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Work, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -142,6 +142,13 @@ export const reviewDoc = (
  */
 export const reviewImage = (root: string, source: DocSource, docPath: string, href: string) =>
   call<string | null>("review_image", { root, source, docPath, href });
+/** What the end-to-end tests of the SOL of `root` left on disk. Empty when its branch and worktree name no SOL. */
+export const reviewEvidence = (root: string) => call<Evidence>("review_evidence", { root });
+/** A capture of the last `reviewEvidence` of `root`, as a data URL; null when there is nothing to show. */
+export const reviewEvidenceImage = (root: string, path: string) =>
+  call<string | null>("review_evidence_image", { root, path });
+/** Opens a video of the last `reviewEvidence` of `root` in the user's player. */
+export const reviewEvidencePlay = (root: string, path: string) => call<void>("review_evidence_play", { root, path });
 /** Opens an `http` or `https` address in the browser; the backend refuses any other. */
 export const openUrl = (url: string) => call<void>("open_url", { url });
 /** The lane is gone: drops what its first open remembered. */

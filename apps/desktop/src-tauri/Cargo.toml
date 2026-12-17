@@ -28,6 +28,9 @@ serde_json.workspace = true
 notify = "9"
 unicode-normalization = "0.1"
 sha2 = "0.11"
+base64.workspace = true
+# Only to read the list of captures inside a Playwright report.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The version Tauri uses: Copy and Paste go to its webview.
