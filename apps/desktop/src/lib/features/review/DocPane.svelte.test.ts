@@ -433,3 +433,26 @@ test("the webview keeps whole pixels of a scroll, and what that loses does not a
   await vi.waitFor(() => expect([...pane().children].map(shown)).toEqual(Array(11).fill("visible")));
   expect(Math.abs(pane().children[10].getBoundingClientRect().top + 10)).toBeLessThanOrEqual(1);
 });
+
+test("while the author scrolls nothing is drawn and the place is left alone, and it goes on once the scroll stops", async () => {
+  vi.useFakeTimers();
+  try {
+    skipping((block) => (block.textContent!.includes("long") ? 500 : 50));
+    const place = { key: "0 here", offset: -10 };
+    await change(lane({ doc: open("odd/b.md", "long one\n\nlong two\n\nhere\n\nlong three", { scrollTop: 110, place }) }));
+    const before = [...pane().children].map(shown);
+    const scroll = async (to: number, ms: number) => {
+      pane().scrollTop = to;
+      pane().dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    await scroll(130, 100);
+    await scroll(160, 100);
+    expect([...pane().children].map(shown)).toEqual(before);
+    expect(pane().scrollTop).toBe(160);
+    await vi.advanceTimersByTimeAsync(200);
+    expect([...pane().children].map(shown)).toEqual(Array(4).fill("visible"));
+  } finally {
+    vi.useRealTimers();
+  }
+});
