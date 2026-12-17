@@ -6,7 +6,7 @@ use crate::review::changes::changes;
 use crate::review::docs::{
     doc_view, docs, only_code, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
 };
-use crate::review::elsewhere::{neighbours, work, Neighbour, Work};
+use crate::review::elsewhere::{neighbours, sol_code, sols_of, work, Neighbour, SolCode, Work};
 use crate::review::evidence::{self, evidence, Evidence};
 use crate::review::image::image;
 use crate::review::in_main::{in_main, InMain};
@@ -14,6 +14,7 @@ use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
 use crate::review::{file_view, Changes, FileView, Git, ReviewWatcher};
 use anyhow::{bail, Context, Result};
 use kyra_gitdir::{repo_at, Repo};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::State;
+
+/// The code of a SOL in one repo, and how much its branch changed.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SolRepo {
+    #[serde(flatten)]
+    pub code: SolCode,
+    /// Files of code, documents left out; `None` in the three of them when the changes could not be read.
+    pub files: Option<usize>,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+/// The SOL a lane is about, and where its code is.
+#[derive(Serialize, Debug, Clone, PartialEq, Default)]
+pub struct Sol {
+    pub sols: Vec<String>,
+    /// The lane's repo first.
+    pub code: Vec<SolRepo>,
+}
 
 /// The most checkouts whose last list of changes is kept for `review_docs`.
 const LISTED_LIMIT: usize = 16;
@@ -228,6 +249,43 @@ impl ReviewState {
         evidence::video(&self.folders_of(root)?, Path::new(path))
     }
 
+    /// The SOL of the document at `path` or else of the checkouts of `roots`, and in which repos it has code. It only
+    /// looks: nothing is remembered. `home`: the user's home folder.
+    pub fn sol(&self, roots: &[String], path: Option<&str>, home: Option<&Path>) -> Sol {
+        let sols = sols_of(roots, path);
+        if sols.is_empty() {
+            return Sol::default();
+        }
+        let code = sol_code(roots, &sols, home).into_iter().map(|code| {
+            let changed = code
+                .checkout
+                .root
+                .to_str()
+                .map(|root| self.whole_changes(root));
+            let Some(Ok(changed)) = changed else {
+                return SolRepo {
+                    code,
+                    files: None,
+                    added: None,
+                    removed: None,
+                };
+            };
+            let sum = |of: fn(&crate::review::changes::ChangedFile) -> Option<u32>| {
+                changed.files.iter().filter_map(of).map(u64::from).sum()
+            };
+            SolRepo {
+                files: Some(changed.files.len()),
+                added: Some(sum(|file| file.added)),
+                removed: Some(sum(|file| file.removed)),
+                code,
+            }
+        });
+        Sol {
+            sols: sols.into_iter().collect(),
+            code: code.collect(),
+        }
+    }
+
     /// Drops what the lane's first open saw.
     pub fn forget(&self, lane: &str) {
         self.baselines().forget(lane);
@@ -279,6 +337,21 @@ pub async fn review_neighbours(roots: Vec<String>) -> Result<Vec<Neighbour>, Com
     blocking(move || {
         let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
         Ok(neighbours(&roots, home.as_deref()))
+    })
+    .await
+}
+
+/// The SOL of the document at `path`, or else of `roots`, and where its code is.
+#[tauri::command]
+pub async fn review_sol(
+    state: State<'_, ReviewState>,
+    roots: Vec<String>,
+    path: Option<String>,
+) -> Result<Sol, CommandError> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+        Ok(state.sol(&roots, path.as_deref(), home.as_deref()))
     })
     .await
 }
