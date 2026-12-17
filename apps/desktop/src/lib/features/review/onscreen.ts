@@ -17,6 +17,8 @@ export function createOnScreen(
   onLooking: (laneId: string | null) => void,
   /** The checkout of `repo` that `laneId` reviews; by default the one its terminal is in. */
   rootOf: (laneId: string, repo: Repo) => string = (_, repo) => repo.current.root,
+  /** The checkout the documents of `laneId` are read from when its code is `root`; by default that same one. */
+  docRootOf: (laneId: string, root: string) => string = (_, root) => root,
 ) {
   let lane: LanePlace | null = null;
   let isVisible = true;
@@ -67,7 +69,7 @@ export function createOnScreen(
     const last = answers.get(lane.id);
     const root = rootOfAnswer(lane.id);
     // While there is no checkout to show, no lane is on screen: without a root the review would say there is no repo.
-    review.show(root === null ? null : lane.id, root);
+    review.show(root === null ? null : lane.id, root, root === null ? undefined : docRootOf(lane.id, root));
     if (root === null || last?.folder !== lane.folder) return void (isVisible && ask(lane));
     asking = null;
     setLooking(null);

@@ -258,6 +258,17 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
   }
 
   /** `laneId` reviews a checkout of another repo, or with null the one of its terminal's repo again. */
+  /** `root` of the terminal's own repo, or null for the terminal's checkout, is what the lane reviews from now on. */
+  function chooseAtHome(laneId: string, home: string, root: string | null) {
+    fresh.delete(home);
+    settle(laneId);
+    set(choose(memory, laneId, home, root));
+    persist();
+    hooks.offer(laneId, null);
+    hooks.refresh();
+    hooks.changed();
+  }
+
   function move(laneId: string, home: string, to: { repo: Repo; root: string } | null) {
     if (to) awayRepos.set(laneId, to.repo);
     settle(laneId);
@@ -348,13 +359,17 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
         else if (repo) move(laneId, home, { repo, root });
         return;
       }
-      fresh.delete(lane.repo.mainRoot);
-      settle(laneId);
-      set(choose(memory, laneId, lane.repo.mainRoot, root));
-      persist();
-      hooks.offer(laneId, null);
-      hooks.refresh();
-      hooks.changed();
+      chooseAtHome(laneId, home, root);
+    },
+
+    /** Reviews `root`, a checkout of `repo`: the terminal's repo or another one. The terminal does not move. */
+    go(laneId: string, repo: Repo, root: string) {
+      const lane = laneOf(laneId);
+      if (!lane) return;
+      const home = lane.repo.mainRoot;
+      if (repo.mainRoot !== home) return move(laneId, home, { repo, root });
+      if (awayOf(memory, laneId, home)) set(setAway(memory, laneId, null));
+      chooseAtHome(laneId, home, root);
     },
 
     /** The offer of `checkout` was taken for `laneId`. Only the author brings it back from another repo with that. */

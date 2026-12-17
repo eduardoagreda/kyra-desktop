@@ -16,7 +16,11 @@ const changes: Changes = {
 const file: FileView = { kind: "text", lines: [{ kind: "add", old: null, new: 1, text: "a" }], partial: false };
 
 /** The real review over a backend that answers at once; each question about a repo is answered by the test. */
-function harness(docs: DocEntry[] = [], rootOf?: (laneId: string, repo: Repo) => string) {
+function harness(
+  docs: DocEntry[] = [],
+  rootOf?: (laneId: string, repo: Repo) => string,
+  docRootOf?: (laneId: string, root: string) => string,
+) {
   const asked: { folder: string; resolve: (repo: Repo | null) => void; reject: (error: Error) => void }[] = [];
   const failures: (string | null)[] = [];
   const lookings: (string | null)[] = [];
@@ -43,6 +47,7 @@ function harness(docs: DocEntry[] = [], rootOf?: (laneId: string, repo: Repo) =>
     (laneId) => failures.push(laneId),
     (laneId) => lookings.push(laneId),
     rootOf,
+    docRootOf,
   );
   async function answer(found: Repo | null, index = asked.length - 1) {
     asked[index].resolve(found);
@@ -324,4 +329,16 @@ test("a repo learned some other way stands for asking, and replaces an older one
   h.onScreen.seen([{ id: "a", folder: "/r", repo: repo("/moved") }]);
   await tick();
   expect(h.lane()).toMatchObject({ root: "/moved" });
+});
+
+test("the documents are read from where the lane says, and from the code's checkout by default", async () => {
+  let docRoot: string | null = null;
+  const h = harness([], undefined, (_, root) => docRoot ?? root);
+  h.update("a", { a: "/r" });
+  await h.answer(repo("/r"));
+  expect(h.lane()).toMatchObject({ root: "/r", docRoot: "/r" });
+  docRoot = "/api";
+  h.onScreen.refresh();
+  expect(h.show.mock.calls.at(-1)).toEqual(["a", "/r", "/api"]);
+  expect(h.lane()).toMatchObject({ root: "/r", docRoot: "/api" });
 });

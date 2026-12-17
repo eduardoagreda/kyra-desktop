@@ -49,6 +49,10 @@
 
   /** No document has this path. */
   const EVIDENCE = "\0evidence";
+  /** The checkout the document is read from, when the code on screen is another one: the path of a SOL. */
+  const from = $derived(
+    review.docRoot && review.root && review.docRoot !== review.root ? (review.docRoot.split("/").filter(Boolean).at(-1) ?? null) : null,
+  );
   let found = $state.raw<{ root: string; evidence: Evidence } | null>(null);
   let isEvidenceOpen = $state(false);
   const root = $derived(review.root);
@@ -141,6 +145,7 @@
       {#if showsEvidence && evidence}
         {#if onlyPlace(evidence)}<span class="mark">{onlyPlace(evidence)}</span>{/if}
       {:else if doc}
+        {#if from}<span class="mark from" title={review.docRoot}>From {from}</span>{/if}
         <span class="mark">{sources[doc.entry.source]}</span>
         {#if doc.entry.notInMain}<span class="mark warn">Not in main checkout yet</span>{/if}
       {/if}
