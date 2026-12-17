@@ -2,7 +2,7 @@
 //! them.
 
 use kyra_desktop_lib::commands::review::ReviewState;
-use kyra_desktop_lib::review::elsewhere::{neighbours, Work};
+use kyra_desktop_lib::review::elsewhere::{neighbours, sol_code, Work};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -176,4 +176,85 @@ fn a_filter_of_the_repo_itself_is_not_run_and_hides_no_work() {
     repo.write("a.txt", "b\n");
     assert!(work(repo.path()).expect("work").any);
     assert!(!ran.exists(), "nobody opened this repo");
+}
+
+/// Makes the checkout at `root` look last used long ago.
+fn aged(root: &Path) {
+    let git_dir = fs::read_to_string(root.join(".git")).expect(".git file");
+    let git_dir = PathBuf::from(git_dir.trim().trim_start_matches("gitdir: "));
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    for file in ["index", "logs/HEAD"] {
+        if let Ok(f) = fs::File::options().append(true).open(git_dir.join(file)) {
+            f.set_modified(old).expect("set mtime");
+        }
+    }
+}
+
+/// Each repo with the checkout of the SOL that is opened, by folder name.
+fn code_of(lane: &Path, sol: &str) -> Vec<(String, String)> {
+    let name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
+    let sols = [sol.to_owned()].into_iter().collect();
+    sol_code(&[lane.to_str().unwrap().to_owned()], &sols, None)
+        .iter()
+        .map(|code| (name(&code.repo.main_root), name(&code.checkout.root)))
+        .collect()
+}
+
+#[test]
+fn the_code_of_a_sol_is_the_latest_checkout_of_it_in_each_repo_the_lanes_first() {
+    let parent = beside(&["api", "jobs", "web", "zeta"]);
+    let p = parent.path();
+    worktree(p, "web", "sol-1234-old", "feature/old");
+    worktree(p, "web", "sol-1234-new", "feature/new");
+    aged(&p.join("web-worktrees/sol-1234-old"));
+    worktree(p, "jobs", "other", "feature/SOL-999");
+    git_in(
+        &p.join("zeta"),
+        &["checkout", "-q", "-b", "FEATURE-SOL-1234-zeta"],
+    );
+    let lane = worktree(p, "api", "sol-1234", "feature/sol-1234");
+    assert_eq!(
+        code_of(&p.join("api"), "1234"),
+        [
+            ("api".to_owned(), "sol-1234".to_owned()),
+            ("web".to_owned(), "sol-1234-new".to_owned()),
+            ("zeta".to_owned(), "zeta".to_owned()),
+        ]
+    );
+    assert_eq!(code_of(&lane, "1234").len(), 3);
+    assert!(code_of(&lane, "4321").is_empty());
+}
+
+#[test]
+fn the_sol_is_the_one_of_the_document_opened_or_else_of_the_lanes_checkout_with_what_each_repo_changed(
+) {
+    let parent = beside(&["api", "web"]);
+    let p = parent.path();
+    let lane = worktree(p, "api", "sol-1234", "feature/sol-1234");
+    let web = worktree(p, "web", "sol-1234", "feature/sol-1234");
+    let other = worktree(p, "web", "sol-999", "feature/sol-999");
+    fs::write(lane.join("a.txt"), "a\nb\nc\n").expect("write");
+    fs::write(lane.join("new.txt"), "x\n").expect("write");
+    fs::write(web.join("a.txt"), "z\n").expect("write");
+    let state = ReviewState::default();
+    let roots = [lane.to_str().unwrap().to_owned()];
+    let sol = state.sol(&roots, None, None);
+    assert_eq!(sol.sols, ["1234"]);
+    let said: Vec<_> = sol
+        .code
+        .iter()
+        .map(|c| (c.code.checkout.root.clone(), c.files, c.added, c.removed))
+        .collect();
+    let counts = |files, added, removed| (Some(files), Some(added), Some(removed));
+    assert_eq!(said[0].0, lane);
+    assert_eq!((said[0].1, said[0].2, said[0].3), counts(2, 3, 0));
+    assert_eq!(said[1].0, web);
+    assert_eq!((said[1].1, said[1].2, said[1].3), counts(1, 1, 1));
+    assert_eq!(said.len(), 2);
+    let sol = state.sol(&roots, Some("odd/tasks/sol-999-other.md"), None);
+    assert_eq!(sol.sols, ["999"]);
+    assert_eq!(sol.code.len(), 1);
+    assert_eq!(sol.code[0].code.checkout.root, other);
+    let sol = state.sol(&roots, Some("docs/guide.md"), None);
+    assert_eq!(sol.sols, ["1234"]);
 }
