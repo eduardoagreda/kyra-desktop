@@ -1,7 +1,7 @@
 // Which checkout each lane reviews, and when Kyra moves a lane to the worktree its agent just made. Pure: the memory
 // goes in and a new one comes out, so every order of events is testable.
 
-import type { Choice, Repo, WorktreeMemory } from "../../platform/review";
+import type { Away, Choice, Repo, WorktreeMemory } from "../../platform/review";
 
 export type { Choice, WorktreeMemory };
 
@@ -35,11 +35,38 @@ export function setChoice(memory: WorktreeMemory, laneId: string, mainRoot: stri
 export const choose = (memory: WorktreeMemory, laneId: string, mainRoot: string, root: string | null) =>
   setChoice(memory, laneId, mainRoot, root === null ? null : { root, by: "author" });
 
-/** The lane was removed: its choices go. */
+/** `laneId` reviews a checkout of another repo, or with null the one its terminal is in again. */
+export function setAway(memory: WorktreeMemory, laneId: string, away: Away | null): WorktreeMemory {
+  const { [laneId]: before, ...others } = memory.away ?? {};
+  if (away === null && before === undefined) return memory;
+  return { ...memory, away: away === null ? others : { ...others, [laneId]: away } };
+}
+
+/** The checkout of another repo that the lane reviews. It only counts while its terminal is in the repo it left. */
+export function awayOf(memory: WorktreeMemory, laneId: string, home: string): Away | null {
+  const away = memory.away?.[laneId];
+  return away?.home === home ? away : null;
+}
+
+/** The author answered the notice about the checkout `root` when it was `at`. */
+export const setDismissed = (memory: WorktreeMemory, laneId: string, root: string, at: string): WorktreeMemory => ({
+  ...memory,
+  dismissed: { ...memory.dismissed, [laneId]: { ...memory.dismissed?.[laneId], [root]: at } },
+});
+
+/** Every lane something is remembered about. */
+export const lanesOf = ({ choices, away = {}, dismissed = {} }: WorktreeMemory) => [
+  ...new Set([choices, away, dismissed].flatMap((part) => Object.keys(part))),
+];
+
+/** The lane was removed: what is remembered about it goes. */
 export function forgetLane(memory: WorktreeMemory, laneId: string): WorktreeMemory {
-  if (!(laneId in memory.choices)) return memory;
-  const { [laneId]: _, ...choices } = memory.choices;
-  return { ...memory, choices };
+  if (!lanesOf(memory).includes(laneId)) return memory;
+  const without = <T>({ [laneId]: _, ...others }: Record<string, T>) => others;
+  const next: WorktreeMemory = { ...memory, choices: without(memory.choices) };
+  if (memory.away) next.away = without(memory.away);
+  if (memory.dismissed) next.dismissed = without(memory.dismissed);
+  return next;
 }
 
 /** The author's choice, else the one Kyra followed, else where the terminal is. A checkout that is gone does not count. */

@@ -23,6 +23,7 @@
     onDocScrolled,
     onWeb,
     loadImage,
+    repo = null,
     stacked = false,
     pane = "docs",
     docsShare = 0.45,
@@ -43,6 +44,8 @@
     /** An http or https address in a document was clicked. */
     onWeb: (url: string) => void;
     loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
+    /** The repo reviewed, when it is not the terminal's. */
+    repo?: string | null;
     /** "One at a time": the code and the documents take turns, `pane` is the one that shows. Both stay mounted. */
     stacked?: boolean;
     pane?: "code" | "docs";
@@ -68,6 +71,7 @@
   /** Without code the documents are alone and always show. */
   const hideDocs = $derived(stacked && withCode && pane === "code");
   const split = $derived(withCode && !stacked);
+  const canMarkDocs = $derived(!review.whole && changes !== null && changes.documents.length > 0);
 
   const dragDocs = (x: number) => {
     const { left, width } = whole.getBoundingClientRect();
@@ -147,7 +151,7 @@
   {#if changes && withCode}
     <section class="changes" class:hidden={hideCode} inert={hideCode} aria-label="Review" bind:this={area}>
       <header>
-        <h1>{heading(changes.base, review.whole)}</h1>
+        <h1>{#if repo}<span class="repo">{repo}</span>{" · "}{/if}{heading(changes.base, review.whole)}</h1>
         {#if review.loading}<span class="loading" role="status">Loading…</span>{/if}
         <span class="file-count">{changes.files.length} {changes.files.length === 1 ? "file" : "files"}</span>
         {#if total.added + total.removed > 0}
@@ -168,7 +172,12 @@
     </section>
   {/if}
   {#if !withCode && problem}<p class="problem solo-problem" role="alert">{problem}</p>{/if}
-  {#if !withCode && !review.whole && changes && changes.documents.length > 0}<header class="solo-mark">{@render markButton()}</header>{/if}
+  {#if !withCode && (repo || canMarkDocs)}
+    <header class="solo-mark">
+      {#if repo}<h1><span class="repo">{repo}</span></h1>{/if}
+      {#if canMarkDocs}{@render markButton()}{/if}
+    </header>
+  {/if}
   {#if split}
     <Divider
       orientation="vertical"
@@ -250,6 +259,9 @@
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .repo {
+    color: var(--k-accent-soft);
   }
   .file-count,
   .in-main {
