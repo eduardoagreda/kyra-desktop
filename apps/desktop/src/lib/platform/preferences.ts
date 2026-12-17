@@ -9,6 +9,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   reviewLayout: "side-by-side",
   docsShare: 0.45,
   terminalStripPx: 144,
+  docTree: "popover",
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };
