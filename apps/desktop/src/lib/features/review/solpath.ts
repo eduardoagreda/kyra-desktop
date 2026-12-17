@@ -44,6 +44,8 @@ export function createSolPath(backend: SolBackend, hooks: SolHooks) {
 
   /** By lane, the code checkout the last look was about: the same one is not asked about again. */
   const looked = new Map<string, string>();
+  /** Lanes with a document still being asked about: a look then would cancel the jump the answer makes. */
+  const opening = new Map<string, number>();
   const docRootOf = (laneId: string, root: string): string => known.get(laneId)?.docRoot ?? root;
   const named = (sol: Sol): SolOfLane => ({ sol: sol.sols.map((n) => `SOL-${n}`).join(" · "), code: sol.code });
 
@@ -55,7 +57,15 @@ export function createSolPath(backend: SolBackend, hooks: SolHooks) {
      */
     async opened(laneId: string, terminalRoot: string, codeRoot: string, path: string) {
       const docRoot = docRootOf(laneId, codeRoot);
-      const sol = await ask(laneId, [terminalRoot, codeRoot], path);
+      opening.set(laneId, (opening.get(laneId) ?? 0) + 1);
+      let sol: Sol | null;
+      try {
+        sol = await ask(laneId, [terminalRoot, codeRoot], path);
+      } finally {
+        const left = (opening.get(laneId) ?? 1) - 1;
+        if (left > 0) opening.set(laneId, left);
+        else opening.delete(laneId);
+      }
       if (!sol || sol.sols.length === 0 || sol.code.length === 0) return;
       known.set(laneId, { sol: named(sol), docRoot, lookedAt: null });
       hooks.changed();
@@ -65,7 +75,7 @@ export function createSolPath(backend: SolBackend, hooks: SolHooks) {
 
     /** The lane reviews `codeRoot`: unless a document of a SOL was opened, where the code of its own SOL is. */
     async look(laneId: string, terminalRoot: string, codeRoot: string) {
-      if (known.get(laneId)?.lookedAt === null || looked.get(laneId) === codeRoot) return;
+      if (opening.has(laneId) || known.get(laneId)?.lookedAt === null || looked.get(laneId) === codeRoot) return;
       looked.set(laneId, codeRoot);
       const sol = await ask(laneId, [terminalRoot, codeRoot], null);
       if (!sol) return;

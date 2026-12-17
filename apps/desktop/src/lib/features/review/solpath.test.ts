@@ -81,3 +81,13 @@ test("following the terminal leaves the SOL: the documents follow the code again
   expect(h.path.docRootOf("a", "/api")).toBe("/api");
   expect(h.hooks.changed).toHaveBeenCalled();
 });
+
+test("a look while a document of a SOL is still being asked about never cancels its jump", async () => {
+  const h = harness();
+  const opened = h.path.opened("a", "/api", "/api", "odd/sol-1234.md");
+  const looked = h.path.look("a", "/api", "/api-other");
+  expect(h.asked).toHaveLength(1);
+  await h.answer(sol1234, 0);
+  await Promise.all([opened, looked]);
+  expect(h.hooks.go).toHaveBeenCalledWith("a", sol1234.code[0].repo, "/api-1234");
+});
