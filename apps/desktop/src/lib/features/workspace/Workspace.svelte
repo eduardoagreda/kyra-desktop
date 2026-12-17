@@ -24,6 +24,9 @@
     reviewDocs,
     reviewFile,
     reviewForget,
+    reviewEvidence,
+    reviewEvidenceImage,
+    reviewEvidencePlay,
     reviewImage,
     reviewMark,
     reviewNeighbours,
@@ -441,6 +444,7 @@
               onDocScrolled={(path, top, place) => onScreen.docScrolled(shown, path, top, place)}
               onWeb={(url) => void openUrl(url).catch((cause) => console.error("open_url failed", cause))}
               loadImage={(source, docPath, href) => reviewImage(space.area!.root!, source, docPath, href)}
+              evidence={{ list: reviewEvidence, image: reviewEvidenceImage, play: reviewEvidencePlay }}
               stacked={view.stacked}
               pane={view.pane}
               docsShare={view.docsShare}
