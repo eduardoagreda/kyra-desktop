@@ -4,6 +4,7 @@
   import { untrack } from "svelte";
   import CodePane from "./CodePane.svelte";
   import FileList from "./FileList.svelte";
+  import type { DocTree } from "../../platform/protocol";
   import type { DocSource } from "../../platform/review";
   import DocPane from "./DocPane.svelte";
   import Divider from "../workspace/Divider.svelte";
@@ -31,6 +32,8 @@
     docsShare = 0.45,
     onDocsShare = () => {},
     onDocsShareEnd = () => {},
+    tree = "popover",
+    picked = 0,
   }: {
     review: LaneReview;
     /** The lane's checkout could not be looked for. */
@@ -57,6 +60,10 @@
     /** The divider is being dragged to this share, and was let go. */
     onDocsShare?: (share: number) => void;
     onDocsShareEnd?: () => void;
+    /** Where the tree of the documents is. */
+    tree?: DocTree;
+    /** Counts the documents picked in the left column. */
+    picked?: number;
   } = $props();
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
@@ -194,7 +201,7 @@
     />
   {/if}
   <div class="docs" class:hidden={hideDocs} inert={hideDocs}>
-    <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} {evidence} />
+    <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} {evidence} {tree} {picked} />
   </div>
 </div>
 

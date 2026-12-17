@@ -1,9 +1,11 @@
-<!-- The documents of one lane: which one is open, where it comes from, and the document itself. The evidence of its SOL
-     is in the same list. -->
+<!-- The documents of one lane: which one is open, where it comes from, and the document itself. They are picked in a tree
+     of their folders, over the document, beside it, or in the left column; the evidence of the SOL is its first entry. -->
 <script lang="ts">
   import { untrack } from "svelte";
+  import type { DocTree as TreePlace } from "../../platform/protocol";
   import type { DocSource, Evidence } from "../../platform/review";
   import DocText from "./DocText.svelte";
+  import DocTree from "./DocTree.svelte";
   import EvidencePane from "./EvidencePane.svelte";
   import { label, onlyPlace, placeIn, type EvidenceBackend } from "./evidence";
   import { isOfLane } from "./files";
@@ -16,6 +18,8 @@
     onWeb,
     loadImage,
     evidence: backend = null,
+    tree = "popover",
+    picked = 0,
   }: {
     review: LaneReview;
     /** A document was picked in the list or by a link. */
@@ -25,6 +29,10 @@
     onWeb: (url: string) => void;
     loadImage: (source: DocSource, docPath: string, href: string) => Promise<string | null>;
     evidence?: EvidenceBackend | null;
+    /** Where the tree of the documents is; in the left column it is not drawn here. */
+    tree?: TreePlace;
+    /** Counts the documents picked in the left column: each one takes the place of the evidence. */
+    picked?: number;
   } = $props();
 
   // Each part on its own: a scroll changes only the place of the document, and must not reach the list.
@@ -62,7 +70,38 @@
     isEvidenceOpen = root !== null && placeIn(root).open;
     void untrack(look);
   });
+  let lastPicked = untrack(() => picked);
+  $effect(() => {
+    if (picked === lastPicked) return;
+    lastPicked = picked;
+    untrack(() => {
+      isEvidenceOpen = false;
+      if (root !== null) placeIn(root).open = false;
+    });
+  });
+
+  let isTreeOpen = $state(false);
+  let header = $state<HTMLElement>();
+  let popover = $state<HTMLElement>();
+  function toggleTree() {
+    isTreeOpen = !isTreeOpen;
+    if (isTreeOpen) void look();
+  }
+  /** A click anywhere else closes it, as a menu does. */
+  function outside(event: PointerEvent) {
+    const target = event.target as Node | null;
+    if (isTreeOpen && target && !header?.contains(target) && !popover?.contains(target)) isTreeOpen = false;
+  }
+  function treeKey(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    isTreeOpen = false;
+    header?.querySelector<HTMLElement>("button.current")?.focus();
+  }
+  const title = $derived(showsEvidence && evidence ? label(evidence) : (openPath ?? "Choose a document"));
+
   function pick(value: string) {
+    isTreeOpen = false;
     isEvidenceOpen = value === EVIDENCE;
     if (root !== null) placeIn(root).open = isEvidenceOpen;
     if (isEvidenceOpen) void look();
@@ -70,21 +109,35 @@
   }
 </script>
 
-<div class="documents" role="region" aria-label="Documents">
+<svelte:window onpointerdown={outside} />
+
+{#snippet treeOf()}
+  <DocTree
+    {docs}
+    {openPath}
+    {unseen}
+    evidence={evidence && label(evidence)}
+    {showsEvidence}
+    onPick={pick}
+    onEvidence={() => pick(EVIDENCE)}
+  />
+{/snippet}
+
+<div class="documents" class:beside={tree === "beside" && (docs.length > 0 || evidence)} role="region" aria-label="Documents">
   {#if docs.length > 0 || evidence}
-    <header>
-      <select
-        aria-label="Document"
-        value={showsEvidence ? EVIDENCE : (openPath ?? "")}
-        onfocus={() => void look()}
-        onchange={(event) => pick(event.currentTarget.value)}
-      >
-        {#if openPath === null && !showsEvidence}<option value="" disabled>Choose a document</option>{/if}
-        {#each docs as entry (entry.path)}
-          <option value={entry.path}>{unseen.has(entry.path) ? "● " : ""}{entry.path}</option>
-        {/each}
-        {#if evidence}<option value={EVIDENCE}>{label(evidence)}</option>{/if}
-      </select>
+    <header bind:this={header}>
+      {#if tree === "popover"}
+        <button type="button" class="current" aria-expanded={isTreeOpen} title={title} onfocus={() => void look()} onclick={toggleTree}>
+          <span>{title}</span><span class="caret" aria-hidden="true">{isTreeOpen ? "▴" : "▾"}</span>
+        </button>
+      {:else}
+        <span class="current" title={title}>{title}</span>
+        {#if tree === "sidebar" && evidence}
+          <button type="button" class="quiet" onclick={() => pick(showsEvidence ? (openPath ?? "") : EVIDENCE)}>
+            {showsEvidence ? "Back to the document" : label(evidence)}
+          </button>
+        {/if}
+      {/if}
       {#if showsEvidence && evidence}
         {#if onlyPlace(evidence)}<span class="mark">{onlyPlace(evidence)}</span>{/if}
       {:else if doc}
@@ -92,8 +145,13 @@
         {#if doc.entry.notInMain}<span class="mark warn">Not in main checkout yet</span>{/if}
       {/if}
     </header>
+    {#if tree === "popover" && isTreeOpen}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="popover" bind:this={popover} onkeydown={treeKey}>{@render treeOf()}</div>
+    {/if}
     {#if guess && !showsEvidence}<p class="guess" role="note">Latest in this repo, may belong to another lane</p>{/if}
   {/if}
+  {#if tree === "beside" && (docs.length > 0 || evidence)}<nav class="side" aria-label="Documents of the repo">{@render treeOf()}</nav>{/if}
   {#if review.docsProblem}<p class="problem" role="alert">{review.docsProblem}</p>{/if}
   {#if showsEvidence && evidence && root !== null && backend}
     {@const at = root}
@@ -135,8 +193,86 @@
     min-height: 0;
     border-left: 1px solid var(--k-border);
   }
-  .documents > :global(.doc) {
+  .documents > :global(.doc),
+  .documents > :global(.evidence) {
     flex: 1;
+  }
+  /* Beside: the tree has a column of its own, under the header, and the rest stays as it was. */
+  .documents.beside {
+    display: grid;
+    grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    align-content: start;
+  }
+  .documents.beside > :global(*) {
+    grid-column: 2;
+  }
+  .documents.beside > header {
+    grid-column: 1 / 3;
+  }
+  .documents.beside > .side {
+    grid-column: 1;
+    grid-row: 2 / 4;
+    min-height: 0;
+    overflow: auto;
+    border-right: 1px solid var(--k-border);
+    background: var(--k-surface);
+  }
+  .popover {
+    position: absolute;
+    top: 30px;
+    right: 10px;
+    left: 10px;
+    z-index: 5;
+    max-height: 70%;
+    overflow: auto;
+    border: 1px solid var(--k-accent);
+    border-radius: 8px;
+    background: var(--k-raised);
+    box-shadow: 0 12px 30px var(--k-shadow);
+  }
+  .current {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button.current {
+    display: flex;
+    gap: 6px;
+    max-width: 100%;
+    padding: 2px 6px;
+    border: 1px solid var(--k-border);
+    border-radius: 4px;
+    background: var(--k-raised);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  button.current span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  button.current[aria-expanded="true"],
+  button.current:focus-visible {
+    outline: none;
+    border-color: var(--k-accent);
+  }
+  .caret {
+    flex: none;
+    color: var(--k-muted);
+  }
+  .quiet {
+    flex: none;
+    padding: 1px 8px;
+    border: 1px solid var(--k-border);
+    border-radius: 4px;
+    background: var(--k-raised);
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
   }
   header {
     display: flex;
@@ -146,17 +282,6 @@
     height: 30px;
     padding: 0 10px;
     border-bottom: 1px solid var(--k-border);
-  }
-  select {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
-    padding: 2px 6px;
-    border: 1px solid var(--k-border);
-    border-radius: 4px;
-    background: var(--k-raised);
-    color: inherit;
-    font: inherit;
   }
   .mark {
     flex: none;

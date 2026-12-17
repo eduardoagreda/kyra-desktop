@@ -209,7 +209,7 @@ test("the code and the documents come back together when changes arrive again", 
   await change({ changes: changes(), file: null, docs: [matching] });
   await change({ changes: changes(entry("a.txt")), file: open("a.txt") });
   expect(markButtons()).toHaveLength(1);
-  expect(document.querySelector("select")).not.toBeNull();
+  expect(document.querySelector("button.current")).not.toBeNull();
 });
 
 const docOf = (path: string) => ({

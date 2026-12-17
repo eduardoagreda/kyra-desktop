@@ -17,6 +17,8 @@ const found: Evidence = {
   ],
 };
 let roots = 0;
+let place = $state<"popover" | "beside" | "sidebar">("popover");
+let picked = $state(0);
 let review = $state.raw<LaneReview>(null!);
 let app: Record<string, unknown>;
 let answer: (root: string) => Promise<Evidence>;
@@ -44,6 +46,12 @@ const start = async (next = lane(`/r${++roots}`)) => {
         return review;
       },
       onOpen: (path: string) => opened.push(path), onScrolled() {}, onWeb() {}, loadImage: async () => null,
+      get tree() {
+        return place;
+      },
+      get picked() {
+        return picked;
+      },
       evidence: {
         list: (root: string) => answer(root),
         image: async (_root: string, path: string) => (read.push(path), path.endsWith("loose") ? null : `data:image/png;base64,${path}`),
@@ -54,11 +62,15 @@ const start = async (next = lane(`/r${++roots}`)) => {
   flushSync();
   await settle();
 };
-const select = () => document.querySelector("select")!;
-const options = () => [...select().options].map((o) => o.textContent);
+/** The entries of the tree of documents, which opens over the document: a document by its path. */
+function options() {
+  const toggle = document.querySelector<HTMLButtonElement>("button.current");
+  if (toggle?.getAttribute("aria-expanded") === "false") (toggle.click(), flushSync());
+  return [...document.querySelectorAll<HTMLButtonElement>(".tree button.doc")].map((b) => b.dataset.path ?? b.textContent!.trim());
+}
 async function pick(text: string) {
-  select().selectedIndex = options().indexOf(text);
-  select().dispatchEvent(new Event("change", { bubbles: true }));
+  options();
+  [...document.querySelectorAll<HTMLButtonElement>(".tree button.doc")].find((b) => (b.dataset.path ?? b.textContent!.trim()) === text)!.click();
   await settle();
 }
 const button = (text: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent ?? "").includes(text))!;
@@ -74,6 +86,7 @@ const body = () => document.body.textContent ?? "";
 
 beforeEach(() => {
   [opened, played, read, observers] = [[], [], [], []];
+  place = "popover";
   answer = async () => found;
   playing = async () => {};
   vi.stubGlobal(
@@ -95,7 +108,7 @@ afterEach(() => {
 
 test("evidence is one more entry of the list, and the document stays until it is picked", async () => {
   await start();
-  expect(options()).toEqual(["odd/a.md", "Evidence · SOL-1234"]);
+  expect(options()).toEqual(["Evidence · SOL-1234", "odd/a.md"]);
   expect(document.querySelector("article.doc")).not.toBeNull();
   await pick("Evidence · SOL-1234");
   expect(document.querySelector("article.doc")).toBeNull();
@@ -188,4 +201,31 @@ test("going to another lane and back keeps the capture that was open", async () 
   unmount(app);
   await start(here);
   expect(document.querySelector(".large h2")?.textContent).toBe("02-map");
+});
+
+test("beside, the tree is always there and the evidence is its first entry", async () => {
+  place = "beside";
+  await start();
+  expect(document.querySelector("button.current")).toBeNull();
+  expect(document.querySelector("nav.side .tree")).not.toBeNull();
+  expect(options()).toEqual(["Evidence · SOL-1234", "odd/a.md"]);
+  await pick("Evidence · SOL-1234");
+  expect(document.querySelector("article.doc")).toBeNull();
+  expect(document.querySelector("nav.side .tree")).not.toBeNull();
+});
+
+test("in the left column the tree is not drawn here, the evidence has its own button, and a pick there closes it", async () => {
+  place = "sidebar";
+  await start();
+  expect(document.querySelector(".tree")).toBeNull();
+  await click("Evidence · SOL-1234");
+  expect(document.querySelector("article.doc")).toBeNull();
+  expect(button("Back to the document")).toBeDefined();
+  picked++;
+  await settle();
+  expect(document.querySelector("article.doc")).not.toBeNull();
+  await click("Evidence · SOL-1234");
+  await click("Back to the document");
+  expect(document.querySelector("article.doc")).not.toBeNull();
+  expect(opened).toEqual(["odd/a.md"]);
 });

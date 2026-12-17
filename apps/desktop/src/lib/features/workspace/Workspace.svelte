@@ -61,6 +61,7 @@
   import { createReview, realTimers } from "../review/review";
   import WorktreePicker from "../review/WorktreePicker.svelte";
   import ReviewArea from "../review/ReviewArea.svelte";
+  import DocTree from "../review/DocTree.svelte";
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
@@ -222,6 +223,12 @@
     prefs = { ...prefs, ...patch };
     preferences.update(patch).catch((cause) => toasts.push(`saving the settings: ${cause instanceof Error ? cause.message : String(cause)}`));
   }
+  /** Counts the documents picked in the tree of the left column. */
+  let docsPicked = $state(0);
+  function pickFromColumn(path: string) {
+    docsPicked++;
+    void review.openDoc(path);
+  }
   let settingsOpen = $state(false);
   function openSettings() {
     if (closeDialog === null && quitDialog === null) settingsOpen = true;
@@ -244,6 +251,7 @@
     return lane ? laneTitle(lane, home) : "terminal";
   };
   const shown = $derived(current.view.shown);
+  const columnDocs = $derived(prefs.docTree === "sidebar" && shown !== null && space.area !== null && space.area.docs.length > 0 ? space.area : null);
   const picker = $derived.by(() => {
     void followVersion;
     return shown === null ? null : following.picker(shown);
@@ -417,6 +425,17 @@
       {whole}
       onWhole={switchWhole}
     />
+    {#if columnDocs}
+      <section class="column-docs" aria-label="Documents of the lane">
+        <h2>Documents</h2>
+        <DocTree
+          docs={columnDocs.docs}
+          openPath={columnDocs.doc?.entry.path ?? null}
+          unseen={new Set(columnDocs.unseenDocs)}
+          onPick={pickFromColumn}
+        />
+      </section>
+    {/if}
   </aside>
 
   <section>
@@ -450,6 +469,8 @@
               docsShare={view.docsShare}
               onDocsShare={view.onDocsShare}
               onDocsShareEnd={view.onDocsShareEnd}
+              tree={prefs.docTree}
+              picked={docsPicked}
             />
           {/key}
         {/if}
@@ -579,5 +600,18 @@
   .empty {
     padding: 16px;
     opacity: 0.6;
+  }
+  .column-docs {
+    flex: none;
+    border-top: 1px solid var(--k-border);
+  }
+  .column-docs h2 {
+    margin: 0;
+    padding: 8px 10px 2px;
+    color: var(--k-muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
 </style>

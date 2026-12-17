@@ -71,3 +71,13 @@ test("Esc, Enter and Done close it, and keys never reach what is behind", () => 
 test("it takes the focus when it opens", () => {
   expect(document.activeElement).toBe(document.querySelector("[role=dialog]"));
 });
+
+test("the tree of documents is over the document unless another place is chosen", () => {
+  expect(field("Over the document, when its name is clicked").checked).toBe(true);
+  field("Beside the document").click();
+  field("In the left column").click();
+  expect(patches).toEqual([{ docTree: "beside" }, { docTree: "sidebar" }]);
+  preferences = { ...DEFAULT_PREFERENCES, docTree: "sidebar" };
+  flushSync();
+  expect(field("In the left column").checked).toBe(true);
+});

@@ -187,14 +187,39 @@ test("a scroll tells which document and where, and a different document is anoth
   expect(pane().scrollTop).toBe(0);
 });
 
-test("the list marks what is unseen, and picking one opens it", async () => {
-  await change(lane({ unseenDocs: ["odd/b.md"] }));
-  const select = document.querySelector("select")!;
-  expect([...select.options].map((option) => option.textContent)).toEqual(["odd/a.md", "● odd/b.md"]);
-  expect(select.value).toBe("odd/a.md");
-  select.value = "odd/b.md";
-  select.dispatchEvent(new Event("change", { bubbles: true }));
+const toggle = () => document.querySelector<HTMLButtonElement>("button.current")!;
+const treeDocs = () => [...document.querySelectorAll<HTMLButtonElement>(".tree button.doc")];
+
+test("the tree opens over the document, marks what is unseen and what is the lane's, and picking one opens it", async () => {
+  await change(lane({ unseenDocs: ["odd/b.md"], docs: [entry("odd/a.md"), entry("odd/b.md"), entry("README.md", { matches: false })] }));
+  expect(toggle().textContent).toContain("odd/a.md");
+  expect(document.querySelector(".tree")).toBeNull();
+  toggle().click();
+  flushSync();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(treeDocs().map((b) => b.dataset.path)).toEqual(["odd/a.md", "odd/b.md", "README.md"]);
+  expect(treeDocs().map((b) => b.textContent!.replace(/\s+/g, " ").trim())).toEqual(["a.md SOL", "● b.md SOL", "README.md"]);
+  expect(treeDocs()[0].getAttribute("aria-current")).toBe("true");
+  treeDocs()[1].click();
+  flushSync();
   expect(opened).toEqual(["odd/b.md"]);
+  expect(document.querySelector(".tree")).toBeNull();
+});
+
+test("Escape and a click elsewhere close the tree without opening anything", async () => {
+  await change(lane());
+  toggle().click();
+  flushSync();
+  document.querySelector(".popover")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  flushSync();
+  expect(document.querySelector(".tree")).toBeNull();
+  expect(document.activeElement).toBe(toggle());
+  toggle().click();
+  flushSync();
+  document.querySelector("article.doc")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  flushSync();
+  expect(document.querySelector(".tree")).toBeNull();
+  expect(opened).toEqual([]);
 });
 
 test("where it comes from, and that the main checkout does not have it yet", async () => {
