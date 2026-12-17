@@ -356,3 +356,55 @@ test("a diagram being drawn again does not keep the error of the one before", as
   await change(lane({ doc: open("odd/a.md", "```mermaid\ngraph Y\n```") }));
   expect(text()).not.toContain("bad arrow");
 });
+
+test("the text off the screen is left to the browser to skip, but not what has images, which are loaded before they show", async () => {
+  await change(lane({ doc: open("odd/a.md", `text\n\n![pic](pic.png)\n\n${FENCE}`) }));
+  expect([...pane().children].map((block) => block.classList.contains("skippable"))).toEqual([true, false, false]);
+});
+
+/** As the browser does it: a block that may be skipped is 50 high until it is drawn, and then as high as `real` says. */
+function skipping(real: (block: Element) => number) {
+  const height = (block: Element) => (shown(block) === "visible" ? real(block) : 50);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.parentElement !== pane()) return new DOMRect(0, 0, 100, 300);
+    const above = [...pane().children].slice(0, [...pane().children].indexOf(this));
+    return new DOMRect(0, above.reduce((sum, block) => sum + height(block), 0) - pane().scrollTop, 100, height(this));
+  });
+}
+const shown = (block: Element) => (block as HTMLElement).style.contentVisibility;
+
+test("the block being read is drawn before its place is worked out, when it changes and when the document is opened again", async () => {
+  skipping((block) => (block.textContent!.includes("log") ? 1000 : 50));
+  const place = { key: "0 - log one", offset: -600 };
+  await change(lane({ doc: open("odd/b.md", "intro\n\n- log one\n\nend", { scrollTop: 650, place }) }));
+  expect(shown(pane().children[0])).toBe("");
+  expect(shown(pane().children[1])).toBe("visible");
+  expect(pane().scrollTop).toBe(650);
+  await change(lane({ doc: open("odd/b.md", "intro\n\n- log one\n- log two\n\nend") }));
+  expect(shown(pane().children[1])).toBe("visible");
+  expect(pane().scrollTop).toBe(650);
+});
+
+test("what is not on screen is drawn afterwards, without moving the text being read", async () => {
+  skipping((block) => (block.textContent!.includes("long") ? 500 : 50));
+  const place = { key: "0 here", offset: -10 };
+  await change(lane({ doc: open("odd/b.md", "long one\n\nlong two\n\nhere\n\nlong three", { scrollTop: 110, place }) }));
+  expect(pane().scrollTop).toBe(110);
+  await vi.waitFor(() => expect([...pane().children].map(shown)).toEqual(Array(4).fill("visible")));
+  expect(pane().scrollTop).toBe(1010);
+  expect(pane().children[2].getBoundingClientRect().top).toBe(-10);
+});
+
+test("the webview keeps whole pixels of a scroll, and what that loses does not add up", async () => {
+  // Each block is long and takes longer than a slice, so each is drawn in its own.
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 10));
+  skipping(() => 50.4);
+  const place = { key: "0 here", offset: -10 };
+  const body = [...Array(10).keys()].map((n) => `p${n}`.padEnd(5000, "x")).join("\n\n");
+  await change(lane({ doc: open("odd/b.md", `${body}\n\nhere`, { scrollTop: 510, place }) }));
+  let top = pane().scrollTop;
+  Object.defineProperty(pane(), "scrollTop", { configurable: true, get: () => top, set: (to: number) => (top = Math.floor(to)) });
+  await vi.waitFor(() => expect([...pane().children].map(shown)).toEqual(Array(11).fill("visible")));
+  expect(Math.abs(pane().children[10].getBoundingClientRect().top + 10)).toBeLessThanOrEqual(1);
+});
