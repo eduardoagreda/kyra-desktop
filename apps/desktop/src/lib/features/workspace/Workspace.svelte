@@ -26,9 +26,11 @@
     reviewForget,
     reviewImage,
     reviewMark,
+    reviewNeighbours,
     reviewRepos,
     reviewUnwatch,
     reviewWatch,
+    reviewWork,
     sessionCreate,
     sessionForget,
     sessionKill,
@@ -49,6 +51,7 @@
   import { hasCode, wholeLabel } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import type { Pane } from "../review/layout";
+  import { createElsewhere } from "../review/elsewhere";
   import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
   import { createReview, realTimers } from "../review/review";
@@ -87,7 +90,7 @@
       arrange();
     },
     realTimers,
-    (laneId, checkout) => following.accept(laneId, checkout),
+    (laneId, checkout, byAuthor) => following.accept(laneId, checkout, byAuthor),
   );
   // Raw: a file can have 50,000 lines, and every state is a new object.
   let reviews = $state.raw(review.state());
@@ -119,9 +122,21 @@
       refresh: () => onScreen.refresh(),
       toast: (message) => toasts.push(message),
       removed: (laneId, message) => (removedNotes = { ...removedNotes, [laneId]: message }),
-      changed: () => followVersion++,
+      changed: () => {
+        followVersion++;
+        lookElsewhere();
+      },
     },
   );
+  const elsewhere = createElsewhere(
+    { neighbours: reviewNeighbours, work: reviewWork },
+    { dismissedAt: (laneId, root) => following.dismissedAt(laneId, root), changed: () => followVersion++ },
+  );
+  function lookElsewhere() {
+    const id = current.view.shown;
+    const { lane, soleAgent } = id === null ? { lane: null, soleAgent: null } : following.place(id);
+    elsewhere.look(lane, soleAgent);
+  }
   let space = $state.raw<Space>({ area: null, notice: null });
   const layout = createSpace(
     (next) => (space = next),
@@ -148,7 +163,9 @@
     },
     (next) => {
       const listing = next.lanes !== current?.lanes;
+      const isOther = next.view.shown !== current?.view.shown;
       current = next;
+      if (isOther) lookElsewhere();
       onScreen.update(reviewablePlaces(next.lanes.lanes), next.view.shown);
       arrange();
       if (!listing) return;
@@ -231,6 +248,11 @@
     return following.reviewing();
   });
   const offered = $derived(shown === null ? null : (reviews.lanes[shown]?.offered ?? null));
+  const notice = $derived.by(() => {
+    void followVersion;
+    const lane = shown === null ? null : following.place(shown).lane;
+    return lane && elsewhere.notice(lane.id, lane.home.mainRoot);
+  });
   const note = $derived(shown === null ? null : (removedNotes[shown] ?? null));
   const whole = $derived.by(() => {
     const lane = shown === null ? undefined : reviews.lanes[shown];
@@ -265,6 +287,13 @@
   function pickCheckout(root: string | null) {
     if (shown === null) return;
     following.pick(shown, root);
+    void recoverTerminalFocus();
+  }
+  function answerElsewhere(review: boolean) {
+    if (shown === null || !notice) return;
+    const answered = notice;
+    following.answer(shown, answered, review);
+    elsewhere.clear(shown);
     void recoverTerminalFocus();
   }
   function acceptOffer() {
@@ -365,7 +394,17 @@
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
     <LaneList {lanes} {home} shownId={shown} {reviewing} onSelect={workspace.select} onClose={closeLane} />
-    <WorktreePicker {picker} {offered} {note} onPick={pickCheckout} onAccept={acceptOffer} {whole} onWhole={switchWhole} />
+    <WorktreePicker
+      {picker}
+      {offered}
+      {note}
+      onPick={pickCheckout}
+      onAccept={acceptOffer}
+      elsewhere={notice}
+      onElsewhere={answerElsewhere}
+      {whole}
+      onWhole={switchWhole}
+    />
   </aside>
 
   <section>
@@ -384,6 +423,7 @@
             <ReviewArea
               review={space.area}
               failed={failedLaneId === shown}
+              repo={picker && picker.home !== null ? picker.repoName : null}
               onOpen={(path) => void review.openFile(path)}
               onScrolled={(path, top) => onScreen.scrolled(shown, path, top)}
               onFocusLost={() => terminal?.focus()}

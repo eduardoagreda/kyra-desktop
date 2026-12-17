@@ -324,3 +324,103 @@ test("a call that never answers is given up, and its answer does not count if it
   await answer(h, [repoOf("/r-wt", "/r-late")], 0);
   expect(h.following.memory().known["/r"]).toEqual(["/r", "/r-wt"]);
 });
+
+/** The notice about `/s-wt`, a worktree of the repo `/s`. */
+const other = (...linked: string[]): Repo => {
+  const checkouts = [checkout("/s"), ...linked.map((root) => checkout(root, root.slice(1)))];
+  return { mainRoot: "/s", current: checkouts[0], checkouts };
+};
+const notice = { home: "/r", repo: other("/s-wt"), checkout: checkout("/s-wt", "s-wt"), at: "s-wt c1" };
+async function inOther() {
+  const h = await ready();
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf()]);
+  h.following.answer("a", notice, true);
+  await tick();
+  return h;
+}
+
+test("a lane reviews a checkout of another repo until the author goes back, and it is saved", async () => {
+  const h = await inOther();
+  expect(h.following.rootOf("a", repoOf())).toBe("/s-wt");
+  expect(h.following.picker("a")).toMatchObject({ repoName: "s", reviewed: "/s-wt", home: "r", chosen: true });
+  expect(h.following.reviewing()).toEqual({ a: "s · s-wt" });
+  expect(h.saves.at(-1)!.away).toEqual({ a: { home: "/r", mainRoot: "/s", root: "/s-wt" } });
+  expect(h.following.dismissedAt("a", "/s-wt")).toBe("s-wt c1");
+
+  h.following.pick("a", "/s");
+  expect(h.following.rootOf("a", repoOf())).toBe("/s");
+  h.following.pick("a", null);
+  await tick();
+  expect(h.following.rootOf("a", repoOf())).toBe("/r");
+  expect(h.following.picker("a")).toBeNull();
+  expect(h.saves.at(-1)!.away).toEqual({});
+});
+
+test("dismissing a notice moves nothing", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf()]);
+  h.following.answer("a", notice, false);
+  await tick();
+  expect(h.following.rootOf("a", repoOf())).toBe("/r");
+  expect(h.saves.at(-1)!.dismissed).toEqual({ a: { "/s-wt": "s-wt c1" } });
+});
+
+test("the other repo only counts while the terminal is in the one it left", async () => {
+  const h = await inOther();
+  const third: Repo = { ...other(), mainRoot: "/t", current: checkout("/t"), checkouts: [checkout("/t")] };
+  expect(h.following.rootOf("a", third)).toBe("/t");
+});
+
+test("when the checkout of the other repo is removed the lane goes back and says so; an unread repo says nothing", async () => {
+  const h = await inOther();
+  h.following.update(snap({ a: "claude" }));
+  expect(h.asked.at(-1)!.folders).toEqual(["/r", "/s"]);
+  await answer(h, [repoOf(), null]);
+  expect(h.following.rootOf("a", repoOf())).toBe("/s-wt");
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf(), other()]);
+  expect(h.following.rootOf("a", repoOf())).toBe("/r");
+  expect(h.removed.at(-1)).toEqual(["a", "Worktree s-wt was removed. Reviewing r."]);
+});
+
+test("accepting a new worktree of its own repo brings the lane back from the other one", async () => {
+  const h = await inOther();
+  h.following.accept("a", checkout("/r-wt", "wt"));
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r-wt");
+});
+
+test("what is remembered about a lane that is gone goes with it", async () => {
+  const h = await inOther();
+  h.following.update(snap({ b: "claude" }));
+  await tick();
+  expect(h.following.memory()).toMatchObject({ away: {}, dismissed: {}, choices: {} });
+});
+
+test("only one running lane with an agent is the only one", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude", b: "zsh" }));
+  await answer(h, [repoOf(), repoOf()]);
+  expect(h.following.place("a")).toMatchObject({ soleAgent: "a", lane: { id: "a", reviewed: "/r", away: null, hasAgent: true } });
+  expect(h.following.place("b").lane).toMatchObject({ hasAgent: false });
+  h.following.update(snap({ a: "claude", b: "codex" }));
+  expect(h.following.place("a").soleAgent).toBeNull();
+});
+
+test("an offer that Kyra takes by itself does not bring the lane back from the other repo", async () => {
+  const h = await inOther();
+  h.following.accept("a", checkout("/r-wt", "wt"), false);
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/s-wt");
+  h.following.pick("a", null);
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r-wt");
+});
+
+test("an answer asked before the lane moved does not take the other repo's new worktree for a removed one", async () => {
+  const h = await inOther();
+  h.following.update(snap({ a: "claude" }));
+  h.following.answer("a", { ...notice, repo: other("/s-wt", "/s-new"), checkout: checkout("/s-new", "s-new") }, true);
+  await answer(h, [repoOf(), other("/s-wt")]);
+  expect(h.following.rootOf("a", repoOf())).toBe("/s-new");
+  expect(h.removed).toEqual([]);
+});
