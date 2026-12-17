@@ -135,7 +135,7 @@ export function createElsewhere(backend: ElsewhereBackend, hooks: ElsewhereHooks
       return notice?.home === home ? notice : null;
     },
 
-    /** The notice of `laneId` was answered, or the lane is gone. */
+    /** The notice of `laneId` was answered. */
     clear(laneId: string) {
       // What is on its way was asked before the answer.
       asking = null;

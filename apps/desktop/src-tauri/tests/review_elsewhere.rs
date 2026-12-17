@@ -162,3 +162,18 @@ fn a_commit_and_a_deletion_have_a_time_too() {
     let deleted = work(repo.path()).expect("work");
     assert!(deleted.any && deleted.latest_ms > 0);
 }
+
+#[test]
+fn a_filter_of_the_repo_itself_is_not_run_and_hides_no_work() {
+    let repo = TestRepo::new();
+    repo.write(".gitattributes", "*.txt filter=own\n");
+    repo.write("a.txt", "a\n");
+    repo.commit("first");
+    let ran = repo.path().join(".git/ran");
+    let filter = format!("touch '{}'; cat", ran.display());
+    repo.git(&["config", "filter.own.clean", &filter]);
+    repo.git(&["config", "filter.own.required", "true"]);
+    repo.write("a.txt", "b\n");
+    assert!(work(repo.path()).expect("work").any);
+    assert!(!ran.exists(), "nobody opened this repo");
+}

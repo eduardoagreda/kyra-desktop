@@ -103,12 +103,11 @@ export const worktreeMemorySave = (memory: WorktreeMemory) => call<void>("worktr
 
 /** The repo around each folder, in the same order; null where there is none. */
 export const reviewRepos = (folders: string[]) => call<(Repo | null)[]>("review_repos", { folders });
-/** What the checkout changed since it left the main branch; `root` must be its top folder. */
 /** The repos beside the one `roots` are checkouts of. */
 export const reviewNeighbours = (roots: string[]) => call<Neighbour[]>("review_neighbours", { roots });
 /** What there is to review in each of `roots`, in the same order; null where it could not be read. */
 export const reviewWork = (roots: string[]) => call<(Work | null)[]>("review_work", { roots });
-/** What is left to review in `root`; `whole`: every change of its branch, marked as reviewed or not. */
+/** What is left to review in `root`, the top folder of a checkout; `whole`: every change of its branch, marked as reviewed or not. */
 export const reviewChanges = (root: string, whole: boolean) => call<Changes>("review_changes", { root, whole });
 /** How much of the branch of `root` is in the main branch, or null when there is nothing to say. */
 export const reviewInMain = (root: string) => call<InMain | null>("review_in_main", { root });
