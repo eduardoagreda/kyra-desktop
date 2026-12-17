@@ -3,6 +3,7 @@
      author needs it, and it never moves the terminal. -->
 <script lang="ts">
   import type { Checkout } from "../../platform/review";
+  import type { Notice } from "./elsewhere";
   import type { Picker } from "./following";
 
   let {
@@ -11,6 +12,8 @@
     note,
     onPick,
     onAccept,
+    elsewhere = null,
+    onElsewhere = () => {},
     whole = null,
     onWhole = () => {},
   }: {
@@ -21,12 +24,18 @@
     /** A checkout's root, or null for "Follow terminal". */
     onPick: (root: string | null) => void;
     onAccept: () => void;
+    /** The work of the lane's agent is in another repo. */
+    elsewhere?: Notice | null;
+    /** True to review it here, false to dismiss the notice. */
+    onElsewhere?: (review: boolean) => void;
     /** What the switch to the whole branch says, or null when there is no review to switch. */
     whole?: string | null;
     onWhole?: () => void;
   } = $props();
 
   const FOLLOW = "";
+  const repoName = ({ repo }: Notice) => repo.mainRoot.slice(repo.mainRoot.lastIndexOf("/") + 1);
+  const branchName = ({ checkout }: Notice) => checkout.branch ?? checkout.name ?? "main checkout";
   const label = (checkout: Checkout, p: Picker) => {
     const head = checkout.branch ?? (checkout.detached ? `detached ${checkout.detached}` : "no branch");
     const marks = [checkout.root === p.terminal ? "terminal" : null, p.fresh.includes(checkout.root) ? "new" : null];
@@ -34,12 +43,19 @@
   };
 </script>
 
-{#if offered || note || picker || whole}
+{#if offered || elsewhere || note || picker || whole}
   <section class="worktrees" aria-label="Worktree reviewed">
     {#if offered}
       <div class="offer" role="status">
         <span>New worktree: {offered.name ?? "main checkout"}</span>
         <button type="button" onclick={onAccept}>Review it</button>
+      </div>
+    {/if}
+    {#if elsewhere}
+      <div class="offer elsewhere" role="status">
+        <span title="{repoName(elsewhere)} · {branchName(elsewhere)}">Changes in <b>{repoName(elsewhere)}</b> · {branchName(elsewhere)}</span>
+        <button type="button" onclick={() => onElsewhere(true)}>Review it</button>
+        <button type="button" class="quiet" onclick={() => onElsewhere(false)}>Dismiss</button>
       </div>
     {/if}
     {#if note}<p class="note" role="status">{note}</p>{/if}
@@ -50,12 +66,15 @@
           value={picker.chosen ? picker.reviewed : FOLLOW}
           onchange={(event) => onPick(event.currentTarget.value === FOLLOW ? null : event.currentTarget.value)}
         >
-          <option value={FOLLOW}>Follow terminal</option>
+          {#if picker.home === null}<option value={FOLLOW}>Follow terminal</option>{/if}
           {#each picker.checkouts as checkout (checkout.root)}
             <option value={checkout.root}>{label(checkout, picker)}</option>
           {/each}
         </select>
       </label>
+      {#if picker.home !== null}
+        <button type="button" class="quiet" onclick={() => onPick(null)}>Back to {picker.home}</button>
+      {/if}
     {/if}
     {#if whole}
       <!-- Here too: after a mark there may be nothing over the terminal. A click leaves the focus in the terminal. -->
@@ -109,6 +128,16 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Both names matter and the column is narrow: they take the lines they need, over the buttons. */
+  .elsewhere {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .elsewhere span {
+    flex: 1 0 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
   button {
     flex: none;
     padding: 2px 10px;
@@ -124,9 +153,13 @@
   }
   .whole {
     padding: 4px 10px;
+  }
+  .whole,
+  .quiet {
     background: var(--k-raised);
   }
-  .whole:hover {
+  .whole:hover,
+  .quiet:hover {
     border-color: var(--k-accent);
     background: var(--k-raised);
   }

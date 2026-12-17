@@ -137,6 +137,7 @@ impl Connection {
             }
             Request::Kill { id } => registry.kill(&id).map(|()| Message::Ok),
             Request::Forget { id } => registry.forget(&id).map(|()| Message::Ok),
+            Request::Seen { id, change } => registry.see(&id, change).map(|()| Message::Ok),
             Request::AgentSummary => Ok(Message::Agents(registry.agents())),
             Request::StopAgent { id } => registry.stop_agent(&id).map(|()| Message::Ok),
         };

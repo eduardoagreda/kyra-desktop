@@ -203,6 +203,17 @@ pub async fn session_kill(state: State<'_, AppState>, id: String) -> Result<(), 
     blocking(move || attachments.kill(&client, id)).await
 }
 
+/// The user saw the status numbered `change` of what runs in session `id`.
+#[tauri::command]
+pub async fn session_seen(
+    state: State<'_, AppState>,
+    id: String,
+    change: u64,
+) -> Result<(), CommandError> {
+    let client = Arc::clone(&state.client);
+    blocking(move || client.request_ok(Request::Seen { id, change })).await
+}
+
 /// Drops an exited session from the daemon and closes its stream; a running session is refused.
 #[tauri::command]
 pub async fn session_forget(state: State<'_, AppState>, id: String) -> Result<(), CommandError> {

@@ -19,6 +19,7 @@ fn info(id: &str, running: bool) -> SessionInfo {
         live_cwd: None,
         foreground: None,
         git: None,
+        agent: None,
     }
 }
 

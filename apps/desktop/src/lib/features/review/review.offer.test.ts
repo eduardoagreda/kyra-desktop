@@ -17,6 +17,7 @@ async function reviewing(answer: Changes) {
   let current = answer;
   let notify = () => {};
   const accepted: [string, Checkout][] = [];
+  const byAuthor: boolean[] = [];
   const review = createReview(
     {
       changes: async () => current,
@@ -31,7 +32,7 @@ async function reviewing(answer: Changes) {
     },
     () => {},
     { setTimer: () => 0, clearTimer: () => {} },
-    (laneId, checkout) => accepted.push([laneId, checkout]),
+    (laneId, checkout, author) => (accepted.push([laneId, checkout]), byAuthor.push(author)),
   );
   review.toggle("a");
   review.show("a", "/r");
@@ -42,7 +43,7 @@ async function reviewing(answer: Changes) {
     await tick();
     await tick();
   };
-  return { review, accepted, changeTo, lane: () => review.state().lanes.a };
+  return { review, accepted, byAuthor, changeTo, lane: () => review.state().lanes.a };
 }
 
 test("a follow while the review is closed or empty switches at once", async () => {
@@ -68,11 +69,12 @@ test("a follow while something is on screen is offered, not applied", async () =
 });
 
 test("accepting the offer switches", async () => {
-  const { review, lane, accepted } = await reviewing(changes);
+  const { review, lane, accepted, byAuthor } = await reviewing(changes);
   review.offer("a", wt);
   review.acceptOffer();
   expect(lane().offered).toBeNull();
   expect(accepted).toEqual([["a", wt]]);
+  expect(byAuthor).toEqual([true]);
   // Nothing left to accept.
   review.acceptOffer();
   expect(accepted).toHaveLength(1);
@@ -93,13 +95,14 @@ test("an offer goes when the lane goes to another checkout, or is taken back", a
 });
 
 test("an offer whose reader has nothing left on screen is taken at once", async () => {
-  const { review, lane, accepted } = await reviewing(changes);
+  const { review, lane, accepted, byAuthor } = await reviewing(changes);
   review.offer("a", wt);
   // The review is closed: nobody is reading.
   review.toggle("a");
   await tick();
   expect(lane().offered).toBeNull();
   expect(accepted).toEqual([["a", wt]]);
+  expect(byAuthor).toEqual([false]);
 });
 
 test("a file still open with nothing changed any more is not on screen: the lane switches", async () => {

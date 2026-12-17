@@ -26,6 +26,15 @@ pub struct Choice {
     pub by: By,
 }
 
+/// A lane whose terminal is in the repo `home` reviews `root`, a checkout of the repo `main_root`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Away {
+    pub home: String,
+    pub main_root: String,
+    pub root: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorktreeMemory {
@@ -33,6 +42,12 @@ pub struct WorktreeMemory {
     pub known: BTreeMap<String, Vec<String>>,
     /// Lane id → main root → what that lane reviews there.
     pub choices: BTreeMap<String, BTreeMap<String, Choice>>,
+    /// Lane id → the checkout of another repo it reviews.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub away: BTreeMap<String, Away>,
+    /// Lane id → checkout of another repo → what it was at when the author dismissed its notice.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dismissed: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// The saved memory. A missing file or a damaged one (logged) gives an empty memory; any other read error is an

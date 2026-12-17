@@ -220,8 +220,8 @@ export function createReview(
   backend: ReviewBackend,
   onChange: (state: ReviewState) => void,
   timers: ReviewTimers = realTimers,
-  /** The author said yes to the offer of `checkout` for `laneId`, or nothing is on screen any more and it is as if they had. */
-  onAccepted: (laneId: string, checkout: Checkout) => void = () => {},
+  /** The author said yes to the offer of `checkout` for `laneId`, or nothing is on screen any more and it is as if they had: then `byAuthor` is false. */
+  onAccepted: (laneId: string, checkout: Checkout, byAuthor: boolean) => void = () => {},
 ) {
   let state: ReviewState = { lanes: {} };
   const memories = new Map<string, Memory>();
@@ -255,14 +255,14 @@ export function createReview(
     state = { lanes: { ...state.lanes, [laneId]: lane } };
     onChange(state);
     // Nobody is reading any more, so there is nothing to wait for. Later: the callback changes the lane's checkout.
-    if (lane.offered && !isBeingRead(lane)) queueMicrotask(() => state.lanes[laneId]?.offered && !isBeingRead(state.lanes[laneId]) && accept(laneId));
+    if (lane.offered && !isBeingRead(lane)) queueMicrotask(() => state.lanes[laneId]?.offered && !isBeingRead(state.lanes[laneId]) && accept(laneId, false));
   }
 
-  function accept(laneId: string) {
+  function accept(laneId: string, byAuthor: boolean) {
     const offered = state.lanes[laneId]?.offered;
     if (!offered) return;
     update(laneId, { offered: null });
-    onAccepted(laneId, offered);
+    onAccepted(laneId, offered, byAuthor);
   }
 
   function fail(s: Session, what: string, error: unknown) {
@@ -588,7 +588,7 @@ export function createReview(
 
     /** The author took the offer of the lane on screen. */
     acceptOffer() {
-      if (onScreen) accept(onScreen.laneId);
+      if (onScreen) accept(onScreen.laneId, true);
     },
 
     /** The lane on screen and the checkout it reviews; null root: not a git repository. */

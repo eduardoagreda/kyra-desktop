@@ -120,6 +120,12 @@ impl Registry {
         }
     }
 
+    /// The user saw the status numbered `change` of session `id`.
+    pub fn see(&self, id: &str, change: u64) -> Result<(), RegistryError> {
+        self.get(id)?.see(change);
+        Ok(())
+    }
+
     /// Scrollback so far and the live stream (`Output`, then `Exited`).
     pub fn attach(&self, id: &str) -> Result<Attachment, RegistryError> {
         Ok(self.get(id)?.attach())

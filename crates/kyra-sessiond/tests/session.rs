@@ -1,4 +1,4 @@
-use kyra_protocol::{SessionStatus, SpawnSpec};
+use kyra_protocol::{AgentNeed, AgentState, SessionStatus, SpawnSpec};
 use kyra_sessiond::sessions::Session;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -198,4 +198,31 @@ fn an_explicit_spec_env_overrides_kyras_term_program() {
         contains(&output.lock().unwrap(), b">")
     });
     assert_eq!(String::from_utf8_lossy(&output.lock().unwrap()), "<Custom>");
+}
+
+#[test]
+fn a_program_that_asks_is_answered_and_its_status_is_told_until_it_ends() {
+    // Monitor mode gives the program its own foreground group, as a login shell does.
+    let program = r#"stty raw -echo; printf '\033]7501;?\033\\'; head -c 10 | od -An -c;
+        printf '\033]7501;state=blocked:kind=permission\007'; head -c 1 >/dev/null"#;
+    let script = format!(
+        "set -m; sh -c '{}'; echo back; sleep 30",
+        program.replace('\'', r"'\''")
+    );
+    let (spawned, _dir) = spawn("asks", &["/bin/sh", "-c", &script]);
+    let status = || spawned.session.located_info().agent;
+    wait_until("the status", || status().is_some());
+    let told = status().expect("status");
+    assert_eq!(
+        (told.state, told.need, told.seen),
+        (AgentState::Blocked, Some(AgentNeed::Permission), false)
+    );
+    spawned.wait_for_output(b"7   5   0   1   ;   ?");
+    spawned.session.see(told.change);
+    assert!(status().expect("status").seen);
+    assert_eq!(spawned.session.info().agent, None, "never saved to disk");
+    spawned.session.write_input(b"x").expect("input");
+    spawned.wait_for_output(b"back");
+    assert_eq!(status(), None, "the program ended without clearing it");
+    spawned.session.kill().expect("kill");
 }
