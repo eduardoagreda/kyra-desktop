@@ -108,8 +108,17 @@
     background: var(--k-danger);
     color: var(--k-text);
   }
+  /* The lane on screen: a bar on its edge, drawn inside so nothing moves, and the others dimmed. */
   button.active {
     background: var(--k-selection);
+    box-shadow: inset 3px 0 0 var(--k-accent-soft);
+  }
+  button:not(.active, .forget) {
+    opacity: 0.6;
+  }
+  button:not(.active, .forget):hover,
+  button:not(.active, .forget):focus-visible {
+    opacity: 1;
   }
   .title,
   .git,
