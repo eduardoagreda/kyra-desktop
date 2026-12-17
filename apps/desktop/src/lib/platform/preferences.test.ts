@@ -34,6 +34,7 @@ describe("preferences", () => {
       docsShare: 0.45,
       terminalStripPx: 144,
       docTree: "popover",
+      laneShows: "icons",
     });
   });
 

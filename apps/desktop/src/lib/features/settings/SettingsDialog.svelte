@@ -63,6 +63,15 @@
         </label>
       {/each}
     </fieldset>
+    <fieldset>
+      <legend>What each lane shows</legend>
+      {#each [["icons", "Icons beside its name"], ["line", "A line with icons and names"]] as const as [value, text] (value)}
+        <label>
+          <input type="radio" name="lane-shows" checked={preferences.laneShows === value} onchange={() => onChange({ laneShows: value })} />
+          {text}
+        </label>
+      {/each}
+    </fieldset>
     <label>
       <input type="checkbox" checked={preferences.confirmQuit} onchange={(e) => onChange({ confirmQuit: e.currentTarget.checked })} />
       Ask before quitting

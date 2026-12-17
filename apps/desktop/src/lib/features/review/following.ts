@@ -413,6 +413,13 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     },
 
     /** For every lane that reviews a checkout other than its terminal's, that checkout's name, with its repo if it is another. */
+    /** The name of the repo `laneId` reviews: another one it went to, or its terminal's; null until it is known. */
+    reviewedRepo(laneId: string): string | null {
+      const seen = seenRepos.get(laneId);
+      if (!seen) return null;
+      return baseName(awayOf(memory, laneId, seen.repo.mainRoot)?.mainRoot ?? seen.repo.mainRoot);
+    },
+
     reviewing(): Record<string, string> {
       const names: Record<string, string> = {};
       for (const [id, { repo }] of seenRepos) {
