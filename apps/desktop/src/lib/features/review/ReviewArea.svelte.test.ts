@@ -22,10 +22,12 @@ const docHandlers = { onOpenDoc() {}, onDocScrolled() {}, onWeb() {}, loadImage:
 let review = $state.raw<LaneReview>(null!);
 let lost = 0;
 let mark: () => Promise<void>;
+let repo = $state<string | null>(null);
 let app: Record<string, unknown>;
 beforeEach(() => {
   lost = 0;
   mark = async () => {};
+  repo = null;
   review = {
     open: true, root: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
@@ -36,6 +38,9 @@ beforeEach(() => {
     props: {
       get review() {
         return review;
+      },
+      get repo() {
+        return repo;
       },
       failed: false, onOpen() {}, onScrolled() {}, onFocusLost: () => lost++, onMark: () => mark(), ...docHandlers,
     },
@@ -258,4 +263,17 @@ test("the header says whether the branch is in main once it is known", async () 
   await change({ inMain: { files: 1, total: 2, asOfMs: null } });
   expect(tag()?.textContent).toBe("1 of 2 in main");
   expect(tag()?.title).toBe("The whole branch compared with main");
+});
+
+test("the header names the repo when it is not the terminal's, with code or with documents alone", async () => {
+  const title = () => document.querySelector(".review h1")?.textContent ?? null;
+  const own = title()!;
+  repo = "jobs";
+  await change({});
+  expect(title()).toBe(`jobs · ${own}`);
+  await change({ changes: changes(), file: null });
+  expect(title()).toBe("jobs");
+  repo = null;
+  await change({});
+  expect(title()).toBeNull();
 });

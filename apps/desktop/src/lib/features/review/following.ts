@@ -2,7 +2,21 @@
 // injected, so every order of answers is testable.
 
 import type { Checkout, Repo } from "../../platform/review";
-import { forgetLane, emptyMemory, planFollow, reviewedRoot, setChoice, choose, type FollowLane, type WorktreeMemory } from "./follow";
+import type { ElsewhereLane, Notice } from "./elsewhere";
+import {
+  awayOf,
+  choose,
+  emptyMemory,
+  forgetLane,
+  lanesOf,
+  planFollow,
+  reviewedRoot,
+  setAway,
+  setChoice,
+  setDismissed,
+  type FollowLane,
+  type WorktreeMemory,
+} from "./follow";
 
 export type FollowBackend = {
   /** The repo around each folder, in order; null where there is none. */
@@ -42,6 +56,8 @@ export type Picker = {
   fresh: string[];
   /** The author or Kyra chose: otherwise the lane just follows its terminal. */
   chosen: boolean;
+  /** The terminal's repo, when the one reviewed is another. */
+  home: string | null;
 };
 
 const AGENTS = ["claude", "codex"];
@@ -63,6 +79,8 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
   let again = false;
   let saving: Promise<void> | null = null;
   const seenRepos = new Map<string, { folder: string; repo: Repo }>();
+  /** By lane: the other repo it reviews a checkout of. */
+  const awayRepos = new Map<string, Repo>();
   const fresh = new Map<string, Set<string>>();
   /** The worktree each lane was offered and has not answered about. */
   const offered = new Map<string, string>();
@@ -125,7 +143,8 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     if (!snapshot?.listed || status === "loading") return;
     const ids = new Set(snapshot.lanes.map(({ id }) => id));
     let next = memory;
-    for (const id of Object.keys(memory.choices)) if (!ids.has(id)) next = forgetLane(next, id);
+    for (const id of lanesOf(memory)) if (!ids.has(id)) next = forgetLane(next, id);
+    for (const id of awayRepos.keys()) if (!ids.has(id)) awayRepos.delete(id);
     for (const id of seenRepos.keys()) if (!ids.has(id)) seenRepos.delete(id);
     for (const id of offered.keys()) if (!ids.has(id) && offered.delete(id)) dirty = true;
     set(next);
@@ -145,16 +164,24 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     if (asked.length === 0) return;
     const question = (asking = { since: Date.now() });
     again = false;
+    const away = Object.entries(memory.away ?? {});
     let found: (Repo | null)[] | null = null;
     try {
-      found = await backend.repos(asked.map(({ folder }) => folder));
+      found = await backend.repos([...asked.map(({ folder }) => folder), ...away.map(([, { mainRoot }]) => mainRoot)]);
     } catch (error) {
       // Nothing is concluded from a listing that failed: its repos are not repos whose worktrees are gone.
       console.error("review_repos failed", error);
     }
     if (asking !== question) return;
     asking = null;
-    if (found) apply(asked, found);
+    if (found) {
+      away.forEach(([id, then], index) => {
+        const repo = found[asked.length + index];
+        // The lane may have moved since: this answer is older than what it moved to.
+        if (repo && memory.away?.[id] === then) awayRepos.set(id, repo);
+      });
+      apply(asked, found);
+    }
     if (again) void run();
   }
 
@@ -201,6 +228,16 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       if (marked) for (const root of marked) if (!repo.checkouts.some((c) => c.root === root)) marked.delete(root);
     }
 
+    const left: { laneId: string; root: string; home: string }[] = [];
+    for (const { id, repo } of lanes) {
+      const away = awayOf(next, id, repo.mainRoot);
+      const other = awayRepos.get(id);
+      // One that could not be read is not one whose checkout is gone.
+      if (!away || other?.mainRoot !== away.mainRoot || other.checkouts.some((c) => c.root === away.root)) continue;
+      next = setAway(next, id, null);
+      left.push({ laneId: id, root: away.root, home: baseName(repo.mainRoot) });
+    }
+
     set(next);
     hooks.seen(lanes.map(({ id, folder, repo }) => ({ id, folder, repo })));
     for (const { mainRoot } of plan.ask) hooks.toast(`New worktrees in ${baseName(mainRoot)}. Choose which one each lane reviews.`);
@@ -210,8 +247,39 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       told.add(laneId);
       hooks.removed(laneId, `Worktree ${baseName(root)} was removed. Reviewing ${nameOf(now)}.`);
     }
+    for (const { laneId, root, home } of left) {
+      told.add(laneId);
+      hooks.removed(laneId, `Worktree ${baseName(root)} was removed. Reviewing ${home}.`);
+    }
     hooks.refresh();
     hooks.changed();
+  }
+
+  /** `laneId` reviews a checkout of another repo, or with null the one of its terminal's repo again. */
+  function move(laneId: string, home: string, to: { repo: Repo; root: string } | null) {
+    if (to) awayRepos.set(laneId, to.repo);
+    settle(laneId);
+    set(setAway(memory, laneId, to && { home, mainRoot: to.repo.mainRoot, root: to.root }));
+    persist();
+    hooks.refresh();
+    hooks.changed();
+  }
+
+  function awayPicker(laneId: string, home: string): Picker | null {
+    const away = awayOf(memory, laneId, home);
+    if (!away) return null;
+    const repo = awayRepos.get(laneId);
+    const unread: Checkout = { root: away.root, name: baseName(away.root), branch: null, detached: null, activityMs: 0 };
+    const checkouts = repo?.mainRoot === away.mainRoot ? repo.checkouts : [unread];
+    return {
+      repoName: baseName(away.mainRoot),
+      checkouts: [...checkouts].sort((a, b) => b.activityMs - a.activityMs),
+      reviewed: away.root,
+      terminal: "",
+      fresh: [],
+      chosen: true,
+      home: baseName(home),
+    };
   }
 
   return {
@@ -242,12 +310,42 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
     },
 
     /** The checkout `laneId` reviews in the repo it is in. */
-    rootOf: (laneId: string, repo: Repo) => reviewedRoot({ id: laneId, repo, hasAgent: false }, memory),
+    rootOf: (laneId: string, repo: Repo) =>
+      awayOf(memory, laneId, repo.mainRoot)?.root ?? reviewedRoot({ id: laneId, repo, hasAgent: false }, memory),
 
-    /** The author picked `root` in the picker, or null for "Follow terminal". */
+    /** What looking for work in other repos needs to know about `laneId`, and the only lane with an agent, if one is. */
+    place(laneId: string): { lane: ElsewhereLane | null; soleAgent: string | null } {
+      const agents = (snapshot?.lanes ?? []).filter((l) => l.running && l.foreground !== null && AGENTS.includes(l.foreground));
+      const known = laneOf(laneId);
+      const lane = known && {
+        id: laneId,
+        home: known.repo,
+        reviewed: reviewedRoot(known, memory),
+        away: awayOf(memory, laneId, known.repo.mainRoot)?.root ?? null,
+        hasAgent: agents.some(({ id }) => id === laneId),
+      };
+      return { lane, soleAgent: agents.length === 1 ? agents[0].id : null };
+    },
+
+    /** The author answered `notice`: to review that checkout in `laneId`, or not to. It is not told again as it was. */
+    answer(laneId: string, notice: Notice, review: boolean) {
+      set(setDismissed(memory, laneId, notice.checkout.root, notice.at));
+      if (review) move(laneId, notice.home, { repo: notice.repo, root: notice.checkout.root });
+    },
+
+    dismissedAt: (laneId: string, root: string) => memory.dismissed?.[laneId]?.[root],
+
+    /** The author picked `root` in the picker, or null for "Follow terminal", which in another repo is to leave it. */
     pick(laneId: string, root: string | null) {
       const lane = laneOf(laneId);
       if (!lane) return;
+      const home = lane.repo.mainRoot;
+      if (awayOf(memory, laneId, home)) {
+        const repo = awayRepos.get(laneId);
+        if (root === null) move(laneId, home, null);
+        else if (repo) move(laneId, home, { repo, root });
+        return;
+      }
       fresh.delete(lane.repo.mainRoot);
       settle(laneId);
       set(choose(memory, laneId, lane.repo.mainRoot, root));
@@ -257,13 +355,14 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       hooks.changed();
     },
 
-    /** The author took the offer of `checkout` for `laneId`. */
-    accept(laneId: string, checkout: Checkout) {
+    /** The offer of `checkout` was taken for `laneId`. Only the author brings it back from another repo with that. */
+    accept(laneId: string, checkout: Checkout, byAuthor = true) {
       const lane = laneOf(laneId);
       if (!lane) return;
       fresh.get(lane.repo.mainRoot)?.delete(checkout.root);
       settle(laneId);
-      set(setChoice(memory, laneId, lane.repo.mainRoot, { root: checkout.root, by: "kyra" }));
+      const next = setChoice(memory, laneId, lane.repo.mainRoot, { root: checkout.root, by: "kyra" });
+      set(byAuthor ? setAway(next, laneId, null) : next);
       hooks.refresh();
       hooks.changed();
     },
@@ -272,6 +371,8 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       const lane = laneOf(laneId);
       if (!lane) return null;
       const { repo } = lane;
+      const away = awayPicker(laneId, repo.mainRoot);
+      if (away) return away;
       const chosen = memory.choices[laneId]?.[repo.mainRoot] !== undefined;
       if (repo.checkouts.length < 2 && !chosen) return null;
       return {
@@ -281,13 +382,19 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
         terminal: repo.current.root,
         fresh: [...(fresh.get(repo.mainRoot) ?? [])],
         chosen,
+        home: null,
       };
     },
 
-    /** For every lane that reviews a checkout other than its terminal's, that checkout's name. */
+    /** For every lane that reviews a checkout other than its terminal's, that checkout's name, with its repo if it is another. */
     reviewing(): Record<string, string> {
       const names: Record<string, string> = {};
       for (const [id, { repo }] of seenRepos) {
+        const away = awayPicker(id, repo.mainRoot);
+        if (away) {
+          names[id] = `${away.repoName} · ${nameOf(away.checkouts.find((c) => c.root === away.reviewed))}`;
+          continue;
+        }
         const root = reviewedRoot({ id, repo, hasAgent: false }, memory);
         if (root !== repo.current.root) names[id] = nameOf(repo.checkouts.find((c) => c.root === root));
       }
