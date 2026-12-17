@@ -7,6 +7,7 @@ use crate::review::docs::{
     doc_view, docs, only_code, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
 };
 use crate::review::elsewhere::{neighbours, work, Neighbour, Work};
+use crate::review::evidence::{self, evidence, Evidence};
 use crate::review::image::image;
 use crate::review::in_main::{in_main, InMain};
 use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
@@ -36,6 +37,8 @@ pub struct ReviewState {
     baselines: Arc<Mutex<Baselines>>,
     /// What stays to be read in each checkout. Without a folder it lives only as long as the process.
     reviewed: Arc<Reviewed>,
+    /// The evidence folders the last listing of each checkout found: nothing outside them is read or opened.
+    evidence: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
 }
 
 /// The repo around each folder, in the same order; `None` where there is none.
@@ -197,6 +200,34 @@ impl ReviewState {
         image(&root_of(&repo, source), doc_path, href)
     }
 
+    /// What the end-to-end tests of the SOL of `root` left on disk, the latest run first. `home`: the user's home folder.
+    pub fn evidence(&self, root: &str, home: Option<&Path>) -> Result<Evidence> {
+        let repo = checkout_at(root)?;
+        let (folders, found) = evidence(&repo, home);
+        self.evidence_folders().insert(repo.current.root, folders);
+        Ok(found)
+    }
+
+    fn evidence_folders(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Vec<PathBuf>>> {
+        self.evidence.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn folders_of(&self, root: &str) -> Result<Vec<PathBuf>> {
+        let repo = checkout_at(root)?;
+        let known = self.evidence_folders().get(&repo.current.root).cloned();
+        Ok(known.unwrap_or_default())
+    }
+
+    /// A capture of the last `evidence` of `root`, as a data URL; `None` when there is nothing to show.
+    pub fn evidence_image(&self, root: &str, path: &str) -> Result<Option<String>> {
+        evidence::capture(&self.folders_of(root)?, Path::new(path))
+    }
+
+    /// The video at `path` of the last `evidence` of `root`, checked to be one before anything opens it.
+    pub fn evidence_video(&self, root: &str, path: &str) -> Result<PathBuf> {
+        evidence::video(&self.folders_of(root)?, Path::new(path))
+    }
+
     /// Drops what the lane's first open saw.
     pub fn forget(&self, lane: &str) {
         self.baselines().forget(lane);
@@ -347,6 +378,46 @@ pub async fn review_image(
     blocking(move || state.image(&root, source, &doc_path, &href)).await
 }
 
+/// What the end-to-end tests of the SOL of `root` left on disk, the latest run first.
+#[tauri::command]
+pub async fn review_evidence(
+    state: State<'_, ReviewState>,
+    root: String,
+) -> Result<Evidence, CommandError> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+        state.evidence(&root, home.as_deref())
+    })
+    .await
+}
+
+/// A capture `review_evidence` listed, as a data URL; `None` when there is nothing to show.
+#[tauri::command]
+pub async fn review_evidence_image(
+    state: State<'_, ReviewState>,
+    root: String,
+    path: String,
+) -> Result<Option<String>, CommandError> {
+    let state = state.inner().clone();
+    blocking(move || state.evidence_image(&root, &path)).await
+}
+
+/// Opens a video `review_evidence` listed in the user's player.
+#[tauri::command]
+pub async fn review_evidence_play(
+    state: State<'_, ReviewState>,
+    root: String,
+    path: String,
+) -> Result<(), CommandError> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let video = state.evidence_video(&root, &path)?;
+        hand_over(OPENER, video.as_os_str(), OPENING)
+    })
+    .await
+}
+
 /// `url` when it is a web address to hand to the browser: `http` or `https`, with a host, and nothing a shell or `open`
 /// could read as anything else (no blank, no control character). It starts with `http`, so it is never an option.
 pub fn web_url(url: &str) -> Result<&str> {
@@ -369,7 +440,7 @@ pub fn web_url(url: &str) -> Result<&str> {
     Ok(url)
 }
 
-/// Hands an address to the user's browser.
+/// Hands an address to the user's browser, or a file to the program that opens it.
 const OPENER: &str = if cfg!(target_os = "macos") {
     "/usr/bin/open"
 } else {
@@ -403,7 +474,7 @@ fn hand_over(program: &str, argument: &OsStr, patience: Duration) -> anyhow::Res
         return Ok(());
     };
     if !status.context("could not wait for the opener")?.success() {
-        bail!("{program} could not open the address");
+        bail!("{program} could not open it");
     }
     Ok(())
 }
