@@ -81,3 +81,12 @@ test("the tree of documents is over the document unless another place is chosen"
   flushSync();
   expect(field("In the left column").checked).toBe(true);
 });
+
+test("a lane says what it shows with icons unless a line is chosen", () => {
+  expect(field("Icons beside its name").checked).toBe(true);
+  field("A line with icons and names").click();
+  expect(patches).toEqual([{ laneShows: "line" }]);
+  preferences = { ...DEFAULT_PREFERENCES, laneShows: "line" };
+  flushSync();
+  expect(field("A line with icons and names").checked).toBe(true);
+});

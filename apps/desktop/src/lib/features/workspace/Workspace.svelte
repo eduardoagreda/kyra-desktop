@@ -66,6 +66,7 @@
   import { createSolPath } from "../review/solpath";
   import type { SolRepo } from "../../platform/review";
   import { repoColor } from "../../platform/theme";
+  import { laneShow } from "../lanes/shows";
   import DocTree from "../review/DocTree.svelte";
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
@@ -305,6 +306,12 @@
     void followVersion;
     return following.reviewing();
   });
+  /** What each lane shows besides its terminal, for its icons in the list. */
+  const shows = $derived.by(() => {
+    void followVersion;
+    void solVersion;
+    return Object.fromEntries(lanes.map((lane) => [lane.id, laneShow(reviews.lanes[lane.id], following.reviewedRepo(lane.id), solPath.of(lane.id))]));
+  });
   const offered = $derived(shown === null ? null : (reviews.lanes[shown]?.offered ?? null));
   const notice = $derived.by(() => {
     void followVersion;
@@ -469,7 +476,7 @@
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
     <h2 class="heading">Terminals</h2>
-    <LaneList {lanes} {home} shownId={shown} {reviewing} onSelect={selectLane} onClose={closeLane} />
+    <LaneList {lanes} {home} shownId={shown} {reviewing} {shows} showsAs={prefs.laneShows} onSelect={selectLane} onClose={closeLane} />
     <WorktreePicker
       {picker}
       {offered}

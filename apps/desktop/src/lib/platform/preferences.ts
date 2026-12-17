@@ -10,6 +10,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   docsShare: 0.45,
   terminalStripPx: 144,
   docTree: "popover",
+  laneShows: "icons",
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };
