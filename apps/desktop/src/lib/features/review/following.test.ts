@@ -448,3 +448,16 @@ test("going to the code of a SOL reviews it in its own repo or in another, and f
   h.following.pick("a", null);
   expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r");
 });
+
+test("following the terminal from another repo comes back to the terminal's own checkout at once", async () => {
+  const h = await ready();
+  h.following.update(snap({ a: "claude" }));
+  await answer(h, [repoOf("/r-wt")]);
+  h.following.go("a", repoOf("/r-wt"), "/r-wt");
+  h.following.go("a", other("/s-wt"), "/s-wt");
+  h.following.followTerminal("a");
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r");
+  expect(h.following.memory().away).toEqual({});
+  h.following.followTerminal("a");
+  expect(h.following.rootOf("a", repoOf("/r-wt"))).toBe("/r");
+});

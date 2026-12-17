@@ -344,6 +344,13 @@
     const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
+  /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
+  function selectLane(id: string) {
+    if (id !== shown) return workspace.select(id);
+    solPath.leave(id);
+    following.followTerminal(id);
+    void recoverTerminalFocus();
+  }
   function pickCheckout(root: string | null) {
     if (shown === null) return;
     if (root === null) solPath.leave(shown);
@@ -462,7 +469,7 @@
       <button type="submit" disabled={!shell || !folder}>New terminal</button>
     </form>
     <h2 class="heading">Terminals</h2>
-    <LaneList {lanes} {home} shownId={shown} {reviewing} onSelect={workspace.select} onClose={closeLane} />
+    <LaneList {lanes} {home} shownId={shown} {reviewing} onSelect={selectLane} onClose={closeLane} />
     <WorktreePicker
       {picker}
       {offered}

@@ -372,6 +372,15 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
       chooseAtHome(laneId, home, root);
     },
 
+    /** `laneId` reviews what its terminal has again, from whatever repo or checkout it reviewed. */
+    followTerminal(laneId: string) {
+      const lane = laneOf(laneId);
+      if (!lane) return;
+      const home = lane.repo.mainRoot;
+      if (awayOf(memory, laneId, home)) set(setAway(memory, laneId, null));
+      chooseAtHome(laneId, home, null);
+    },
+
     /** The offer of `checkout` was taken for `laneId`. Only the author brings it back from another repo with that. */
     accept(laneId: string, checkout: Checkout, byAuthor = true) {
       const lane = laneOf(laneId);
