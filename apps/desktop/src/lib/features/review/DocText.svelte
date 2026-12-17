@@ -40,6 +40,10 @@
   });
 
   let pane = $state<HTMLElement>();
+  /** How long the drawing of what is not on screen may hold everything else. */
+  const SLICE_MS = 8;
+  /** How much text is laid out at once, unless one block has more. */
+  const GROUP_CHARS = 4000;
 
   /** Being drawn now. An image that is far from the screen is not: it is read when it comes near. */
   let diagrams = $state(0);
@@ -66,6 +70,10 @@
   }
 
   let images: ReturnType<typeof watchImages> | undefined;
+
+  // A big document takes long to lay out. The browser first does only the text on screen, and `drawRest` does the rest
+  // a little at a time. An image is left out: the browser does not say that one in a skipped block is near.
+  const isSkippable = (block: Block) => block.mermaid === null && !block.html.includes("<img");
   const heights = new WeakMap<Element, number>();
   // An image or a diagram above the place being read comes late and has another height than what it replaces.
   const resizes = new ResizeObserver((entries) => {
@@ -89,15 +97,72 @@
   onMount(() => {
     const { scrollTop, place } = untrack(() => doc);
     const index = place ? drawnKeys().indexOf(place.key) : -1;
+    if (index >= 0) drawFrom(index, place!.offset);
+    // A number of pixels means something only when everything above has its height.
+    else if (scrollTop > 0) for (const block of pane!.children) draw(block);
     pane!.scrollTop = index < 0 ? scrollTop : top(index) - place!.offset;
     images = watchImages(pane!, (href) => untrack(() => loadPicture(href)), (near) => nearScreen(pane!, near));
     return () => {
       images?.stop();
+      clearTimeout(drawing);
       resizes.disconnect();
     };
   });
 
   const top = (index: number) => pane!.children[index].getBoundingClientRect().top - pane!.getBoundingClientRect().top;
+  const isSkipped = (block: Element) =>
+    block.classList.contains("skippable") && (block as HTMLElement).style.contentVisibility !== "visible";
+  const draw = (block: Element) => ((block as HTMLElement).style.contentVisibility = "visible");
+  /** Draws the block `index` and those that fill the screen under it, to go to where it is `offset` from the top. */
+  function drawFrom(index: number, offset: number) {
+    const { children } = pane!;
+    let bottom = offset;
+    for (let i = index; i < children.length && bottom < pane!.clientHeight + 1; i++) {
+      draw(children[i]);
+      bottom += children[i].getBoundingClientRect().height;
+    }
+  }
+  let drawing: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Draws what the browser skipped, from what is being read outwards and first what is above: there a block that takes
+   * its height moves the text. It stops every few ms so that nothing waits for it. `owed`: the webview keeps whole pixels
+   * of a scroll, so each stop leaves a bit that the next one puts right.
+   */
+  function drawRest(owed = 0) {
+    clearTimeout(drawing);
+    drawing = setTimeout(() => {
+      if (!pane) return;
+      const { children } = pane;
+      const reading = Math.max(0, atTop());
+      const above = [...children].slice(0, reading + 1).reverse();
+      const left = [...above, ...[...children].slice(reading + 1)].filter(isSkipped);
+      if (left.length === 0) return;
+      const from = top(reading) - owed;
+      const until = performance.now() + SLICE_MS;
+      const done: { block: Element; before: number }[] = [];
+      // At least one group each time, however long it takes. Each is laid out once, by the last line.
+      do {
+        const group: Element[] = [];
+        for (let chars = 0; left.length > 0 && chars < GROUP_CHARS; ) {
+          const block = left.shift()!;
+          group.push(block);
+          chars += block.textContent!.length;
+        }
+        done.push(...group.map((block) => ({ block, before: block.getBoundingClientRect().height })));
+        group.forEach(draw);
+        top(reading);
+      } while (left.length > 0 && performance.now() < until);
+      const isScrolled = pane.scrollTop > 0;
+      if (isScrolled) pane.scrollTop += top(reading) - from;
+      // The place was put right here, so the observer must not do it again. Last: a scrollbar that a block of code needs
+      // comes in a second layout.
+      for (const { block, before } of done) {
+        const known = heights.get(block);
+        if (known !== undefined) heights.set(block, known + block.getBoundingClientRect().height - before);
+      }
+      if (left.length > 0) drawRest(isScrolled ? top(reading) - from : 0);
+    });
+  }
   const drawnKeys = () => untrack(() => blocks).map((block) => block.key);
   /** The block at the top of the pane, or -1. They are one below the other, and a scroll must not measure them all. */
   function atTop(): number {
@@ -131,7 +196,11 @@
   $effect(() => {
     drawn = blocks;
     untrack(() => images)?.scan();
-    if (reading && blocks.length > 0) pane!.scrollTop += top(samePlace(reading.blocks, blocks, reading.index)) - reading.offset;
+    drawRest();
+    if (!reading || blocks.length === 0) return;
+    const index = samePlace(reading.blocks, blocks, reading.index);
+    drawFrom(index, reading.offset);
+    pane!.scrollTop += top(index) - reading.offset;
   });
 
   /** Every click on a link is ours: nothing a document says is followed by the webview itself. */
@@ -162,9 +231,9 @@
 >
   {#each blocks as block (block.key)}
     {#if block.mermaid !== null}
-      <div {@attach measured}><Diagram source={block.mermaid} changed={block.changed} onBusy={(by) => (diagrams += by)} /></div>
+      <div class="drawing" {@attach measured}><Diagram source={block.mermaid} changed={block.changed} onBusy={(by) => (diagrams += by)} /></div>
     {:else}
-      <div class="block" {@attach measured}>{@html block.html}</div>
+      <div class="block" class:skippable={isSkippable(block)} {@attach measured}>{@html block.html}</div>
     {/if}
   {/each}
 </article>
@@ -192,6 +261,14 @@
     background: var(--k-canvas);
     line-height: 1.5;
     overflow-wrap: anywhere;
+  }
+  .skippable {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 200px;
+  }
+  /* Its margins count in its height: the source has them and the diagram that takes its place does not. */
+  .drawing {
+    display: flow-root;
   }
   /* The place of the browser's own scroll is the one the review remembers: nothing here moves by itself. */
   .doc > :global(.block > :first-child) {

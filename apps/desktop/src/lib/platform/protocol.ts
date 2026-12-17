@@ -12,6 +12,14 @@ export type GitPlace = {
   worktree?: string | null;
 };
 
+/** What the program in front says it is doing; `change` numbers it, and `seen` is whether the user saw that one. */
+export type AgentStatus = {
+  state: "idle" | "working" | "done" | "error" | "blocked";
+  need?: "permission" | "question" | "auth" | null;
+  change: number;
+  seen: boolean;
+};
+
 export type SessionInfo = {
   id: string;
   command: string[];
@@ -22,6 +30,7 @@ export type SessionInfo = {
   live_cwd?: string | null;
   foreground?: string | null;
   git?: GitPlace | null;
+  agent?: AgentStatus | null;
 };
 
 /** An agent in front of a running session and what it and its processes weigh. */

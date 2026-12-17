@@ -12,6 +12,8 @@ export const palette = {
   danger: "#dd5961",
   success: "#3fb950",
   idle: "#8b8aa3",
+  attention: "#f0b429",
+  attentionWash: "rgb(240 180 41 / 9%)",
   shadow: "rgb(8 7 16 / 55%)",
   selection: "rgb(135 103 237 / 35%)",
   addedLine: "rgb(63 185 80 / 16%)",

@@ -67,6 +67,40 @@ pub struct SessionInfo {
     /// The git checkout `live_cwd` is in, read from the `.git` files; boxed to keep `Message` small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<Box<GitPlace>>,
+    /// What the program in front says it is doing; `None` when it says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentStatus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentState {
+    Idle,
+    Working,
+    Done,
+    Error,
+    /// Waiting for the user.
+    Blocked,
+}
+
+/// Why a blocked program waits.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentNeed {
+    Permission,
+    Question,
+    Auth,
+}
+
+/// The status a program reported through its terminal (OSC 7501).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentStatus {
+    pub state: AgentState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need: Option<AgentNeed>,
+    /// Numbers the changes of a session's status; `Seen` names the one the user saw.
+    pub change: u64,
+    pub seen: bool,
 }
 
 /// An agent (`claude`, `codex`) in front of a running session, and the memory it and its processes use.
@@ -115,6 +149,11 @@ pub enum Request {
     /// Drops an exited session from the daemon; a running one is refused.
     Forget {
         id: SessionId,
+    },
+    /// The user saw the status numbered `change`; a later one stays unseen.
+    Seen {
+        id: SessionId,
+        change: u64,
     },
     /// Every running session with an agent in front; answered with `Agents`.
     AgentSummary,
@@ -314,6 +353,7 @@ mod tests {
             live_cwd: None,
             foreground: None,
             git: None,
+            agent: None,
         }
     }
 
@@ -337,9 +377,20 @@ mod tests {
                 detached: None,
                 worktree: Some("t12".into()),
             })),
+            agent: Some(AgentStatus {
+                state: AgentState::Blocked,
+                need: Some(AgentNeed::Permission),
+                change: 3,
+                seen: false,
+            }),
             ..plain_info()
         };
         assert_eq!(round_trip(&info), info);
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            json["agent"],
+            serde_json::json!({"state": "blocked", "need": "permission", "change": 3, "seen": false})
+        );
     }
 
     #[test]
