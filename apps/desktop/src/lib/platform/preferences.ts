@@ -13,6 +13,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   laneShows: "icons",
   windowOpacity: 100,
   seenVersion: null,
+  language: "system",
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };

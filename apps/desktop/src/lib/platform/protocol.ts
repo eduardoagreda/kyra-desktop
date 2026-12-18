@@ -69,6 +69,9 @@ export type DocTree = "popover" | "beside" | "sidebar";
 export type LaneShows = "icons" | "line";
 
 /** What Cmd+Q does and how the review is laid out, from the app's own preferences file. */
+/** The language of the interface: the system's, or one chosen in Settings. */
+export type LanguageChoice = "system" | "en" | "es";
+
 export type Preferences = {
   confirmQuit: boolean;
   stopAgents: boolean;
@@ -83,4 +86,5 @@ export type Preferences = {
   windowOpacity: number;
   /** The version whose news the author last saw, `x.y.z`; null before the first run. */
   seenVersion: string | null;
+  language: LanguageChoice;
 };

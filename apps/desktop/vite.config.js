@@ -27,9 +27,9 @@ export default defineConfig(() => ({
           port: 1421,
         }
       : undefined,
-    // CHANGELOG.md lives at the root of the repository, two folders up; the app imports it as text. Naming a list
+    // CHANGELOG.md and CHANGELOG.es.md live at the root of the repository, two folders up; the app imports it as text. Naming a list
     // replaces Vite's own, so the workspace root it would find is kept in it.
-    fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../../CHANGELOG.md"] },
+    fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../../CHANGELOG.md", "../../CHANGELOG.es.md"] },
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],

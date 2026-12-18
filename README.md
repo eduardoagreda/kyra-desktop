@@ -13,7 +13,7 @@ Kyra shows the code they change next to the document where it was decided.
 Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
 works, and you decide.
 
-> **Status:** early, version 0.2.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> **Status:** early, version 0.2.1. It is built for macOS on Apple Silicon and used there every day. It also builds and
 > runs on Linux. There are no downloads yet: you build it from source.
 
 ## What it does
@@ -94,7 +94,8 @@ cargo test --workspace   # Rust, at the root
 
 ### A new version
 
-Write what changed in a new section of [`CHANGELOG.md`](CHANGELOG.md), then set the version everywhere at once:
+Write what changed in a new section of [`CHANGELOG.md`](CHANGELOG.md) and the same in Spanish in
+[`CHANGELOG.es.md`](CHANGELOG.es.md) (a test checks that both have the same versions), then set the version everywhere at once:
 
 ```sh
 scripts/bump-version.sh 0.3.0      # refuses a new middle or first number without its "## 0.3.0" section
@@ -103,6 +104,12 @@ bash scripts/bump-version.test.sh  # the script's own tests
 
 When the middle or the first number changes, Kyra shows that section once, the first time it opens; when versions
 were skipped, it shows all of them since the one last opened. A change of the last number alone shows nothing.
+
+### Languages
+
+Kyra speaks English and Spanish: the language of the system, or the one chosen in Settings. The texts are in
+`apps/desktop/src/lib/i18n/messages.ts`, English first; Spanish must have every key, or the check fails. Screens
+move there one at a time, so some still show only English.
 
 ## How it is built
 
