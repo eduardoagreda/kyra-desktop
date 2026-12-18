@@ -72,6 +72,18 @@
         </label>
       {/each}
     </fieldset>
+    <label class="opacity">
+      Window opacity
+      <input
+        type="range"
+        min="50"
+        max="100"
+        step="5"
+        value={preferences.windowOpacity}
+        oninput={(e) => onChange({ windowOpacity: Number(e.currentTarget.value) })}
+      />
+      <span>{preferences.windowOpacity}%</span>
+    </label>
     <label>
       <input type="checkbox" checked={preferences.confirmQuit} onchange={(e) => onChange({ confirmQuit: e.currentTarget.checked })} />
       Ask before quitting

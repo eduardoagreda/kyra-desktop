@@ -2,6 +2,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { Effect, EffectState, getCurrentWindow } from "@tauri-apps/api/window";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
 import type { Changes, DocEntry, DocSource, DocView, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Sol, Work, WorktreeMemory } from "./review";
@@ -196,3 +197,10 @@ export const QUIT_REQUESTED_EVENT = "quit-requested";
 /** Calls `handler` on every Cmd+Q; resolves to the function that stops listening. */
 export const onQuitRequested = (handler: () => void): Promise<UnlistenFn> =>
   listen(QUIT_REQUESTED_EVENT, () => handler());
+
+/** The window's glass: Liquid Glass on macOS 26 and later, the older blur before it; nothing on Linux. */
+export const glassWindow = {
+  glass: () =>
+    getCurrentWindow().setEffects({ effects: [Effect.LiquidGlassRegular, Effect.UnderWindowBackground], state: EffectState.Active }),
+  clear: () => getCurrentWindow().clearEffects(),
+};
