@@ -35,6 +35,7 @@ describe("preferences", () => {
       terminalStripPx: 144,
       docTree: "popover",
       laneShows: "icons",
+      windowOpacity: 100,
     });
   });
 

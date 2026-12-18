@@ -43,6 +43,7 @@
     sessionSeen,
     worktreeMemoryLoad,
     worktreeMemorySave,
+    glassWindow,
   } from "../../platform/tauri";
   import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
   import type { Preferences } from "../../platform/protocol";
@@ -76,6 +77,7 @@
   import { startAutoRefresh, type Visibility } from "./autorefresh";
   import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
+  import { applyGlass } from "../../platform/glass";
   import { createWorkspace } from "./workspace";
 
   let toastList = $state<Toast[]>([]);
@@ -237,6 +239,10 @@
 
   const preferences = createPreferences({ load: preferencesLoad, save: preferencesSave });
   let prefs = $state<Preferences>(DEFAULT_PREFERENCES);
+  $effect(() => {
+    const opacity = prefs.windowOpacity;
+    applyGlass(opacity, document.documentElement, glassWindow).catch((cause) => console.error("window glass failed", cause));
+  });
   /** Applies at once and saves; a save that fails is said once and the choice stays for this session. */
   function changePreferences(patch: Partial<Preferences>) {
     prefs = { ...prefs, ...patch };
@@ -546,12 +552,16 @@
           {#if lane?.status === "lost"}
             <LostPane folder={lanePath(lane, home)} />
           {:else}
-            <Terminal
-              bind:this={terminal}
-              {sessionId}
-              exited={lane?.status !== "running"}
-              onExited={(code) => workspace.exited(sessionId, code)}
-            />
+            <!-- Transparency is fixed when a terminal is made: crossing 100% makes it again. -->
+            {#key prefs.windowOpacity < 100}
+              <Terminal
+                bind:this={terminal}
+                {sessionId}
+                exited={lane?.status !== "running"}
+                onExited={(code) => workspace.exited(sessionId, code)}
+                opacity={prefs.windowOpacity}
+              />
+            {/key}
           {/if}
         {:else}
           <p class="empty">Open a terminal, or pick a session from the list.</p>

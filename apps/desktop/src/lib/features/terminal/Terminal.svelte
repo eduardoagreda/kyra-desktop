@@ -3,6 +3,7 @@
   import { Terminal } from "@xterm/xterm";
   import "@xterm/xterm/css/xterm.css";
   import { onMount } from "svelte";
+  import { terminalBackground } from "../../platform/glass";
   import { terminalFont, terminalTheme } from "../../platform/theme";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
   import { composeAtEnd } from "./composition";
@@ -16,7 +17,19 @@
     sessionId,
     exited,
     onExited,
-  }: { sessionId: string; exited: boolean; onExited: (code: number | null) => void } = $props();
+    opacity = 100,
+  }: {
+    sessionId: string;
+    exited: boolean;
+    onExited: (code: number | null) => void;
+    /** The window's opacity in percent; below 100 the terminal must be created again to let the desktop through. */
+    opacity?: number;
+  } = $props();
+  let live: Terminal | null = null;
+  $effect(() => {
+    const background = terminalBackground(opacity);
+    if (live) live.options.theme = { ...terminalTheme, background };
+  });
 
   let host: HTMLDivElement;
   let focusTerminal = () => {};
@@ -28,7 +41,14 @@
   let restoring = $state(false);
 
   onMount(() => {
-    const term = new Terminal({ scrollback: 10000, theme: terminalTheme, ...terminalFont, ...WIDTH_OPTIONS });
+    const term = new Terminal({
+      scrollback: 10000,
+      theme: { ...terminalTheme, background: terminalBackground(opacity) },
+      allowTransparency: opacity < 100,
+      ...terminalFont,
+      ...WIDTH_OPTIONS,
+    });
+    live = term;
     useShellWidths(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -111,6 +131,10 @@
     /* A shorter terminal leaves xterm's input where the cursor was, and typing would scroll the page down to it. */
     overflow: clip;
     background: var(--k-canvas);
+  }
+  /* xterm paints its scroll area black whatever the theme; through glass the surface above must show instead. */
+  .screen :global(.xterm .xterm-viewport) {
+    background-color: transparent;
   }
   .screen {
     height: 100%;
