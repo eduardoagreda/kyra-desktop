@@ -2,7 +2,12 @@
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type StartedOptions = { locale?: string; timeZone?: string };
+export type StartedOptions = {
+  locale?: string;
+  timeZone?: string;
+  /** Words the label around the date or the days; English ("Started …") when not given. */
+  label?: (when: string) => string;
+};
 
 /**
  * Under a day old: the local start date and time ("Started Dec 14, 22:18"). From 24 hours on: whole
@@ -12,11 +17,11 @@ export type StartedOptions = { locale?: string; timeZone?: string };
 export function formatStarted(createdAt: string, now: Date, options: StartedOptions = {}): string | null {
   const started = Date.parse(createdAt);
   if (Number.isNaN(started)) return null;
-  const { locale = "en", timeZone } = options;
+  const { locale = "en", timeZone, label = (when: string) => `Started ${when}` } = options;
   const age = now.getTime() - started;
   if (age >= DAY_MS) {
     const days = Math.floor(age / DAY_MS);
-    return `Started ${new Intl.RelativeTimeFormat(locale, { numeric: "always" }).format(-days, "day")}`;
+    return label(new Intl.RelativeTimeFormat(locale, { numeric: "always" }).format(-days, "day"));
   }
   const when = new Intl.DateTimeFormat(locale, {
     month: "short",
@@ -26,5 +31,5 @@ export function formatStarted(createdAt: string, now: Date, options: StartedOpti
     hourCycle: "h23",
     timeZone,
   }).format(started);
-  return `Started ${when}`;
+  return label(when);
 }

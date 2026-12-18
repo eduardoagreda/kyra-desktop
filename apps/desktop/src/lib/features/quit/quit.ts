@@ -3,6 +3,7 @@
 
 import { DEFAULT_PREFERENCES, type PreferencesStore } from "../../platform/preferences";
 import type { AgentInfo } from "../../platform/protocol";
+import { t } from "../../i18n/language.svelte";
 
 export type QuitDialogState = { agents: AgentInfo[] };
 export type QuitChoice = { stopAgents: boolean; dontAsk: boolean };
@@ -30,7 +31,7 @@ export function formatFootprint(kib: number): string {
 }
 
 export const stopLabel = (agents: AgentInfo[]) =>
-  `Stop agents (${agents.length} running, ~${formatFootprint(agents.reduce((sum, a) => sum + a.footprint_kib, 0))})`;
+  t("quit.stopAgents", { count: agents.length, footprint: formatFootprint(agents.reduce((sum, a) => sum + a.footprint_kib, 0)) });
 
 export const agentLine = (agent: AgentInfo, laneTitle: string) =>
   `${laneTitle} · ${agent.name} · ${formatFootprint(agent.footprint_kib)}`;
@@ -46,14 +47,14 @@ export function createQuitFlow(deps: QuitDeps) {
       const results = await Promise.allSettled(agents.map((agent) => deps.stop(agent.session_id)));
       const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
       if (failed.length > 0) {
-        deps.notify(`Could not stop ${failed.length} agent(s): ${describe(failed[0].reason)}`);
+        deps.notify(t("quit.error.stop", { count: failed.length, error: describe(failed[0].reason) }));
       }
     }
     try {
       await deps.exit();
     } catch (cause) {
       phase = "idle";
-      deps.notify(`quitting Kyra: ${describe(cause)}`);
+      deps.notify(t("quit.error.exit", { error: describe(cause) }));
     }
   }
 
@@ -64,7 +65,7 @@ export function createQuitFlow(deps: QuitDeps) {
       phase = "asking";
       const preferences = await deps.preferences.get().catch(() => DEFAULT_PREFERENCES);
       agents = await deps.agents().catch((cause) => {
-        deps.notify(`listing the agents: ${describe(cause)}`);
+        deps.notify(t("quit.error.agents", { error: describe(cause) }));
         return [];
       });
       if (!preferences.confirmQuit) return finish(preferences.stopAgents);
@@ -78,7 +79,7 @@ export function createQuitFlow(deps: QuitDeps) {
       if (choice.dontAsk) {
         await deps.preferences
           .update({ confirmQuit: false, stopAgents: choice.stopAgents })
-          .catch((cause) => deps.notify(`saving the quit preference: ${describe(cause)}`));
+          .catch((cause) => deps.notify(t("quit.error.save", { error: describe(cause) })));
       }
       await finish(choice.stopAgents);
     },

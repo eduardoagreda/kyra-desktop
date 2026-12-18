@@ -5,6 +5,7 @@
   import type { LaneShows } from "../../platform/protocol";
   import type { LaneShow } from "./shows";
   import { formatStarted } from "./started";
+  import { language, t } from "../../i18n/language.svelte";
 
   let {
     lanes,
@@ -32,7 +33,11 @@
 
   /** For a screen reader: the icons say nothing by themselves. */
   const said = (agent: string | null, show: LaneShow) =>
-    `Shows ${[agent, show.code && `the code of ${show.code.name}`, show.doc && "a document"].filter(Boolean).join(", ")}`;
+    t("lanes.shows", {
+      things: [agent, show.code && t("lanes.shows.code", { name: show.code.name }), show.doc && t("lanes.shows.doc")]
+        .filter(Boolean)
+        .join(", "),
+    });
   /** The agent in front of the lane's terminal; a plain terminal is already said by the lane's own icon. */
   const agentOf = (lane: Lane) => (isAgent(lane.foreground) ? lane.foreground : null);
 
@@ -57,9 +62,9 @@
 {#snippet code()}<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4.5 3.5 1 7 4.5 10.5M9.5 3.5 13 7 9.5 10.5" /></svg>{/snippet}
 {#snippet doc()}<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5h5.5L11 4v8.5H3zM8.5 1.5V4H11M5 7h4M5 9.5h4" /></svg>{/snippet}
 
-<ul class="lanes" aria-label="Sessions">
+<ul class="lanes" aria-label={t("lanes.list.label")}>
   {#each lanes as lane (lane.id)}
-    {@const started = formatStarted(lane.createdAt, now)}
+    {@const started = formatStarted(lane.createdAt, now, { locale: language(), label: (when) => t("lanes.started", { when }) })}
     {@const git = gitLine(lane)}
     {@const path = lanePath(lane, home)}
     {@const look = laneLook(lane)}
@@ -76,8 +81,8 @@
         {#if showsAs === "icons" && showsAny}
           <span class="shows icons" aria-label={said(agent, show)}>
             {#if agent}<span title={agent}>{@render agentMark(agent)}</span>{/if}
-            {#if show.code}<span class="code" style:color={show.code.color} title="Code of {show.code.name}">{@render code()}</span>{/if}
-            {#if show.doc}<span title="Document">{@render doc()}</span>{/if}
+            {#if show.code}<span class="code" style:color={show.code.color} title={t("lanes.shows.codeTitle", { name: show.code.name })}>{@render code()}</span>{/if}
+            {#if show.doc}<span title={t("lanes.shows.docTitle")}>{@render doc()}</span>{/if}
           </span>
         {/if}
         </span>
@@ -85,7 +90,7 @@
           <span class="git">{git}</span>
         {/if}
         {#if reviewing[lane.id]}
-          <span class="reviewing">reviewing {reviewing[lane.id]}</span>
+          <span class="reviewing">{t("lanes.reviewing", { folder: reviewing[lane.id] })}</span>
         {/if}
         <span class="status">{laneStatus(lane)}</span>
         <span class="cwd">{path}</span>
@@ -96,18 +101,18 @@
           <span class="shows line">
             {#if agent}<span>{@render agentMark(agent)}{agent}</span>{/if}
             {#if show.code}<span class="code" style:color={show.code.color}>{@render code()}{show.code.name}</span>{/if}
-            {#if show.doc}<span>{@render doc()}doc</span>{/if}
+            {#if show.doc}<span>{@render doc()}{t("lanes.shows.docShort")}</span>{/if}
           </span>
         {/if}
       </button>
-      <button class="forget" aria-label="Close session" title="Close session" onclick={() => onClose(lane.id)}>
+      <button class="forget" aria-label={t("lanes.close.label")} title={t("lanes.close.label")} onclick={() => onClose(lane.id)}>
         <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
           <path d="M2 2 8 8M8 2 2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
         </svg>
       </button>
     </li>
   {:else}
-    <li class="empty">No sessions yet</li>
+    <li class="empty">{t("lanes.list.empty")}</li>
   {/each}
 </ul>
 

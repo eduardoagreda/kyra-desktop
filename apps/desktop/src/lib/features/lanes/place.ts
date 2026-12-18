@@ -1,6 +1,7 @@
 // What a lane says about where its terminal is: folder, path, git branch and foreground program. Pure.
 
 import type { Lane } from "./lanes";
+import { t } from "../../i18n/language.svelte";
 
 const trimSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") || "/" : path);
 
@@ -39,7 +40,7 @@ export function lanePath(lane: Lane, home: string): string {
 export function gitLine(lane: Lane): string | null {
   const git = lane.git;
   if (!git) return null;
-  const head = git.branch ?? (git.detached ? `detached ${git.detached}` : null);
+  const head = git.branch ?? (git.detached ? t("lanes.detached", { sha: git.detached }) : null);
   if (!head) return null;
   return git.worktree ? `${git.worktree} · ${head}` : head;
 }
@@ -67,18 +68,23 @@ export function laneLook(lane: Lane): LaneLook {
   }
 }
 
-const NEEDS = { permission: "needs permission", question: "needs an answer", auth: "needs you to sign in" };
+const NEEDS = {
+  permission: "lanes.doing.needsPermission",
+  question: "lanes.doing.needsAnswer",
+  auth: "lanes.doing.needsSignIn",
+} as const;
+const DOING = { working: "lanes.doing.working", done: "lanes.doing.done", error: "lanes.doing.error" } as const;
 
 /** `claude · working` for a program that says what it does, `running · vim` for one that does not, `running` for the
  * shell alone, or `exited <code>`. */
 export function laneStatus(lane: Lane): string {
-  if (lane.status === "exited") return `exited ${lane.exitCode ?? "?"}`;
-  if (lane.status === "lost") return "lost";
-  if (!lane.foreground) return "running";
+  if (lane.status === "exited") return t("lanes.status.exited", { code: lane.exitCode ?? "?" });
+  if (lane.status === "lost") return t("lanes.status.lost");
+  if (!lane.foreground) return t("lanes.status.running");
   const agent = lane.agent;
-  if (!agent || agent.state === "idle") return `running · ${lane.foreground}`;
-  const doing = agent.state === "blocked" ? (agent.need ? NEEDS[agent.need] : "needs you") : agent.state;
-  return `${lane.foreground} · ${doing}`;
+  if (!agent || agent.state === "idle") return t("lanes.status.runningProgram", { program: lane.foreground });
+  const doing = agent.state === "blocked" ? (agent.need ? t(NEEDS[agent.need]) : t("lanes.doing.needsYou")) : t(DOING[agent.state]);
+  return t("lanes.status.agent", { program: lane.foreground, doing });
 }
 
 /** The folders the review may look at: a lost lane has no live terminal, so none of its folder is followed. */

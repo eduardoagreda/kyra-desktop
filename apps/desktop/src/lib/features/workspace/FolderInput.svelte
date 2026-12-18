@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { folderLabel } from "./folderLabel";
+  import { t } from "../../i18n/language.svelte";
   import { createSuggest, type SuggestView } from "./suggest";
 
   let {
@@ -69,7 +70,7 @@
     oninput={() => suggest.input(value)}
     {onkeydown}
   />
-  <ul id={listId} role="listbox" aria-label="Folder suggestions" hidden={!view.open}>
+  <ul id={listId} role="listbox" aria-label={t("workspace.folder.suggestions")} hidden={!view.open}>
     {#each view.items as item, index (item)}
       {@const label = folderLabel(item, home)}
       <li

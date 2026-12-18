@@ -2,6 +2,7 @@
 // Svelte or Tauri here; the view injects them, so the wiring is testable.
 
 import type { AttachEvent } from "../../platform/protocol";
+import { t } from "../../i18n/language.svelte";
 import { createInputGate, createInputQueue } from "./input";
 import { createReattacher } from "./reattach";
 import { createAttachStream, exitLine, toTerminalWrite, type StreamAction } from "./stream";
@@ -41,10 +42,11 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
   // Counts attach calls: events of a superseded stream are dropped instead of written twice.
   let generations = 0;
 
-  const report = (what: string) => (error: unknown) => view.problem(`${what}: ${describe(error)}`);
+  const report = (key: "terminal.error.input" | "terminal.error.resize" | "terminal.error.list") => (error: unknown) =>
+    view.problem(t(key, { error: describe(error) }));
   // A key typed while the process was dying fails once it is gone; a read-only terminal shows no error for it.
   const reportInput = (error: unknown) => {
-    if (!gate.sealed()) report("input")(error);
+    if (!gate.sealed()) report("terminal.error.input")(error);
   };
   const gate = createInputGate(createInputQueue(backend.input, reportInput));
   if (deps.alreadyExited) gate.seal();
@@ -64,7 +66,7 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
   // An exited session is read-only: its PTY is gone, so a resize has nothing to reach.
   function resize(cols: number, rows: number) {
     if (gate.sealed()) return;
-    backend.resize(cols, rows).catch(report("resize"));
+    backend.resize(cols, rows).catch(report("terminal.error.resize"));
   }
 
   function apply(actions: StreamAction[], generation: number) {
@@ -125,10 +127,10 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
     setTimer: deps.setTimer,
     clearTimer: deps.clearTimer,
     notify: (note) => {
-      if (note.kind === "gone") view.finished("This session no longer exists.");
-      else if (note.kind === "gave-up") view.finished(`Lost the connection to this session (${note.reason}).`);
-      else if (note.kind === "list-failed") report("session list")(note.error);
-      else view.problem(`Reconnecting (${note.reason})`);
+      if (note.kind === "gone") view.finished(t("terminal.gone"));
+      else if (note.kind === "gave-up") view.finished(t("terminal.gaveUp", { reason: note.reason }));
+      else if (note.kind === "list-failed") report("terminal.error.list")(note.error);
+      else view.problem(t("terminal.reconnecting", { reason: note.reason }));
     },
   });
 
