@@ -1,0 +1,48 @@
+# Changelog
+
+Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
+since the version you last opened, once. A change of the last number alone shows nothing.
+
+## 0.2.0
+
+### Review what your agents change, beside their terminal
+
+- Every lane has its review from the start: the branch's changes next to the terminal, the file you open, and the
+  files changed since you read them. **Cmd+D** hides or shows it.
+- Mark the whole review as read with one button; later changes show up again on their own.
+- The review says how many files changed and whether the branch is already in `main`.
+- When the agent creates a worktree, the review follows it. You can also pick which checkout a lane reviews.
+
+### Documents next to the code
+
+- The lane's decision document is shown beside its changes, with diagrams, tables and images drawn as they should be.
+- The documentation versioned in the repository is in a tree, over the document, beside it or in the left column.
+- Follow an issue (a SOL) from its document to its code in every repository it touches, and see the captures and
+  videos its end-to-end tests left.
+- Big documents open at once: what is on screen first, the rest in the background.
+
+### Lanes
+
+- Each lane says whether its agent is working, finished or needs you, with the agent's mark (Claude, Codex).
+- Icons say what each lane shows, or a line of them, as chosen in Settings.
+- The lane on screen is in bold; a click on it brings you back to its terminal.
+- Kyra tells you when the work is happening in another repository, and you can review it from the same lane.
+- Terminals the session service lost come back as grey, read-only lanes.
+
+### Settings and the window
+
+- A Settings dialog: review layout, where the tree of documents goes, what each lane shows, and the quit questions.
+- A window opacity from 30% to 100% that lets the desktop show through a glass effect, behind the terminal too.
+
+### Linux
+
+- Kyra builds and runs on Linux, with an Arch package. Shortcuts use Ctrl+Shift there, so the terminal keeps its keys.
+
+## 0.1.0
+
+The foundation: terminals for coding agents that survive closing the window.
+
+- A session service keeps every terminal running when Kyra quits, and Kyra reattaches to them when it opens.
+- Lanes on the left, one per terminal, with its folder, git branch and worktree, and the program in front.
+- A folder field with suggestions to open a terminal anywhere (**Cmd+T**).
+- Quitting asks first, and can stop the agents to free memory.
