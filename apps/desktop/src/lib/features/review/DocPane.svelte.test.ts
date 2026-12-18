@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
 import type { DocEntry } from "../../platform/review";
 import DocPane from "./DocPane.svelte";
 import { renderBlocks } from "./markdown";
@@ -82,6 +83,7 @@ beforeEach(() => {
   flushSync();
 });
 afterEach(() => {
+  setLanguage("en");
   unmount(app);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -462,4 +464,11 @@ test("a document read from another checkout than the code says which one", async
   expect(document.querySelector(".mark.from")?.textContent).toBe("From api");
   await change(lane());
   expect(document.querySelector(".mark.from")).toBeNull();
+});
+
+test("the texts of the documents are in Spanish when the language is Spanish", async () => {
+  setLanguage("es");
+  await change(lane({ docs: [], doc: null, docsAnswered: false }));
+  expect(document.querySelector("[role=region]")?.getAttribute("aria-label")).toBe("Documentos");
+  expect(document.body.textContent).toContain("Buscando documentos…");
 });

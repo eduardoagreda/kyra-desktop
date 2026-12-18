@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
 import { linkTarget, pendingText, renderBlocks, type Block, samePlace } from "./markdown";
 
 /** The blocks as the pane draws them: one element each. */
@@ -189,3 +190,10 @@ test("what is still to be drawn is counted in words", () => {
   expect(pendingText(0, 2)).toBe("Drawing 2 images…");
   expect(pendingText(3, 1)).toBe("Drawing 3 diagrams and 1 image…");
 });
+
+test("what is still to be drawn is counted in Spanish when the language is Spanish", () => {
+  setLanguage("es");
+  expect(pendingText(3, 1)).toBe("Dibujando 3 diagramas y 1 imagen…");
+  expect(pendingText(1, 0)).toBe("Dibujando 1 diagrama…");
+});
+afterEach(() => setLanguage("en"));
