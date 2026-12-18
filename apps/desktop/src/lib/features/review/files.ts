@@ -3,6 +3,35 @@
 import type { Base, ChangedFile, DocEntry, InMain } from "../../platform/review";
 import type { LaneReview } from "./review";
 import { visibleRows } from "./window";
+import { t } from "../../i18n/language.svelte";
+import type { MessageKey } from "../../i18n/messages";
+
+/**
+ * What the review says about itself is kept as English text in the lane's state, and translated where it is shown, with
+ * `say`, so that it follows the language. What the backend said is not here, and stays as it came.
+ */
+export const NOT_A_REPO = "Not a git repository";
+export const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
+export const NOT_MARKED = "Could not mark the changes as reviewed.";
+export const DOCS_UNREADABLE = "Could not read the documents. Kyra will try again when something changes.";
+export const RETRY = "Could not read the changes. Kyra will try again.";
+export const PENDING = "Looking for changes…";
+export const LOOKING = "Looking for this terminal's checkout…";
+export const NO_CHANGES = "No changes";
+
+const SAYINGS: Record<string, MessageKey> = {
+  [NOT_A_REPO]: "review.notARepo",
+  [UNREADABLE]: "review.unreadable",
+  [NOT_MARKED]: "review.notMarked",
+  [DOCS_UNREADABLE]: "review.docsUnreadable",
+  [RETRY]: "review.retry",
+  [PENDING]: "review.pending",
+  [LOOKING]: "review.looking",
+  [NO_CHANGES]: "review.noChanges",
+};
+
+/** The text in the language on screen when it is one the review says itself; any other is returned as it is. */
+export const say = (text: string): string => (Object.hasOwn(SAYINGS, text) ? t(SAYINGS[text]) : text);
 
 /** Height of each file in the list, and of each heading. */
 export const LIST_ROW_PX = 22;
@@ -22,15 +51,15 @@ export const hasView = ({ changes, docs }: Pick<LaneReview, "changes" | "docs">)
   hasCode({ changes }) || docs.some(isOfLane);
 
 export const heading = (base: Base, whole = false): string => {
-  if (whole) return base.label === null ? "All uncommitted changes" : `Whole branch vs ${base.label}`;
-  if (base.unusual) return "Changes to review";
-  return base.label === null ? "Uncommitted changes" : `Changes vs ${base.label}`;
+  if (whole) return base.label === null ? t("review.heading.allUncommitted") : t("review.heading.wholeBranch", { base: base.label });
+  if (base.unusual) return t("review.heading.toReview");
+  return base.label === null ? t("review.heading.uncommitted") : t("review.heading.changesVs", { base: base.label });
 };
 
 /** What the switch between what is left to review and the whole branch does next. */
 export const wholeLabel = (base: Base, whole: boolean): string => {
-  if (whole) return "Back to what is left to review";
-  return base.label === null ? "Show all uncommitted" : "Show whole branch";
+  if (whole) return t("review.whole.back");
+  return base.label === null ? t("review.whole.showUncommitted") : t("review.whole.showBranch");
 };
 
 /** Whether the branch is in the main one already, and what that was compared with; null when it is not known. */
@@ -38,16 +67,24 @@ export function inMainText(base: Base, found: InMain | null, date: (ms: number) 
   if (found === null || base.label === null) return null;
   const { files, total, asOfMs } = found;
   const main = base.label.replace(/^origin\//, "");
-  const text = files === total ? `In ${main}` : files === 0 ? `Not in ${main}` : `${files} of ${total} in ${main}`;
-  const fetched = asOfMs === null ? "" : `, last fetched ${date(asOfMs)}`;
-  return { text, title: `The whole branch compared with ${base.label}${fetched}` };
+  const text =
+    files === total
+      ? t("review.inMain.in", { main })
+      : files === 0
+        ? t("review.inMain.notIn", { main })
+        : t("review.inMain.some", { files, total, main });
+  const title =
+    asOfMs === null
+      ? t("review.inMain.title", { base: base.label })
+      : t("review.inMain.titleFetched", { base: base.label, date: date(asOfMs) });
+  return { text, title };
 }
 
 /** The files in the order they are listed; a group without files is left out. */
 export function groups(files: ChangedFile[], unusual = false): { title: string; files: ChangedFile[] }[] {
   return [
-    { title: "Uncommitted", files: files.filter((file) => file.uncommitted) },
-    { title: unusual ? "Committed" : "Committed on this branch", files: files.filter((file) => !file.uncommitted) },
+    { title: t("review.group.uncommitted"), files: files.filter((file) => file.uncommitted) },
+    { title: unusual ? t("review.group.committed") : t("review.group.committedBranch"), files: files.filter((file) => !file.uncommitted) },
   ].filter((group) => group.files.length > 0);
 }
 
@@ -65,7 +102,7 @@ export function nameParts(path: string): { folder: string; name: string } {
 /** What went wrong, for the user. `failed`: the lane's checkout could not be looked for. */
 export function problemOf({ root, problem }: Pick<LaneReview, "root" | "problem">, failed: boolean): string | null {
   // Without a checkout, the problem known is about the folder the lane was in before.
-  return failed && (root === null || problem === null) ? "Could not read the changes. Kyra will try again." : problem;
+  return failed && (root === null || problem === null) ? RETRY : problem;
 }
 
 /**

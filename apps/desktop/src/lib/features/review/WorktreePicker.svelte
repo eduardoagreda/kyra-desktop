@@ -5,6 +5,7 @@
   import type { Checkout } from "../../platform/review";
   import type { Notice } from "./elsewhere";
   import type { Picker } from "./following";
+  import { t } from "../../i18n/language.svelte";
 
   let {
     picker,
@@ -35,38 +36,39 @@
 
   const FOLLOW = "";
   const repoName = ({ repo }: Notice) => repo.mainRoot.slice(repo.mainRoot.lastIndexOf("/") + 1);
-  const branchName = ({ checkout }: Notice) => checkout.branch ?? checkout.name ?? "main checkout";
+  const branchName = ({ checkout }: Notice) => checkout.branch ?? checkout.name ?? t("review.mainCheckout");
   const label = (checkout: Checkout, p: Picker) => {
-    const head = checkout.branch ?? (checkout.detached ? `detached ${checkout.detached}` : "no branch");
-    const marks = [checkout.root === p.terminal ? "terminal" : null, p.fresh.includes(checkout.root) ? "new" : null];
-    return [`${checkout.name ?? "main checkout"} · ${head}`, ...marks.filter((mark) => mark !== null)].join(" · ");
+    const head = checkout.branch ?? (checkout.detached ? t("review.detached", { head: checkout.detached }) : t("review.noBranch"));
+    const marks = [checkout.root === p.terminal ? t("review.terminal") : null, p.fresh.includes(checkout.root) ? t("review.new") : null];
+    return [`${checkout.name ?? t("review.mainCheckout")} · ${head}`, ...marks.filter((mark) => mark !== null)].join(" · ");
   };
 </script>
 
 {#if offered || elsewhere || note || picker || whole}
-  <section class="worktrees" aria-label="Worktree reviewed">
+  <section class="worktrees" aria-label={t("review.worktreeReviewed")}>
     {#if offered}
       <div class="offer" role="status">
-        <span>New worktree: {offered.name ?? "main checkout"}</span>
-        <button type="button" onclick={onAccept}>Review it</button>
+        <span>{t("review.newWorktree", { name: offered.name ?? t("review.mainCheckout") })}</span>
+        <button type="button" onclick={onAccept}>{t("review.reviewIt")}</button>
       </div>
     {/if}
     {#if elsewhere}
+      {@const [before, after] = t("review.changesIn", { repo: "\0" }).split("\0")}
       <div class="offer elsewhere" role="status">
-        <span title="{repoName(elsewhere)} · {branchName(elsewhere)}">Changes in <b>{repoName(elsewhere)}</b> · {branchName(elsewhere)}</span>
-        <button type="button" onclick={() => onElsewhere(true)}>Review it</button>
-        <button type="button" class="quiet" onclick={() => onElsewhere(false)}>Dismiss</button>
+        <span title="{repoName(elsewhere)} · {branchName(elsewhere)}">{before}<b>{repoName(elsewhere)}</b>{after} · {branchName(elsewhere)}</span>
+        <button type="button" onclick={() => onElsewhere(true)}>{t("review.reviewIt")}</button>
+        <button type="button" class="quiet" onclick={() => onElsewhere(false)}>{t("review.dismiss")}</button>
       </div>
     {/if}
     {#if note}<p class="note" role="status">{note}</p>{/if}
     {#if picker}
       <label>
-        <span>Reviewing in {picker.repoName}</span>
+        <span>{t("review.reviewingIn", { repo: picker.repoName })}</span>
         <select
           value={picker.chosen ? picker.reviewed : FOLLOW}
           onchange={(event) => onPick(event.currentTarget.value === FOLLOW ? null : event.currentTarget.value)}
         >
-          {#if picker.home === null}<option value={FOLLOW}>Follow terminal</option>{/if}
+          {#if picker.home === null}<option value={FOLLOW}>{t("review.followTerminal")}</option>{/if}
           {#each picker.checkouts as checkout (checkout.root)}
             <option value={checkout.root}>{label(checkout, picker)}</option>
           {/each}

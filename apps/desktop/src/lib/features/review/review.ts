@@ -2,7 +2,7 @@
 // here; the app injects the backend, so every order of answers is testable.
 
 import type { ChangedFile, Changes, Checkout, DocEntry, DocSource, DocView, FileView, InMain, Line, ShownFile } from "../../platform/review";
-import { hasCode, hasView, isOfLane } from "./files";
+import { DOCS_UNREADABLE, hasCode, hasView, isOfLane, NOT_A_REPO, NOT_MARKED, UNREADABLE } from "./files";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
 export type OpenFile = {
@@ -78,10 +78,6 @@ export type ReviewTimers = {
   clearTimer: (handle: unknown) => void;
 };
 
-const NOT_A_REPO = "Not a git repository";
-const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
-const NOT_MARKED = "Could not mark the changes as reviewed.";
-const DOCS_UNREADABLE = "Could not read the documents. Kyra will try again when something changes.";
 
 export const realTimers: ReviewTimers = {
   setTimer: (fn, ms) => setTimeout(fn, ms),

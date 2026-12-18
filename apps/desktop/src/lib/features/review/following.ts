@@ -3,6 +3,7 @@
 
 import type { Checkout, Repo } from "../../platform/review";
 import { isAgent } from "../lanes/place";
+import { t } from "../../i18n/language.svelte";
 import type { ElsewhereLane, Notice } from "./elsewhere";
 import {
   awayOf,
@@ -64,7 +65,7 @@ export type Picker = {
 /** A folder on a disk that does not answer must not stop the follow of every lane. */
 const GIVE_UP_MS = 30_000;
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-const nameOf = (checkout: Checkout | undefined) => checkout?.name ?? "main checkout";
+const nameOf = (checkout: Checkout | undefined) => checkout?.name ?? t("review.mainCheckout");
 
 export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
   let memory = emptyMemory();
@@ -242,16 +243,16 @@ export function createFollowing(backend: FollowBackend, hooks: FollowHooks) {
 
     set(next);
     hooks.seen(lanes.map(({ id, folder, repo }) => ({ id, folder, repo })));
-    for (const { mainRoot } of plan.ask) hooks.toast(`New worktrees in ${baseName(mainRoot)}. Choose which one each lane reviews.`);
+    for (const { mainRoot } of plan.ask) hooks.toast(t("review.newWorktrees", { repo: baseName(mainRoot) }));
     for (const { laneId, root } of plan.removed) {
       const { repo } = lanes.find(({ id }) => id === laneId)!;
       const now = repo.checkouts.find((c) => c.root === reviewedRoot({ id: laneId, repo, hasAgent: false }, next));
       told.add(laneId);
-      hooks.removed(laneId, `Worktree ${baseName(root)} was removed. Reviewing ${nameOf(now)}.`);
+      hooks.removed(laneId, t("review.worktreeRemoved", { name: baseName(root), now: nameOf(now) }));
     }
     for (const { laneId, root, home } of left) {
       told.add(laneId);
-      hooks.removed(laneId, `Worktree ${baseName(root)} was removed. Reviewing ${home}.`);
+      hooks.removed(laneId, t("review.worktreeRemoved", { name: baseName(root), now: home }));
     }
     hooks.refresh();
     hooks.changed();

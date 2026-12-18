@@ -8,7 +8,8 @@
   import type { DocSource } from "../../platform/review";
   import DocPane from "./DocPane.svelte";
   import Divider from "../workspace/Divider.svelte";
-  import { hasCode, heading, inMainText, problemOf, totals } from "./files";
+  import { hasCode, heading, inMainText, problemOf, say, totals } from "./files";
+  import { language, t } from "../../i18n/language.svelte";
   import { focusAfter, isHeld, type Place } from "./focus";
   import { MAX_SHARE, MIN_SHARE, shareAt, stepShare } from "./layout";
   import type { EvidenceBackend } from "./evidence";
@@ -77,7 +78,7 @@
   const unseenPaths = $derived(review.unseen.join("\0"));
   const unseen = $derived(new Set(unseenPaths.split("\0")));
   const total = $derived(totals(changes?.files ?? []));
-  const date = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const date = $derived(new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }));
   const inMain = $derived(changes && inMainText(changes.base, review.inMain, (ms) => date.format(ms)));
   const problem = $derived(problemOf(review, failed));
   const hideCode = $derived(stacked && pane === "docs");
@@ -149,7 +150,7 @@
 
 <!-- Not `disabled`: that would drop the keyboard while it marks. -->
 {#snippet markButton()}
-  {#if !review.whole}<button type="button" class="mark" aria-disabled={marking} onclick={mark}>Mark as reviewed</button>{/if}
+  {#if !review.whole}<button type="button" class="mark" aria-disabled={marking} onclick={mark}>{t("review.markReviewed")}</button>{/if}
 {/snippet}
 
 <div
@@ -162,11 +163,11 @@
   bind:this={whole}
 >
   {#if changes && withCode}
-    <section class="changes" class:hidden={hideCode} inert={hideCode} aria-label="Review" bind:this={area}>
+    <section class="changes" class:hidden={hideCode} inert={hideCode} aria-label={t("review.title")} bind:this={area}>
       <header>
         <h1>{#if repo}<span class="repo">{repo}</span>{" · "}{/if}{heading(changes.base, review.whole)}</h1>
-        {#if review.loading}<span class="loading" role="status">Loading…</span>{/if}
-        <span class="file-count">{changes.files.length} {changes.files.length === 1 ? "file" : "files"}</span>
+        {#if review.loading}<span class="loading" role="status">{t("review.loading")}</span>{/if}
+        <span class="file-count">{t(changes.files.length === 1 ? "review.fileCount.one" : "review.fileCount.many", { count: changes.files.length })}</span>
         {#if total.added + total.removed > 0}
           <span class="added">+{total.added}</span><span class="removed">−{total.removed}</span>
         {/if}
@@ -174,7 +175,7 @@
         {@render markButton()}
       </header>
       <div class="list">
-        {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+        {#if problem}<p class="problem" role="alert">{say(problem)}</p>{/if}
         <FileList bind:this={fileList} files={changes.files} unusual={changes.base.unusual} {openPath} {unseen} {onOpen} />
       </div>
       {#if review.file}
@@ -184,7 +185,7 @@
       {/if}
     </section>
   {/if}
-  {#if !withCode && problem}<p class="problem solo-problem" role="alert">{problem}</p>{/if}
+  {#if !withCode && problem}<p class="problem solo-problem" role="alert">{say(problem)}</p>{/if}
   {#if !withCode && (repo || canMarkDocs)}
     <header class="solo-mark">
       {#if repo}<h1><span class="repo">{repo}</span></h1>{/if}
@@ -194,7 +195,7 @@
   {#if split}
     <Divider
       orientation="vertical"
-      label="Resize the document"
+      label={t("review.resizeDocument")}
       now={Math.round(docsShare * 100)}
       min={Math.round(MIN_SHARE * 100)}
       max={Math.round(MAX_SHARE * 100)}
