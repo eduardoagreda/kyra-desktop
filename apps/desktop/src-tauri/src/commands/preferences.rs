@@ -60,6 +60,8 @@ pub struct Preferences {
     pub terminal_strip_px: u32,
     pub doc_tree: DocTree,
     pub lane_shows: LaneShows,
+    /// How opaque the window is, in percent: below 100 the desktop shows through a glass effect.
+    pub window_opacity: u8,
 }
 
 impl Default for Preferences {
@@ -72,6 +74,7 @@ impl Default for Preferences {
             terminal_strip_px: 144,
             doc_tree: DocTree::default(),
             lane_shows: LaneShows::default(),
+            window_opacity: 100,
         }
     }
 }
@@ -101,9 +104,15 @@ impl<'de> Deserialize<'de> for Preferences {
                 .unwrap_or(default.terminal_strip_px),
             doc_tree: field(&map, "docTree").unwrap_or(default.doc_tree),
             lane_shows: field(&map, "laneShows").unwrap_or(default.lane_shows),
+            window_opacity: field::<u8>(&map, "windowOpacity")
+                .filter(|opacity| (MIN_OPACITY..=100).contains(opacity))
+                .unwrap_or(default.window_opacity),
         })
     }
 }
+
+/// Below it the text over a busy desktop is hard to read.
+pub const MIN_OPACITY: u8 = 50;
 
 /// Beyond any screen: a larger number is a damaged field, not a choice.
 const MAX_STRIP_PX: u32 = 10_000;
@@ -177,6 +186,7 @@ mod tests {
             terminal_strip_px: 200,
             doc_tree: DocTree::Sidebar,
             lane_shows: LaneShows::Line,
+            window_opacity: 70,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);

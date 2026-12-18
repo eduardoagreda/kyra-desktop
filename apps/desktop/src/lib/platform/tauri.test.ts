@@ -69,6 +69,7 @@ describe("quit wiring", () => {
       terminalStripPx: 200,
       docTree: "beside" as const,
       laneShows: "line" as const,
+      windowOpacity: 70,
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([

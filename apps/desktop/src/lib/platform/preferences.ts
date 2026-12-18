@@ -11,6 +11,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalStripPx: 144,
   docTree: "popover",
   laneShows: "icons",
+  windowOpacity: 100,
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };
