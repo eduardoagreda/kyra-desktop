@@ -25,7 +25,7 @@ test("each repo with code of the SOL is a card in its color, the one reviewed is
   const cards = [...document.querySelectorAll<HTMLButtonElement>("button.card")];
   expect(cards.map((c) => c.textContent!.replace(/\s+/g, " ").trim())).toEqual(["api 1 file · +12 −3", "web 4 files · +12 −3", "jobs Changes unknown"]);
   expect(cards.map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "true", "false"]);
-  expect(cards.map((c) => c.style.getPropertyValue("--repo"))).toEqual([repoColors[0], repoColors[1], repoColors[0]]);
+  expect(cards.map((c) => c.style.getPropertyValue("--repo"))).toEqual([repoColors[0], repoColors[1], repoColors[2]]);
   cards[0].click();
   expect(picked).toEqual(["/x/api-wt/sol-1234"]);
 });

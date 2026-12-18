@@ -16,6 +16,7 @@
     type Pane,
   } from "../review/layout";
   import Divider from "./Divider.svelte";
+  import { t } from "../../i18n/language.svelte";
 
   type Sizes = { docsShare: number; terminalStripPx: number };
   /** What the review is told about its place. `pane` only counts when `stacked`. */
@@ -116,15 +117,19 @@
     },
   };
 
-  const labels: Record<Pane, string> = { terminal: "Terminal", code: "Code", docs: "Docs" };
+  const labels = (): Record<Pane, string> => ({
+    terminal: t("workspace.stage.terminal"),
+    code: t("workspace.stage.code"),
+    docs: t("workspace.stage.docs"),
+  });
   const waiting = $derived(stacked && reviewing);
 </script>
 
 <div class="stage" bind:this={stage}>
   {#if waiting}
-    <div class="switch" role="group" aria-label="Show">
+    <div class="switch" role="group" aria-label={t("workspace.stage.show")}>
       {#each panes as option (option)}
-        <button type="button" aria-pressed={option === pane} onclick={() => onPane(option)}>{labels[option]}</button>
+        <button type="button" aria-pressed={option === pane} onclick={() => onPane(option)}>{labels()[option]}</button>
       {/each}
     </div>
   {/if}
@@ -136,7 +141,7 @@
       {#if !stacked}
         <Divider
           orientation="horizontal"
-          label="Resize the terminal"
+          label={t("workspace.stage.resize")}
           now={Math.round(live.terminalStripPx)}
           min={MIN_STRIP_PX}
           max={Math.max(MIN_STRIP_PX, Math.floor(height / 2))}

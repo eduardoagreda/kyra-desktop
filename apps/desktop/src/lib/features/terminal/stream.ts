@@ -1,6 +1,7 @@
 // Attach-stream state machine: daemon events in, terminal actions out. Pure, no xterm or Tauri.
 
 import type { AttachEvent } from "../../platform/protocol";
+import { t } from "../../i18n/language.svelte";
 
 export type StreamAction =
   | { kind: "reset" }
@@ -22,7 +23,7 @@ export function toTerminalWrite(action: StreamAction): Uint8Array | null {
 
 /** The line a terminal ends with once its process exited; `?` when the daemon has no code. */
 export function exitLine(code: number | null): string {
-  return `\r\n[Process exited ${code ?? "?"}]\r\n`;
+  return `\r\n${t("terminal.exited", { code: code ?? "?" })}\r\n`;
 }
 
 export const MAX_REATTACH_ATTEMPTS = 8;
@@ -63,7 +64,7 @@ export function createAttachStream(options: { resetOnFirst: boolean }) {
       return [{ kind: "exited", code: message.Exited.code }];
     }
     if ("Error" in message) {
-      return [{ kind: "error", message: `daemon error ${message.Error.code}: ${message.Error.message}` }];
+      return [{ kind: "error", message: t("terminal.error.daemon", { code: message.Error.code, message: message.Error.message }) }];
     }
     return [];
   }
