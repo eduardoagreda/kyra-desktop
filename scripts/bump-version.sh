@@ -15,8 +15,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 current="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' apps/desktop/package.json)"
 [ -n "$current" ] || { echo "bump-version: cannot read the version in apps/desktop/package.json" >&2; exit 1; }
+refresh_lock() {
+  [ -n "${KYRA_BUMP_SKIP_LOCK:-}" ] || cargo update --workspace --offline -q
+}
+# Run again after a failed `cargo update`, it only refreshes Cargo.lock.
 if [ "$current" = "$next" ]; then
-  echo "bump-version: already $next"
+  refresh_lock
+  echo "bump-version: already $next, Cargo.lock refreshed"
   exit 0
 fi
 if ! grep -Eq "^## \[?${major}\.${minor}\.0\]?([^0-9]|$)" CHANGELOG.md; then
@@ -24,7 +29,8 @@ if ! grep -Eq "^## \[?${major}\.${minor}\.0\]?([^0-9]|$)" CHANGELOG.md; then
   exit 1
 fi
 
-# Every file is checked before any is changed, so a failure leaves them all as they were.
+# Every file is checked before any is changed, so a version not found leaves them all as they were. Cargo.lock comes
+# last: if its refresh fails, run the script again with the same version.
 edit() { # file, sed expression
   local file="$1" expr="$2" out
   out="$(sed -E "$expr" "$file")"
@@ -47,7 +53,5 @@ plan=(
 for step in "${plan[@]}"; do edit "${step%%|*}" "${step#*|}"; done
 for step in "${plan[@]}"; do apply "${step%%|*}" "${step#*|}"; done
 
-if [ -z "${KYRA_BUMP_SKIP_LOCK:-}" ]; then
-  cargo update --workspace --offline -q
-fi
+refresh_lock
 echo "bump-version: $current -> $next"

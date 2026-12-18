@@ -235,8 +235,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_written_by_version_0_2_0_keeps_every_choice_and_its_opacity() {
-        let written_by_0_2_0 = r#"{
+    fn a_file_written_before_the_seen_version_keeps_every_choice_and_its_opacity() {
+        let written_before = r#"{
   "confirmQuit": false,
   "stopAgents": true,
   "reviewLayout": "one-at-a-time",
@@ -247,7 +247,7 @@ mod tests {
   "windowOpacity": 45
 }"#;
         assert_eq!(
-            load_from(written_by_0_2_0),
+            load_from(written_before),
             Preferences {
                 confirm_quit: false,
                 stop_agents: true,

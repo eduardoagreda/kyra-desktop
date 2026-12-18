@@ -23,7 +23,16 @@ fresh() {
   echo "$dir"
 }
 version_in() { sed -n 's/^  "version": "\(.*\)",$/\1/p' "$1/apps/desktop/package.json"; }
-count() { grep -rF "$2" "$1" --include=package.json --include=tauri.conf.json --include=Cargo.toml --include=PKGBUILD --include=README.md | wc -l | tr -d ' '; }
+# The version each of the nine places holds, one per line; the README's examples are not among them.
+places() {
+  sed -n 's/^  "version": "\(.*\)",$/\1/p' "$1/apps/desktop/package.json" "$1/apps/desktop/src-tauri/tauri.conf.json"
+  for toml in apps/desktop/src-tauri crates/kyra-gitdir crates/kyra-protocol crates/kyra-sessiond; do
+    sed -n '1,/^version = /s/^version = "\(.*\)"$/\1/p' "$1/$toml/Cargo.toml"
+  done
+  sed -n 's/^pkgver=//p; s/.*printf .\([0-9.]*\)\.r.*/\1/p' "$1/packaging/arch/PKGBUILD"
+  sed -n 's/.*early, version \([0-9.]*\)\..*/\1/p' "$1/README.md"
+}
+count() { places "$1" | grep -cxF "$2" || true; }
 bump() { KYRA_BUMP_SKIP_LOCK=1 bash "$1/scripts/bump-version.sh" "$2" >/dev/null 2>&1; }
 
 current="$(version_in "$repo")"

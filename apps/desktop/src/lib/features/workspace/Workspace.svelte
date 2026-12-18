@@ -616,7 +616,7 @@
   />
 {/if}
 
-{#if news && !settingsOpen && quitDialog === null}
+{#if news && !settingsOpen && quitDialog === null && closeDialog === null}
   <WhatsNewDialog version={news.version} notes={news.notes} onClose={closeNews} />
 {/if}
 
