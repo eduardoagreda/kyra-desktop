@@ -108,7 +108,7 @@ export const es: Record<keyof typeof en, string> = {
   "lanes.shows.doc": "un documento",
   "lanes.shows.docTitle": "Documento",
   "lanes.shows.docShort": "doc",
-  "lanes.detached": "desacoplada {sha}",
+  "lanes.detached": "HEAD separado {sha}",
   "lanes.status.exited": "terminó {code}",
   "lanes.status.lost": "perdida",
   "lanes.status.running": "en ejecución",

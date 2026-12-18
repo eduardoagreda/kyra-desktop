@@ -62,8 +62,7 @@
   import changelogEn from "../../../../../../CHANGELOG.md?raw";
   import changelogEs from "../../../../../../CHANGELOG.es.md?raw";
   import { language, setLanguage } from "../../i18n/language.svelte";
-  import { say } from "../review/files";
-  import { hasCode, wholeLabel } from "../review/files";
+  import { hasCode, say, wholeLabel } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import type { Pane } from "../review/layout";
   import { createElsewhere } from "../review/elsewhere";
