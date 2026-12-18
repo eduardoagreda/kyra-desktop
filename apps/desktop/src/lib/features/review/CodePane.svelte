@@ -1,6 +1,7 @@
 <!-- One file on screen; another file is another CodePane. -->
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import { t } from "../../i18n/language.svelte";
   import { terminalFont } from "../../platform/theme";
   import { createColoring, type RowColors } from "./coloring";
   import { nameParts } from "./files";
@@ -82,10 +83,10 @@
     scrolled();
   }
   const SIGNS = { add: "+", del: "−", same: "", gap: "" };
-  const SAID = { add: "Added", del: "Removed", same: undefined, gap: undefined };
+  const said = (kind: "add" | "del" | "same" | "gap") => (kind === "add" ? t("review.added") : kind === "del" ? t("review.removed") : undefined);
 </script>
 
-<section class="code" aria-label="Code">
+<section class="code" aria-label={t("review.code")}>
   <header class:repo={repo !== null} style:--repo={repo?.color}>
     {#if repo}
       <span class="repo-name"
@@ -101,16 +102,16 @@
     </h2>
     <p class="note" role="status">
       {#if file.stale || view.kind === "gone"}
-        This file no longer has changes
+        {t("review.fileGone")}
       {:else if view.kind === "text" && view.partial}
-        Large file: only the changes are shown
+        {t("review.largeFile")}
       {/if}
     </p>
     {#if view.kind === "text"}
       <!-- Not `disabled`: a button that stops working under the keyboard would lose the focus. -->
       <button
-        aria-label="Previous change"
-        title="Previous change"
+        aria-label={t("review.previousChange")}
+        title={t("review.previousChange")}
         aria-disabled={previous === null}
         onmousedown={(event) => event.preventDefault()}
         onclick={() => go(previous)}
@@ -118,8 +119,8 @@
         <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 8 6 4l4 4" /></svg>
       </button>
       <button
-        aria-label="Next change"
-        title="Next change"
+        aria-label={t("review.nextChange")}
+        title={t("review.nextChange")}
         aria-disabled={next === null}
         onmousedown={(event) => event.preventDefault()}
         onclick={() => go(next)}
@@ -130,9 +131,9 @@
   </header>
 
   {#if view.kind === "binary"}
-    <p class="instead" tabindex="-1">Binary file</p>
+    <p class="instead" tabindex="-1">{t("review.binaryFile")}</p>
   {:else if view.kind === "text" && lines.length === 0}
-    <p class="instead" tabindex="-1">Empty file</p>
+    <p class="instead" tabindex="-1">{t("review.emptyFile")}</p>
   {:else if view.kind === "text"}
     <!-- It takes the focus so that the keyboard can scroll it. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -158,8 +159,8 @@
               <span class="gutter"
                 ><span class="number">{line.new ?? line.old ?? "⋯"}</span><span
                   class="sign"
-                  role={SAID[line.kind] && "img"}
-                  aria-label={SAID[line.kind]}>{SIGNS[line.kind]}</span
+                  role={said(line.kind) && "img"}
+                  aria-label={said(line.kind)}>{SIGNS[line.kind]}</span
                 ></span
               ><span class="text"
                 >{#if tokens}{#each tokens as token}<span style:color={token.color}>{token.text}</span

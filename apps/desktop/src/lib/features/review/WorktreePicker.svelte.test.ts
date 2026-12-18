@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
 import WorktreePicker from "./WorktreePicker.svelte";
+
+afterEach(() => setLanguage("en"));
 
 const nothing = { picker: null, offered: null, note: null, onPick() {}, onAccept() {} };
 
@@ -54,5 +57,25 @@ test("in another repo there is no button back: a click on the lane on screen bri
   flushSync();
   expect(document.querySelectorAll("option")).toHaveLength(1);
   expect(document.querySelector("button")).toBeNull();
+  void unmount(app);
+});
+
+test("the offer, the notice of another repo and the picker are in Spanish when the language is", () => {
+  setLanguage("es");
+  const main = at("/w/jobs", "main");
+  const elsewhere = { home: "/w/api", repo: { mainRoot: "/w/jobs", current: main, checkouts: [main] }, checkout: at("/w/jobs-wt", "sol-1"), at: "" };
+  const picker = { repoName: "api", checkouts: [main], reviewed: "/w/jobs", terminal: "/w/jobs", fresh: [], chosen: false, home: null };
+  const app = mount(WorktreePicker, {
+    target: document.body,
+    props: { ...nothing, offered: { ...main, name: "wt" }, elsewhere, picker },
+  });
+  flushSync();
+  const text = document.body.textContent!.replace(/\s+/g, " ");
+  expect(text).toContain("Nuevo worktree: wt");
+  expect(text).toContain("Cambios en jobs · sol-1");
+  expect(text).toContain("Revisando en api");
+  expect(text).toContain("Seguir la terminal");
+  expect(text).toContain("checkout principal · main · terminal");
+  expect(document.querySelector("section")?.getAttribute("aria-label")).toBe("Worktree en revisión");
   void unmount(app);
 });
