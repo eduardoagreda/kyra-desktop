@@ -2,13 +2,15 @@
 // first, and Spanish must have them all (its type says so). `{name}` is a value filled in when the text is shown.
 
 import * as common from "./messages/common";
+import * as review from "./messages/review";
 import * as settings from "./messages/settings";
 
-export const en = { ...common.en, ...settings.en } as const;
+export const en = { ...common.en, ...settings.en, ...review.en } as const;
 
 export type MessageKey = keyof typeof en;
 
 export const es: Record<MessageKey, string> = {
   ...common.es,
   ...settings.es,
+  ...review.es,
 };

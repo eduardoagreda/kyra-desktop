@@ -3,17 +3,20 @@
 <script lang="ts">
   import type { SolRepo } from "../../platform/review";
   import { repoColor } from "../../platform/theme";
+  import { t } from "../../i18n/language.svelte";
   import type { SolOfLane } from "./solpath";
 
   let { sol, reviewing, onPick }: { sol: SolOfLane; reviewing: string | null; onPick: (code: SolRepo) => void } = $props();
 
   const nameOf = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
   const counts = ({ files, added, removed }: SolRepo) =>
-    files === null ? "Changes unknown" : `${files} ${files === 1 ? "file" : "files"} · +${added ?? 0} −${removed ?? 0}`;
+    files === null
+      ? t("review.changesUnknown")
+      : `${t(files === 1 ? "review.fileCount.one" : "review.fileCount.many", { count: files })} · +${added ?? 0} −${removed ?? 0}`;
 </script>
 
-<section class="sol" aria-label="Code of {sol.sol}">
-  <h2>Code of {sol.sol}</h2>
+<section class="sol" aria-label={t("review.codeOf", { sol: sol.sol })}>
+  <h2>{t("review.codeOf", { sol: sol.sol })}</h2>
   <ul>
     {#each sol.code as code, index (code.checkout.root)}
       {@const chosen = code.checkout.root === reviewing}

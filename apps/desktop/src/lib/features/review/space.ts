@@ -1,16 +1,13 @@
 // Whether the open review has an area beside the terminal (changes, or a document that belongs to the lane), and what
 // is said when it has nothing to show or is still looking. Every time the area comes or goes the terminal is resized, and its program redraws.
 
-import { hasView, problemOf } from "./files";
+import { hasView, LOOKING, NO_CHANGES, PENDING, problemOf } from "./files";
 import { realTimers, type LaneReview, type ReviewTimers } from "./review";
 
 /** How long the changes have to be gone before the area goes: an agent may be undoing one to make another. */
 export const SETTLE_MS = 1000;
 export const NOTICE_MS = 2000;
-/** What is said, for as long as it takes, when the review was asked for and git has not answered yet. */
-export const PENDING = "Looking for changes…";
-/** What is said when the lane went to another checkout and the files of the old one are still on screen. */
-export const LOOKING = "Looking for this terminal's checkout…";
+export { LOOKING, PENDING };
 /** An answer about the checkout is usually there within this time; the notice would only blink. */
 export const LOOKING_MS = 400;
 
@@ -73,7 +70,7 @@ export function createSpace(
     const problem = review && (problemOf(review, failed) ?? review.docsProblem);
     const isKnown = (answered || failed) && (review?.docsAnswered === true || !!problem);
     let notice: string | null = null;
-    if (announcing && !code && review) notice = isKnown ? (problem ?? "No changes") : PENDING;
+    if (announcing && !code && review) notice = isKnown ? (problem ?? NO_CHANGES) : PENDING;
     // Only a notice that says what the review found goes away by itself; waiting lasts as long as the wait.
     if (notice === null || notice === PENDING) telling = stop(telling);
     else telling ??= timers.setTimer(() => {
