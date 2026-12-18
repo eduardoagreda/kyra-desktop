@@ -94,16 +94,16 @@ cargo test --workspace   # Rust, at the root
 
 ### A new version
 
-Write what changed in a new section of [`CHANGELOG.md`](CHANGELOG.md) and the same in Spanish in
+Every version, whichever of its numbers changes, gets its own section. Write what changed in a new section of [`CHANGELOG.md`](CHANGELOG.md) and the same in Spanish in
 [`CHANGELOG.es.md`](CHANGELOG.es.md) (a test checks that both have the same versions), then set the version everywhere at once:
 
 ```sh
-scripts/bump-version.sh 0.3.0      # refuses a new middle or first number without its "## 0.3.0" section
+scripts/bump-version.sh 0.3.0      # refuses any version without its own "## 0.3.0" section
 bash scripts/bump-version.test.sh  # the script's own tests
 ```
 
 When the middle or the first number changes, Kyra shows that section once, the first time it opens; when versions
-were skipped, it shows all of them since the one last opened. A change of the last number alone shows nothing.
+were skipped, it shows all of them since the one last opened. A change of the last number alone shows nothing then; its section waits for the next middle number.
 
 ### Languages
 

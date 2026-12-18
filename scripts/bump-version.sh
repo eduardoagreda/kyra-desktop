@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sets Kyra's version in every place that writes it, and refreshes Cargo.lock.
 #   scripts/bump-version.sh <x.y.z>
-# A new middle or first number needs its news in CHANGELOG.md first (a "## x.y.0" section): Kyra shows it once.
+# Every new version needs its own section in CHANGELOG.md first ("## x.y.z"); Kyra shows them when the middle or the
+# first number changes.
 # Run it from anywhere; it changes files only, never git.
 set -euo pipefail
 
@@ -9,7 +10,6 @@ usage() { echo "usage: $0 <x.y.z>" >&2; exit 64; }
 [ $# -eq 1 ] || usage
 next="$1"
 [[ "$next" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "bump-version: '$next' is not x.y.z" >&2; exit 64; }
-major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -28,8 +28,8 @@ if [ "$current" = "$next" ]; then
   fi
   exit 0
 fi
-if ! grep -Eq "^## \[?${major}\.${minor}\.0\]?([^0-9]|$)" CHANGELOG.md; then
-  echo "bump-version: CHANGELOG.md has no '## ${major}.${minor}.0' section; write the news of this version first" >&2
+if ! grep -Eq "^## \[?${next//./\\.}\]?([^0-9]|$)" CHANGELOG.md; then
+  echo "bump-version: CHANGELOG.md has no '## ${next}' section; write what this version changes first" >&2
   exit 1
 fi
 

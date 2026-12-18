@@ -1,4 +1,4 @@
-// Every place that says Kyra's version says the same one, and CHANGELOG.md has the news of its middle number.
+// Every place that says Kyra's version says the same one, and CHANGELOG.md has a section for that very version.
 // `scripts/bump-version.sh` changes them all at once.
 
 import { readFileSync } from "node:fs";
@@ -27,10 +27,9 @@ describe("the version", () => {
     expect(found).toEqual(Object.fromEntries(Object.keys(found).map((place) => [place, version])));
   });
 
-  it("has its news in CHANGELOG.md, at least for its middle number", () => {
-    const [major, minor] = version.split(".");
+  it("has its own section in CHANGELOG.md, whichever of its numbers changed", () => {
     const sections = parseChangelog(read("CHANGELOG.md")).map((note) => note.version);
-    expect(sections).toContain(`${major}.${minor}.0`);
+    expect(sections).toContain(version);
   });
 });
 

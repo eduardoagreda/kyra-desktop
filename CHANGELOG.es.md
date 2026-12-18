@@ -3,6 +3,22 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.2.2
+
+### Toda la interfaz en tu idioma
+
+- Todo lo que muestra Kyra está ahora en inglés o en español: los carriles, las terminales, la revisión del código,
+  los documentos, la evidencia de las pruebas, los diálogos, los avisos y el menú nativo.
+- Las tarjetas de un issue (una SOL) usan cuatro colores en vez de dos, para distinguir hasta cuatro repositorios.
+- Un estado de un agente que Kyra aún no conoce se muestra tal como llega, en lugar de romper la lista de carriles.
+
+## 0.2.1
+
+### Inglés y español
+
+- Elige el idioma en Ajustes: inglés, español o el del sistema.
+- Los Ajustes, esta lista de cambios y el registro de cambios están en los dos idiomas.
+
 ## 0.2.0
 
 ### Revisa lo que cambian tus agentes, junto a su terminal
