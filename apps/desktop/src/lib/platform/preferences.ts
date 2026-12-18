@@ -12,6 +12,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   docTree: "popover",
   laneShows: "icons",
   windowOpacity: 100,
+  seenVersion: null,
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };

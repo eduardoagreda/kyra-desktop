@@ -401,15 +401,20 @@ fn attaching_mid_stream_loses_and_repeats_nothing() {
         }
     }
     let text = String::from_utf8(seen).expect("utf8");
-    let numbers: Vec<u64> = text
-        .split("\r\n")
-        .skip(1) // the replay may start mid-line
+    let lines: Vec<&str> = text.split('\n').collect();
+    // The replay may start mid-line and the last line may be cut anywhere: only the lines between them are whole.
+    // A macOS PTY whose output queue is full writes one `\r` twice (`\r\r\n`), so any `\r` ends a line.
+    let numbers: Vec<u64> = lines[1..lines.len() - 1]
+        .iter()
+        .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.is_empty())
-        .map(|l| l.parse().expect("a number per line"))
+        .map(|l| {
+            l.parse()
+                .unwrap_or_else(|_| panic!("a number per line, got {l:?}"))
+        })
         .collect();
     assert!(numbers.len() > 100, "too little data: {}", numbers.len());
-    // The last element may be a partial line, so check all but it.
-    for pair in numbers[..numbers.len() - 1].windows(2) {
+    for pair in numbers.windows(2) {
         assert_eq!(pair[1], pair[0] + 1, "gap or repeat near {}", pair[0]);
     }
     let _ = client.request(&Request::Kill { id: info.id });
