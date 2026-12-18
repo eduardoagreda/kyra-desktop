@@ -19,8 +19,8 @@ works, and you decide.
 ## What it does
 
 **Terminals that stay**
-- One lane per terminal, with its folder, branch and worktree. The lane on screen has a bar on its edge and the others are dimmed.
-- Icons in each lane say what it shows: its terminal, the code of a repo and a document. Settings can show them as a line with their names.
+- One lane per terminal, with its folder, branch and worktree. The lane on screen has a bar on its edge and bold letters, and the others are dimmed.
+- Icons in each lane say what it shows: the agent in its terminal (Claude or Codex), the code of a repo and a document. Settings can show them as a line with their names.
 - A separate process holds the terminals, so they keep running when the app closes.
 - If that process stops, the lanes it had stay in the list, in gray, with the folder each one was in.
 

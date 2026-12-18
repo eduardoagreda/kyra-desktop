@@ -22,6 +22,7 @@ export const palette = {
   removedText: "#ff9aa2",
   repoBlue: "#4fb3ff",
   repoPink: "#f27ec8",
+  claude: "#d97757",
 } as const;
 
 /** The colors that tell the repos of a SOL apart, in the order of their cards; they repeat when there are more. */
