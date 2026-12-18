@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cssVariables, palette, terminalFont, terminalTheme } from "./theme";
+import { cssVariables, palette, repoColor, terminalFont, terminalTheme } from "./theme";
 
 const components = import.meta.glob("../../**/*.svelte", { query: "?raw", import: "default", eager: true }) as Record<
   string,
@@ -38,5 +38,15 @@ describe("theme", () => {
       .filter(([, source]) => COLOR_LITERAL.test(source))
       .map(([path]) => path);
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("the colors of the repos of a SOL", () => {
+  it("tell four repos apart, then start again, none of them a color that already means something", () => {
+    const four = [0, 1, 2, 3].map(repoColor);
+    expect(new Set(four).size).toBe(4);
+    expect(repoColor(4)).toBe(repoColor(0));
+    const meaning = [palette.success, palette.danger, palette.attention, palette.accent, palette.addedText, palette.claude];
+    for (const color of four) expect(meaning).not.toContain(color);
   });
 });
