@@ -1,6 +1,5 @@
-import { defineConfig } from "vite";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 import { sveltekit } from "@sveltejs/kit/vite";
-import { searchForWorkspaceRoot } from "vite";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
@@ -27,7 +26,7 @@ export default defineConfig(() => ({
           port: 1421,
         }
       : undefined,
-    // CHANGELOG.md and CHANGELOG.es.md live at the root of the repository, two folders up; the app imports it as text. Naming a list
+    // CHANGELOG.md and CHANGELOG.es.md live at the root of the repository, two folders up; the app imports them as text. Naming a list
     // replaces Vite's own, so the workspace root it would find is kept in it.
     fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../../CHANGELOG.md", "../../CHANGELOG.es.md"] },
     watch: {

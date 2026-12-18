@@ -18,10 +18,14 @@ current="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' apps/desktop/package.json)"
 refresh_lock() {
   [ -n "${KYRA_BUMP_SKIP_LOCK:-}" ] || cargo update --workspace --offline -q
 }
-# Run again after a failed `cargo update`, it only refreshes Cargo.lock.
+# Run again after a failed `cargo update`: the files already say the version, so only Cargo.lock is refreshed.
 if [ "$current" = "$next" ]; then
-  refresh_lock
-  echo "bump-version: already $next, Cargo.lock refreshed"
+  if [ -n "${KYRA_BUMP_SKIP_LOCK:-}" ]; then
+    echo "bump-version: already $next"
+  else
+    refresh_lock
+    echo "bump-version: already $next, Cargo.lock refreshed"
+  fi
   exit 0
 fi
 if ! grep -Eq "^## \[?${major}\.${minor}\.0\]?([^0-9]|$)" CHANGELOG.md; then
