@@ -1,5 +1,6 @@
 // The only module that imports @tauri-apps/api: typed wrappers over the session commands.
 
+import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Effect, EffectState, getCurrentWindow } from "@tauri-apps/api/window";
@@ -20,6 +21,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 }
 
 export const appDefaults = () => call<Defaults>("app_defaults");
+/** The version of this build, `x.y.z`, from tauri.conf.json. */
+export const appVersion = () => getVersion();
 export const sessionCreate = (spec: SpawnSpec) => call<SessionInfo>("session_create", { spec });
 export const sessionList = () => call<SessionInfo[]>("session_list");
 /** Every session the daemon holds, exited ones included, oldest first. */

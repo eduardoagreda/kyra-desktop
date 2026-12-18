@@ -4,6 +4,7 @@
     agentStop,
     agentSummary,
     appDefaults,
+    appVersion,
     appQuit,
     folderSuggestions,
     lostDismiss,
@@ -54,6 +55,9 @@
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import SettingsDialog from "../settings/SettingsDialog.svelte";
+  import WhatsNewDialog from "../whatsnew/WhatsNewDialog.svelte";
+  import { onStart, parseChangelog, type Note } from "../whatsnew/notes";
+  import changelog from "../../../../../../CHANGELOG.md?raw";
   import { hasCode, wholeLabel } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import type { Pane } from "../review/layout";
@@ -266,6 +270,23 @@
     following.go(shown, code.repo, code.checkout.root);
     void recoverTerminalFocus();
   }
+  /** What changed since the version last seen, shown once; the version is saved as seen when it is closed. */
+  let news = $state.raw<{ version: string; notes: Note[] } | null>(null);
+  async function showNews(seen: string | null) {
+    try {
+      const version = await appVersion();
+      const { show, record } = onStart(parseChangelog(changelog), seen, version);
+      if (show.length > 0) news = { version, notes: show };
+      else if (record !== null) changePreferences({ seenVersion: record });
+    } catch (cause) {
+      console.error("what's new failed", cause);
+    }
+  }
+  function closeNews() {
+    if (news) changePreferences({ seenVersion: news.version });
+    news = null;
+    void recoverTerminalFocus();
+  }
   let settingsOpen = $state(false);
   function openSettings() {
     if (closeDialog === null && quitDialog === null) settingsOpen = true;
@@ -396,7 +417,10 @@
       home = defaults.home;
     });
     preferences.get().then(
-      (loaded) => (prefs = loaded),
+      (loaded) => {
+        prefs = loaded;
+        void showNews(loaded.seenVersion);
+      },
       (cause) => toasts.push(`reading the settings: ${cause instanceof Error ? cause.message : String(cause)}`),
     );
     void following.start();
@@ -590,6 +614,10 @@
     onConfirm={(choice) => void quit.confirm(choice)}
     onCancel={quit.cancel}
   />
+{/if}
+
+{#if news && !settingsOpen && quitDialog === null && closeDialog === null}
+  <WhatsNewDialog version={news.version} notes={news.notes} onClose={closeNews} />
 {/if}
 
 {#if settingsOpen}

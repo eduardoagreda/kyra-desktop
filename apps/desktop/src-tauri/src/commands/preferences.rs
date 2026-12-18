@@ -47,7 +47,7 @@ pub enum LaneShows {
 
 /// What Cmd+Q does and how the review is laid out. A missing, unknown or damaged field keeps its default and
 /// never costs the others theirs.
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     /// Show the quit dialog; false means Cmd+Q applies `stop_agents` and quits at once.
@@ -62,6 +62,8 @@ pub struct Preferences {
     pub lane_shows: LaneShows,
     /// How opaque the window is, in percent: below 100 the desktop shows through a glass effect.
     pub window_opacity: u8,
+    /// The version whose news the author last saw, `x.y.z`; none before the first run.
+    pub seen_version: Option<String>,
 }
 
 impl Default for Preferences {
@@ -75,6 +77,7 @@ impl Default for Preferences {
             doc_tree: DocTree::default(),
             lane_shows: LaneShows::default(),
             window_opacity: 100,
+            seen_version: None,
         }
     }
 }
@@ -107,8 +110,18 @@ impl<'de> Deserialize<'de> for Preferences {
             window_opacity: field::<u8>(&map, "windowOpacity")
                 .filter(|opacity| (MIN_OPACITY..=100).contains(opacity))
                 .unwrap_or(default.window_opacity),
+            seen_version: field::<String>(&map, "seenVersion").filter(|v| is_version(v)),
         })
     }
+}
+
+/// `x.y.z` with numbers only, as the app's own version is written.
+fn is_version(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 9 && part.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// Below it the text over a busy desktop is hard to read.
@@ -187,6 +200,7 @@ mod tests {
             doc_tree: DocTree::Sidebar,
             lane_shows: LaneShows::Line,
             window_opacity: 70,
+            seen_version: None,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -218,6 +232,58 @@ mod tests {
             }
         );
         assert_eq!(loaded.review_layout, ReviewLayout::SideBySide);
+    }
+
+    #[test]
+    fn a_file_written_before_the_seen_version_keeps_every_choice_and_its_opacity() {
+        let written_before = r#"{
+  "confirmQuit": false,
+  "stopAgents": true,
+  "reviewLayout": "one-at-a-time",
+  "docsShare": 0.6,
+  "terminalStripPx": 200,
+  "docTree": "sidebar",
+  "laneShows": "line",
+  "windowOpacity": 45
+}"#;
+        assert_eq!(
+            load_from(written_before),
+            Preferences {
+                confirm_quit: false,
+                stop_agents: true,
+                review_layout: ReviewLayout::OneAtATime,
+                docs_share: 0.6,
+                terminal_strip_px: 200,
+                doc_tree: DocTree::Sidebar,
+                lane_shows: LaneShows::Line,
+                window_opacity: 45,
+                seen_version: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_version_last_seen_reads_back_and_a_damaged_one_is_none() {
+        assert_eq!(load_from("{}").seen_version, None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            seen_version: Some("0.3.0".into()),
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""seenVersion": "0.3.0""#), "{text}");
+        assert_eq!(load(dir.path()), chosen);
+        for damaged in [r#""0.3""#, r#""x.y.z""#, "3", r#""0.3.0-beta""#] {
+            let loaded = load_from(&format!(
+                r#"{{"seenVersion":{damaged},"windowOpacity":70}}"#
+            ));
+            assert_eq!(
+                (loaded.seen_version, loaded.window_opacity),
+                (None, 70),
+                "{damaged}"
+            );
+        }
     }
 
     #[test]

@@ -81,4 +81,6 @@ export type Preferences = {
   laneShows: LaneShows;
   /** How opaque the window is, in percent, from 30 to 100: below 100 the desktop shows through. */
   windowOpacity: number;
+  /** The version whose news the author last saw, `x.y.z`; null before the first run. */
+  seenVersion: string | null;
 };
