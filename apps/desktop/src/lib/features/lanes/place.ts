@@ -83,7 +83,10 @@ export function laneStatus(lane: Lane): string {
   if (!lane.foreground) return t("lanes.status.running");
   const agent = lane.agent;
   if (!agent || agent.state === "idle") return t("lanes.status.runningProgram", { program: lane.foreground });
-  const doing = agent.state === "blocked" ? (agent.need ? t(NEEDS[agent.need]) : t("lanes.doing.needsYou")) : t(DOING[agent.state]);
+  // A state or a need the daemon learned after this build is shown as it came, or as needing you.
+  const need = agent.need && Object.hasOwn(NEEDS, agent.need) ? NEEDS[agent.need] : "lanes.doing.needsYou";
+  const known = Object.hasOwn(DOING, agent.state) ? t(DOING[agent.state as keyof typeof DOING]) : agent.state;
+  const doing = agent.state === "blocked" ? t(need) : known;
   return t("lanes.status.agent", { program: lane.foreground, doing });
 }
 

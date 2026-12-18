@@ -62,3 +62,10 @@ test("a lost terminal says so in Spanish", () => {
     "Esta terminal se perdió cuando se detuvo su servicio de sesiones. Su pantalla no se guardó.",
   );
 });
+
+test("a state of the agent Kyra does not know yet is shown as it came, and an unknown need asks for you", () => {
+  setLanguage("es");
+  const of = (agent: unknown) => ({ ...lane, status: "running", foreground: "claude", agent }) as Lane;
+  expect(laneStatus(of({ state: "thinking" }))).toBe("claude · thinking");
+  expect(laneStatus(of({ state: "blocked", need: "coffee" }))).toBe("claude · te necesita");
+});
