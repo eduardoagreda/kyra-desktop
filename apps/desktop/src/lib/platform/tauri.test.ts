@@ -71,6 +71,7 @@ describe("quit wiring", () => {
       laneShows: "line" as const,
       windowOpacity: 70,
       seenVersion: "0.2.0",
+      language: "es" as const,
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([

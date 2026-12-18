@@ -45,6 +45,17 @@ pub enum LaneShows {
     Line,
 }
 
+/// The language of the interface.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Language {
+    /// The one the system is set to, when Kyra has it; English otherwise.
+    #[default]
+    System,
+    En,
+    Es,
+}
+
 /// What Cmd+Q does and how the review is laid out. A missing, unknown or damaged field keeps its default and
 /// never costs the others theirs.
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -64,6 +75,7 @@ pub struct Preferences {
     pub window_opacity: u8,
     /// The version whose news the author last saw, `x.y.z`; none before the first run.
     pub seen_version: Option<String>,
+    pub language: Language,
 }
 
 impl Default for Preferences {
@@ -78,6 +90,7 @@ impl Default for Preferences {
             lane_shows: LaneShows::default(),
             window_opacity: 100,
             seen_version: None,
+            language: Language::default(),
         }
     }
 }
@@ -111,6 +124,7 @@ impl<'de> Deserialize<'de> for Preferences {
                 .filter(|opacity| (MIN_OPACITY..=100).contains(opacity))
                 .unwrap_or(default.window_opacity),
             seen_version: field::<String>(&map, "seenVersion").filter(|v| is_version(v)),
+            language: field(&map, "language").unwrap_or(default.language),
         })
     }
 }
@@ -201,6 +215,7 @@ mod tests {
             lane_shows: LaneShows::Line,
             window_opacity: 70,
             seen_version: None,
+            language: Language::Es,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -258,8 +273,28 @@ mod tests {
                 lane_shows: LaneShows::Line,
                 window_opacity: 45,
                 seen_version: None,
+                language: Language::System,
             }
         );
+    }
+
+    #[test]
+    fn the_language_follows_the_system_unless_one_was_chosen() {
+        assert_eq!(load_from("{}").language, Language::System);
+        assert_eq!(load_from(r#"{"language":"es"}"#).language, Language::Es);
+        let loaded = load_from(r#"{"language":"fr","windowOpacity":45}"#);
+        assert_eq!(
+            (loaded.language, loaded.window_opacity),
+            (Language::System, 45)
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            language: Language::En,
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""language": "en""#), "{text}");
     }
 
     #[test]

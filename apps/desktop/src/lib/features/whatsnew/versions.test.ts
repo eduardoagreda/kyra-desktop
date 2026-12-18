@@ -33,3 +33,10 @@ describe("the version", () => {
     expect(sections).toContain(`${major}.${minor}.0`);
   });
 });
+
+describe("the Spanish changelog", () => {
+  it("has a section for every version of the English one, in the same order", () => {
+    const versions = (path: string) => parseChangelog(read(path)).map((note) => note.version);
+    expect(versions("CHANGELOG.es.md")).toEqual(versions("CHANGELOG.md"));
+  });
+});

@@ -56,8 +56,10 @@
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import SettingsDialog from "../settings/SettingsDialog.svelte";
   import WhatsNewDialog from "../whatsnew/WhatsNewDialog.svelte";
-  import { onStart, parseChangelog, type Note } from "../whatsnew/notes";
-  import changelog from "../../../../../../CHANGELOG.md?raw";
+  import { onStart, parseChangelog } from "../whatsnew/notes";
+  import changelogEn from "../../../../../../CHANGELOG.md?raw";
+  import changelogEs from "../../../../../../CHANGELOG.es.md?raw";
+  import { language, setLanguage } from "../../i18n/language.svelte";
   import { hasCode, wholeLabel } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import type { Pane } from "../review/layout";
@@ -250,6 +252,7 @@
   /** Applies at once and saves; a save that fails is said once and the choice stays for this session. */
   function changePreferences(patch: Partial<Preferences>) {
     prefs = { ...prefs, ...patch };
+    if (patch.language) setLanguage(patch.language);
     preferences.update(patch).catch((cause) => toasts.push(`saving the settings: ${cause instanceof Error ? cause.message : String(cause)}`));
   }
   /** Counts the documents picked in the tree of the left column. */
@@ -271,12 +274,15 @@
     void recoverTerminalFocus();
   }
   /** What changed since the version last seen, shown once; the version is saved as seen when it is closed. */
-  let news = $state.raw<{ version: string; notes: Note[] } | null>(null);
+  let news = $state.raw<{ version: string; seen: string | null } | null>(null);
+  const changelogOf = { en: changelogEn, es: changelogEs };
+  /** In the language on screen: a change of language while it is open shows the other text. */
+  const newsNotes = $derived(news ? onStart(parseChangelog(changelogOf[language()]), news.seen, news.version).show : []);
   async function showNews(seen: string | null) {
     try {
       const version = await appVersion();
-      const { show, record } = onStart(parseChangelog(changelog), seen, version);
-      if (show.length > 0) news = { version, notes: show };
+      const { show, record } = onStart(parseChangelog(changelogEn), seen, version);
+      if (show.length > 0) news = { version, seen };
       else if (record !== null) changePreferences({ seenVersion: record });
     } catch (cause) {
       console.error("what's new failed", cause);
@@ -419,6 +425,7 @@
     preferences.get().then(
       (loaded) => {
         prefs = loaded;
+        setLanguage(loaded.language);
         void showNews(loaded.seenVersion);
       },
       (cause) => toasts.push(`reading the settings: ${cause instanceof Error ? cause.message : String(cause)}`),
@@ -617,7 +624,7 @@
 {/if}
 
 {#if news && !settingsOpen && quitDialog === null && closeDialog === null}
-  <WhatsNewDialog version={news.version} notes={news.notes} onClose={closeNews} />
+  <WhatsNewDialog version={news.version} notes={newsNotes} onClose={closeNews} />
 {/if}
 
 {#if settingsOpen}
