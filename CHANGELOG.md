@@ -3,6 +3,22 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.2.2
+
+### The whole interface in your language
+
+- Everything Kyra shows is in English or Spanish now: the lanes, the terminals, the review of the code, the
+  documents, the evidence of the tests, the dialogs, the notices and the native menu.
+- The cards of an issue (a SOL) use four colors instead of two, to tell apart up to four repositories.
+- A state of an agent that Kyra does not know yet is shown as it comes, instead of breaking the list of lanes.
+
+## 0.2.1
+
+### English and Spanish
+
+- Choose the language in Settings: English, Spanish, or the one of the system.
+- Settings, this list of changes and the changelog are in both languages.
+
 ## 0.2.0
 
 ### Review what your agents change, beside their terminal
