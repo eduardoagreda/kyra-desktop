@@ -9,6 +9,8 @@ export const en = {
   "settings.title": "Settings",
   "settings.language": "Language",
   "settings.language.system": "Same as the system",
+  "settings.language.en": "English",
+  "settings.language.es": "Spanish",
   "settings.reviewLayout": "Review layout",
   "settings.reviewLayout.sideBySide": "Side by side",
   "settings.reviewLayout.oneAtATime": "One at a time",
@@ -34,6 +36,8 @@ export const es: Record<MessageKey, string> = {
   "settings.title": "Configuración",
   "settings.language": "Idioma",
   "settings.language.system": "El mismo que el sistema",
+  "settings.language.en": "Inglés",
+  "settings.language.es": "Español",
   "settings.reviewLayout": "Disposición de la revisión",
   "settings.reviewLayout.sideBySide": "Lado a lado",
   "settings.reviewLayout.oneAtATime": "Una a la vez",
@@ -51,5 +55,3 @@ export const es: Record<MessageKey, string> = {
   "whatsNew.title": "Novedades de Kyra {version}",
 };
 
-/** The name of each language in itself, as the list in Settings shows it whatever the language on screen. */
-export const LANGUAGE_NAMES = { en: "English", es: "Español" } as const;

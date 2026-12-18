@@ -4,7 +4,6 @@
   import type { Preferences } from "../../platform/protocol";
   import { dialogKeydown } from "../dialog/keys";
   import { t } from "../../i18n/language.svelte";
-  import { LANGUAGE_NAMES } from "../../i18n/messages";
 
   let {
     preferences,
@@ -37,7 +36,7 @@
     <h2 id="settings-title">{t("settings.title")}</h2>
     <fieldset>
       <legend>{t("settings.language")}</legend>
-      {#each [["system", t("settings.language.system")], ["en", LANGUAGE_NAMES.en], ["es", LANGUAGE_NAMES.es]] as const as [value, text] (value)}
+      {#each [["system", t("settings.language.system")], ["en", t("settings.language.en")], ["es", t("settings.language.es")]] as const as [value, text] (value)}
         <label>
           <input type="radio" name="language" checked={preferences.language === value} onchange={() => onChange({ language: value })} />
           {text}
