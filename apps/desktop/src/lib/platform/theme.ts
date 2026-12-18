@@ -22,11 +22,16 @@ export const palette = {
   removedText: "#ff9aa2",
   repoBlue: "#4fb3ff",
   repoPink: "#f27ec8",
+  repoTeal: "#3ad4c0",
+  repoLime: "#c8e05a",
   claude: "#d97757",
 } as const;
 
-/** The colors that tell the repos of a SOL apart, in the order of their cards; they repeat when there are more. */
-export const repoColors = [palette.repoBlue, palette.repoPink] as const;
+/**
+ * The colors that tell the repos of a SOL apart, in the order of their cards; from the fifth repo they repeat, and its
+ * name says which it is. None is a color that already means something: added, failed, waiting, Kyra's own.
+ */
+export const repoColors = [palette.repoBlue, palette.repoPink, palette.repoTeal, palette.repoLime] as const;
 export const repoColor = (index: number) => repoColors[index % repoColors.length];
 
 export const terminalTheme = {
