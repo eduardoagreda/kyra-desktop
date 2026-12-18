@@ -47,16 +47,21 @@ export const terminalFont = {
   fontFamily: '"SF Mono", Menlo, Monaco, monospace',
 };
 
+/** The colors that paint a background; below 100% opacity they let the desktop through (see `glass.ts`). */
+export const SURFACES = ["canvas", "surface", "raised"] as const;
+
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
 const onLinux = () => navigator.userAgent.includes("Linux");
 
 /**
- * `:root` block exposing each palette color as `--k-<name>` for component styles. GTK draws a select with its own
+ * `:root` block exposing each palette color as `--k-<name>` for component styles, plus `--k-solid-<surface>`: a copy
+ * of each surface the window's opacity never changes, for dialogs read over the terminal. GTK draws a select with its own
  * background whatever the style says, and a light one would hide our light text.
  */
 export function cssVariables(linux = onLinux()): string {
   const lines = Object.entries(palette).map(([name, value]) => `  --k-${kebab(name)}: ${value};`);
+  for (const name of SURFACES) lines.push(`  --k-solid-${name}: ${palette[name]};`);
   if (linux) lines.push("  color-scheme: dark;");
   return `:root {\n${lines.join("\n")}\n}`;
 }
