@@ -1,9 +1,6 @@
 // How opaque the window is. Below 100% the surfaces let the desktop through and macOS draws its glass behind them.
 
-import { palette } from "./theme";
-
-/** The surfaces that paint a background; everything else is drawn over them. */
-const SURFACES = ["canvas", "surface", "raised"] as const;
+import { SURFACES, palette } from "./theme";
 
 /** `#17161f` at 70% → `rgb(23 22 31 / 70%)`. */
 export function withAlpha(hex: string, opacity: number): string {
