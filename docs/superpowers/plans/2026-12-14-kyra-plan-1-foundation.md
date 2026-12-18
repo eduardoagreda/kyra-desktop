@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (stable), `portable-pty`, `serde`/`serde_json`, `tokio`; Tauri 2; Svelte 5 + TypeScript; `@xterm/xterm` + `@xterm/addon-fit`; `vitest`; `pnpm`.
 
-**Spec:** `docs/specs/2026-12-14-kyra-design.md` (§3, §6.1, §6.1.1, §6.3, §8, §9 step 1, §11 "Proceso de sesiones" and "Hooks").
+**Spec:** `docs/specs/2026-12-14-kyra-design.md` (§3, §6.1, §6.1.1, §6.3, §8, §9 step 1, §11 "Session process" and "Hooks").
 
 **This is plan 1 of several.** The design is split into one plan per subsystem. Later plans cover diffs/artifacts, agent events, multi-agent overlap, decisions, GitHub, sandbox + credential broker, container logs and evidence. **Sessions in this plan are NOT sandboxed yet**: the sandbox arrives in the sandbox plan.
 
@@ -16,9 +16,9 @@
 
 - macOS on Apple Silicon only.
 - Stack: Tauri 2 + Svelte 5 + TypeScript + xterm.js, backend in Rust.
-- "Kyra nunca intercepta la entrada ni modifica la salida de la terminal." Bytes typed go to the PTY unchanged; PTY bytes reach xterm.js unchanged.
-- "Los agentes siguen vivos si Kyra se cierra o se cae, y Kyra se reconecta al volver a abrir."
-- "el historial por terminal lleva un tope de líneas": 10,000 lines per session, plus a hard 8 MiB byte ceiling for output with no newlines.
+- "Kyra never intercepts the terminal's input or modifies its output." Bytes typed go to the PTY unchanged; PTY bytes reach xterm.js unchanged.
+- "The agents stay alive if Kyra is closed or crashes, and Kyra reconnects when it is reopened."
+- "the per-terminal history has a line cap": 10,000 lines per session, plus a hard 8 MiB byte ceiling for output with no newlines.
 - Each PTY carries `KYRA_SESSION_ID` in its environment (spec §11, "Hooks").
 - Code, identifiers and comments are in English. Secrets never go to logs.
 - State lives under `KYRA_HOME`, default `~/Library/Application Support/Kyra`. Tests always set `KYRA_HOME` to a `mktemp -d` directory.

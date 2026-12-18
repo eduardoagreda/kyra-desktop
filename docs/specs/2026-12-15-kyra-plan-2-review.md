@@ -1,281 +1,281 @@
-# Kyra Plan 2 — Revisión en vivo: código y decisiones
+# Kyra Plan 2 — Live Review: Code and Decisions
 
-**Estado:** aprobado por el autor (2026-12-15) · **Fecha:** 2026-12-15 · **Base:** paso 2 de `2026-12-14-kyra-design.md` (§9)
+**Status:** approved by the author (2026-12-15) · **Date:** 2026-12-15 · **Base:** step 2 of `2026-12-14-kyra-design.md` (§9)
 
-Lo marcado **(autor)** lo decidió el autor. Lo marcado **(diseñador)** es una propuesta que el autor puede corregir.
+What is marked **(author)** was decided by the author. What is marked **(designer)** is a proposal the author can correct.
 
-## 1. Intención
+## 1. Intent
 
-El autor trabaja en la terminal y los agentes escriben casi todo. Quiere ver, mientras sucede, qué cambió en el código y
-de qué decisión salió, para juzgar si lo que se hizo es lo mejor:
+The author works in the terminal and agents write almost everything. They want to see, as it happens, what changed in the
+code and which decision it came from, to judge whether what was done is the best option:
 
-- "ir guiandome de que se hizo en el código y de donde se tomo como decisión" (L28).
-- "así veo los cambios completos en el script y puedo analizar si lo que se hace es lo mejor" (2026-12-15).
+- "to be guided by what was done in the code and where each decision came from" (L28).
+- "that way I see the complete changes in the script and can judge whether what is done is the best" (2026-12-15).
 
-Hoy Kyra muestra los carriles y la terminal, pero no lee diffs ni documentos.
+Today Kyra shows the lanes and the terminal, but it does not read diffs or documents.
 
-### Cómo trabaja el autor
+### How the author works
 
-1. Abre `claude` en el checkout principal del repo.
-2. El agente crea un worktree. Desde ahí, todo lo que el autor revisa está en ese worktree.
-3. Los documentos del flujo (`odd/`) no se envían al repositorio. Pueden escribirse en el worktree, pero siempre hay que
-   pasarlos al checkout principal.
+1. They open `claude` in the repo's main checkout.
+2. The agent creates a worktree. From then on, everything the author reviews is in that worktree.
+3. The workflow documents (`odd/`) are not sent to the repository. They may be written in the worktree, but they always
+   have to be moved to the main checkout.
 
-Medido el 2026-12-15: `icarus-api` tiene 22 worktrees, `simpli-2-router` 12 y `agents_worker` 6. En los tres, git ignora
-`odd/`, y casi todos sus `.md` están en el checkout principal.
+Measured on 2026-12-15: `icarus-api` has 22 worktrees, `simpli-2-router` has 12 and `agents_worker` has 6. In all three, git ignores
+`odd/`, and almost all of their `.md` files are in the main checkout.
 
-## 2. Metas, no-metas y anti-metas
+## 2. Goals, non-goals and anti-goals
 
-**Metas**
-1. Ver todos los cambios de la rama de un carril, en archivo completo y con lo cambiado resaltado.
-2. Ver al lado el `.md` del flujo, renderizado (Markdown y Mermaid).
-3. Que ambos se actualicen solos mientras el agente trabaja.
-4. Revisar el worktree correcto sin tener que buscarlo.
-5. Elegir entre dos acomodos desde la configuración de Kyra.
-6. Ver como carriles grises las sesiones que se perdieron.
-7. Cerrar los tres pendientes menores del proceso de sesiones que dejó el Plan 1.
+**Goals**
+1. See all the changes on a lane's branch, in the full file and with what changed highlighted.
+2. See the workflow's `.md` alongside, rendered (Markdown and Mermaid).
+3. Have both update on their own while the agent works.
+4. Review the right worktree without having to look for it.
+5. Choose between two layouts from Kyra's settings.
+6. See the sessions that were lost as gray lanes.
+7. Close the three minor pending items of the sessions process that Plan 1 left behind.
 
-**No-metas**
-- Editar, aceptar o rechazar cambios. Al agente se le responde escribiendo en la terminal.
-- Enlazar automáticamente cada decisión con su código (paso 5 del diseño v1).
-- Avisar cuando dos carriles tocan el mismo archivo (paso 4).
-- Saber qué agente escribió qué, o si está trabajando (paso 3, eventos del agente).
-- Copiar documentos entre el worktree y el checkout principal, hacer `git fetch` o cualquier otra escritura en un repo.
-- Comparar contra una rama distinta de la principal (ramas apiladas).
+**Non-goals**
+- Editing, accepting or rejecting changes. The agent is answered by typing in the terminal.
+- Automatically linking each decision to its code (step 5 of design v1).
+- Warning when two lanes touch the same file (step 4).
+- Knowing which agent wrote what, or whether it is working (step 3, agent events).
+- Copying documents between the worktree and the main checkout, running `git fetch`, or any other write to a repo.
+- Comparing against a branch other than the main one (stacked branches).
 
-**Anti-metas** (fracaso aunque funcione)
-- La vista salta a otro archivo, o pierde la posición, mientras el autor lee.
-- La revisión sale vacía o muestra el trabajo de otro carril sin decirlo.
-- Kyra estorba al `git` del agente.
-- La terminal deja de recibir lo que se teclea, o lo recibe cambiado.
-- La RAM sube respecto de la línea base aunque nunca se abra la revisión.
+**Anti-goals** (failure even if it works)
+- The view jumps to another file, or loses its position, while the author is reading.
+- The review comes out empty or shows another lane's work without saying so.
+- Kyra gets in the way of the agent's `git`.
+- The terminal stops receiving what is typed, or receives it altered.
+- RAM goes up relative to the baseline even if the review is never opened.
 
-## 3. Restricciones
+## 3. Constraints
 
-- Stack actual: Tauri 2, Svelte 5, TypeScript y Rust. Solo macOS.
-- Kyra es de solo lectura sobre los repos.
-- El contenido de los archivos nunca va a los logs de Kyra.
-- Presupuesto de RAM: `docs/perf/ram-baseline.md`. Los casos 1 y 3 no pueden pasar del valor registrado más 15 %.
-  Se miden en un checkout sin cambios. Lo que quede en memoria tras ver la revisión y ocultarla se mide y se registra aparte; no
-  justifica una segunda ventana web **(diseñador)**.
-- La UI va en inglés; los identificadores y comentarios, también.
-- Reiniciar el proceso de sesiones cierra las terminales del autor: se pregunta antes de hacerlo.
+- Current stack: Tauri 2, Svelte 5, TypeScript and Rust. macOS only.
+- Kyra is read-only on the repos.
+- File contents never go into Kyra's logs.
+- RAM budget: `docs/perf/ram-baseline.md`. Cases 1 and 3 cannot exceed the recorded value plus 15 %.
+  They are measured on an unchanged checkout. What stays in memory after viewing the review and hiding it is measured and recorded separately; it does not
+  justify a second web window **(designer)**.
+- The UI is in English; identifiers and comments are too.
+- Restarting the sessions process closes the author's terminals: ask before doing it.
 
-## 4. Enfoques
+## 4. Approaches
 
-| Enfoque | A favor | En contra | Veredicto |
+| Approach | Pros | Cons | Verdict |
 |---|---|---|---|
-| **La app usa el `git` instalado** | Trabaja solo con la revisión abierta; los diffs coinciden con los de la terminal. | Lanza procesos cortos en cada actualización. | **Elegido (autor)** |
-| La app usa una librería de git en Rust | No lanza procesos. | Dependencia grande; puede no respetar igual la configuración de git. | Descartado |
-| El proceso de sesiones lee y vigila | Registraría cambios con Kyra cerrada. | RAM permanente en una Mac de 8 GB; actualizarlo cierra las terminales. | Descartado |
+| **The app uses the installed `git`** | Works only with the open review; the diffs match those in the terminal. | Launches short processes on every update. | **Chosen (author)** |
+| The app uses a git library in Rust | Launches no processes. | Large dependency; may not honor git's configuration in the same way. | Rejected |
+| The sessions process reads and watches | It would record changes while Kyra is closed. | Permanent RAM on an 8 GB Mac; updating it closes the terminals. | Rejected |
 
-Lo ocurrido con Kyra cerrada no se pierde: al abrir la revisión se compara otra vez contra la rama principal.
+What happens while Kyra is closed is not lost: when the review is opened, it is compared again against the main branch.
 
-## 5. Comportamiento
+## 5. Behavior
 
-### 5.1 Abrir la revisión y acomodos
+### 5.1 Opening the review and layouts
 
-- La revisión **aparece sola** con el primer cambio del carril mostrado y se va sola un segundo después de que no queda
-  ninguno. Sin cambios, la terminal se ve completa, como siempre **(autor)**.
-- **View → Review**, con Cmd+D, la oculta o la vuelve a mostrar **(autor)**. Oculta, no reaparece sola aunque lleguen
-  cambios nuevos. Si no hay nada que mostrar, Cmd+D da un aviso breve sobre la terminal, sin recortarla
-  **(diseñador)**.
-- **Side by side** (por defecto, **autor**): código y `.md` lado a lado; la terminal baja a una franja inferior.
-- **One at a time** (opcional, **autor**): Terminal, Code y Docs ocupan todo el espacio por turnos.
-- Los dos acomodos usan los mismos paneles. Cambiar de uno a otro conserva el archivo, el documento y la posición.
-- En ambos, la terminal es la misma sesión viva: no se vuelve a conectar ni pierde su historial.
-- Que la revisión aparezca o se abra no le quita el foco a la terminal **(diseñador)**.
-- La revisión se oculta y se muestra **por carril**. Al volver a un carril que la tenía a la vista, aparece como estaba: mismo
-  archivo, mismo documento y misma posición. Dura mientras Kyra esté abierta **(diseñador)**.
-- Las divisiones se pueden arrastrar y Kyra recuerda su tamaño. La franja de la terminal nunca baja de 8 filas
-  **(diseñador)**.
-- Si el área de revisión mide menos de 900 px de ancho, se usa "One at a time" hasta que haya espacio, sin cambiar la
-  preferencia. La ventana inicial pasa de 800×600 a 1280×800 **(diseñador)**.
+- The review **appears on its own** with the first change in the lane shown and goes away on its own one second after none
+  remain. With no changes, the terminal is shown in full, as always **(author)**.
+- **View → Review**, with Cmd+D, hides it or shows it again **(author)**. Once hidden, it does not reappear on its own even if new
+  changes arrive. If there is nothing to show, Cmd+D gives a brief notice over the terminal, without cropping it
+  **(designer)**.
+- **Side by side** (default, **author**): code and `.md` next to each other; the terminal drops to a bottom strip.
+- **One at a time** (optional, **author**): Terminal, Code and Docs take all the space in turns.
+- Both layouts use the same panels. Switching from one to the other keeps the file, the document and the position.
+- In both, the terminal is the same live session: it is not reconnected and does not lose its history.
+- The review appearing or opening does not take focus away from the terminal **(designer)**.
+- The review is hidden and shown **per lane**. When returning to a lane that had it in view, it appears as it was: same
+  file, same document and same position. It lasts while Kyra is open **(designer)**.
+- The dividers can be dragged and Kyra remembers their size. The terminal strip never goes below 8 rows
+  **(designer)**.
+- If the review area is narrower than 900 px, "One at a time" is used until there is room, without changing the
+  preference. The initial window goes from 800×600 to 1280×800 **(designer)**.
 
 ```
 ┌ lanes ──────┬ Changes vs main ──── +42 ┬ kyra-foundation.md ───┐
 │ ● kyra      │ Uncommitted              │ Log                   │
-│   FIX-Close │   odd/…foundation.md  +1 │ L74 "veo un error…"   │
-│   claude    │ Committed on this branch │ Causa: …              │
-│ ● icarus-api│ ▸ workspace.ts       +12 │ Arreglo: 4c5742b      │
+│   FIX-Close │   odd/…foundation.md  +1 │ L74 "I see an error…" │
+│   claude    │ Committed on this branch │ Cause: …              │
+│ ● icarus-api│ ▸ workspace.ts       +12 │ Fix: 4c5742b          │
 │   main      ├──────────────────────────┤                       │
 │ ○ router    │ 80 + /** A refused …     │                       │
 │   lost      │ 81   async function kill │                       │
 │             ├──────────────────────────┴───────────────────────┤
-│             │ > revisa también el caso de Cmd+W dos veces▌      │
+│             │ > also check Cmd+W pressed twice▌                 │
 └─────────────┴──────────────────────────────────────────────────┘
 ```
 
-### 5.2 Qué worktree se revisa
+### 5.2 Which worktree is reviewed
 
-Cada carril revisa un checkout. Se decide en este orden:
+Each lane reviews one checkout. It is decided in this order:
 
-1. El que el autor eligió a mano en el selector, aunque sea el checkout principal.
-2. El worktree que Kyra siguió sola.
-3. El checkout donde está la terminal ahora (`live_cwd`).
+1. The one the author chose by hand in the selector, even if it is the main checkout.
+2. The worktree that Kyra followed on its own.
+3. The checkout where the terminal is now (`live_cwd`).
 
-**Seguir sola (autor).** Mientras Kyra está visible, al refrescar la lista de carriles también mira los worktrees de los
-repos que tienen carriles. Compara contra los que ya conocía, que guarda en disco:
+**Following on its own (author).** While Kyra is visible, when it refreshes the list of lanes it also looks at the worktrees of the
+repos that have lanes. It compares them against the ones it already knew, which it stores on disk:
 
-- La primera vez que ve un repo solo toma nota; no sigue nada.
-- Aparece **un** worktree nuevo y el repo tiene **un solo** carril con agente (`claude` o `codex` en primer plano): ese
-  carril lo sigue.
-- Hay varios carriles con agente, o aparecen varios worktrees a la vez: no adivina. Muestra un aviso y marca los nuevos
-  en el selector.
-- El carril ya revisa un worktree enlazado, por cualquiera de las tres vías: no se mueve; el nuevo solo queda marcado.
-- El autor eligió un checkout a mano: no se mueve; el nuevo solo queda marcado.
-- La revisión está abierta con un archivo o documento en pantalla: no cambia de golpe. Muestra "New worktree: <nombre>"
-  con un botón para pasar a él. Si está cerrada o vacía, cambia sola **(diseñador)**.
-- El worktree revisado se borra: el carril vuelve al checkout donde está la terminal y Kyra lo dice en la revisión.
+- The first time it sees a repo it only takes note; it follows nothing.
+- **One** new worktree appears and the repo has **only one** lane with an agent (`claude` or `codex` in the foreground): that
+  lane follows it.
+- There are several lanes with agents, or several worktrees appear at once: it does not guess. It shows a notice and marks the new ones
+  in the selector.
+- The lane already reviews a linked worktree, by any of the three ways: it does not move; the new one is only marked.
+- The author chose a checkout by hand: it does not move; the new one is only marked.
+- The review is open with a file or document on screen: it does not switch abruptly. It shows "New worktree: <name>"
+  with a button to switch to it. If it is closed or empty, it switches on its own **(designer)**.
+- The reviewed worktree is deleted: the lane goes back to the checkout where the terminal is and Kyra says so in the review.
 
-**Selector.** Lista los worktrees del repo, primero los de actividad más reciente, con su nombre y rama. Incluye el
-checkout principal. Una opción "Follow terminal" borra la elección manual y el seguimiento **(diseñador)**.
+**Selector.** It lists the repo's worktrees, those with the most recent activity first, with their name and branch. It includes the
+main checkout. A "Follow terminal" option clears the manual choice and the following **(designer)**.
 
-La elección y el seguimiento valen para el repo donde se hicieron. Si la terminal pasa a otro repo, se revisa el checkout
-donde está; si vuelve, se recupera la elección **(diseñador)**.
+The choice and the following apply to the repo where they were made. If the terminal moves to another repo, the checkout
+where it is gets reviewed; if it comes back, the choice is recovered **(designer)**.
 
-El carril muestra el worktree que revisa cuando no es el mismo donde está su terminal. La elección se guarda por sesión
-y sobrevive a cerrar Kyra; se borra al quitar el carril.
+The lane shows the worktree it reviews when that is not the same one where its terminal is. The choice is saved per session
+and survives closing Kyra; it is deleted when the lane is removed.
 
-Fuera de un repo, la revisión dice "Not a git repository" y no muestra cambios.
+Outside a repo, the review says "Not a git repository" and shows no changes.
 
-### 5.3 Código
+### 5.3 Code
 
-**Contra qué se compara (autor: toda la rama).** Desde el punto donde la rama se separó de la rama principal hasta lo que
-hay en disco, incluidos los archivos nuevos sin agregar a git.
+**What it is compared against (author: the whole branch).** From the point where the branch split from the main branch up to what is
+on disk, including new files not yet added to git.
 
-- La rama principal es la que indica `origin/HEAD`. Si no existe, la primera que haya entre `origin/main`,
-  `origin/master`, `main` y `master`.
-- El encabezado dice contra qué se compara, por ejemplo "Changes vs origin/main".
-- En la propia rama principal se compara contra su versión de `origin`. Sin remoto, solo se ve lo que no tiene commit.
-- Si no hay rama principal identificable, solo se ve lo que no tiene commit y el encabezado lo dice.
+- The main branch is the one `origin/HEAD` indicates. If it does not exist, the first one found among `origin/main`,
+  `origin/master`, `main` and `master`.
+- The header says what it is compared against, for example "Changes vs origin/main".
+- On the main branch itself, it is compared against its `origin` version. With no remote, only what is uncommitted is seen.
+- If no main branch can be identified, only what is uncommitted is seen and the header says so.
 
-**Lista de archivos.** Dos grupos: "Uncommitted" arriba y "Committed on this branch" abajo. Un archivo con commits y con
-cambios sin commit aparece una sola vez, arriba. Cada uno muestra líneas agregadas y quitadas respecto de la rama
-principal, y si es nuevo, borrado o renombrado.
+**File list.** Two groups: "Uncommitted" on top and "Committed on this branch" below. A file with commits and with
+uncommitted changes appears only once, on top. Each one shows lines added and removed relative to the main
+branch, and whether it is new, deleted or renamed.
 
-**Archivo.** Se ve **completo**, con las líneas agregadas en verde y las quitadas en rojo en su lugar **(diseñador, a
-partir de "los cambios completos en el script")**. Al abrirlo, la vista va al primer cambio, y hay controles para saltar
-al cambio anterior y al siguiente. Lleva coloreado de sintaxis, que se carga solo al usarlo **(diseñador)**.
+**File.** It is shown **in full**, with added lines in green and removed lines in red in place **(designer, based on
+"the complete changes in the script")**. When opened, the view goes to the first change, and there are controls to jump
+to the previous and the next change. It has syntax highlighting, which is loaded only when used **(designer)**.
 
-- Un archivo borrado se ve completo en rojo.
-- Un binario dice "Binary file" y no se muestra.
-- Un archivo de más de 2 MB muestra solo los cambios con su contexto, y lo dice.
-- Los archivos largos se dibujan por partes.
+- A deleted file is shown entirely in red.
+- A binary says "Binary file" and is not shown.
+- A file over 2 MB shows only the changes with their context, and says so.
+- Long files are drawn in parts.
 
-### 5.4 Documentos `.md`
+### 5.4 `.md` documents
 
-**De dónde salen.** Se leen del disco, porque git no reporta los ignorados:
+**Where they come from.** They are read from disk, because git does not report ignored files:
 
-- `odd/` y `docs/`, en el checkout revisado **y** en el checkout principal, los ignore git o no;
-- además, cualquier `.md` que cambie en la rama.
+- `odd/` and `docs/`, in the reviewed checkout **and** in the main checkout, whether or not git ignores them;
+- plus any `.md` that changes on the branch.
 
-**Un documento, una entrada (diseñador).** Si la misma ruta existe en los dos checkouts, se muestra una vez, con la
-versión modificada más recientemente. La entrada dice de qué checkout viene. Si el documento está ignorado por git y la
-copia del worktree falta en el principal o es más nueva y distinta, lleva la marca **"Not in main checkout yet"**. Kyra
-no copia nada.
+**One document, one entry (designer).** If the same path exists in both checkouts, it is shown once, with the most
+recently modified version. The entry says which checkout it comes from. If the document is ignored by git and the
+worktree copy is missing from the main checkout or is newer and different, it carries the mark **"Not in main checkout yet"**. Kyra
+copies nothing.
 
-**Cuál se abre (diseñador).** El checkout principal guarda los documentos de todas las tareas, así que el más reciente puede
-ser de otro carril. Kyra busca el que corresponde, en este orden:
+**Which one is opened (designer).** The main checkout holds the documents for all tasks, so the most recent one may
+belong to another lane. Kyra looks for the one that corresponds, in this order:
 
-1. Los que nombran la rama o el worktree en sus primeras 15 líneas, o comparten el número de SOL con ellos
-   (`sol-8000-sso-lookup` ↔ `odd/tasks/sol-8000-sso-user-lookup.md`). Si hay varios, el más reciente.
-2. Si ninguno corresponde, el más reciente del repo, con el aviso "Latest in this repo, may belong to another lane".
+1. Those that name the branch or the worktree in their first 15 lines, or share the SOL number with them
+   (`sol-8000-sso-lookup` ↔ `odd/tasks/sol-8000-sso-user-lookup.md`). If there are several, the most recent.
+2. If none corresponds, the most recent one in the repo, with the notice "Latest in this repo, may belong to another lane".
 
-El autor puede elegir otro, y el carril recuerda esa elección mientras Kyra esté abierta. Medido el 2026-12-15: los
-primeros renglones mencionan rama o worktree en 39 de 48 documentos de los tres repos.
+The author can choose another one, and the lane remembers that choice while Kyra is open. Measured on 2026-12-15: the
+first lines mention the branch or worktree in 39 of 48 documents across the three repos.
 
-**Qué cuenta como reciente (diseñador).** Crear un worktree le pone fecha nueva a todos sus archivos. Por eso un documento que
-git versiona solo cuenta como reciente si cambió en la rama. Los ignorados usan su fecha de modificación, y dos copias
-con el mismo contenido cuentan como una.
+**What counts as recent (designer).** Creating a worktree gives all of its files a new date. For that reason a document that
+git versions only counts as recent if it changed on the branch. Ignored ones use their modification date, and two copies
+with the same content count as one.
 
-**Qué se resalta.** En los que git versiona, lo que cambió contra la rama principal. En los ignorados no hay versión
-previa en git: si hay copia en los dos checkouts, se resalta la diferencia entre ambas; si no, lo que cambió **desde que
-se abrió por primera vez la revisión de ese carril**. Esa referencia se guarda en memoria mientras Kyra esté abierta, así
-que cambiar de carril o de app no la pierde. El resaltado es por bloque (párrafo, elemento
-de lista, tabla), no por palabra.
+**What is highlighted.** In those that git versions, what changed against the main branch. In ignored ones there is no previous
+version in git: if there is a copy in both checkouts, the difference between the two is highlighted; if not, what changed **since
+the review of that lane was first opened**. That reference is kept in memory while Kyra is open, so
+switching lanes or apps does not lose it. The highlighting is per block (paragraph, list
+item, table), not per word.
 
-**Render.** Markdown con tablas, listas de tareas, bloques de código y Mermaid. Mermaid se carga solo si el documento lo
-usa; un diagrama inválido muestra su texto y el error. El HTML incrustado se muestra como texto, nunca se ejecuta. No se
-cargan imágenes remotas. Los enlaces web se abren en el navegador y los enlaces a otro `.md` de la lista se abren ahí
-mismo. La política de seguridad actual (CSP) no se afloja para scripts.
+**Render.** Markdown with tables, task lists, code blocks and Mermaid. Mermaid is loaded only if the document
+uses it; an invalid diagram shows its text and the error. Embedded HTML is shown as text, never executed. Remote images are not
+loaded. Web links open in the browser and links to another `.md` in the list open right there. The current
+security policy (CSP) is not loosened for scripts.
 
-### 5.5 Actualización en vivo
+### 5.5 Live updating
 
-- Solo con la revisión abierta y Kyra visible se vigilan el checkout revisado y las carpetas de documentos. Al cerrarla,
-  ocultarla o cambiar de carril se deja de vigilar. Al volver, se lee todo de nuevo.
-- Los cambios seguidos se agrupan: nunca hay dos lecturas de git a la vez para la misma revisión.
-- Se ignoran las carpetas que git ignora (`node_modules`, `target`…), salvo `odd/` y `docs/`.
-- También cuenta un commit, un cambio de rama o un rebase.
-- **La vista nunca se mueve sola.** Si cambia el archivo abierto, se actualiza y conserva la posición de lectura. Si
-  cambia otro, se marca en la lista hasta que se abra. Lo mismo vale para los documentos.
-- Si el archivo abierto deja de tener cambios o desaparece, se queda en pantalla con un aviso hasta elegir otro.
-- Si git falla, se conserva lo último que se leyó, con un mensaje entendible y sin detalles internos.
+- Only with the review open and Kyra visible are the reviewed checkout and the document folders watched. When it is closed,
+  hidden or the lane is switched, watching stops. When coming back, everything is read again.
+- Tracked changes are grouped: there are never two git reads at once for the same review.
+- Folders that git ignores (`node_modules`, `target`…) are ignored, except `odd/` and `docs/`.
+- A commit, a branch switch or a rebase also counts.
+- **The view never moves on its own.** If the open file changes, it is updated and keeps the reading position. If
+  another one changes, it is marked in the list until it is opened. The same goes for documents.
+- If the open file no longer has changes or disappears, it stays on screen with a notice until another is chosen.
+- If git fails, the last thing that was read is kept, with an understandable message and without internal details.
 
-**Convivencia con el agente.** Git se ejecuta sin tomar locks opcionales (`--no-optional-locks`), sin herramientas
-externas de diff (`--no-ext-diff`, `--no-textconv`), sin pedir datos por consola y con límite de tiempo.
+**Coexistence with the agent.** Git runs without taking optional locks (`--no-optional-locks`), without external
+diff tools (`--no-ext-diff`, `--no-textconv`), without prompting for input on the console and with a time limit.
 
-### 5.6 Configuración
+### 5.6 Settings
 
-**Kyra → Settings…** en la barra de menús de macOS, con Cmd+, **(autor)**. Abre un diálogo dentro de Kyra con:
+**Kyra → Settings…** in the macOS menu bar, with Cmd+, **(author)**. It opens a dialog inside Kyra with:
 
-- **Review layout:** "Side by side" (por defecto) o "One at a time".
-- **Ask before quitting** y **Stop agents when quitting:** las preferencias que hoy solo se guardan desde el diálogo de
-  Cmd+Q. Así se puede volver a activar ese aviso **(diseñador)**.
+- **Review layout:** "Side by side" (default) or "One at a time".
+- **Ask before quitting** and **Stop agents when quitting:** the preferences that today are only saved from the Cmd+Q dialog.
+  This way that notice can be turned back on **(designer)**.
 
-Los cambios se aplican y guardan al momento, en el archivo de preferencias que ya existe. Un archivo anterior, sin los
-campos nuevos, conserva sus valores.
+Changes are applied and saved immediately, in the preferences file that already exists. An older file, without the new
+fields, keeps its values.
 
-### 5.7 Sesiones perdidas (L48)
+### 5.7 Lost sessions (L48)
 
-- Al abrir Kyra, las sesiones de `sessions.prev.json` que estaban corriendo y que el proceso de sesiones ya no tiene
-  aparecen como carriles grises "lost".
-- Muestran la carpeta donde se abrieron, son de solo lectura y se quitan con ×. Su pantalla no se guardó, y el carril lo
-  dice.
-- Se quedan hasta que el autor las quite, aunque el proceso de sesiones se reinicie varias veces. Como ese proceso
-  reemplaza `sessions.prev.json` en cada arranque, la app guarda su propia lista acumulada.
-- Quitar una es definitivo: no vuelve al reabrir Kyra.
-- Las lee la app, no el proceso de sesiones, para no tener que reiniciarlo.
-- Una sesión ya mostrada como "lost" por la recuperación automática no se duplica.
-- Si el archivo falta o está dañado, no aparece nada y no hay error.
+- When Kyra opens, the sessions in `sessions.prev.json` that were running and that the sessions process no longer has
+  appear as gray "lost" lanes.
+- They show the folder where they were opened, are read-only and are removed with ×. Their screen was not saved, and the lane
+  says so.
+- They stay until the author removes them, even if the sessions process restarts several times. Since that process
+  replaces `sessions.prev.json` on every start, the app keeps its own accumulated list.
+- Removing one is permanent: it does not come back when Kyra is reopened.
+- They are read by the app, not by the sessions process, so that it does not have to be restarted.
+- A session already shown as "lost" by automatic recovery is not duplicated.
+- If the file is missing or corrupted, nothing appears and there is no error.
 
-### 5.8 Pendientes menores del Plan 1 (L73)
+### 5.8 Plan 1 minor pending items (L73)
 
-1. `kill_hard` registra como error un proceso que ya terminó (ESRCH).
-2. Un `wait()` con error deja `kill_hard` sin efecto.
-3. `start_daemon` avisa de un reinicio aunque su proceso haya perdido el lock.
+1. `kill_hard` logs an already finished process as an error (ESRCH).
+2. A `wait()` with an error leaves `kill_hard` without effect.
+3. `start_daemon` reports a restart even though its process lost the lock.
 
-Los dos primeros están en el proceso de sesiones: se instalan cuando el autor acepte reiniciarlo.
+The first two are in the sessions process: they are installed when the author agrees to restart it.
 
-## 6. Orden de entrega
+## 6. Delivery order
 
-Cada entrega se puede usar sola:
+Each delivery can be used on its own:
 
-1. **Código:** revisión "Side by side" con la lista, el archivo completo y la actualización en vivo. El espacio del
-   documento queda vacío.
-2. **Documentos:** lectura en ambos checkouts, render y marcas.
-3. **Worktrees:** selector y seguimiento.
-4. **Configuración** y "One at a time".
-5. **Sesiones perdidas.**
-6. **Pendientes menores.**
+1. **Code:** "Side by side" review with the list, the full file and live updating. The document space
+   stays empty.
+2. **Documents:** reading in both checkouts, render and marks.
+3. **Worktrees:** selector and following.
+4. **Settings** and "One at a time".
+5. **Lost sessions.**
+6. **Minor pending items.**
 
-## 7. Cómo se comprueba
+## 7. How it is verified
 
-- Pruebas con repos temporales reales: rama con commits y cambios sueltos, archivo sin agregar, borrado, renombrado,
-  binario, sin remoto, `origin/HEAD` distinto de `main`, y worktree con `odd/` ignorado.
-- Una prueba demuestra que leer una revisión no modifica el índice de git ni deja locks.
-- Pruebas de las reglas de seguimiento de worktrees, una por caso del §5.2.
-- Prueba de que un documento con HTML y scripts no ejecuta nada.
-- Pruebas de qué documento se abre: coincidencia por rama, por SOL, varias coincidencias, ninguna, y worktree recién
-  creado con `docs/` versionado.
-- RAM: se repiten los casos 1 y 3 con la ventana nueva de 1280×800, y se agrega un caso "revisión abierta en `icarus-api`" que queda como línea base.
-- Prueba a mano del autor con la app instalada: `claude` en el checkout principal, el agente crea un worktree, y el
-  código y su decisión se ven sin elegir nada.
+- Tests with real temporary repos: branch with commits and loose changes, file not added, deleted, renamed,
+  binary, no remote, `origin/HEAD` different from `main`, and a worktree with an ignored `odd/`.
+- A test shows that reading a review does not modify git's index or leave locks.
+- Tests of the worktree-following rules, one per case in §5.2.
+- A test that a document with HTML and scripts executes nothing.
+- Tests of which document is opened: match by branch, by SOL, several matches, none, and a newly
+  created worktree with a versioned `docs/`.
+- RAM: cases 1 and 3 are repeated with the new 1280×800 window, and a case "review open in `icarus-api`" is added that becomes a baseline.
+- Manual test by the author with the installed app: `claude` in the main checkout, the agent creates a worktree, and the
+  code and its decision are seen without choosing anything.
 
-## 8. A criterio de quien construya
+## 8. Left to the builder's judgment
 
-- Las librerías de vigilancia de archivos, Markdown, Mermaid y coloreado, dentro del presupuesto de RAM.
-- El formato de los mensajes entre Rust y la UI, y los módulos.
-- Los tiempos de agrupación de cambios y de espera de git.
-- Dónde guarda la app las elecciones de worktree, los worktrees conocidos y la lista de sesiones perdidas.
-- Los textos exactos y los detalles visuales, con la paleta actual.
+- The file-watching, Markdown, Mermaid and highlighting libraries, within the RAM budget.
+- The format of the messages between Rust and the UI, and the modules.
+- The timings for grouping changes and for waiting on git.
+- Where the app stores the worktree choices, the known worktrees and the list of lost sessions.
+- The exact texts and the visual details, using the current palette.
