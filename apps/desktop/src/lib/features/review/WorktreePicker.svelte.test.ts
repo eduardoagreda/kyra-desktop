@@ -46,20 +46,13 @@ test("work in another repo is told with its repo and branch, to review it or to 
   void unmount(app);
 });
 
-test("in another repo one click goes back to the terminal's", () => {
-  const picked: (string | null)[] = [];
+test("in another repo there is no button back: a click on the lane on screen brings it back to its terminal", () => {
   const picker = {
     repoName: "jobs", checkouts: [at("/w/jobs", "main")], reviewed: "/w/jobs", terminal: "", fresh: [], chosen: true, home: "api",
   };
-  const app = mount(WorktreePicker, {
-    target: document.body,
-    props: { ...nothing, picker, onPick: (root: string | null) => picked.push(root) },
-  });
+  const app = mount(WorktreePicker, { target: document.body, props: { ...nothing, picker } });
   flushSync();
   expect(document.querySelectorAll("option")).toHaveLength(1);
-  const back = document.querySelector("button")!;
-  expect(back.textContent).toBe("Back to api");
-  back.click();
-  expect(picked).toEqual([null]);
+  expect(document.querySelector("button")).toBeNull();
   void unmount(app);
 });
