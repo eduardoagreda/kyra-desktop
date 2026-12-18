@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cssVariables, palette, repoColor, terminalFont, terminalTheme } from "./theme";
+import { SURFACES, cssVariables, palette, repoColor, terminalFont, terminalTheme } from "./theme";
 
 const components = import.meta.glob("../../**/*.svelte", { query: "?raw", import: "default", eager: true }) as Record<
   string,
@@ -22,9 +22,18 @@ describe("theme", () => {
   it("declares one CSS variable per palette color, with its value", () => {
     const css = cssVariables();
     const declared = css.match(/--k-[a-z-]+:/g) ?? [];
-    expect(declared.length).toBe(Object.keys(palette).length);
+    expect(declared.length).toBe(Object.keys(palette).length + SURFACES.length);
     expect(css).toContain(`--k-accent: ${palette.accent};`);
     expect(css).toContain(`--k-accent-strong: ${palette.accentStrong};`);
+  });
+
+  it("every dialog stays solid whatever the window's opacity, so the terminal does not show through its text", () => {
+    const dialogs = Object.entries(components).filter(([path]) => /Dialog\.svelte$/.test(path));
+    expect(dialogs.length).toBeGreaterThanOrEqual(4);
+    const seeThrough = dialogs
+      .filter(([, source]) => !SURFACES.every((name) => source.includes(`--k-${name}: var(--k-solid-${name});`)))
+      .map(([path]) => path);
+    expect(seeThrough).toEqual([]);
   });
 
   it("asks only Linux to draw its own controls dark", () => {

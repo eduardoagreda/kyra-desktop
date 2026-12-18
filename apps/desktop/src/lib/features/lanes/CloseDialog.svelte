@@ -61,6 +61,10 @@
     z-index: 20;
   }
   .dialog {
+    /* Solid whatever the window's opacity: the terminal behind must not show through the text. */
+    --k-canvas: var(--k-solid-canvas);
+    --k-surface: var(--k-solid-surface);
+    --k-raised: var(--k-solid-raised);
     width: min(420px, 90vw);
     padding: 16px 18px;
     border: 1px solid var(--k-border);
