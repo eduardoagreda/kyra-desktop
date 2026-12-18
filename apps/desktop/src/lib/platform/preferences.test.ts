@@ -37,6 +37,7 @@ describe("preferences", () => {
       laneShows: "icons",
       windowOpacity: 100,
       seenVersion: null,
+      language: "system",
     });
   });
 

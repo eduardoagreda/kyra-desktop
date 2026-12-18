@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { dialogKeydown } from "../dialog/keys";
   import { renderBlocks } from "../review/markdown";
+  import { t } from "../../i18n/language.svelte";
   import type { Note } from "./notes";
 
   let { version, notes, onClose }: { version: string; notes: Note[]; onClose: () => void } = $props();
@@ -19,7 +20,7 @@
 
 <div class="backdrop">
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="whatsnew-title" tabindex="-1" bind:this={dialog}>
-    <h2 id="whatsnew-title">What's new in Kyra {version}</h2>
+    <h2 id="whatsnew-title">{t("whatsNew.title", { version })}</h2>
     <div class="notes">
       {#each sections as section (section.version)}
         <section>
@@ -30,7 +31,7 @@
       {/each}
     </div>
     <div class="buttons">
-      <button type="button" class="primary" onclick={onClose}>Done</button>
+      <button type="button" class="primary" onclick={onClose}>{t("dialog.done")}</button>
     </div>
   </div>
 </div>
