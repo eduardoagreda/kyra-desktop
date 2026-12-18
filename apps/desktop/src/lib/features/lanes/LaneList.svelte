@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Lane } from "./lanes";
   import LaneIcon from "./LaneIcon.svelte";
-  import { gitLine, laneHeading, laneLook, lanePath, laneStatus } from "./place";
+  import { gitLine, isAgent, laneHeading, laneLook, lanePath, laneStatus } from "./place";
   import type { LaneShows } from "../../platform/protocol";
   import type { LaneShow } from "./shows";
   import { formatStarted } from "./started";
@@ -31,8 +31,10 @@
   } = $props();
 
   /** For a screen reader: the icons say nothing by themselves. */
-  const said = (show: LaneShow) =>
-    ["Shows the terminal", show.code && `the code of ${show.code.name}`, show.doc && "a document"].filter(Boolean).join(", ");
+  const said = (agent: string | null, show: LaneShow) =>
+    `Shows ${[agent, show.code && `the code of ${show.code.name}`, show.doc && "a document"].filter(Boolean).join(", ")}`;
+  /** The agent in front of the lane's terminal; a plain terminal is already said by the lane's own icon. */
+  const agentOf = (lane: Lane) => (isAgent(lane.foreground) ? lane.foreground : null);
 
   // Re-render once a minute so "Started N days ago" advances without a reload.
   let now = $state(new Date());
@@ -42,7 +44,16 @@
   });
 </script>
 
-{#snippet term()}<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 3.5 5.5 7 2 10.5M7 11h5" /></svg>{/snippet}
+<!-- Kyra's own marks for the agents, not their makers' logos. -->
+{#snippet agentMark(agent: string)}
+  <svg class="agent {agent}" viewBox="0 0 14 14" aria-hidden="true">
+    {#if agent === "claude"}
+      <path d="M7 1.2v11.6M1.2 7h11.6M2.9 2.9l8.2 8.2M11.1 2.9l-8.2 8.2" />
+    {:else}
+      <path d="M7 1.4l4.8 2.8v5.6L7 12.6 2.2 9.8V4.2z" /><path d="M5.1 5.8 6.6 7 5.1 8.2M7.5 8.6H9" />
+    {/if}
+  </svg>
+{/snippet}
 {#snippet code()}<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4.5 3.5 1 7 4.5 10.5M9.5 3.5 13 7 9.5 10.5" /></svg>{/snippet}
 {#snippet doc()}<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5h5.5L11 4v8.5H3zM8.5 1.5V4H11M5 7h4M5 9.5h4" /></svg>{/snippet}
 
@@ -53,6 +64,8 @@
     {@const path = lanePath(lane, home)}
     {@const look = laneLook(lane)}
     {@const show = shows[lane.id] ?? { code: null, doc: false }}
+    {@const agent = agentOf(lane)}
+    {@const showsAny = agent !== null || show.code !== null || show.doc}
     <li class={look}>
       <button class:active={lane.id === shownId}
         aria-current={lane.id === shownId ? "true" : undefined} onclick={() => onSelect(lane.id)}
@@ -60,9 +73,9 @@
         <LaneIcon {look} />
         <span class="head">
         <span class="title">{laneHeading(lane, home)}</span>
-        {#if showsAs === "icons"}
-          <span class="shows icons" aria-label={said(show)}>
-            {@render term()}
+        {#if showsAs === "icons" && showsAny}
+          <span class="shows icons" aria-label={said(agent, show)}>
+            {#if agent}<span title={agent}>{@render agentMark(agent)}</span>{/if}
             {#if show.code}<span class="code" style:color={show.code.color} title="Code of {show.code.name}">{@render code()}</span>{/if}
             {#if show.doc}<span title="Document">{@render doc()}</span>{/if}
           </span>
@@ -79,9 +92,9 @@
         {#if started}
           <span class="started" title={lane.createdAt}>{started}</span>
         {/if}
-        {#if showsAs === "line"}
+        {#if showsAs === "line" && showsAny}
           <span class="shows line">
-            <span>{@render term()}terminal</span>
+            {#if agent}<span>{@render agentMark(agent)}{agent}</span>{/if}
             {#if show.code}<span class="code" style:color={show.code.color}>{@render code()}{show.code.name}</span>{/if}
             {#if show.doc}<span>{@render doc()}doc</span>{/if}
           </span>
@@ -144,6 +157,18 @@
   button.active {
     background: var(--k-selection);
     box-shadow: inset 3px 0 0 var(--k-accent-soft);
+    font-weight: 700;
+  }
+  /* Its icons drawn thicker too, each in its own color. */
+  button.active :global(svg) {
+    stroke-width: 2.2;
+  }
+  button.active .shows svg {
+    stroke-width: 2.2;
+  }
+  /* Its name always in full white, even for a terminal without an agent, whose name is muted elsewhere. */
+  li button.active .title {
+    color: var(--k-text);
   }
   button:not(.active, .forget) {
     opacity: 0.6;
@@ -177,6 +202,13 @@
   .head .title {
     flex: 1;
     min-width: 0;
+  }
+  /* Each agent in a color of its own; the others take the lane's muted one. */
+  .shows .agent.claude {
+    stroke: var(--k-claude);
+  }
+  .shows .agent.codex {
+    stroke: var(--k-text);
   }
   .shows.icons {
     flex: none;
