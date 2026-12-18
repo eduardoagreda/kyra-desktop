@@ -1,6 +1,7 @@
 <!-- What the end-to-end tests left: their captures by run and test, one of them large on a click, and their videos. -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { t } from "../../i18n/language.svelte";
   import type { Evidence, EvidenceItem, EvidenceRun } from "../../platform/review";
   import Capture from "./Capture.svelte";
   import { capturesOf, dayOf, onlyPlace, runKey, summary, type EvidencePlace } from "./evidence";
@@ -67,7 +68,7 @@
       await onPlay(video.path);
     } catch (error) {
       console.error("opening a video failed", error);
-      problem = `Could not open ${video.name}`;
+      problem = t("evidence.videoFailed", { name: video.name });
     }
   }
 
@@ -86,7 +87,7 @@
 <div
   class="evidence"
   role="region"
-  aria-label="Evidence"
+  aria-label={t("evidence.region")}
   tabindex="0"
   bind:this={pane}
   onkeydown={keys}
@@ -95,12 +96,12 @@
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   {#if large}
     <div class="bar">
-      <button type="button" onclick={() => show(null)}>‹ All evidence</button>
-      <span class="position">{large.index + 1} of {large.captures.length}</span>
-      <button type="button" aria-label="Previous capture" aria-disabled={large.index === 0} onclick={() => step(-1)}>‹</button>
+      <button type="button" onclick={() => show(null)}>{t("evidence.all")}</button>
+      <span class="position">{t("evidence.position", { at: large.index + 1, total: large.captures.length })}</span>
+      <button type="button" aria-label={t("evidence.previous")} aria-disabled={large.index === 0} onclick={() => step(-1)}>‹</button>
       <button
         type="button"
-        aria-label="Next capture"
+        aria-label={t("evidence.next")}
         aria-disabled={large.index === large.captures.length - 1}
         onclick={() => step(1)}>›</button
       >
@@ -140,7 +141,7 @@
           <button type="button" class="video" title={video.path} onclick={() => play(video)}>
             <span class="play" aria-hidden="true">▶</span>
             <span class="name">{video.test ?? video.name}</span>
-            <span class="where">Opens in the video player</span>
+            <span class="where">{t("evidence.openVideo")}</span>
           </button>
         {/each}
       </section>

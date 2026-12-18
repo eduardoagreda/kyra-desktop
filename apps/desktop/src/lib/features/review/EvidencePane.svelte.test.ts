@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
 import type { DocEntry, Evidence } from "../../platform/review";
 import DocPane from "./DocPane.svelte";
 import type { LaneReview } from "./review";
@@ -101,6 +102,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  setLanguage("en");
   unmount(app);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -228,4 +230,13 @@ test("in the left column the tree is not drawn here, the evidence has its own bu
   await click("Back to the document");
   expect(document.querySelector("article.doc")).not.toBeNull();
   expect(opened).toEqual(["odd/a.md"]);
+});
+
+test("the evidence is in Spanish when the language is Spanish", async () => {
+  setLanguage("es");
+  await start();
+  expect(options()).toEqual(["Evidencia · SOL-1234", "odd/a.md"]);
+  await pick("Evidencia · SOL-1234");
+  expect(document.querySelector(".evidence")?.getAttribute("aria-label")).toBe("Evidencia");
+  expect(document.querySelector("section h2 span")?.textContent).toMatch(/3 capturas/);
 });

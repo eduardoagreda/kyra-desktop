@@ -1,7 +1,9 @@
 <!-- The documents of one lane: which one is open, where it comes from, and the document itself. They are picked in a tree
      of their folders, over the document, beside it, or in the left column; the evidence of the SOL is its first entry. -->
 <script lang="ts">
+  import { say } from "./files";
   import { untrack } from "svelte";
+  import { t } from "../../i18n/language.svelte";
   import type { DocTree as TreePlace } from "../../platform/protocol";
   import type { DocSource, Evidence } from "../../platform/review";
   import DocText from "./DocText.svelte";
@@ -45,7 +47,7 @@
   const matching = $derived(docs.some(isOfLane));
   /** What the lane would have shown only because it is the latest, not because it belongs to it. */
   const guess = $derived(doc !== null && !matching && doc.entry.path === docs[0]?.path);
-  const sources: Record<DocSource, string> = { worktree: "worktree", main: "main checkout" };
+  const sourceName = (source: DocSource) => t(source === "worktree" ? "docs.source.worktree" : "docs.source.main");
 
   /** No document has this path. */
   const EVIDENCE = "\0evidence";
@@ -102,7 +104,7 @@
     isTreeOpen = false;
     header?.querySelector<HTMLElement>("button.current")?.focus();
   }
-  const title = $derived(showsEvidence && evidence ? label(evidence) : (openPath ?? "Choose a document"));
+  const title = $derived(showsEvidence && evidence ? label(evidence) : (openPath ?? t("docs.choose")));
 
   function pick(value: string) {
     isTreeOpen = false;
@@ -127,7 +129,7 @@
   />
 {/snippet}
 
-<div class="documents" class:beside={tree === "beside" && (docs.length > 0 || evidence)} role="region" aria-label="Documents">
+<div class="documents" class:beside={tree === "beside" && (docs.length > 0 || evidence)} role="region" aria-label={t("docs.region")}>
   {#if docs.length > 0 || evidence}
     <header bind:this={header}>
       {#if tree === "popover"}
@@ -138,26 +140,26 @@
         <span class="current" title={title}>{title}</span>
         {#if tree === "sidebar" && evidence}
           <button type="button" class="quiet" onclick={() => pick(showsEvidence ? (openPath ?? "") : EVIDENCE)}>
-            {showsEvidence ? "Back to the document" : label(evidence)}
+            {showsEvidence ? t("docs.backToDocument") : label(evidence)}
           </button>
         {/if}
       {/if}
       {#if showsEvidence && evidence}
         {#if onlyPlace(evidence)}<span class="mark">{onlyPlace(evidence)}</span>{/if}
       {:else if doc}
-        {#if from}<span class="mark from" title={review.docRoot}>From {from}</span>{/if}
-        <span class="mark">{sources[doc.entry.source]}</span>
-        {#if doc.entry.notInMain}<span class="mark warn">Not in main checkout yet</span>{/if}
+        {#if from}<span class="mark from" title={review.docRoot}>{t("docs.from", { name: from })}</span>{/if}
+        <span class="mark">{sourceName(doc.entry.source)}</span>
+        {#if doc.entry.notInMain}<span class="mark warn">{t("docs.notInMain")}</span>{/if}
       {/if}
     </header>
     {#if tree === "popover" && isTreeOpen}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="popover" bind:this={popover} onkeydown={treeKey}>{@render treeOf()}</div>
     {/if}
-    {#if guess && !showsEvidence}<p class="guess" role="note">Latest in this repo, may belong to another lane</p>{/if}
+    {#if guess && !showsEvidence}<p class="guess" role="note">{t("docs.guess")}</p>{/if}
   {/if}
-  {#if tree === "beside" && (docs.length > 0 || evidence)}<nav class="side" aria-label="Documents of the repo">{@render treeOf()}</nav>{/if}
-  {#if review.docsProblem}<p class="problem" role="alert">{review.docsProblem}</p>{/if}
+  {#if tree === "beside" && (docs.length > 0 || evidence)}<nav class="side" aria-label={t("docs.regionOfRepo")}>{@render treeOf()}</nav>{/if}
+  {#if review.docsProblem}<p class="problem" role="alert">{say(review.docsProblem)}</p>{/if}
   {#if showsEvidence && evidence && root !== null && backend}
     {@const at = root}
     {@const ask = backend}
@@ -181,11 +183,11 @@
       />
     {/key}
   {:else if !review.docsAnswered && docs.length === 0}
-    <p class="empty" role="status">Looking for documents…</p>
+    <p class="empty" role="status">{t("docs.looking")}</p>
   {:else if docs.length === 0}
-    {#if !review.docsProblem}<p class="empty">No feature documents in this repo</p>{/if}
+    {#if !review.docsProblem}<p class="empty">{t("docs.none")}</p>{/if}
   {:else if !review.docsProblem && !review.problem}
-    <p class="empty" role="status">Loading…</p>
+    <p class="empty" role="status">{t("docs.loading")}</p>
   {/if}
 </div>
 

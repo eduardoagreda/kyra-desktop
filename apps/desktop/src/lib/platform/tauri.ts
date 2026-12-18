@@ -23,6 +23,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 export const appDefaults = () => call<Defaults>("app_defaults");
 /** The version of this build, `x.y.z`, from tauri.conf.json. */
 export const appVersion = () => getVersion();
+/** Puts the native menu in the language of the interface. */
+export const menuLanguage = (lang: "en" | "es") => call<void>("menu_language", { lang });
 export const sessionCreate = (spec: SpawnSpec) => call<SessionInfo>("session_create", { spec });
 export const sessionList = () => call<SessionInfo[]>("session_list");
 /** Every session the daemon holds, exited ones included, oldest first. */

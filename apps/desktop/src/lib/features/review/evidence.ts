@@ -1,5 +1,6 @@
 // The evidence of a checkout as the screen shows it: what to ask the backend for, and where the author was. No Svelte.
 
+import { language, t } from "../../i18n/language.svelte";
 import type { Evidence, EvidenceItem, EvidenceRun } from "../../platform/review";
 
 /** Asks about the checkout named by `root`. */
@@ -33,15 +34,19 @@ export function placeIn(root: string): EvidencePlace {
 export const runKey = (run: EvidenceRun): string => `${run.place}/${run.name}`;
 
 export const label = ({ sols }: Evidence): string =>
-  sols.length === 0 ? "Evidence" : `Evidence · ${sols.map((sol) => `SOL-${sol}`).join(", ")}`;
+  sols.length === 0 ? t("evidence.label") : t("evidence.labelSols", { sols: sols.map((sol) => `SOL-${sol}`).join(", ") });
 
 /** The captures of a run, with the test each is from, in the order they are shown. */
 export const capturesOf = (run: EvidenceRun): { item: EvidenceItem; title: string | null }[] =>
   run.tests.flatMap(({ title, captures }) => captures.map((item) => ({ item, title })));
 
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
-const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
-export const dayOf = (run: EvidenceRun): string => day.format(run.latestMs);
+const count = (n: number, what: "capture" | "video") => t(n === 1 ? `evidence.${what}.one` : `evidence.${what}.many`, { n });
+const days = new Map<string, Intl.DateTimeFormat>();
+export const dayOf = (run: EvidenceRun): string => {
+  const locale = language() === "es" ? "es" : "en-GB";
+  if (!days.has(locale)) days.set(locale, new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }));
+  return days.get(locale)!.format(run.latestMs);
+};
 
 /** `withPlace`: the runs are from more than one place, so each says its own. */
 export function summary(run: EvidenceRun, withPlace: boolean): string {

@@ -23,7 +23,7 @@ pub const DAEMON_RESTARTED_EVENT: &str = "daemon-restarted";
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .menu(menu::build)
+        .menu(|app| menu::build(app, menu::Lang::En))
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .setup(|app| {
             let handle = app.handle().clone();
@@ -45,6 +45,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            menu::menu_language,
             session::session_create,
             session::session_list,
             session::session_restore,

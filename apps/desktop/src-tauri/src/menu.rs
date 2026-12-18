@@ -85,6 +85,54 @@ pub enum Entry {
     Review,
 }
 
+/// The language of the menu: the one the interface is in.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lang {
+    #[default]
+    En,
+    Es,
+}
+
+/// The title of a submenu of `layout` in `lang`; the app's own keeps its name.
+pub fn title(title: &str, lang: Lang) -> String {
+    match (lang, title) {
+        (Lang::Es, "File") => "Archivo".into(),
+        (Lang::Es, "Edit") => "Edición".into(),
+        (Lang::Es, "View") => "Ver".into(),
+        (Lang::Es, "Window") => "Ventana".into(),
+        _ => title.into(),
+    }
+}
+
+/// The text of an entry in Spanish, or `None` in English: there each item keeps the text it has always had, the
+/// system's own for the standard ones.
+pub fn spanish(entry: Entry, app_name: &str) -> Option<String> {
+    use Entry::*;
+    let text = match entry {
+        About => format!("Acerca de {app_name}"),
+        Settings => "Configuración…".into(),
+        Hide => format!("Ocultar {app_name}"),
+        HideOthers => "Ocultar otros".into(),
+        ShowAll => "Mostrar todo".into(),
+        Quit => format!("Salir de {app_name}"),
+        Undo => "Deshacer".into(),
+        Redo => "Rehacer".into(),
+        Cut => "Cortar".into(),
+        Copy => "Copiar".into(),
+        Paste => "Pegar".into(),
+        SelectAll => "Seleccionar todo".into(),
+        Minimize => "Minimizar".into(),
+        Zoom => "Zoom".into(),
+        Separator => return None,
+        NewTerminal => "Nueva terminal".into(),
+        FocusFolder => "Ir a carpeta".into(),
+        CloseView => "Cerrar".into(),
+        Review => "Revisión".into(),
+    };
+    Some(text)
+}
+
 /// The menu as data: submenu titles and their entries, in order.
 pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
     if cfg!(target_os = "macos") {
@@ -124,68 +172,98 @@ fn mac_layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
     ]
 }
 
-/// Builds `layout` with Tauri's items; needs a running app, so only `layout` is unit-tested.
-pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+/// Builds `layout` with Tauri's items in `lang`; needs a running app, so only `layout` and the texts are unit-tested.
+pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R>> {
     let app_name = app.package_info().name.clone();
+    // English keeps every text it had, the standard items' included; Spanish names each one.
+    let es = |entry: Entry| {
+        (lang == Lang::Es)
+            .then(|| spanish(entry, &app_name))
+            .flatten()
+    };
+    let custom = |entry: Entry, english: String| es(entry).unwrap_or(english);
     let mut menu = MenuBuilder::new(app);
-    for (title, entries) in layout(&app_name) {
-        let mut submenu = SubmenuBuilder::new(app, title);
+    for (name, entries) in layout(&app_name) {
+        let mut submenu = SubmenuBuilder::new(app, title(&name, lang));
         for entry in entries {
-            submenu = match entry {
-                Entry::About => submenu.about(None),
-                Entry::Settings => submenu.item(
-                    &MenuItemBuilder::with_id(OPEN_SETTINGS_ID, "Settings…")
+            submenu = match (entry, es(entry)) {
+                (Entry::About, Some(text)) => submenu.about_with_text(text, None),
+                (Entry::About, None) => submenu.about(None),
+                (Entry::Settings, _) => submenu.item(
+                    &MenuItemBuilder::with_id(OPEN_SETTINGS_ID, custom(entry, "Settings…".into()))
                         .accelerator(OPEN_SETTINGS_ACCELERATOR)
                         .build(app)?,
                 ),
-                Entry::Hide => submenu.hide(),
-                Entry::HideOthers => submenu.hide_others(),
-                Entry::ShowAll => submenu.show_all(),
-                Entry::Quit => submenu.item(
-                    &MenuItemBuilder::with_id(QUIT_REQUESTED_ID, format!("Quit {app_name}"))
-                        .accelerator(QUIT_ACCELERATOR)
-                        .build(app)?,
+                (Entry::Hide, Some(text)) => submenu.hide_with_text(text),
+                (Entry::Hide, None) => submenu.hide(),
+                (Entry::HideOthers, Some(text)) => submenu.hide_others_with_text(text),
+                (Entry::HideOthers, None) => submenu.hide_others(),
+                (Entry::ShowAll, Some(text)) => submenu.show_all_with_text(text),
+                (Entry::ShowAll, None) => submenu.show_all(),
+                (Entry::Quit, _) => submenu.item(
+                    &MenuItemBuilder::with_id(
+                        QUIT_REQUESTED_ID,
+                        custom(entry, format!("Quit {app_name}")),
+                    )
+                    .accelerator(QUIT_ACCELERATOR)
+                    .build(app)?,
                 ),
-                Entry::Undo => submenu.undo(),
-                Entry::Redo => submenu.redo(),
-                Entry::Cut => submenu.cut(),
+                (Entry::Undo, Some(text)) => submenu.undo_with_text(text),
+                (Entry::Undo, None) => submenu.undo(),
+                (Entry::Redo, Some(text)) => submenu.redo_with_text(text),
+                (Entry::Redo, None) => submenu.redo(),
+                (Entry::Cut, Some(text)) => submenu.cut_with_text(text),
+                (Entry::Cut, None) => submenu.cut(),
                 #[cfg(target_os = "macos")]
-                Entry::Copy => submenu.copy(),
+                (Entry::Copy, Some(text)) => submenu.copy_with_text(text),
                 #[cfg(target_os = "macos")]
-                Entry::Paste => submenu.paste(),
+                (Entry::Copy, None) => submenu.copy(),
+                #[cfg(target_os = "macos")]
+                (Entry::Paste, Some(text)) => submenu.paste_with_text(text),
+                #[cfg(target_os = "macos")]
+                (Entry::Paste, None) => submenu.paste(),
                 #[cfg(not(target_os = "macos"))]
-                Entry::Copy => submenu.item(
-                    &MenuItemBuilder::with_id(COPY_ID, "Copy")
+                (Entry::Copy, _) => submenu.item(
+                    &MenuItemBuilder::with_id(COPY_ID, custom(entry, "Copy".into()))
                         .accelerator(shortcut!("C"))
                         .build(app)?,
                 ),
                 #[cfg(not(target_os = "macos"))]
-                Entry::Paste => submenu.item(
-                    &MenuItemBuilder::with_id(PASTE_ID, "Paste")
+                (Entry::Paste, _) => submenu.item(
+                    &MenuItemBuilder::with_id(PASTE_ID, custom(entry, "Paste".into()))
                         .accelerator(shortcut!("V"))
                         .build(app)?,
                 ),
-                Entry::SelectAll => submenu.select_all(),
-                Entry::Minimize => submenu.minimize(),
-                Entry::Zoom => submenu.maximize(),
-                Entry::Separator => submenu.separator(),
-                Entry::NewTerminal => submenu.item(
-                    &MenuItemBuilder::with_id(NEW_TERMINAL_ID, "New Terminal")
-                        .accelerator(NEW_TERMINAL_ACCELERATOR)
-                        .build(app)?,
+                (Entry::SelectAll, Some(text)) => submenu.select_all_with_text(text),
+                (Entry::SelectAll, None) => submenu.select_all(),
+                (Entry::Minimize, Some(text)) => submenu.minimize_with_text(text),
+                (Entry::Minimize, None) => submenu.minimize(),
+                (Entry::Zoom, Some(text)) => submenu.maximize_with_text(text),
+                (Entry::Zoom, None) => submenu.maximize(),
+                (Entry::Separator, _) => submenu.separator(),
+                (Entry::NewTerminal, _) => submenu.item(
+                    &MenuItemBuilder::with_id(
+                        NEW_TERMINAL_ID,
+                        custom(entry, "New Terminal".into()),
+                    )
+                    .accelerator(NEW_TERMINAL_ACCELERATOR)
+                    .build(app)?,
                 ),
-                Entry::FocusFolder => submenu.item(
-                    &MenuItemBuilder::with_id(FOCUS_FOLDER_ID, "Go to Folder")
-                        .accelerator(FOCUS_FOLDER_ACCELERATOR)
-                        .build(app)?,
+                (Entry::FocusFolder, _) => submenu.item(
+                    &MenuItemBuilder::with_id(
+                        FOCUS_FOLDER_ID,
+                        custom(entry, "Go to Folder".into()),
+                    )
+                    .accelerator(FOCUS_FOLDER_ACCELERATOR)
+                    .build(app)?,
                 ),
-                Entry::CloseView => submenu.item(
-                    &MenuItemBuilder::with_id(CLOSE_VIEW_ID, "Close")
+                (Entry::CloseView, _) => submenu.item(
+                    &MenuItemBuilder::with_id(CLOSE_VIEW_ID, custom(entry, "Close".into()))
                         .accelerator(CLOSE_VIEW_ACCELERATOR)
                         .build(app)?,
                 ),
-                Entry::Review => submenu.item(
-                    &MenuItemBuilder::with_id(TOGGLE_REVIEW_ID, "Review")
+                (Entry::Review, _) => submenu.item(
+                    &MenuItemBuilder::with_id(TOGGLE_REVIEW_ID, custom(entry, "Review".into()))
                         .accelerator(TOGGLE_REVIEW_ACCELERATOR)
                         .build(app)?,
                 ),
@@ -194,6 +272,15 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         menu = menu.item(&submenu.build()?);
     }
     menu.build()
+}
+
+/// Puts the menu in `lang`, when the interface changes language.
+#[tauri::command]
+pub fn menu_language(app: AppHandle, lang: Lang) -> Result<(), String> {
+    let menu = build(&app, lang).map_err(|error| error.to_string())?;
+    app.set_menu(menu)
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 /// The frontend event a menu item forwards to; `None` for the items handled natively.
@@ -383,6 +470,35 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn in_spanish_every_title_and_item_has_its_text_and_english_keeps_its_own() {
+        for (name, entries) in mac_layout("Kyra").into_iter().chain(linux_layout("Kyra")) {
+            assert_eq!(title(&name, Lang::En), name);
+            for entry in entries {
+                assert_eq!(
+                    spanish(entry, "Kyra").is_none(),
+                    entry == Entry::Separator,
+                    "{entry:?}"
+                );
+            }
+        }
+        let titles: Vec<String> = mac_layout("Kyra")
+            .iter()
+            .map(|(name, _)| title(name, Lang::Es))
+            .collect();
+        assert_eq!(titles, ["Kyra", "Archivo", "Edición", "Ver", "Ventana"]);
+        assert_eq!(
+            spanish(Entry::Settings, "Kyra").as_deref(),
+            Some("Configuración…")
+        );
+        assert_eq!(
+            spanish(Entry::Quit, "Kyra").as_deref(),
+            Some("Salir de Kyra")
+        );
+        let lang: Lang = serde_json::from_str(r#""es""#).expect("es");
+        assert_eq!(lang, Lang::Es);
     }
 
     #[test]
