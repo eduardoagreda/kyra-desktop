@@ -112,7 +112,7 @@ impl<'de> Deserialize<'de> for Preferences {
 }
 
 /// Below it the text over a busy desktop is hard to read.
-pub const MIN_OPACITY: u8 = 50;
+pub const MIN_OPACITY: u8 = 30;
 
 /// Beyond any screen: a larger number is a damaged field, not a choice.
 const MAX_STRIP_PX: u32 = 10_000;

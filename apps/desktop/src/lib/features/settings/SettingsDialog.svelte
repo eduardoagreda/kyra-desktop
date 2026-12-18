@@ -76,7 +76,7 @@
       Window opacity
       <input
         type="range"
-        min="50"
+        min="30"
         max="100"
         step="5"
         value={preferences.windowOpacity}
