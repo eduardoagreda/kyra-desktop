@@ -45,9 +45,11 @@
     worktreeMemoryLoad,
     worktreeMemorySave,
     glassWindow,
+    menuLanguage,
   } from "../../platform/tauri";
   import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
   import type { Preferences } from "../../platform/protocol";
+  import { t } from "../../i18n/language.svelte";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
   import LostPane from "../lanes/LostPane.svelte";
@@ -60,6 +62,7 @@
   import changelogEn from "../../../../../../CHANGELOG.md?raw";
   import changelogEs from "../../../../../../CHANGELOG.es.md?raw";
   import { language, setLanguage } from "../../i18n/language.svelte";
+  import { say } from "../review/files";
   import { hasCode, wholeLabel } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import type { Pane } from "../review/layout";
@@ -253,7 +256,7 @@
   function changePreferences(patch: Partial<Preferences>) {
     prefs = { ...prefs, ...patch };
     if (patch.language) setLanguage(patch.language);
-    preferences.update(patch).catch((cause) => toasts.push(`saving the settings: ${cause instanceof Error ? cause.message : String(cause)}`));
+    preferences.update(patch).catch((cause) => toasts.push(t("workspace.error.saveSettings", { error: cause instanceof Error ? cause.message : String(cause) })));
   }
   /** Counts the documents picked in the tree of the left column. */
   let docsPicked = $state(0);
@@ -293,6 +296,10 @@
     news = null;
     void recoverTerminalFocus();
   }
+  // The native menu speaks the language on screen too.
+  $effect(() => {
+    menuLanguage(language()).catch((cause) => console.error("the menu's language failed", cause));
+  });
   let settingsOpen = $state(false);
   function openSettings() {
     if (closeDialog === null && quitDialog === null) settingsOpen = true;
@@ -312,7 +319,7 @@
   });
   const titleOf = (sessionId: string) => {
     const lane = lanes.find((l) => l.id === sessionId);
-    return lane ? laneTitle(lane, home) : "terminal";
+    return lane ? laneTitle(lane, home) : t("workspace.terminalFallback");
   };
   const shown = $derived(current.view.shown);
   const sol = $derived.by(() => {
@@ -428,7 +435,7 @@
         setLanguage(loaded.language);
         void showNews(loaded.seenVersion);
       },
-      (cause) => toasts.push(`reading the settings: ${cause instanceof Error ? cause.message : String(cause)}`),
+      (cause) => toasts.push(t("workspace.error.readSettings", { error: cause instanceof Error ? cause.message : String(cause) })),
     );
     void following.start();
     workspace.restore();
@@ -458,29 +465,29 @@
       settingsOpen = false;
       void quit.requested();
     }).catch((cause) => {
-      toasts.push(`listening for Cmd+Q: ${cause instanceof Error ? cause.message : String(cause)}`);
+      toasts.push(t("workspace.error.cmdQ", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopNewTerminalListening = onNewTerminal(() => {
       if (shell) void workspace.newTerminalHere(shell, folder);
     }).catch((cause) => {
-      toasts.push(`listening for Cmd+T: ${cause instanceof Error ? cause.message : String(cause)}`);
+      toasts.push(t("workspace.error.cmdT", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopFocusFolderListening = onFocusFolder(() => folderInput.focusField()).catch((cause) => {
-      toasts.push(`listening for Cmd+L: ${cause instanceof Error ? cause.message : String(cause)}`);
+      toasts.push(t("workspace.error.cmdL", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
-      toasts.push(`listening for Cmd+D: ${cause instanceof Error ? cause.message : String(cause)}`);
+      toasts.push(t("workspace.error.cmdD", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopSettingsListening = onOpenSettings(openSettings).catch((cause) => {
-      toasts.push(`listening for Cmd+,: ${cause instanceof Error ? cause.message : String(cause)}`);
+      toasts.push(t("workspace.error.cmdComma", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
-      toasts.push(`listening for session service restarts: ${cause instanceof Error ? cause.message : String(cause)}`);
+      toasts.push(t("workspace.error.restart", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     return () => {
@@ -509,10 +516,10 @@
         workspace.newTerminal(shell, folder);
       }}
     >
-      <FolderInput bind:this={folderInput} bind:value={folder} fetch={folderSuggestions} label="Folder for the new terminal" {home} />
-      <button type="submit" disabled={!shell || !folder}>New terminal</button>
+      <FolderInput bind:this={folderInput} bind:value={folder} fetch={folderSuggestions} label={t("workspace.folder.label")} {home} />
+      <button type="submit" disabled={!shell || !folder}>{t("workspace.newTerminal")}</button>
     </form>
-    <h2 class="heading">Terminals</h2>
+    <h2 class="heading">{t("workspace.terminals")}</h2>
     <LaneList {lanes} {home} shownId={shown} {reviewing} {shows} showsAs={prefs.laneShows} onSelect={selectLane} onClose={closeLane} />
     <WorktreePicker
       {picker}
@@ -527,8 +534,8 @@
     />
     {#if sol}<SolCode {sol} reviewing={space.area?.root ?? null} onPick={goToCode} />{/if}
     {#if columnDocs}
-      <section class="column-docs" aria-label="Documents of the lane">
-        <h2>Documents</h2>
+      <section class="column-docs" aria-label={t("workspace.documents.label")}>
+        <h2>{t("workspace.documents")}</h2>
         <DocTree
           docs={columnDocs.docs}
           openPath={columnDocs.doc?.entry.path ?? null}
@@ -595,12 +602,12 @@
             {/key}
           {/if}
         {:else}
-          <p class="empty">Open a terminal, or pick a session from the list.</p>
+          <p class="empty">{t("workspace.empty")}</p>
         {/each}
       {/snippet}
     </Stage>
     <!-- Always there: a screen reader only tells what changes in it. -->
-    <div class="notice" role="status">{#if space.notice}<p>{space.notice}</p>{/if}</div>
+    <div class="notice" role="status">{#if space.notice}<p>{say(space.notice)}</p>{/if}</div>
   </section>
 </div>
 

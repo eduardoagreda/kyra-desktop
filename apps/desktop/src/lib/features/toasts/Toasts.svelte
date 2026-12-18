@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Toast } from "./toasts";
+  import { t } from "../../i18n/language.svelte";
 
   let {
     toasts,
@@ -8,11 +9,11 @@
   }: { toasts: Toast[]; onDismiss: (id: number) => void; onHover: (id: number, on: boolean) => void } = $props();
 </script>
 
-<ol class="toasts" aria-label="Notifications">
+<ol class="toasts" aria-label={t("toasts.label")}>
   {#each toasts as toast (toast.id)}
     <li role="alert" onmouseenter={() => onHover(toast.id, true)} onmouseleave={() => onHover(toast.id, false)}>
       <span class="message">{toast.message}</span>
-      <button aria-label="Dismiss" title="Dismiss" onclick={() => onDismiss(toast.id)}>×</button>
+      <button aria-label={t("toasts.dismiss")} title={t("toasts.dismiss")} onclick={() => onDismiss(toast.id)}>×</button>
     </li>
   {/each}
 </ol>
