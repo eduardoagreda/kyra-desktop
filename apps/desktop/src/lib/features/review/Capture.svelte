@@ -1,5 +1,6 @@
 <!-- A capture that is read when it comes near and let go when it leaves: a run can have a hundred of them. -->
 <script lang="ts">
+  import { t } from "../../i18n/language.svelte";
   let { name, load }: { name: string; load: () => Promise<string | null> } = $props();
 
   let shown = $state.raw<{ url: string | null } | null>(null);
@@ -36,7 +37,7 @@
 </script>
 
 <span class="capture" bind:this={holder}>
-  {#if shown?.url}<img src={shown.url} alt={name} />{:else if shown}<span class="none">Cannot be shown</span>{/if}
+  {#if shown?.url}<img src={shown.url} alt={name} />{:else if shown}<span class="none">{t("evidence.cannotShow")}</span>{/if}
 </span>
 
 <style>

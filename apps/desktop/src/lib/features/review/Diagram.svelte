@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { untrack } from "svelte";
+  import { t } from "../../i18n/language.svelte";
   import { terminalFont } from "../../platform/theme";
   import { renderMermaid } from "./mermaid";
 
@@ -47,10 +48,10 @@
 <div class="block diagram" class:changed>
   {#if result && "svg" in result}
     <!-- Mermaid sanitises its own output in strict mode. -->
-    <div class="svg" role="img" aria-label="Diagram">{@html result.svg}</div>
+    <div class="svg" role="img" aria-label={t("docs.diagram")}>{@html result.svg}</div>
   {:else}
     <pre style:font-family={terminalFont.fontFamily}><code>{source}</code></pre>
-    {#if result}<p class="problem" role="alert">This diagram could not be drawn: {result.error}</p>{/if}
+    {#if result}<p class="problem" role="alert">{t("docs.diagramFailed", { error: result.error })}</p>{/if}
   {/if}
 </div>
 
