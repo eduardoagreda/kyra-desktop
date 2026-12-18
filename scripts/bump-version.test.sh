@@ -40,22 +40,32 @@ IFS=. read -r major minor patch <<<"$current"
 next_patch="$major.$minor.$((patch + 1))"
 next_minor="$major.$((minor + 1)).0"
 
+# Puts a "## <version>" section on top of the copy's CHANGELOG.md.
+with_section() { # dir, version
+  printf '# Changelog\n\n## %s\n\nNews.\n\n' "$2" > "$1/CHANGELOG.new"
+  tail -n +2 "$1/CHANGELOG.md" >> "$1/CHANGELOG.new" && mv "$1/CHANGELOG.new" "$1/CHANGELOG.md"
+}
+
 dir="$(fresh)"
 before="$(count "$dir" "$current")"
-check "a new middle number without its news is refused" bash -c "! KYRA_BUMP_SKIP_LOCK=1 bash '$dir/scripts/bump-version.sh' $next_minor >/dev/null 2>&1"
+check "a new middle number without its section is refused" bash -c "! KYRA_BUMP_SKIP_LOCK=1 bash '$dir/scripts/bump-version.sh' $next_minor >/dev/null 2>&1"
 check "and leaves every file as it was" test "$(count "$dir" "$current")" = "$before"
+check "a new last number without its section is refused too" bash -c "! KYRA_BUMP_SKIP_LOCK=1 bash '$dir/scripts/bump-version.sh' $next_patch >/dev/null 2>&1"
+check "and leaves every file as it was too" test "$(count "$dir" "$current")" = "$before"
 check "a version that is not x.y.z is refused" bash -c "! bash '$dir/scripts/bump-version.sh' 1.0 >/dev/null 2>&1"
+rm -rf "$dir"
 
-check "a new last number needs no new news" bump "$dir" "$next_patch"
-check "and is written in all nine places" test "$(count "$dir" "$next_patch")" = "9"
+dir="$(fresh)"
+with_section "$dir" "$next_patch"
+check "a new last number with its section is written" bump "$dir" "$next_patch"
+check "in all nine places" test "$(count "$dir" "$next_patch")" = "9"
 check "with the old one left nowhere" test "$(count "$dir" "$current")" = "0"
 rm -rf "$dir"
 
 dir="$(fresh)"
-printf '# Changelog\n\n## %s\n\nNews.\n\n' "$next_minor" > "$dir/CHANGELOG.new"
-tail -n +2 "$dir/CHANGELOG.md" >> "$dir/CHANGELOG.new" && mv "$dir/CHANGELOG.new" "$dir/CHANGELOG.md"
-check "a new middle number with its news is written" bump "$dir" "$next_minor"
-check "in all nine places" test "$(count "$dir" "$next_minor")" = "9"
+with_section "$dir" "$next_minor"
+check "a new middle number with its section is written" bump "$dir" "$next_minor"
+check "in all nine places, too" test "$(count "$dir" "$next_minor")" = "9"
 check "and the PKGBUILD's pkgver() follows it" grep -q "printf '$next_minor.r" "$dir/packaging/arch/PKGBUILD"
 rm -rf "$dir"
 
