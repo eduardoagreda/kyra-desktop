@@ -36,6 +36,7 @@ describe("preferences", () => {
       docTree: "popover",
       laneShows: "icons",
       windowOpacity: 100,
+      seenVersion: null,
     });
   });
 

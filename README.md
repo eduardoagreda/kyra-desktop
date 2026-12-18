@@ -92,6 +92,18 @@ pnpm check               # types, in apps/desktop
 cargo test --workspace   # Rust, at the root
 ```
 
+### A new version
+
+Write what changed in a new section of [`CHANGELOG.md`](CHANGELOG.md), then set the version everywhere at once:
+
+```sh
+scripts/bump-version.sh 0.3.0      # refuses a new middle or first number without its "## 0.3.0" section
+bash scripts/bump-version.test.sh  # the script's own tests
+```
+
+When the middle or the first number changes, Kyra shows that section once, the first time it opens; when versions
+were skipped, it shows all of them since the one last opened. A change of the last number alone shows nothing.
+
 ## How it is built
 
 Tauri 2 and Rust, with Svelte 5, TypeScript and xterm.js for the interface.

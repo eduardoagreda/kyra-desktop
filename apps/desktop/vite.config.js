@@ -26,6 +26,8 @@ export default defineConfig(() => ({
           port: 1421,
         }
       : undefined,
+    // CHANGELOG.md lives at the root of the repository, two folders up; the app imports it as text.
+    fs: { allow: [".", "../../CHANGELOG.md"] },
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
