@@ -68,6 +68,9 @@ export type DocTree = "popover" | "beside" | "sidebar";
 /** How a lane says what it shows: small icons beside its name, or a line of icons with their names. */
 export type LaneShows = "icons" | "line";
 
+/** The language of the interface: the system's, or one chosen in Settings. */
+export type LanguageChoice = "system" | "en" | "es";
+
 /** What Cmd+Q does and how the review is laid out, from the app's own preferences file. */
 export type Preferences = {
   confirmQuit: boolean;
@@ -83,4 +86,5 @@ export type Preferences = {
   windowOpacity: number;
   /** The version whose news the author last saw, `x.y.z`; null before the first run. */
   seenVersion: string | null;
+  language: LanguageChoice;
 };

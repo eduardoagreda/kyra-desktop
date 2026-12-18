@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import type { Preferences } from "../../platform/protocol";
   import { dialogKeydown } from "../dialog/keys";
+  import { t } from "../../i18n/language.svelte";
 
   let {
     preferences,
@@ -32,9 +33,18 @@
     tabindex="-1"
     bind:this={dialog}
   >
-    <h2 id="settings-title">Settings</h2>
+    <h2 id="settings-title">{t("settings.title")}</h2>
     <fieldset>
-      <legend>Review layout</legend>
+      <legend>{t("settings.language")}</legend>
+      {#each [["system", t("settings.language.system")], ["en", t("settings.language.en")], ["es", t("settings.language.es")]] as const as [value, text] (value)}
+        <label>
+          <input type="radio" name="language" checked={preferences.language === value} onchange={() => onChange({ language: value })} />
+          {text}
+        </label>
+      {/each}
+    </fieldset>
+    <fieldset>
+      <legend>{t("settings.reviewLayout")}</legend>
       <label>
         <input
           type="radio"
@@ -42,7 +52,7 @@
           checked={preferences.reviewLayout === "side-by-side"}
           onchange={() => onChange({ reviewLayout: "side-by-side" })}
         />
-        Side by side
+        {t("settings.reviewLayout.sideBySide")}
       </label>
       <label>
         <input
@@ -51,12 +61,12 @@
           checked={preferences.reviewLayout === "one-at-a-time"}
           onchange={() => onChange({ reviewLayout: "one-at-a-time" })}
         />
-        One at a time
+        {t("settings.reviewLayout.oneAtATime")}
       </label>
     </fieldset>
     <fieldset>
-      <legend>Tree of documents</legend>
-      {#each [["popover", "Over the document, when its name is clicked"], ["beside", "Beside the document"], ["sidebar", "In the left column"]] as const as [value, text] (value)}
+      <legend>{t("settings.docTree")}</legend>
+      {#each [["popover", t("settings.docTree.popover")], ["beside", t("settings.docTree.beside")], ["sidebar", t("settings.docTree.sidebar")]] as const as [value, text] (value)}
         <label>
           <input type="radio" name="doc-tree" checked={preferences.docTree === value} onchange={() => onChange({ docTree: value })} />
           {text}
@@ -64,8 +74,8 @@
       {/each}
     </fieldset>
     <fieldset>
-      <legend>What each lane shows</legend>
-      {#each [["icons", "Icons beside its name"], ["line", "A line with icons and names"]] as const as [value, text] (value)}
+      <legend>{t("settings.laneShows")}</legend>
+      {#each [["icons", t("settings.laneShows.icons")], ["line", t("settings.laneShows.line")]] as const as [value, text] (value)}
         <label>
           <input type="radio" name="lane-shows" checked={preferences.laneShows === value} onchange={() => onChange({ laneShows: value })} />
           {text}
@@ -73,7 +83,7 @@
       {/each}
     </fieldset>
     <label class="opacity">
-      Window opacity
+      {t("settings.windowOpacity")}
       <input
         type="range"
         min="30"
@@ -86,14 +96,14 @@
     </label>
     <label>
       <input type="checkbox" checked={preferences.confirmQuit} onchange={(e) => onChange({ confirmQuit: e.currentTarget.checked })} />
-      Ask before quitting
+      {t("settings.confirmQuit")}
     </label>
     <label>
       <input type="checkbox" checked={preferences.stopAgents} onchange={(e) => onChange({ stopAgents: e.currentTarget.checked })} />
-      Stop agents when quitting
+      {t("settings.stopAgents")}
     </label>
     <div class="buttons">
-      <button type="button" class="primary" onclick={onClose}>Done</button>
+      <button type="button" class="primary" onclick={onClose}>{t("dialog.done")}</button>
     </div>
   </div>
 </div>
