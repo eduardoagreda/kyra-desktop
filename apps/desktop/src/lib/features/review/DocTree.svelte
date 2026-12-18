@@ -1,6 +1,7 @@
 <!-- The documents of a lane as a tree of their folders. The folders of the open document are open; the rest are opened
      by the author. Where it is shown is the author's choice: over the document, beside it, or in the left column. -->
 <script lang="ts">
+  import { t } from "../../i18n/language.svelte";
   import type { DocEntry } from "../../platform/review";
   import { buildTree, foldersOf, type DocNode } from "./doctree";
 
@@ -62,7 +63,7 @@
           data-path={node.path}
           onclick={() => onPick(node.path)}
         >
-          {#if unseen.has(node.path)}<span class="dot" aria-label="changed">●</span>{/if}
+          {#if unseen.has(node.path)}<span class="dot" aria-label={t("docs.changed")}>●</span>{/if}
           <span class="name">{node.name}</span>
           {#if ofLane.has(node.path)}<span class="tag">SOL</span>{/if}
         </button>
@@ -71,7 +72,7 @@
   {/each}
 {/snippet}
 
-<ul class="tree" aria-label="Documents">
+<ul class="tree" aria-label={t("docs.region")}>
   {#if evidence}
     <li>
       <button type="button" class="doc proof" class:open={showsEvidence} aria-current={showsEvidence ? "true" : undefined} style:--depth={0} onclick={onEvidence}>

@@ -4,6 +4,7 @@
 
 import MarkdownIt from "markdown-it";
 import type { Token } from "markdown-it";
+import { t } from "../../i18n/language.svelte";
 
 export type Block = {
   /** One top-level block: a paragraph, a heading, a list, a table, a fence... */
@@ -169,9 +170,10 @@ export function samePlace(before: Block[], after: Block[], index: number): numbe
 
 /** What is said while the text is there and some of its pictures are not; null when none is missing. */
 export function pendingText(diagrams: number, images: number): string | null {
-  const count = (n: number, name: string) => (n === 0 ? [] : [`${n} ${name}${n === 1 ? "" : "s"}`]);
+  const count = (n: number, name: "diagram" | "image") =>
+    n === 0 ? [] : [t(n === 1 ? `docs.pending.${name}.one` : `docs.pending.${name}.many`, { n })];
   const parts = [...count(diagrams, "diagram"), ...count(images, "image")];
-  return parts.length === 0 ? null : `Drawing ${parts.join(" and ")}…`;
+  return parts.length === 0 ? null : t("docs.pending", { parts: parts.join(t("docs.pending.and")) });
 }
 
 /** `path` joined to `base`, without `.` and `..`; null when it climbs out of the checkout. */
