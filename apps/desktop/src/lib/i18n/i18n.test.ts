@@ -27,6 +27,11 @@ describe("translate", () => {
     expect(translate("es", "whatsNew.title", { version: "0.3.0" })).toBe("Novedades de Kyra 0.3.0");
   });
 
+  it("names each language in the language on screen", () => {
+    expect([translate("es", "settings.language.en"), translate("es", "settings.language.es")]).toEqual(["Inglés", "Español"]);
+    expect([translate("en", "settings.language.en"), translate("en", "settings.language.es")]).toEqual(["English", "Spanish"]);
+  });
+
   it("leaves a value that was not given as it is written, so a mistake shows", () => {
     expect(translate("en", "whatsNew.title")).toBe("What's new in Kyra {version}");
   });
