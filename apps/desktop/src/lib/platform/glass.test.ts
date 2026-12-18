@@ -19,7 +19,7 @@ test("below 100% the surfaces let the desktop through and the glass comes on", a
   expect(root.style.getPropertyValue("--k-canvas")).toBe(withAlpha(palette.canvas, 70));
   expect(root.style.getPropertyValue("--k-surface")).toBe(withAlpha(palette.surface, 70));
   expect(calls).toEqual(["glass"]);
-  expect(terminalBackground(70)).toBe(withAlpha(palette.canvas, 70));
+  expect(terminalBackground(60)).toBe(`${palette.canvas}99`);
 });
 
 test("at 100% the window is as it always was", async () => {

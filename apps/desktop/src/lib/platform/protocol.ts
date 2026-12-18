@@ -79,6 +79,6 @@ export type Preferences = {
   terminalStripPx: number;
   docTree: DocTree;
   laneShows: LaneShows;
-  /** How opaque the window is, in percent, from 50 to 100: below 100 the desktop shows through. */
+  /** How opaque the window is, in percent, from 30 to 100: below 100 the desktop shows through. */
   windowOpacity: number;
 };

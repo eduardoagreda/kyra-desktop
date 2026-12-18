@@ -17,8 +17,12 @@ export type GlassWindow = {
   clear: () => Promise<void>;
 };
 
+/** `#17161f` at 60% → `#17161f99`: the only form with alpha that xterm reads; any other it paints black. */
+export const hexWithAlpha = (hex: string, opacity: number) =>
+  `${hex}${Math.round((opacity / 100) * 255).toString(16).padStart(2, "0")}`;
+
 /** The terminal's background at that opacity; its own canvas must allow transparency below 100%. */
-export const terminalBackground = (opacity: number) => (opacity >= 100 ? palette.canvas : withAlpha(palette.canvas, opacity));
+export const terminalBackground = (opacity: number) => (opacity >= 100 ? palette.canvas : hexWithAlpha(palette.canvas, opacity));
 
 /** Paints the surfaces at `opacity` and turns the window's glass on below 100%, off at 100%. */
 export async function applyGlass(opacity: number, root: HTMLElement, window: GlassWindow): Promise<void> {
