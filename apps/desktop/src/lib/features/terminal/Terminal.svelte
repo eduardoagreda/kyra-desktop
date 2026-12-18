@@ -132,6 +132,10 @@
     overflow: clip;
     background: var(--k-canvas);
   }
+  /* xterm paints its scroll area black whatever the theme; through glass the surface above must show instead. */
+  .screen :global(.xterm .xterm-viewport) {
+    background-color: transparent;
+  }
   .screen {
     height: 100%;
     padding: 4px;
