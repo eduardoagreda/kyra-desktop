@@ -2,6 +2,7 @@
 // injected, so every action is testable; the Svelte component only renders `state()` and forwards clicks.
 
 import { CommandRefused } from "../../platform/errors";
+import { t } from "../../i18n/language.svelte";
 import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
 import { initialLanes, lanesReducer, type LaneEvent, type LanesState } from "../lanes/lanes";
 import { initialView, viewReducer, type ViewEvent, type ViewState } from "./view";
@@ -31,6 +32,7 @@ export type WorkspaceState = { lanes: LanesState; view: ViewState };
 /** Registers the Cmd+W handler; resolves to the function that unregisters it. */
 export type CloseListener = (handler: () => void) => Promise<() => void>;
 
+type ErrorKey = `workspace.error.${"lost" | "remove" | "close" | "create" | "restore" | "list" | "defaults" | "cmdW"}`;
 const describe = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
 export function createWorkspace(
@@ -80,15 +82,15 @@ export function createWorkspace(
   }
   const view = (ev: ViewEvent) => set({ ...state, view: viewReducer(state.view, ev) });
   // A refusal is already worded for the user; anything else says what was being done.
-  const fail = (what: string) => (cause: unknown) =>
-    notify(cause instanceof CommandRefused ? cause.message : `${what}: ${describe(cause)}`);
+  const fail = (key: ErrorKey) => (cause: unknown) =>
+    notify(cause instanceof CommandRefused ? cause.message : t(key, { error: describe(cause) }));
 
   /** The lost ones the app keeps come back as lanes that only show what was; said once if they cannot be read. */
   async function bringBackLost() {
     try {
       lanes({ kind: "lostListed", sessions: await backend.lost() });
     } catch (cause) {
-      fail("reading the lost terminals")(cause);
+      fail("workspace.error.lost")(cause);
     }
   }
 
@@ -103,7 +105,7 @@ export function createWorkspace(
         view: viewReducer(state.view, { kind: "forgotten", sessionId }),
       });
     } catch (cause) {
-      fail("removing the session")(cause);
+      fail("workspace.error.remove")(cause);
     }
   }
 
@@ -123,7 +125,7 @@ export function createWorkspace(
       // The listing already ended the lane, and `set` forgets it while it is closing.
       if (ended) return;
       closing.delete(sessionId);
-      fail("closing the terminal")(cause);
+      fail("workspace.error.close")(cause);
     }
   }
 
@@ -139,7 +141,7 @@ export function createWorkspace(
       lanes({ kind: "created", info });
       view({ kind: "show", sessionId: info.id });
     } catch (cause) {
-      fail("creating the terminal")(cause);
+      fail("workspace.error.create")(cause);
     }
   }
 
@@ -153,7 +155,7 @@ export function createWorkspace(
         const running = sessions.filter((info) => info.status === "Running").map((info) => info.id);
         view({ kind: "restored", runningIds: running });
       } catch (cause) {
-        fail("restoring sessions")(cause);
+        fail("workspace.error.restore")(cause);
         return;
       }
       await bringBackLost();
@@ -163,7 +165,7 @@ export function createWorkspace(
       try {
         await listed(backend.list);
       } catch (cause) {
-        fail("listing sessions")(cause);
+        fail("workspace.error.list")(cause);
       }
     },
 
@@ -173,7 +175,7 @@ export function createWorkspace(
         await listed(backend.list);
         pollFailed = false;
       } catch (cause) {
-        if (!pollFailed) fail("listing sessions")(cause);
+        if (!pollFailed) fail("workspace.error.list")(cause);
         pollFailed = true;
       }
     },
@@ -232,7 +234,7 @@ export function createWorkspace(
       try {
         sessions = await listed(backend.list);
       } catch (cause) {
-        fail("listing sessions")(cause);
+        fail("workspace.error.list")(cause);
         return;
       }
       const live = new Set(sessions.map((info) => info.id));
@@ -242,8 +244,7 @@ export function createWorkspace(
       if (ids.length === 0) return bringBackLost();
       lanes({ kind: "lost", ids });
       await bringBackLost();
-      const lost = ids.length === 1 ? "1 terminal from before was lost" : `${ids.length} terminals from before were lost`;
-      notify(`Kyra's session service restarted. ${lost}.`, { sticky: true });
+      notify(ids.length === 1 ? t("workspace.lostOne") : t("workspace.lostMany", { count: ids.length }), { sticky: true });
     },
 
     /** The confirmed close of a running lane. */
@@ -256,7 +257,7 @@ export function createWorkspace(
       try {
         return await backend.defaults();
       } catch (cause) {
-        fail("reading the shell and home folder")(cause);
+        fail("workspace.error.defaults")(cause);
         return null;
       }
     },
@@ -268,7 +269,7 @@ export function createWorkspace(
           if (state.view.shown !== null) onClose(state.view.shown);
         });
       } catch (cause) {
-        fail("listening for Cmd+W")(cause);
+        fail("workspace.error.cmdW")(cause);
         return () => {};
       }
     },

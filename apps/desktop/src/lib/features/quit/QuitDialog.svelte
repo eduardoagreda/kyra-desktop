@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import type { AgentInfo } from "../../platform/protocol";
   import { dialogKeydown } from "../dialog/keys";
+  import { t } from "../../i18n/language.svelte";
   import { agentLine, stopLabel, type QuitChoice } from "./quit";
 
   let {
@@ -40,9 +41,9 @@
     tabindex="-1"
     bind:this={dialog}
   >
-    <h2 id="quit-title">Quit Kyra?</h2>
+    <h2 id="quit-title">{t("quit.title")}</h2>
     <p id="quit-text">
-      The window closes. Your terminals keep running in the background and will be here when you reopen Kyra.
+      {t("quit.text")}
     </p>
     {#if agents.length > 0}
       <label><input type="checkbox" bind:checked={stopAgents} /> {stopLabel(agents)}</label>
@@ -52,10 +53,10 @@
         {/each}
       </ul>
     {/if}
-    <label><input type="checkbox" bind:checked={dontAsk} /> Don't ask again</label>
+    <label><input type="checkbox" bind:checked={dontAsk} /> {t("quit.dontAsk")}</label>
     <div class="buttons">
-      <button type="button" onclick={onCancel}>Cancel</button>
-      <button type="button" class="primary" onclick={confirm}>Quit</button>
+      <button type="button" onclick={onCancel}>{t("quit.cancel")}</button>
+      <button type="button" class="primary" onclick={confirm}>{t("quit.confirm")}</button>
     </div>
   </div>
 </div>

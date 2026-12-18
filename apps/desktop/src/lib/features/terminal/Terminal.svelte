@@ -10,6 +10,7 @@
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
   import { lineJump, wordJump } from "./keys";
+  import { t } from "../../i18n/language.svelte";
   import { createTerminalSession } from "./session";
   import { useShellWidths, WIDTH_OPTIONS } from "./widths";
 
@@ -113,7 +114,7 @@
 <div class="terminal">
   <div class="screen" bind:this={host}></div>
   {#if restoring && !finished}
-    <p class="status" role="status">Restoring…</p>
+    <p class="status" role="status">{t("terminal.restoring")}</p>
   {/if}
   {#if finished}
     <p class="banner error" role="alert">{finished}</p>

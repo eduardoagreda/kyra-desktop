@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { dialogKeydown } from "../dialog/keys";
+  import { t } from "../../i18n/language.svelte";
 
   let {
     title,
@@ -35,17 +36,17 @@
     tabindex="-1"
     bind:this={dialog}
   >
-    <h2 id="close-title">Close {title}?</h2>
+    <h2 id="close-title">{t("lanes.closeDialog.title", { title })}</h2>
     <p id="close-text">
       {#if agent}
-        <strong>{agent}</strong> is running in this terminal. Closing it stops {agent} and anything it was doing.
+        <strong>{agent}</strong> {t("lanes.closeDialog.running", { agent })}
       {:else}
-        Kyra could not check whether an agent is running in this terminal. Closing it stops whatever is running.
+        {t("lanes.closeDialog.unknown")}
       {/if}
     </p>
     <div class="buttons">
-      <button type="button" onclick={onCancel}>Cancel</button>
-      <button type="button" class="danger" onclick={onConfirm}>Close</button>
+      <button type="button" onclick={onCancel}>{t("lanes.closeDialog.cancel")}</button>
+      <button type="button" class="danger" onclick={onConfirm}>{t("lanes.closeDialog.confirm")}</button>
     </div>
   </div>
 </div>

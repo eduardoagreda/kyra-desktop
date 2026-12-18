@@ -5,14 +5,16 @@ import * as common from "./messages/common";
 import * as documents from "./messages/documents";
 import * as review from "./messages/review";
 import * as settings from "./messages/settings";
+import * as workspace from "./messages/workspace";
 
-export const en = { ...common.en, ...settings.en, ...review.en, ...documents.en } as const;
+export const en = { ...common.en, ...settings.en, ...workspace.en, ...review.en, ...documents.en } as const;
 
 export type MessageKey = keyof typeof en;
 
 export const es: Record<MessageKey, string> = {
   ...common.es,
   ...settings.es,
+  ...workspace.es,
   ...review.es,
   ...documents.es,
 };
