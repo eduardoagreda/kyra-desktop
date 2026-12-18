@@ -28,7 +28,11 @@ if [ "$current" = "$next" ]; then
   fi
   exit 0
 fi
-if ! grep -Eq "^## \[?${next//./\\.}\]?([^0-9]|$)" CHANGELOG.md; then
+# The version as a pattern: each dot escaped, so it matches only a dot; the heading must not go on with a digit, so a
+# "## 0.2.10" section does not count for 0.2.1. sed escapes it, not `${next//./\\.}`: how bash keeps the backslash of
+# that expansion inside double quotes changed between its versions.
+version_pattern="$(printf '%s' "$next" | sed 's/\./\\./g')"
+if ! grep -Eq "^## \[?${version_pattern}\]?([^0-9]|$)" CHANGELOG.md; then
   echo "bump-version: CHANGELOG.md has no '## ${next}' section; write what this version changes first" >&2
   exit 1
 fi

@@ -55,6 +55,22 @@ check "and leaves every file as it was too" test "$(count "$dir" "$current")" = 
 check "a version that is not x.y.z is refused" bash -c "! bash '$dir/scripts/bump-version.sh' 1.0 >/dev/null 2>&1"
 rm -rf "$dir"
 
+# Refused for want of its section, and not for any other reason.
+refused_for_section() { # dir, version
+  if KYRA_BUMP_SKIP_LOCK=1 bash "$1/scripts/bump-version.sh" "$2" >/dev/null 2>"$1/stderr"; then return 1; fi
+  grep -qF "has no '## $2' section" "$1/stderr"
+}
+
+dir="$(fresh)"
+with_section "$dir" "${next_patch}0"
+check "a section of a longer version does not count" refused_for_section "$dir" "$next_patch"
+rm -rf "$dir"
+
+dir="$(fresh)"
+with_section "$dir" "${next_patch//./x}"
+check "a section with other characters for its dots does not count" refused_for_section "$dir" "$next_patch"
+rm -rf "$dir"
+
 dir="$(fresh)"
 with_section "$dir" "$next_patch"
 check "a new last number with its section is written" bump "$dir" "$next_patch"
