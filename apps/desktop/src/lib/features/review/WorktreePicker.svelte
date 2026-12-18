@@ -72,9 +72,6 @@
           {/each}
         </select>
       </label>
-      {#if picker.home !== null}
-        <button type="button" class="quiet" onclick={() => onPick(null)}>Back to {picker.home}</button>
-      {/if}
     {/if}
     {#if whole}
       <!-- Here too: after a mark there may be nothing over the terminal. A click leaves the focus in the terminal. -->

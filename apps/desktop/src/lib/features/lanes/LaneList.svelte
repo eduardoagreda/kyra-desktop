@@ -166,6 +166,10 @@
   button.active .shows svg {
     stroke-width: 2.2;
   }
+  /* Its name always in full white, even for a terminal without an agent, whose name is muted elsewhere. */
+  li button.active .title {
+    color: var(--k-text);
+  }
   button:not(.active, .forget) {
     opacity: 0.6;
   }
