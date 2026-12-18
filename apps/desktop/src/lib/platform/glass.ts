@@ -21,8 +21,8 @@ export type GlassWindow = {
 export const hexWithAlpha = (hex: string, opacity: number) =>
   `${hex}${Math.round((opacity / 100) * 255).toString(16).padStart(2, "0")}`;
 
-/** The terminal's background at that opacity; its own canvas must allow transparency below 100%. */
-export const terminalBackground = (opacity: number) => (opacity >= 100 ? palette.canvas : hexWithAlpha(palette.canvas, opacity));
+/** The terminal's own background: none below 100%, where the translucent surface behind it shows instead. */
+export const terminalBackground = (opacity: number) => (opacity >= 100 ? palette.canvas : hexWithAlpha(palette.canvas, 0));
 
 /** Paints the surfaces at `opacity` and turns the window's glass on below 100%, off at 100%. */
 export async function applyGlass(opacity: number, root: HTMLElement, window: GlassWindow): Promise<void> {
