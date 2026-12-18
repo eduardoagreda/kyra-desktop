@@ -3,6 +3,7 @@
   import { tick, untrack } from "svelte";
   import { drawnFiles, groups, LIST_ROW_PX, nameParts, scrollToShow } from "./files";
   import { isHeld } from "./focus";
+  import { t } from "../../i18n/language.svelte";
 
   let {
     files,
@@ -21,7 +22,8 @@
     onOpen: (path: string) => void;
   } = $props();
 
-  const KINDS = { added: "new", deleted: "deleted", renamed: "renamed", modified: null };
+  const kindText = (kind: ChangedFile["kind"]) =>
+    kind === "added" ? t("review.kind.new") : kind === "deleted" ? t("review.kind.deleted") : kind === "renamed" ? t("review.kind.renamed") : null;
 
   let list: HTMLElement;
   let top = $state(0);
@@ -73,7 +75,7 @@
 
 <nav
   class="files"
-  aria-label="Changed files"
+  aria-label={t("review.changedFiles")}
   style:--row="{LIST_ROW_PX}px"
   bind:this={list}
   bind:clientHeight={height}
@@ -87,6 +89,7 @@
       {#each drawnFiles(group.files.length, top - group.start, height, group.focused) as row (group.files[row].path)}
         {@const file = group.files[row]}
         {@const { folder, name } = nameParts(file.path)}
+        {@const kind = kindText(file.kind)}
         <li style:top="{row * LIST_ROW_PX}px" aria-setsize={group.files.length} aria-posinset={row + 1}>
           <!-- A click leaves the focus in the terminal. -->
           <button
@@ -97,10 +100,10 @@
             onclick={() => onOpen(file.path)}
           >
             <span class="mark">
-              {#if unseen.has(file.path)}<span class="dot" role="img" aria-label="Changed since you opened it"></span>{/if}
+              {#if unseen.has(file.path)}<span class="dot" role="img" aria-label={t("review.changedSince")}></span>{/if}
             </span>
             <span class="path"><span class="folder">{folder}</span><span class="name">{name}</span></span>
-            {#if KINDS[file.kind]}<span class="kind">{KINDS[file.kind]}</span>{/if}
+            {#if kind}<span class="kind">{kind}</span>{/if}
             {#if file.added}<span class="count added">+{file.added}</span>{/if}
             {#if file.removed}<span class="count removed">−{file.removed}</span>{/if}
           </button>

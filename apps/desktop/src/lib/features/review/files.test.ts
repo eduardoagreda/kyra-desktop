@@ -1,6 +1,10 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
+import { en } from "../../i18n/messages/review";
 import type { ChangedFile } from "../../platform/review";
-import { drawnFiles, groups, hasCode, hasView, heading, inMainText, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals, wholeLabel } from "./files";
+import { drawnFiles, groups, LOOKING, NO_CHANGES, NOT_A_REPO, PENDING, RETRY, say, hasCode, hasView, heading, inMainText, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals, wholeLabel } from "./files";
+
+afterEach(() => setLanguage("en"));
 
 function entry(path: string, over: Partial<ChangedFile> = {}): ChangedFile {
   return { path, oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1", ...over };
@@ -110,4 +114,17 @@ test("the tag says how much of the branch is in main, and as of when", () => {
   expect(text(1, 1)?.title).toBe("The whole branch compared with origin/main, last fetched at 5");
   expect(inMainText(base, null, date)).toBeNull();
   expect(text(1, 1, 5, null)).toBeNull();
+});
+
+test("what the review says is in the language on screen; what is not its own stays as it came", () => {
+  setLanguage("es");
+  expect(heading({ commit: "c", label: "origin/main", unusual: false })).toBe("Cambios vs origin/main");
+  expect(wholeLabel({ commit: "c", label: null, unusual: false }, false)).toBe("Mostrar todo lo que no tiene commit");
+  expect(groups([entry("a")]).map((group) => group.title)).toEqual(["Sin commit"]);
+  expect(inMainText({ commit: "c", label: "origin/main", unusual: false }, { files: 1, total: 3, asOfMs: null }, String)?.text).toBe("1 de 3 en main");
+  expect(say(NOT_A_REPO)).toBe("No es un repositorio git");
+  expect(say("fatal: something from git")).toBe("fatal: something from git");
+  setLanguage("en");
+  for (const text of [NOT_A_REPO, RETRY, PENDING, LOOKING, NO_CHANGES]) expect(say(text)).toBe(text);
+  expect(Object.values(en)).toContain(NO_CHANGES);
 });

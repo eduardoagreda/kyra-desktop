@@ -2,6 +2,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { ChangedFile } from "../../platform/review";
+import { setLanguage } from "../../i18n/language.svelte";
 import { isHeld, returnsToTerminal } from "./focus";
 import type { LaneReview } from "./review";
 import ReviewArea from "./ReviewArea.svelte";
@@ -52,7 +53,10 @@ beforeEach(() => {
   });
   flushSync();
 });
-afterEach(() => unmount(app));
+afterEach(() => {
+  setLanguage("en");
+  unmount(app);
+});
 
 async function change(patch: Partial<LaneReview>) {
   review = { ...review, ...patch };
@@ -291,4 +295,20 @@ test("when the SOL has code in several repos, the header of the code names its r
   expect(header().querySelector(".repo-name")?.textContent).toBe("web·");
   expect(header().classList.contains("repo")).toBe(true);
   expect(header().style.getPropertyValue("--repo")).toBe("#4fb3ff");
+});
+
+test("the review, its list and its code are in Spanish when the language is, and follow it live", async () => {
+  expect(document.querySelector("section.changes")?.getAttribute("aria-label")).toBe("Review");
+  setLanguage("es");
+  flushSync();
+  await tick();
+  expect(document.querySelector("section.changes")?.getAttribute("aria-label")).toBe("Revisión");
+  expect(document.querySelector(".file-count")?.textContent).toBe("2 archivos");
+  expect(document.querySelector("button.mark")?.textContent).toBe("Marcar como revisado");
+  expect(document.querySelector("h1")?.textContent).toBe("Cambios vs main");
+  expect(document.querySelector("nav.files")?.getAttribute("aria-label")).toBe("Archivos con cambios");
+  expect(document.querySelector("section.code")?.getAttribute("aria-label")).toBe("Código");
+  expect(document.querySelector("button[aria-label='Cambio anterior']")).not.toBeNull();
+  await change({ problem: "Not a git repository" });
+  expect(document.querySelector("[role=alert]")?.textContent).toBe("No es un repositorio git");
 });
