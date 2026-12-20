@@ -3,7 +3,7 @@
 use kyra_protocol::{read_frame, write_frame, Message, Request, SessionInfo, SessionStatus};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::thread::sleep;
@@ -81,17 +81,75 @@ impl Drop for Home {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // A daemon `open` started holds the lock; end it too.
-        if let Ok(out) = Command::new("lsof")
-            .arg("-t")
-            .arg(self.path.join("sessiond.lock"))
-            .output()
+        // A daemon `open` started answers on the socket; the socket says which process it is.
+        if let Some(pid) = UnixStream::connect(self.path.join("sessiond.sock"))
+            .ok()
+            .and_then(|stream| peer_pid(&stream))
+            // A stand-in service listens in this very process.
+            .filter(|&pid| pid as u32 != std::process::id())
         {
-            for pid in String::from_utf8_lossy(&out.stdout).split_whitespace() {
-                let _ = Command::new("kill").arg(pid).status();
-            }
+            // SAFETY: plain signal to a pid the system just named as the socket's owner.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
         }
     }
+}
+
+/// Pid of the process listening on the other end of `stream`, if the system says.
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: `pid` and `len` outlive the call and `len` is the size of `pid`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            std::ptr::addr_of_mut!(pid).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && pid > 0).then_some(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` outlive the call and `len` is the size of `cred`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::addr_of_mut!(cred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && cred.pid > 0).then_some(cred.pid)
+}
+
+/// A stand-in session service on `home`'s socket that answers each request with `reply`
+/// (`None` hangs up without answering).
+fn fake_service(home: &Home, reply: fn(Request) -> Option<Message>) {
+    let listener = UnixListener::bind(home.path.join("sessiond.sock")).expect("bind");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("stream");
+            let Ok(request) = read_frame::<_, Request>(&mut stream) else {
+                continue;
+            };
+            if let Some(message) = reply(request) {
+                let _ = write_frame(&mut stream, &message);
+            }
+        }
+    });
 }
 
 fn json_line(out: &Output) -> Value {
@@ -188,4 +246,145 @@ fn open_without_a_command_is_a_usage_error() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert!(!out.stderr.is_empty());
+}
+
+#[test]
+fn open_without_a_title_has_no_warning() {
+    let home = Home::with_daemon();
+    let (_dir, cwd) = folder();
+
+    let out = home.run(&["open", "--cwd", &cwd, "--", "sleep", "30"]);
+
+    assert!(out.status.success());
+    assert!(json_line(&out).get("warning").is_none());
+}
+
+#[test]
+fn an_old_service_that_drops_the_title_is_reported_as_a_warning() {
+    let home = Home::new();
+    fake_service(&home, |request| match request {
+        Request::Create(spec) => Some(Message::Created(SessionInfo {
+            id: "old".into(),
+            command: spec.command,
+            cwd: spec.cwd,
+            created_at: "2026-12-19T00:00:00Z".into(),
+            status: SessionStatus::Running,
+            live_cwd: None,
+            foreground: None,
+            git: None,
+            agent: None,
+            title: None,
+        })),
+        _ => None,
+    });
+    let (_dir, cwd) = folder();
+
+    let out = home.run(&[
+        "open", "--cwd", &cwd, "--title", "Report", "--", "sleep", "30",
+    ]);
+
+    assert!(out.status.success());
+    let line = json_line(&out);
+    assert_eq!(line["id"], "old");
+    assert_eq!(line["warning"], "title_ignored");
+}
+
+#[test]
+fn a_service_that_hangs_up_after_the_request_is_no_reply() {
+    let home = Home::new();
+    fake_service(&home, |_| None);
+    let (_dir, cwd) = folder();
+
+    let out = home.run(&["open", "--cwd", &cwd, "--", "sleep", "30"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_line(&out)["error"]["code"], "no_reply");
+}
+
+#[test]
+fn a_socket_it_may_not_use_starts_no_service() {
+    // SAFETY: plain query of this process's user.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root may use any socket");
+        return;
+    }
+    let home = Home::new();
+    let socket = home.path.join("sessiond.sock");
+    let _listener = UnixListener::bind(&socket).expect("bind");
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let (_dir, cwd) = folder();
+
+    let started = Instant::now();
+    let out = home.run(&["open", "--cwd", &cwd, "--", "sleep", "30"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_line(&out)["error"]["code"], "unreachable");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "no wait for a service it did not start"
+    );
+    assert!(
+        !home.path.join("sessiond.log").exists(),
+        "no service was started"
+    );
+}
+
+#[test]
+fn two_opens_at_once_with_no_service_both_get_their_lane() {
+    let home = Home::new();
+    let (_dir, cwd) = folder();
+
+    let outs: Vec<Output> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| scope.spawn(|| home.run(&["open", "--cwd", &cwd, "--", "sleep", "30"])))
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("open"))
+            .collect()
+    });
+
+    for out in &outs {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    assert_eq!(home.list().len(), 2, "one service holds both lanes");
+}
+
+/// A caller reads `open`'s output to its end; a service `open` starts must not keep any of the caller's
+/// descriptors open, or the caller waits for that end forever.
+#[test]
+fn a_service_open_starts_keeps_none_of_the_callers_descriptors() {
+    let home = Home::new();
+    let (_dir, cwd) = folder();
+    let mut fds = [0; 2];
+    // SAFETY: `fds` has room for both ends; neither end is close-on-exec, so the child inherits the write end.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let [read_end, write_end] = fds;
+
+    let out = home.run(&["open", "--cwd", &cwd, "--", "sleep", "30"]);
+    // SAFETY: closes this process's own copy of the write end, once.
+    unsafe { libc::close(write_end) };
+
+    assert!(out.status.success());
+    let mut poll = libc::pollfd {
+        fd: read_end,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd, waited on for at most 3 s.
+    let ready = unsafe { libc::poll(&mut poll, 1, 3000) };
+    let mut byte = 0u8;
+    // SAFETY: reads at most one byte into `byte`.
+    let read = (ready == 1)
+        .then(|| unsafe { libc::read(read_end, std::ptr::addr_of_mut!(byte).cast(), 1) });
+    // SAFETY: closes the read end, once.
+    unsafe { libc::close(read_end) };
+    assert_eq!(
+        read,
+        Some(0),
+        "the pipe ends once open has exited: no service holds it"
+    );
 }

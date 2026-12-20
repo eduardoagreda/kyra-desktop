@@ -56,8 +56,10 @@ const onLinux = () => navigator.userAgent.includes("Linux");
 
 /**
  * `:root` block exposing each palette color as `--k-<name>` for component styles, plus `--k-solid-<surface>`: a copy
- * of each surface the window's opacity never changes, for dialogs read over the terminal. GTK draws a select with its own
- * background whatever the style says, and a light one would hide our light text.
+ * of each surface the window's opacity never changes, for dialogs read over the terminal.
+ *
+ * On Linux it also asks for dark controls: GTK draws a select with its own background whatever the style says, and a
+ * light one would hide our light text.
  */
 export function cssVariables(linux = onLinux()): string {
   const lines = Object.entries(palette).map(([name, value]) => `  --k-${kebab(name)}: ${value};`);

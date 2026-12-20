@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentStatus, GitPlace } from "../../platform/protocol";
 import type { Lane } from "./lanes";
-import { gitLine, laneHeading, laneLook, lanePath, laneStatus, laneTitle, reviewablePlaces } from "./place";
+import { gitLine, laneHeading, laneName, laneLook, lanePath, laneStatus, laneFolderName, reviewablePlaces } from "./place";
 
 const HOME = "/Users/x";
 
@@ -24,30 +24,30 @@ function lane(over: Partial<Lane> = {}): Lane {
 
 const git = (over: Partial<GitPlace> = {}): GitPlace => ({ repo: "kyra", branch: "main", ...over });
 
-describe("laneTitle", () => {
+describe("laneFolderName", () => {
   it("is the live folder's name, not the creation folder's", () => {
-    expect(laneTitle(lane({ liveCwd: "/Users/x/Documents/kyra/apps" }), HOME)).toBe("apps");
+    expect(laneFolderName(lane({ liveCwd: "/Users/x/Documents/kyra/apps" }), HOME)).toBe("apps");
   });
 
   it("falls back to the creation folder while the live one is unknown", () => {
-    expect(laneTitle(lane(), HOME)).toBe("kyra");
+    expect(laneFolderName(lane(), HOME)).toBe("kyra");
   });
 
   it("is ~ for the home folder, even with a trailing slash", () => {
-    expect(laneTitle(lane({ liveCwd: "/Users/x/" }), HOME)).toBe("~");
-    expect(laneTitle(lane({ liveCwd: "/Users/x" }), "/Users/x/")).toBe("~");
+    expect(laneFolderName(lane({ liveCwd: "/Users/x/" }), HOME)).toBe("~");
+    expect(laneFolderName(lane({ liveCwd: "/Users/x" }), "/Users/x/")).toBe("~");
   });
 
   it("is / for the root folder", () => {
-    expect(laneTitle(lane({ liveCwd: "/" }), HOME)).toBe("/");
+    expect(laneFolderName(lane({ liveCwd: "/" }), HOME)).toBe("/");
   });
 
   it("ignores a trailing slash", () => {
-    expect(laneTitle(lane({ liveCwd: "/private/tmp/work/" }), HOME)).toBe("work");
+    expect(laneFolderName(lane({ liveCwd: "/private/tmp/work/" }), HOME)).toBe("work");
   });
 
   it("is never the shell command", () => {
-    const titles = [lane(), lane({ liveCwd: "/" }), lane({ liveCwd: HOME })].map((l) => laneTitle(l, HOME));
+    const titles = [lane(), lane({ liveCwd: "/" }), lane({ liveCwd: HOME })].map((l) => laneFolderName(l, HOME));
     expect(titles.filter((t) => t.includes("zsh"))).toHaveLength(0);
   });
 });
@@ -146,7 +146,17 @@ describe("reviewablePlaces", () => {
 describe("laneHeading with a title", () => {
   it("the_heading_is_the_title_when_there_is_one", () => {
     expect(laneHeading(lane({ title: "Report", git: git() }), HOME)).toBe("Report");
+    // An empty name is no name.
+    expect(laneHeading(lane({ title: "", git: git({ repo: "app" }) }), HOME)).toBe("app / kyra");
     // Without one it is still the folder, with the repo when they differ.
     expect(laneHeading(lane({ title: null, git: git({ repo: "app" }) }), HOME)).toBe("app / kyra");
+  });
+});
+
+describe("laneName", () => {
+  it("is the given title, else the folder's name", () => {
+    expect(laneName(lane({ title: "Report" }), HOME)).toBe("Report");
+    expect(laneName(lane({ title: "" }), HOME)).toBe("kyra");
+    expect(laneName(lane(), HOME)).toBe("kyra");
   });
 });
