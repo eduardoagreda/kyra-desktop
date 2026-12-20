@@ -16,8 +16,9 @@ export function laneTitle(lane: Lane, home: string): string {
   return folder.slice(folder.lastIndexOf("/") + 1);
 }
 
-/** The title, preceded by the repo's name when the folder is not the repo's own (`kyra / apps`). */
+/** The name the lane was given, else the title, preceded by the repo's name when the folder is not the repo's own (`kyra / apps`). */
 export function laneHeading(lane: Lane, home: string): string {
+  if (lane.title) return lane.title;
   const title = laneTitle(lane, home);
   const repo = lane.git?.repo;
   return repo && repo !== title ? `${repo} / ${title}` : title;

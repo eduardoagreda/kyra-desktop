@@ -49,6 +49,7 @@ fn spec(command: &[&str]) -> SpawnSpec {
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
+        title: None,
     }
 }
 
