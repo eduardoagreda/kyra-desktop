@@ -18,6 +18,8 @@ export type Lane = {
   git: GitPlace | null;
   /** What that program says it is doing; null when it says nothing. */
   agent: AgentStatus | null;
+  /** The name the program that asked for the lane gave it; null for lanes Kyra opened itself. */
+  title: string | null;
 };
 
 export type LaneEvent =
@@ -44,6 +46,7 @@ function toLane(info: SessionInfo): Lane {
     foreground: info.foreground ?? null,
     git: info.git ?? null,
     agent: info.agent ?? null,
+    title: info.title ?? null,
   };
 }
 

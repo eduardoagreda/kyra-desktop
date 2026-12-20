@@ -17,6 +17,7 @@ fn shell_spec(script: &str) -> SpawnSpec {
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
+        title: None,
     }
 }
 

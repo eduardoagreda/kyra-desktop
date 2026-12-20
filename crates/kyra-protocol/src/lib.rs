@@ -42,6 +42,9 @@ pub struct SpawnSpec {
     pub env: BTreeMap<String, String>,
     pub cols: u16,
     pub rows: u16,
+    /// What the lane is called, when the program that asked for it named it; old specs have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -70,6 +73,9 @@ pub struct SessionInfo {
     /// What the program in front says it is doing; `None` when it says nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentStatus>,
+    /// The spec's title, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +268,15 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<T, FrameErr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_spawn_spec_without_a_title_still_parses() {
+        let spec: super::SpawnSpec = serde_json::from_str(
+            r#"{"command":["/bin/zsh"],"cwd":"/tmp","env":{},"cols":80,"rows":24}"#,
+        )
+        .expect("an old spec parses");
+        assert_eq!(spec.title, None);
+    }
+
     use super::*;
 
     #[test]
@@ -354,6 +369,7 @@ mod tests {
             foreground: None,
             git: None,
             agent: None,
+            title: None,
         }
     }
 

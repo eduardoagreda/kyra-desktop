@@ -31,6 +31,8 @@ export type SessionInfo = {
   foreground?: string | null;
   git?: GitPlace | null;
   agent?: AgentStatus | null;
+  /** What the program that asked for the lane named it. */
+  title?: string | null;
 };
 
 /** An agent in front of a running session and what it and its processes weigh. */

@@ -36,6 +36,12 @@ describe("theme", () => {
     expect(seeThrough).toEqual([]);
   });
 
+  it("the_documents_popover_is_solid: the file tree over the terminal stays readable at any opacity", () => {
+    const [, source] = Object.entries(components).find(([path]) => path.endsWith("review/DocPane.svelte")) ?? [];
+    const popover = source?.match(/\.popover \{[^}]*\}/)?.[0] ?? "";
+    expect(SURFACES.filter((name) => !popover.includes(`--k-${name}: var(--k-solid-${name});`))).toEqual([]);
+  });
+
   it("asks only Linux to draw its own controls dark", () => {
     expect(cssVariables(true)).toContain("color-scheme: dark;");
     expect(cssVariables(false)).not.toContain("color-scheme");
