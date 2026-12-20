@@ -120,6 +120,7 @@ mod tests {
             foreground: None,
             git: None,
             agent: None,
+            title: None,
         }
     }
 
@@ -128,6 +129,17 @@ mod tests {
             info("a", SessionStatus::Running),
             info("b", SessionStatus::Exited { code: Some(3) }),
         ]
+    }
+
+    #[test]
+    fn a_titled_session_round_trips() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let titled = vec![SessionInfo {
+            title: Some("Report".into()),
+            ..info("a", SessionStatus::Running)
+        }];
+        write_snapshot(home.path(), &titled).expect("write");
+        assert_eq!(read_snapshot(home.path()), titled);
     }
 
     #[test]

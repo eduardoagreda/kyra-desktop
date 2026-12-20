@@ -39,6 +39,7 @@ pub fn sleep_spec() -> SpawnSpec {
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
+        title: None,
     }
 }
 

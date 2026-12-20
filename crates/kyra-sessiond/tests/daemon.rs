@@ -108,6 +108,7 @@ impl Client {
             env: BTreeMap::new(),
             cols: 80,
             rows: 24,
+            title: None,
         };
         match self.request(&Request::Create(spec)) {
             Message::Created(info) => info,
@@ -655,6 +656,7 @@ fn a_session_gets_kyras_terminal_identity_not_the_launching_terminals() {
         env: BTreeMap::from([("TERM".to_string(), "xterm-256color".to_string())]),
         cols: 80,
         rows: 24,
+        title: None,
     };
     let info = match client.request(&Request::Create(spec)) {
         Message::Created(info) => info,
@@ -725,6 +727,7 @@ fn a_missing_folder_replies_bad_cwd_and_creates_nothing() {
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
+        title: None,
     };
     assert_eq!(
         client.request(&Request::Create(spec)),
@@ -746,6 +749,7 @@ fn a_relative_folder_replies_bad_cwd_and_creates_nothing() {
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
+        title: None,
     };
     assert_eq!(
         client.request(&Request::Create(spec)),

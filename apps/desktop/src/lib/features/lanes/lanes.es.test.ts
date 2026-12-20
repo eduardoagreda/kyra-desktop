@@ -13,6 +13,7 @@ const lane: Lane = {
   id: "a", command: ["/bin/zsh", "-l"], cwd: "/x/a", createdAt: "2026-12-14T00:00:00Z", status: "running",
   exitCode: null, liveCwd: null, foreground: "claude", git: null,
   agent: { state: "blocked", need: "permission", seen: false } as Lane["agent"],
+  title: null,
 };
 let app: Record<string, unknown> | undefined;
 afterEach(() => {
