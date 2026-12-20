@@ -1,4 +1,4 @@
-//! `kyra-sessiond serve`: composition root only.
+//! `kyra-sessiond serve`: composition root only. `open` and `entry` are the public entry (`entry.rs`).
 
 use anyhow::{bail, Result};
 use kyra_sessiond::ipc::{serve, Instance};
@@ -9,6 +9,10 @@ use std::env;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(word @ ("open" | "entry")) = args.first().map(String::as_str) {
+        return kyra_sessiond::entry::run(word, &args[1..]);
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -20,7 +24,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     if env::args().nth(1).as_deref() != Some("serve") {
-        bail!("usage: kyra-sessiond serve");
+        bail!("usage: kyra-sessiond serve | entry | open (see docs/lane-entry.md)");
     }
     let home = kyra_home();
     if !home.is_absolute() {
