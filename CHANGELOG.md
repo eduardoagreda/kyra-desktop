@@ -9,6 +9,7 @@ since the version you last opened, once. A change of the last number alone shows
 
 - `kyra-sessiond open` opens a lane in a folder, with a name and a command, for another program of yours (see
   `docs/lane-entry.md`). It appears in the list of lanes with that name.
+- Dialogs stay solid at any opacity of the window, so the terminal behind never shows through their text.
 - The list of files of the documents and code pane stays solid at any opacity of the window.
 
 ## 0.2.2

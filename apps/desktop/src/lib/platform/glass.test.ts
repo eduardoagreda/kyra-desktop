@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, test } from "vitest";
 import { applyGlass, terminalBackground, withAlpha } from "./glass";
-import { cssVariables, palette } from "./theme";
+import { SURFACES, cssVariables, palette } from "./theme";
 
 const spy = () => {
   const calls: string[] = [];
@@ -32,12 +32,14 @@ test("at 100% the window is as it always was", async () => {
   expect(terminalBackground(100)).toBe(palette.canvas);
 });
 
-test("a solid copy of each surface stays opaque below 100%, for what must be read over the terminal", async () => {
+test("below 100% the glass thins each surface but never its solid copy, which keeps the opaque color", async () => {
   const root = document.createElement("div");
-  root.innerHTML = `<style>${cssVariables(false)}</style>`;
   const { window } = spy();
   await applyGlass(30, root, window);
-  expect(root.style.getPropertyValue("--k-solid-surface")).toBe("");
-  expect(cssVariables(false)).toContain(`--k-solid-surface: ${palette.surface};`);
-  expect(cssVariables(false)).toContain(`--k-solid-raised: ${palette.raised};`);
+  for (const name of SURFACES) {
+    expect(root.style.getPropertyValue(`--k-${name}`)).not.toBe("");
+    expect(root.style.getPropertyValue(`--k-${name}`)).not.toBe(palette[name]);
+    expect(root.style.getPropertyValue(`--k-solid-${name}`)).toBe("");
+    expect(cssVariables(false)).toContain(`--k-solid-${name}: ${palette[name]};`);
+  }
 });
