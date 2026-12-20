@@ -9,6 +9,7 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 
 - `kyra-sessiond open` abre un carril en una carpeta, con un nombre y un comando, para otro programa tuyo (ver
   `docs/lane-entry.md`). Aparece en la lista de carriles con ese nombre.
+- Los diálogos se ven sólidos con cualquier opacidad de la ventana: la terminal de atrás ya no se trasluce en su texto.
 - La lista de archivos del panel de documentos y código se ve sólida con cualquier opacidad de la ventana.
 
 ## 0.2.2

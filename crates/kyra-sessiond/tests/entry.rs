@@ -303,6 +303,11 @@ fn a_service_that_hangs_up_after_the_request_is_no_reply() {
 
 #[test]
 fn a_socket_it_may_not_use_starts_no_service() {
+    // SAFETY: plain query of this process's user.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root may use any socket");
+        return;
+    }
     let home = Home::new();
     let socket = home.path.join("sessiond.sock");
     let _listener = UnixListener::bind(&socket).expect("bind");
@@ -321,5 +326,65 @@ fn a_socket_it_may_not_use_starts_no_service() {
     assert!(
         !home.path.join("sessiond.log").exists(),
         "no service was started"
+    );
+}
+
+#[test]
+fn two_opens_at_once_with_no_service_both_get_their_lane() {
+    let home = Home::new();
+    let (_dir, cwd) = folder();
+
+    let outs: Vec<Output> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| scope.spawn(|| home.run(&["open", "--cwd", &cwd, "--", "sleep", "30"])))
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("open"))
+            .collect()
+    });
+
+    for out in &outs {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    assert_eq!(home.list().len(), 2, "one service holds both lanes");
+}
+
+/// A caller reads `open`'s output to its end; a service `open` starts must not keep any of the caller's
+/// descriptors open, or the caller waits for that end forever.
+#[test]
+fn a_service_open_starts_keeps_none_of_the_callers_descriptors() {
+    let home = Home::new();
+    let (_dir, cwd) = folder();
+    let mut fds = [0; 2];
+    // SAFETY: `fds` has room for both ends; neither end is close-on-exec, so the child inherits the write end.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let [read_end, write_end] = fds;
+
+    let out = home.run(&["open", "--cwd", &cwd, "--", "sleep", "30"]);
+    // SAFETY: closes this process's own copy of the write end, once.
+    unsafe { libc::close(write_end) };
+
+    assert!(out.status.success());
+    let mut poll = libc::pollfd {
+        fd: read_end,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd, waited on for at most 3 s.
+    let ready = unsafe { libc::poll(&mut poll, 1, 3000) };
+    let mut byte = 0u8;
+    // SAFETY: reads at most one byte into `byte`.
+    let read = (ready == 1)
+        .then(|| unsafe { libc::read(read_end, std::ptr::addr_of_mut!(byte).cast(), 1) });
+    // SAFETY: closes the read end, once.
+    unsafe { libc::close(read_end) };
+    assert_eq!(
+        read,
+        Some(0),
+        "the pipe ends once open has exited: no service holds it"
     );
 }

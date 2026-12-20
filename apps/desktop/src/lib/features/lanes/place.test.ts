@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentStatus, GitPlace } from "../../platform/protocol";
 import type { Lane } from "./lanes";
-import { gitLine, laneHeading, laneLook, lanePath, laneStatus, laneFolderName, reviewablePlaces } from "./place";
+import { gitLine, laneHeading, laneName, laneLook, lanePath, laneStatus, laneFolderName, reviewablePlaces } from "./place";
 
 const HOME = "/Users/x";
 
@@ -150,5 +150,13 @@ describe("laneHeading with a title", () => {
     expect(laneHeading(lane({ title: "", git: git({ repo: "app" }) }), HOME)).toBe("app / kyra");
     // Without one it is still the folder, with the repo when they differ.
     expect(laneHeading(lane({ title: null, git: git({ repo: "app" }) }), HOME)).toBe("app / kyra");
+  });
+});
+
+describe("laneName", () => {
+  it("is the given title, else the folder's name", () => {
+    expect(laneName(lane({ title: "Report" }), HOME)).toBe("Report");
+    expect(laneName(lane({ title: "" }), HOME)).toBe("kyra");
+    expect(laneName(lane(), HOME)).toBe("kyra");
   });
 });

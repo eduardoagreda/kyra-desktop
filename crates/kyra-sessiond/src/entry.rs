@@ -28,6 +28,8 @@ const TERM: (&str, &str) = ("TERM", "xterm-256color");
 const COLORTERM: (&str, &str) = ("COLORTERM", "truecolor");
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
+/// The highest descriptor the started service is cleared of; past it a caller would have to try hard.
+const MAX_INHERITED_FD: libc::c_long = 4096;
 
 const USAGE: &str = "usage: kyra-sessiond entry\n       kyra-sessiond open --cwd <absolute folder> [--title <text>] -- <command> [args...]";
 
@@ -201,11 +203,20 @@ fn start_daemon(home: &Path) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_err);
-    // SAFETY: only the async-signal-safe `setsid` runs between fork and exec.
+    // Whatever this command inherited (a caller's pipe, say) must not live on in the service: the caller
+    // would wait for that pipe's end for as long as the service runs.
+    // SAFETY: `sysconf` before the fork; only the async-signal-safe `setsid` and `fcntl` run between fork and exec.
+    let open_max = match unsafe { libc::sysconf(libc::_SC_OPEN_MAX) } {
+        n if n > 0 => n.min(MAX_INHERITED_FD) as libc::c_int,
+        _ => MAX_INHERITED_FD as libc::c_int,
+    };
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
+            }
+            for fd in 3..open_max {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
             Ok(())
         });

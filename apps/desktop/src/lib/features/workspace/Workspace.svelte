@@ -53,7 +53,7 @@
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
   import LostPane from "../lanes/LostPane.svelte";
-  import { lanePath, laneFolderName, reviewablePlaces } from "../lanes/place";
+  import { laneName, lanePath, reviewablePlaces } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
   import SettingsDialog from "../settings/SettingsDialog.svelte";
@@ -318,7 +318,7 @@
   });
   const titleOf = (sessionId: string) => {
     const lane = lanes.find((l) => l.id === sessionId);
-    return lane ? laneFolderName(lane, home) : t("workspace.terminalFallback");
+    return lane ? laneName(lane, home) : t("workspace.terminalFallback");
   };
   const shown = $derived(current.view.shown);
   const sol = $derived.by(() => {

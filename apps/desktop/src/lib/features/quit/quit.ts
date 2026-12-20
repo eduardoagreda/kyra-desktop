@@ -33,8 +33,9 @@ export function formatFootprint(kib: number): string {
 export const stopLabel = (agents: AgentInfo[]) =>
   t("quit.stopAgents", { count: agents.length, footprint: formatFootprint(agents.reduce((sum, a) => sum + a.footprint_kib, 0)) });
 
-export const agentLine = (agent: AgentInfo, laneFolderName: string) =>
-  `${laneFolderName} · ${agent.name} · ${formatFootprint(agent.footprint_kib)}`;
+/** One agent in the quit dialog, after the name of its lane. */
+export const agentLine = (agent: AgentInfo, lane: string) =>
+  `${lane} · ${agent.name} · ${formatFootprint(agent.footprint_kib)}`;
 
 export function createQuitFlow(deps: QuitDeps) {
   let phase: "idle" | "asking" | "quitting" = "idle";
