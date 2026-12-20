@@ -3,6 +3,14 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.2.3
+
+### Other programs can open a lane
+
+- `kyra-sessiond open` opens a lane in a folder, with a name and a command, for another program of yours (see
+  `docs/lane-entry.md`). It appears in the list of lanes with that name.
+- The list of files of the documents and code pane stays solid at any opacity of the window.
+
 ## 0.2.2
 
 ### The whole interface in your language

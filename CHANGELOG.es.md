@@ -3,6 +3,14 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.2.3
+
+### Otros programas pueden abrir un carril
+
+- `kyra-sessiond open` abre un carril en una carpeta, con un nombre y un comando, para otro programa tuyo (ver
+  `docs/lane-entry.md`). Aparece en la lista de carriles con ese nombre.
+- La lista de archivos del panel de documentos y código se ve sólida con cualquier opacidad de la ventana.
+
 ## 0.2.2
 
 ### Toda la interfaz en tu idioma
