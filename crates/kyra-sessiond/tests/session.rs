@@ -14,6 +14,7 @@ fn spec(command: &[&str], cwd: &std::path::Path) -> SpawnSpec {
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
+        title: None,
     }
 }
 

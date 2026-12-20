@@ -20,6 +20,7 @@ fn info(id: &str, running: bool) -> SessionInfo {
         foreground: None,
         git: None,
         agent: None,
+        title: None,
     }
 }
 

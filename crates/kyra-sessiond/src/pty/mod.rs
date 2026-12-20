@@ -174,6 +174,7 @@ mod tests {
             env: BTreeMap::new(),
             cols: 80,
             rows: 24,
+            title: None,
         };
         let env = ChildEnv {
             unset: &[],

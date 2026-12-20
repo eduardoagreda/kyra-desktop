@@ -14,6 +14,7 @@ fn spec(command: &[&str]) -> SpawnSpec {
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
+        title: None,
     }
 }
 
@@ -284,4 +285,19 @@ fn a_relative_folder_is_refused_even_when_it_exists_from_the_daemons_cwd() {
     assert_bad_cwd(error, relative);
     assert_eq!(registry.list().len(), 0);
     assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 0);
+}
+
+#[test]
+fn a_created_session_lists_its_title() {
+    let registry = Registry::new();
+    let titled = SpawnSpec {
+        title: Some("Report".into()),
+        ..spec(&["/bin/sh", "-c", "sleep 5"])
+    };
+
+    let created = registry.create(titled).expect("create");
+
+    assert_eq!(created.title.as_deref(), Some("Report"));
+    assert_eq!(registry.list()[0].title.as_deref(), Some("Report"));
+    registry.kill(&created.id).expect("kill");
 }

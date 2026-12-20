@@ -161,6 +161,7 @@ impl Session {
             foreground: None,
             git: None,
             agent: None,
+            title: self.spec.title.clone(),
         }
     }
 

@@ -8,7 +8,7 @@ import type { LaneShow } from "./shows";
 
 const lane = (id: string, foreground: string | null = null): Lane => ({
   id, command: ["/bin/zsh", "-l"], cwd: `/x/${id}`, createdAt: "2026-12-14T00:00:00Z", status: "running",
-  exitCode: null, liveCwd: null, foreground, git: null, agent: null,
+  exitCode: null, liveCwd: null, foreground, git: null, agent: null, title: null,
 });
 let shows = $state<Record<string, LaneShow>>({});
 let showsAs = $state<LaneShows>("icons");

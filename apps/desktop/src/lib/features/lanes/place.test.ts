@@ -17,6 +17,7 @@ function lane(over: Partial<Lane> = {}): Lane {
     foreground: null,
     git: null,
     agent: null,
+    title: null,
     ...over,
   };
 }
@@ -139,5 +140,13 @@ describe("reviewablePlaces", () => {
       { id: "a", folder: "/Users/x/Documents/kyra" },
       { id: "x", folder: "/tmp" },
     ]);
+  });
+});
+
+describe("laneHeading with a title", () => {
+  it("the_heading_is_the_title_when_there_is_one", () => {
+    expect(laneHeading(lane({ title: "Report", git: git() }), HOME)).toBe("Report");
+    // Without one it is still the folder, with the repo when they differ.
+    expect(laneHeading(lane({ title: null, git: git({ repo: "app" }) }), HOME)).toBe("app / kyra");
   });
 });

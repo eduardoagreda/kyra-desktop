@@ -34,6 +34,7 @@ test("a listed lane carries command, folder, start time and its daemon status", 
     foreground: null,
     git: null,
     agent: null,
+    title: null,
   });
   expect(s.lanes[1]).toMatchObject({ status: "exited", exitCode: 7 });
   expect(s.lanes[2]).toMatchObject({ status: "exited", exitCode: null });
