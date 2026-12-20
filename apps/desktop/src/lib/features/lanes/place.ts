@@ -9,17 +9,17 @@ const trimSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") 
 const folderOf = (lane: Lane) => trimSlash(lane.liveCwd ?? lane.cwd);
 
 /** The folder's name: `~` for home, `/` for the root. */
-export function laneTitle(lane: Lane, home: string): string {
+export function laneFolderName(lane: Lane, home: string): string {
   const folder = folderOf(lane);
   if (home && folder === trimSlash(home)) return "~";
   if (folder === "/") return "/";
   return folder.slice(folder.lastIndexOf("/") + 1);
 }
 
-/** The name the lane was given, else the title, preceded by the repo's name when the folder is not the repo's own (`kyra / apps`). */
+/** The name the lane was given, else its folder's name, preceded by the repo's name when the folder is not the repo's own (`kyra / apps`). */
 export function laneHeading(lane: Lane, home: string): string {
   if (lane.title) return lane.title;
-  const title = laneTitle(lane, home);
+  const title = laneFolderName(lane, home);
   const repo = lane.git?.repo;
   return repo && repo !== title ? `${repo} / ${title}` : title;
 }

@@ -21,7 +21,13 @@ pub const ENTRY: u32 = 1;
 
 /// How long `open` waits for a daemon it started to answer.
 const START_WAIT: Duration = Duration::from_secs(5);
+/// How long `open` waits for the daemon's reply once the request is sent; past it, `no_reply`.
 const REPLY_WAIT: Duration = Duration::from_secs(10);
+/// What a lane opened here starts as; Kyra resizes it when shown.
+const TERM: (&str, &str) = ("TERM", "xterm-256color");
+const COLORTERM: (&str, &str) = ("COLORTERM", "truecolor");
+const COLS: u16 = 80;
+const ROWS: u16 = 24;
 
 const USAGE: &str = "usage: kyra-sessiond entry\n       kyra-sessiond open --cwd <absolute folder> [--title <text>] -- <command> [args...]";
 
@@ -78,10 +84,22 @@ fn parse(args: &[String]) -> Result<Open> {
     bail!("a command must follow --")
 }
 
+/// Why `open` got no answer: before the request left (`unreachable`), or after (`no_reply`, the lane may exist).
+enum Failure {
+    Unreachable(anyhow::Error),
+    NoReply(anyhow::Error),
+}
+
 fn opened(open: Open) -> ExitCode {
+    let title = open.title.clone();
     match create(open) {
         Ok(Message::Created(info)) => {
-            println!("{}", json!({ "entry": ENTRY, "id": info.id }));
+            let mut line = json!({ "entry": ENTRY, "id": info.id });
+            // A session service older than titles answers without one.
+            if title.is_some() && info.title != title {
+                line["warning"] = json!("title_ignored");
+            }
+            println!("{line}");
             ExitCode::SUCCESS
         }
         Ok(Message::Error { code, message }) => refused(&code, &message),
@@ -89,7 +107,8 @@ fn opened(open: Open) -> ExitCode {
             "unexpected",
             &format!("the session service answered {other:?}"),
         ),
-        Err(error) => refused("unreachable", &format!("{error:#}")),
+        Err(Failure::Unreachable(error)) => refused("unreachable", &format!("{error:#}")),
+        Err(Failure::NoReply(error)) => refused("no_reply", &format!("{error:#}")),
     }
 }
 
@@ -101,35 +120,52 @@ fn refused(code: &str, message: &str) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn create(open: Open) -> Result<Message> {
+fn create(open: Open) -> Result<Message, Failure> {
+    let mut stream = connect().map_err(Failure::Unreachable)?;
+    let env = BTreeMap::from([TERM, COLORTERM].map(|(k, v)| (k.to_string(), v.to_string())));
+    let spec = SpawnSpec {
+        command: open.command,
+        cwd: open.cwd,
+        env,
+        cols: COLS,
+        rows: ROWS,
+        title: open.title,
+    };
+    // Once a byte may have left, the daemon may have opened the lane: no longer `unreachable`.
+    write_frame(&mut stream, &Request::Create(spec))
+        .context("cannot send the request")
+        .map_err(Failure::NoReply)?;
+    read_frame(&mut stream)
+        .context("the session service did not answer")
+        .map_err(Failure::NoReply)
+}
+
+/// The daemon's socket, starting a daemon only when none listens there (no socket, or refused).
+/// Any other error, such as a socket this user may not use, is reported as is.
+fn connect() -> Result<UnixStream> {
     let home = kyra_home();
     if !home.is_absolute() {
         bail!("Kyra home must be an absolute path, got {}", home.display());
     }
     let socket = home.join("sessiond.sock");
-    let mut stream = match UnixStream::connect(&socket) {
+    let stream = match UnixStream::connect(&socket) {
         Ok(stream) => stream,
-        Err(_) => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             start_daemon(&home)?;
             wait_for(&socket)?
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot connect to {}", socket.display()))
         }
     };
     stream.set_read_timeout(Some(REPLY_WAIT))?;
     stream.set_write_timeout(Some(REPLY_WAIT))?;
-    let env = BTreeMap::from([
-        ("TERM".to_string(), "xterm-256color".to_string()),
-        ("COLORTERM".to_string(), "truecolor".to_string()),
-    ]);
-    let spec = SpawnSpec {
-        command: open.command,
-        cwd: open.cwd,
-        env,
-        cols: 80,
-        rows: 24,
-        title: open.title,
-    };
-    write_frame(&mut stream, &Request::Create(spec)).context("cannot send the request")?;
-    read_frame(&mut stream).context("cannot read the reply")
+    Ok(stream)
 }
 
 fn wait_for(socket: &Path) -> Result<UnixStream> {
