@@ -16,7 +16,10 @@ export function laneFolderName(lane: Lane, home: string): string {
   return folder.slice(folder.lastIndexOf("/") + 1);
 }
 
-/** The name the lane was given, else its folder's name, preceded by the repo's name when the folder is not the repo's own (`kyra / apps`). */
+/** The name the program that opened the lane gave it, else its folder's name. */
+export const laneName = (lane: Lane, home: string): string => lane.title || laneFolderName(lane, home);
+
+/** The given name as is; else the folder's name, preceded by the repo's name when the folder is not the repo's own (`kyra / apps`). */
 export function laneHeading(lane: Lane, home: string): string {
   if (lane.title) return lane.title;
   const title = laneFolderName(lane, home);
