@@ -268,16 +268,16 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<T, FrameErr
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_spawn_spec_without_a_title_still_parses() {
-        let spec: super::SpawnSpec = serde_json::from_str(
+        let spec: SpawnSpec = serde_json::from_str(
             r#"{"command":["/bin/zsh"],"cwd":"/tmp","env":{},"cols":80,"rows":24}"#,
         )
         .expect("an old spec parses");
         assert_eq!(spec.title, None);
     }
-
-    use super::*;
 
     #[test]
     fn a_request_round_trips_through_a_frame() {
