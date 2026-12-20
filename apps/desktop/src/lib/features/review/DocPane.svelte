@@ -226,6 +226,10 @@
     background: var(--k-surface);
   }
   .popover {
+    /* Solid at any window opacity: the tree is read over the terminal behind it. */
+    --k-canvas: var(--k-solid-canvas);
+    --k-surface: var(--k-solid-surface);
+    --k-raised: var(--k-solid-raised);
     position: absolute;
     top: 30px;
     right: 10px;
