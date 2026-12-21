@@ -2,7 +2,6 @@
 //! with the secrets. A file that does not verify is never used.
 
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -99,6 +98,8 @@ pub enum SettingsError {
     InvalidUrl(String),
     InvalidCommand(String),
     Secret(SecretError),
+    /// The stored signing key is present but is not a valid key.
+    BadKey,
     Io(std::io::Error),
     Encode(String),
 }
@@ -114,6 +115,7 @@ impl std::fmt::Display for SettingsError {
             Self::InvalidUrl(m) => f.write_str(m),
             Self::InvalidCommand(m) => f.write_str(m),
             Self::Secret(e) => write!(f, "the secret store failed: {e}"),
+            Self::BadKey => f.write_str("the stored key that signs the settings is not valid"),
             Self::Io(e) => write!(f, "the settings file could not be written: {e}"),
             Self::Encode(m) => write!(f, "the settings could not be encoded: {m}"),
         }
@@ -143,31 +145,50 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
-impl Settings {
-    pub fn add(&mut self, c: Connector) -> Result<(), SettingsError> {
-        if !is_connector_name(&c.name) {
-            return Err(SettingsError::InvalidName(c.name));
+/// The rules every connector must meet, whether it is added by the person
+/// or read from the file.
+fn validate(c: &Connector) -> Result<(), SettingsError> {
+    if !is_connector_name(&c.name) {
+        return Err(SettingsError::InvalidName(c.name.clone()));
+    }
+    match &c.kind {
+        Kind::Remote { url, .. } => {
+            let ok = url.scheme() == "https" || (url.scheme() == "http" && is_loopback(url));
+            if !ok {
+                return Err(SettingsError::InvalidUrl(
+                    "a remote connector needs an https address (http only for this computer)"
+                        .into(),
+                ));
+            }
         }
+        Kind::Local { command, .. } => {
+            if !command.is_absolute() {
+                return Err(SettingsError::InvalidCommand(
+                    "a local connector's command must be an absolute path".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Settings {
+    /// Every connector valid and no name used twice.
+    fn validate(&self) -> Result<(), SettingsError> {
+        let mut seen = BTreeSet::new();
+        for c in &self.connectors {
+            validate(c)?;
+            if !seen.insert(c.name.as_str()) {
+                return Err(SettingsError::Duplicate(c.name.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add(&mut self, c: Connector) -> Result<(), SettingsError> {
+        validate(&c)?;
         if self.get(&c.name).is_some() {
             return Err(SettingsError::Duplicate(c.name));
-        }
-        match &c.kind {
-            Kind::Remote { url, .. } => {
-                let ok = url.scheme() == "https" || (url.scheme() == "http" && is_loopback(url));
-                if !ok {
-                    return Err(SettingsError::InvalidUrl(
-                        "a remote connector needs an https address (http only for this computer)"
-                            .into(),
-                    ));
-                }
-            }
-            Kind::Local { command, .. } => {
-                if !command.is_absolute() {
-                    return Err(SettingsError::InvalidCommand(
-                        "a local connector's command must be an absolute path".into(),
-                    ));
-                }
-            }
         }
         self.connectors.push(c);
         Ok(())
@@ -209,11 +230,20 @@ fn mac_of(key: &[u8], settings: &Settings) -> Result<Hmac<Sha256>, SettingsError
     Ok(mac)
 }
 
-fn read_key(secrets: &dyn Secrets) -> Result<Option<Vec<u8>>, SettingsError> {
-    Ok(secrets
-        .get(SETTINGS_KEY)?
-        .and_then(|k| STANDARD.decode(k).ok())
-        .filter(|k| k.len() == 32))
+enum Key {
+    Missing,
+    Malformed,
+    Valid(Vec<u8>),
+}
+
+fn read_key(secrets: &dyn Secrets) -> Result<Key, SettingsError> {
+    Ok(match secrets.get(SETTINGS_KEY)? {
+        None => Key::Missing,
+        Some(k) => match STANDARD.decode(k) {
+            Ok(k) if k.len() == 32 => Key::Valid(k),
+            _ => Key::Malformed,
+        },
+    })
 }
 
 fn now_secs() -> u64 {
@@ -223,8 +253,22 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Moves the file to a name no earlier set-aside copy has.
 fn set_aside(path: &Path) -> Result<Loaded, SettingsError> {
-    let moved_to = path.with_file_name(format!("{FILE_NAME}.set-aside-{}", now_secs()));
+    let stamp = now_secs();
+    let mut n = 0u32;
+    let moved_to = loop {
+        let name = if n == 0 {
+            format!("{FILE_NAME}.set-aside-{stamp}")
+        } else {
+            format!("{FILE_NAME}.set-aside-{stamp}-{n}")
+        };
+        let candidate = path.with_file_name(name);
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            break candidate;
+        }
+        n += 1;
+    };
     std::fs::rename(path, &moved_to)?;
     Ok(Loaded::SetAside { moved_to })
 }
@@ -238,8 +282,10 @@ pub fn load(dir: &Path, secrets: &dyn Secrets) -> Result<Loaded, SettingsError> 
         }
         Err(e) => return Err(e.into()),
     };
-    let Some(key) = read_key(secrets)? else {
-        return set_aside(&path);
+    // A store that fails says nothing about the file: report it, move nothing.
+    let key = match read_key(secrets)? {
+        Key::Valid(k) => k,
+        Key::Missing | Key::Malformed => return set_aside(&path),
     };
     let Ok(file) = serde_json::from_slice::<FileIn>(&bytes) else {
         return set_aside(&path);
@@ -258,13 +304,18 @@ pub fn load(dir: &Path, secrets: &dyn Secrets) -> Result<Loaded, SettingsError> 
     {
         return set_aside(&path);
     }
+    if file.settings.validate().is_err() {
+        return set_aside(&path);
+    }
     Ok(Loaded::Read(file.settings))
 }
 
 pub fn save(dir: &Path, secrets: &dyn Secrets, settings: &Settings) -> Result<(), SettingsError> {
+    settings.validate()?;
     let key = match read_key(secrets)? {
-        Some(k) => k,
-        None => {
+        Key::Valid(k) => k,
+        Key::Malformed => return Err(SettingsError::BadKey),
+        Key::Missing => {
             let mut k = [0u8; 32];
             rand::fill(&mut k);
             secrets.put(SETTINGS_KEY, &STANDARD.encode(k))?;
@@ -279,21 +330,89 @@ pub fn save(dir: &Path, secrets: &dyn Secrets, settings: &Settings) -> Result<()
     })
     .map_err(|e| SettingsError::Encode(e.to_string()))?;
 
-    let tmp = dir.join(format!("{FILE_NAME}.tmp-{}", std::process::id()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    Ok(crate::atomic::write_private(&dir.join(FILE_NAME), &out)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file with a valid signature over `settings`, whatever they hold.
+    fn signed_file(dir: &Path, secrets: &dyn Secrets, settings: &Settings) {
+        let mut key = [0u8; 32];
+        rand::fill(&mut key);
+        secrets.put(SETTINGS_KEY, &STANDARD.encode(key)).unwrap();
+        let mac = STANDARD.encode(mac_of(&key, settings).unwrap().finalize().into_bytes());
+        let out = serde_json::to_vec(&FileOut {
+            v: VERSION,
+            settings,
+            mac,
+        })
+        .unwrap();
+        std::fs::write(dir.join(FILE_NAME), out).unwrap();
     }
-    let written = opts.open(&tmp).and_then(|mut f| {
-        f.write_all(&out)?;
-        f.sync_all()
-    });
-    if let Err(e) = written.and_then(|_| std::fs::rename(&tmp, dir.join(FILE_NAME))) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
+
+    fn remote(name: &str, url: &str) -> Connector {
+        Connector::new(
+            name,
+            Kind::Remote {
+                url: Url::parse(url).unwrap(),
+                auth: RemoteAuth::None,
+            },
+        )
     }
-    Ok(())
+
+    #[test]
+    fn a_signed_file_with_a_connector_add_would_refuse_is_set_aside() {
+        let cases = [
+            remote("Bad_Name", "https://example.com"),
+            remote("a", "http://example.com"),
+            Connector::new(
+                "a",
+                Kind::Local {
+                    command: PathBuf::from("relative"),
+                    args: vec![],
+                    env: vec![],
+                },
+            ),
+        ];
+        for bad in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let secrets = crate::host::MemorySecrets::new();
+            let mut settings = Settings::default();
+            settings.connectors.push(bad);
+            signed_file(dir.path(), &secrets, &settings);
+            assert!(matches!(
+                load(dir.path(), &secrets).unwrap(),
+                Loaded::SetAside { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_signed_file_with_a_repeated_name_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = crate::host::MemorySecrets::new();
+        let mut settings = Settings::default();
+        settings.connectors.push(remote("a", "https://example.com"));
+        settings.connectors.push(remote("a", "https://example.org"));
+        signed_file(dir.path(), &secrets, &settings);
+        assert!(matches!(
+            load(dir.path(), &secrets).unwrap(),
+            Loaded::SetAside { .. }
+        ));
+    }
+
+    #[test]
+    fn a_signed_valid_file_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = crate::host::MemorySecrets::new();
+        let mut settings = Settings::default();
+        settings.connectors.push(remote("a", "https://example.com"));
+        signed_file(dir.path(), &secrets, &settings);
+        assert!(matches!(
+            load(dir.path(), &secrets).unwrap(),
+            Loaded::Read(_)
+        ));
+    }
 }
