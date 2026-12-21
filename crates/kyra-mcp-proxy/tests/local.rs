@@ -155,9 +155,25 @@ fn pids_in(path: &Path) -> Vec<i32> {
         .collect()
 }
 
+#[cfg(unix)]
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Elsewhere a process cannot be probed this way, so none is checked.
+#[cfg(not(unix))]
+fn alive(_pid: i32) -> bool {
+    false
+}
+
+/// How many calls the servers of `name` have begun.
+fn calls_begun(f: &Fixture, name: &str) -> usize {
+    std::fs::read_to_string(f.starts_file(name))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with("call "))
+        .count()
 }
 
 /// Waits up to 5 s for a process to be gone.
@@ -170,14 +186,6 @@ async fn gone(pid: i32) -> bool {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     true
-}
-
-async fn wait_for_start(f: &Fixture, name: &str, count: usize) {
-    let end = Instant::now() + Duration::from_secs(5);
-    while f.pids(name).len() < count {
-        assert!(Instant::now() < end, "{name} did not start");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 type Client = RunningService<RoleClient, ()>;
@@ -404,7 +412,9 @@ async fn a_noise_line_before_a_server_that_does_speak_is_ignored() {
     f.finish(&["noisy"]).await;
 }
 
-/// Starts a call that lasts 600 ms and kills the server 300 ms into it.
+/// Starts a call that lasts 600 ms and kills the server once the call has
+/// reached it.
+#[cfg(unix)]
 async fn kill_during(f: &Fixture, tool: &'static str) -> Result<String, String> {
     let client = connect(&f.proxy).await;
     let call_task = {
@@ -415,13 +425,17 @@ async fn kill_during(f: &Fixture, tool: &'static str) -> Result<String, String> 
             r
         })
     };
-    wait_for_start(f, "db", 1).await;
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    let end = Instant::now() + Duration::from_secs(5);
+    while calls_begun(f, "db") < 1 {
+        assert!(Instant::now() < end, "the call never reached the server");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     // SAFETY: the pid is the fake server this test started.
     unsafe { libc::kill(f.pids("db")[0], libc::SIGKILL) };
     call_task.await.unwrap()
 }
 
+#[cfg(unix)]
 fn slow_db() -> Fixture {
     fixture(
         vec![spec("db", &[("FAKE_DELAY_MS", "600")])],
@@ -430,6 +444,7 @@ fn slow_db() -> Fixture {
     )
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_dead_server_is_retried_once_only_for_reads() {
     // A read is run again on a fresh server.

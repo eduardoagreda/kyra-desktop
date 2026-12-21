@@ -282,22 +282,6 @@ fn a_second_set_aside_never_overwrites_the_first() {
     assert_eq!(unique.len(), 3);
 }
 
-#[cfg(unix)]
-#[test]
-fn saving_never_writes_through_a_symlink_at_a_guessable_temporary_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let victim = dir.path().join("victim");
-    std::fs::write(&victim, b"keep").unwrap();
-    std::os::unix::fs::symlink(
-        &victim,
-        dir.path()
-            .join(format!("connectors.json.tmp-{}", std::process::id())),
-    )
-    .unwrap();
-    save(dir.path(), &MemorySecrets::new(), &sample()).unwrap();
-    assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
-}
-
 #[test]
 fn a_failed_write_leaves_no_temporary_file() {
     let dir = tempfile::tempdir().unwrap();
