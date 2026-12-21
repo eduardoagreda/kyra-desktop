@@ -6,6 +6,7 @@
 //! app, opens a browser; a call never does.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -234,21 +235,24 @@ fn header_pair(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), Str
 /// As many redirects as reqwest's own default policy follows.
 const MAX_REDIRECTS: usize = 10;
 
-/// For a connector that sends a pasted header: follows a redirect only within
-/// the origin it started from, so the header's value never reaches another
-/// server. reqwest drops only its known credential headers (such as
-/// `Authorization`, which carries an OAuth token) on a redirect to another
-/// host, never a header of the person's choosing; connectors without one
-/// keep reqwest's default policy.
-fn redirects_within_origin() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+/// What a redirect to another origin fails with.
+const ELSEWHERE: &str = "the server redirected to another origin";
+
+/// Every remote connector follows a redirect only within the origin it
+/// started from: what it sends (a pasted header, an OAuth token, the call
+/// itself) never reaches another server, whatever reqwest would strip on
+/// its own. A redirect elsewhere fails the request and sets `elsewhere`,
+/// since the transport's error does not carry the reason.
+fn redirects_within_origin(elsewhere: Arc<AtomicBool>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
         let first = attempt.previous().first().map(Url::origin);
         if attempt.previous().len() > MAX_REDIRECTS {
             attempt.error("too many redirects")
         } else if first == Some(attempt.url().origin()) {
             attempt.follow()
         } else {
-            attempt.stop()
+            elsewhere.store(true, Ordering::SeqCst);
+            attempt.error(ELSEWHERE)
         }
     })
 }
@@ -311,9 +315,13 @@ struct Remote {
     app_name: String,
     options: ProxyOptions,
     faults: Faults,
+    /// Set once the connector is forgotten: work still running then
+    /// records no fault.
+    retired: Arc<AtomicBool>,
 }
 
-/// The shared connection to a remote connector's server.
+/// The shared connection to a remote connector's server. Once `retired`
+/// is set, it no longer records in `faults`.
 pub(crate) fn upstream(
     name: &str,
     url: Url,
@@ -321,6 +329,7 @@ pub(crate) fn upstream(
     host: &Host,
     options: ProxyOptions,
     faults: Faults,
+    retired: Arc<AtomicBool>,
 ) -> Upstream {
     let remote = Remote {
         name: name.to_string(),
@@ -330,6 +339,7 @@ pub(crate) fn upstream(
         app_name: host.app_name.clone(),
         options,
         faults,
+        retired,
     };
     Upstream::new(name, Box::new(remote), host.dir.clone(), options)
 }
@@ -388,6 +398,7 @@ impl Remote {
         client: C,
         config: StreamableHttpClientTransportConfig,
         credentials: Sent,
+        elsewhere: &AtomicBool,
     ) -> Result<Session, ErrorData>
     where
         C: StreamableHttpClient + Send + Sync + 'static,
@@ -399,6 +410,7 @@ impl Remote {
                 self.options.start_timeout
             ))),
             Ok(Err(e)) if e.is_authorization_required() => Err(credentials.forget_refused().await),
+            Ok(Err(_)) if elsewhere.load(Ordering::SeqCst) => Err(self.error(ELSEWHERE)),
             Ok(Err(e)) => Err(self.error(format!("the server did not speak MCP: {e}"))),
             Ok(Ok(service)) => Ok(Session {
                 service,
@@ -411,11 +423,10 @@ impl Remote {
         // A connection that cannot even be made fails within the start
         // timeout. A whole request is not bounded here: the session's event
         // stream stays open; each call and start is bounded by its own timeout.
-        let mut http = reqwest::Client::builder().connect_timeout(self.options.start_timeout);
-        if let RemoteAuth::Header { .. } = &self.auth {
-            http = http.redirect(redirects_within_origin());
-        }
-        let http = http
+        let elsewhere = Arc::new(AtomicBool::new(false));
+        let http = reqwest::Client::builder()
+            .connect_timeout(self.options.start_timeout)
+            .redirect(redirects_within_origin(Arc::clone(&elsewhere)))
             .build()
             .map_err(|e| self.error(format!("the HTTP client could not be built: {e}")))?;
         let sent = Sent {
@@ -423,10 +434,10 @@ impl Remote {
             known: Arc::default(),
         };
         match &self.auth {
-            RemoteAuth::None => self.serve(http, self.config(), sent).await,
+            RemoteAuth::None => self.serve(http, self.config(), sent, &elsewhere).await,
             RemoteAuth::Header { name } => {
                 let config = self.config().custom_headers(self.header(name)?);
-                self.serve(http, config, sent).await
+                self.serve(http, config, sent, &elsewhere).await
             }
             RemoteAuth::OAuth { .. } => {
                 // Discovery happens here, before the session opens.
@@ -440,7 +451,7 @@ impl Remote {
                             ))
                         })??;
                 let client = AuthClient::new(http, manager);
-                self.serve(client, self.config(), sent).await
+                self.serve(client, self.config(), sent, &elsewhere).await
             }
         }
     }
@@ -480,11 +491,10 @@ fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
             Ok(()) => remote.sign_in_first(),
             Err(e) => {
                 let why = format!("the refused credentials could not be removed: {e}");
-                remote
-                    .faults
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(remote.name.clone(), why.clone());
+                let mut faults = remote.faults.lock().unwrap_or_else(|e| e.into_inner());
+                if !remote.retired.load(Ordering::SeqCst) {
+                    faults.insert(remote.name.clone(), why.clone());
+                }
                 remote.error(why)
             }
         }

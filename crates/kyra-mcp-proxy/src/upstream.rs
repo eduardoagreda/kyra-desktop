@@ -354,13 +354,24 @@ impl Upstream {
 
     /// The server's tools, which are also stored for later listings.
     pub(crate) async fn list(&self) -> Result<Vec<Tool>, ErrorData> {
-        let inner = &self.inner;
-        let tools = Inner::attempt(inner, |peer| async move { peer.list_all_tools().await })
-            .await
-            .map_err(|f| inner.answer(f))?;
-        catalog::store(&inner.dir, &inner.name, &tools)
-            .map_err(|e| inner.error(format!("the tool list could not be stored: {e}")))?;
+        let tools = self.tools().await?;
+        self.store(&tools)?;
         Ok(tools)
+    }
+
+    /// The server's tools, asked for now and not stored.
+    pub(crate) async fn tools(&self) -> Result<Vec<Tool>, ErrorData> {
+        let inner = &self.inner;
+        Inner::attempt(inner, |peer| async move { peer.list_all_tools().await })
+            .await
+            .map_err(|f| inner.answer(f))
+    }
+
+    /// Stores `tools` for later listings.
+    pub(crate) fn store(&self, tools: &[Tool]) -> Result<(), ErrorData> {
+        let inner = &self.inner;
+        catalog::store(&inner.dir, &inner.name, tools)
+            .map_err(|e| inner.error(format!("the tool list could not be stored: {e}")))
     }
 }
 
