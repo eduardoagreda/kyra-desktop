@@ -159,6 +159,11 @@ impl FakeRemote {
         self.state.broken.store(true, Ordering::SeqCst);
     }
 
+    /// Answer `/mcp` requests again, from now on.
+    pub fn mend_mcp(&self) {
+        self.state.broken.store(false, Ordering::SeqCst);
+    }
+
     /// Never answer the OAuth metadata requests, from now on.
     pub fn stall_discovery(&self) {
         self.state.stalled.store(true, Ordering::SeqCst);
