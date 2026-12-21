@@ -40,12 +40,20 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return result;
     }
-    sync_parent(path)
+    // The new bytes are in place once the rename succeeded: a directory
+    // that cannot be flushed only makes the rename less durable after a
+    // crash, so the write still counts as saved.
+    let _ = sync_parent(path);
+    Ok(())
 }
 
 /// Makes the rename itself durable: the directory entry is flushed too.
 #[cfg(unix)]
 fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if test_hook::dir_sync_fails() {
+        return Err(io::Error::other("the directory could not be flushed"));
+    }
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -78,6 +86,16 @@ pub(crate) mod test_hook {
 
     thread_local! {
         static FORCED: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+        static DIR_SYNC_FAILS: RefCell<bool> = const { RefCell::new(false) };
+    }
+
+    /// The next writes on this thread fail to flush their directory.
+    pub(crate) fn fail_dir_sync() {
+        DIR_SYNC_FAILS.with(|f| *f.borrow_mut() = true);
+    }
+
+    pub(super) fn dir_sync_fails() -> bool {
+        DIR_SYNC_FAILS.with(|f| *f.borrow())
     }
 
     /// The next writes on this thread use these suffixes, in order.
@@ -124,6 +142,16 @@ mod tests {
         write_private(&path, b"x").unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_flushed_after_the_rename_still_counts_as_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        test_hook::fail_dir_sync();
+        write_private(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(leftovers(dir.path()).is_empty());
     }
 
     #[test]
