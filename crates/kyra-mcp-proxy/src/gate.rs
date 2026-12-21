@@ -21,10 +21,12 @@ pub fn is_connector_name(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// `<connector>__<tool>`, or `None` when it is longer than `limit` or the
-/// tool name has characters outside `[A-Za-z0-9_-]`. Never truncates.
+/// `<connector>__<tool>`, or `None` when the connector is not a valid
+/// connector name, the name is longer than `limit` or the tool name has
+/// characters outside `[A-Za-z0-9_-]`. Never truncates.
 pub fn qualified(connector: &str, tool: &str, limit: usize) -> Option<String> {
-    let clean = !tool.is_empty()
+    let clean = is_connector_name(connector)
+        && !tool.is_empty()
         && tool
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
@@ -49,9 +51,10 @@ pub fn declared_destructive(tool: &Tool) -> bool {
         .is_some_and(|a| a.destructive_hint == Some(true))
 }
 
-/// Declared read only, or marked by the person and not declared destructive.
+/// Declared read only or marked by the person, and never declared
+/// destructive: destructive wins over every other claim.
 pub fn reads(tool: &Tool, marks: &BTreeSet<String>) -> bool {
-    declared_read_only(tool) || (marks.contains(tool.name.as_ref()) && !declared_destructive(tool))
+    !declared_destructive(tool) && (declared_read_only(tool) || marks.contains(tool.name.as_ref()))
 }
 
 pub fn offered(tool: &Tool, mode: Mode, marks: &BTreeSet<String>) -> bool {
@@ -127,6 +130,36 @@ mod tests {
         for t in [&read, &query, &drop] {
             assert!(offered(t, Mode::ReadAndSend, &m));
         }
+    }
+
+    #[test]
+    fn destructive_wins_over_read_only_even_when_marked() {
+        let both = tool(
+            "both",
+            Some(ToolAnnotations::new().read_only(true).destructive(true)),
+        );
+        let m = marks(&["both"]);
+        assert!(!reads(&both, &m));
+        assert!(!offered(&both, Mode::ReadOnly, &m));
+        assert!(!offered(&both, Mode::ReadOnly, &marks(&[])));
+        assert!(offered(&both, Mode::ReadAndSend, &m));
+        assert!(!can_mark(&both));
+    }
+
+    #[test]
+    fn an_unannotated_unmarked_tool_is_hidden_in_read_only_mode() {
+        let plain = tool("plain", None);
+        assert!(!reads(&plain, &marks(&[])));
+        assert!(!offered(&plain, Mode::ReadOnly, &marks(&[])));
+    }
+
+    #[test]
+    fn a_qualified_name_needs_a_valid_connector_name() {
+        assert_eq!(qualified("", "read", 48), None);
+        assert_eq!(qualified("GitHub", "read", 48), None);
+        assert_eq!(qualified("a_b", "read", 48), None);
+        assert_eq!(qualified(&"a".repeat(33), "read", 100), None);
+        assert!(qualified("github", "read", 48).is_some());
     }
 
     #[test]
