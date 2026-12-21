@@ -78,8 +78,7 @@ A call reaches its connector's server only through the gate:
    the connector, the tool, a preview of the arguments, and whether the tool
    can be marked. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens) shown as `••••`; a secret shorter than 4 characters is masked
-   only where it is a whole value. The answer:
+   tokens) shown as `••••` wherever it occurs, however short. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` marks the tool as read only in the signed settings, then
      runs it; later calls do not ask. A tool its server declares destructive
