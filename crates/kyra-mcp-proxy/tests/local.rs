@@ -641,3 +641,31 @@ async fn a_call_that_times_out_leaves_the_next_call_a_fresh_server() {
     let _ = client.cancel().await;
     f.finish(&["db"]).await;
 }
+
+#[tokio::test]
+async fn a_failed_start_shows_the_end_of_the_servers_error_output_with_secrets_masked() {
+    let secret = "s3cr3t-stderr-77";
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .put(&secret_key("noisy", "FAKE_TOKEN"), secret)
+        .unwrap();
+    let mut lines: Vec<String> = (1..=30).map(|n| format!("line-{n:02}")).collect();
+    lines.push("the token is $FAKE_TOKEN".into());
+    let stderr = lines.join("\\n");
+    let mut noisy = spec("noisy", &[("FAKE_NOISE", "only"), ("FAKE_STDERR", &stderr)]);
+    noisy.env.push(("FAKE_TOKEN", EnvValue::Secret));
+    let f = fixture(vec![noisy], secrets, options(5000, 3000, 3000));
+    let client = connect(&f.proxy).await;
+    let error = call(&client, "noisy__read").await.unwrap_err();
+    assert!(error.starts_with("noisy: "), "{error}");
+    assert!(error.contains("the token is ••••"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+    assert!(error.contains("line-30"), "{error}");
+    assert!(
+        !error.contains("line-01"),
+        "only the last lines are kept: {error}"
+    );
+    assert!(error.len() < 2048 + 512, "{}", error.len());
+    let _ = client.cancel().await;
+    f.finish(&["noisy"]).await;
+}
