@@ -386,8 +386,19 @@ impl Credentials for Sent {
     }
 }
 
+/// Where an address points, without its path or query: a host and port
+/// say where a failure happened but can never hold a token or a code.
+fn place(url: &Url) -> String {
+    match (url.host_str(), url.port()) {
+        (Some(host), Some(port)) => format!(" ({host}:{port})"),
+        (Some(host), None) => format!(" ({host})"),
+        _ => String::new(),
+    }
+}
+
 /// An rmcp authorization error in words that cannot hold a token: answers
-/// from the token and registration endpoints are never repeated.
+/// from the token and registration endpoints are never repeated, only an
+/// HTTP status and the host they came from.
 fn describe(e: &AuthError) -> String {
     match e {
         AuthError::CredentialStoreError(m) => format!("the secret store failed: {m}"),
@@ -397,13 +408,29 @@ fn describe(e: &AuthError) -> String {
         }
         AuthError::RegistrationFailed(_) => "the server did not register this app".into(),
         AuthError::TokenExchangeFailed(_) => "the server did not accept the sign-in".into(),
-        AuthError::MetadataError(_)
-        | AuthError::DiscoveryRequestFailed { .. }
-        | AuthError::ProtectedResourceMetadataInvalid { .. }
-        | AuthError::AuthorizationServersUnavailable { .. } => {
-            "the server's sign-in details could not be read".into()
+        AuthError::DiscoveryRequestFailed { url, .. }
+        | AuthError::ProtectedResourceMetadataInvalid { url, .. } => {
+            format!(
+                "the server's sign-in details could not be read{}",
+                place(url)
+            )
         }
-        AuthError::HttpError(_) => "the server could not be reached".into(),
+        AuthError::AuthorizationServersUnavailable {
+            resource_metadata_url,
+            ..
+        } => format!(
+            "the server's sign-in details could not be read{}",
+            place(resource_metadata_url)
+        ),
+        AuthError::MetadataError(_) => "the server's sign-in details could not be read".into(),
+        AuthError::HttpError(e) => {
+            let at = e.url().map(place).unwrap_or_default();
+            match e.status() {
+                Some(status) => format!("the server answered HTTP {}{at}", status.as_u16()),
+                None if e.is_timeout() => format!("the server did not answer in time{at}"),
+                None => format!("the server could not be reached{at}"),
+            }
+        }
         _ => "the sign-in failed".into(),
     }
 }
@@ -674,5 +701,45 @@ mod tests {
         assert!(secrets.get("k").unwrap().unwrap().contains("two"));
         store.clear().await.unwrap();
         assert_eq!(secrets.get("k").unwrap(), None);
+    }
+
+    /// A loopback server that answers every request with `status`.
+    async fn answering(status: u16) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn descriptions_keep_the_status_and_host_but_never_the_query() {
+        let base = answering(503).await;
+        let e = reqwest::get(format!("{base}/token?code=sekret-code"))
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        let text = describe(&AuthError::HttpError(e));
+        assert!(text.contains("HTTP 503"), "{text}");
+        assert!(text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains("sekret-code"), "{text}");
+
+        let e = AuthError::AuthorizationServersUnavailable {
+            resource_metadata_url: Url::parse("https://mcp.example.com/.well-known/x?t=sekret")
+                .unwrap(),
+            authorization_servers: vec!["https://auth.example.com".into()],
+        };
+        let text = describe(&e);
+        assert!(text.contains("mcp.example.com"), "{text}");
+        assert!(!text.contains("sekret"), "{text}");
     }
 }
