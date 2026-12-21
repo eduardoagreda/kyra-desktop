@@ -17,7 +17,7 @@ use crate::gate::{offered, qualified, reads, split};
 use crate::host::{ClientIdentity, Host, Proof};
 use crate::local;
 use crate::remote;
-use crate::settings::{self, Kind, Loaded, Settings, SettingsError};
+use crate::settings::{self, Kind, Loaded, RemoteAuth, Settings, SettingsError};
 use crate::upstream::Upstream;
 
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +166,39 @@ impl Proxy {
             ErrorData::invalid_params(format!("{connector}: no such connector"), None)
         })?;
         Ok(upstream.list().await?.len())
+    }
+
+    /// Signs a remote OAuth connector in, opening the person's browser, then
+    /// lists its tools once and stores them. Only the host app calls this,
+    /// when the person asks.
+    pub async fn sign_in(&self, connector: &str) -> Result<(), ProxyError> {
+        let (url, client_id) = match self.kind(connector)? {
+            Kind::Remote {
+                url,
+                auth: RemoteAuth::OAuth { client_id },
+            } => (url, client_id),
+            _ => {
+                return Err(ProxyError::Connector(format!(
+                    "{connector}: this connector does not sign in with OAuth"
+                )))
+            }
+        };
+        remote::sign_in(
+            connector,
+            &url,
+            client_id.as_deref(),
+            Arc::clone(&self.host.secrets),
+            &self.host.browser,
+            &self.host.app_name,
+        )
+        .await
+        .map_err(|why| ProxyError::Connector(format!("{connector}: the sign-in failed: {why}")))?;
+        // A connection opened before held no credentials.
+        self.forget_upstream(connector);
+        self.refresh_tools(connector)
+            .await
+            .map_err(|e| ProxyError::Connector(e.message.into_owned()))?;
+        Ok(())
     }
 
     /// Forgets a remote connector's credentials and closes its connection.
