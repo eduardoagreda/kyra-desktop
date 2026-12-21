@@ -160,22 +160,36 @@ impl Proxy {
             .map_or_else(Vec::new, |e| e.tools());
         let mut taken: BTreeSet<String> = tools.iter().map(|t| t.name.to_string()).collect();
         let mut problems = Vec::new();
-        for c in &self.settings().connectors {
-            for mut tool in catalog::stored(&self.host.dir, &c.name) {
-                if !offered(&tool, c.mode, &c.marks) {
+        // Copy what is needed out of the lock: the files are read without it.
+        let connectors: Vec<_> = self
+            .settings()
+            .connectors
+            .iter()
+            .map(|c| (c.name.clone(), c.mode, c.marks.clone()))
+            .collect();
+        for (name, mode, marks) in &connectors {
+            let stored = match catalog::load(&self.host.dir, name) {
+                Ok(stored) => stored,
+                Err(why) => {
+                    problems.push((name.clone(), why));
+                    continue;
+                }
+            };
+            for mut tool in stored {
+                if !offered(&tool, *mode, marks) {
                     continue;
                 }
                 let original = tool.name.to_string();
-                let Some(name) = qualified(&c.name, &original, self.host.name_limit) else {
+                let Some(name) = qualified(name, &original, self.host.name_limit) else {
                     problems.push((
-                        c.name.clone(),
+                        name.clone(),
                         format!("tool {original} was left out: its name is too long"),
                     ));
                     continue;
                 };
                 if !taken.insert(name.clone()) {
                     problems.push((
-                        c.name.clone(),
+                        name.clone(),
                         format!("tool {original} was left out: its name clashes with another tool"),
                     ));
                     continue;
