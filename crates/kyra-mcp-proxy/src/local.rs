@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -170,9 +171,14 @@ struct Local {
     secrets: Arc<dyn Secrets>,
     options: ProxyOptions,
     failures: StartFailures,
+    /// Set once the connector is forgotten: a start still running then
+    /// records nothing.
+    retired: Arc<AtomicBool>,
 }
 
-/// The shared connection to a local connector's server.
+/// The shared connection to a local connector's server. Once `retired` is
+/// set, its starts no longer record in `failures`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn upstream(
     name: &str,
     command: PathBuf,
@@ -181,6 +187,7 @@ pub(crate) fn upstream(
     host: &Host,
     options: ProxyOptions,
     failures: StartFailures,
+    retired: Arc<AtomicBool>,
 ) -> Upstream {
     let local = Local {
         name: name.to_string(),
@@ -190,6 +197,7 @@ pub(crate) fn upstream(
         secrets: Arc::clone(&host.secrets),
         options,
         failures,
+        retired,
     };
     Upstream::new(name, Box::new(local), host.dir.clone(), options)
 }
@@ -257,6 +265,11 @@ impl Local {
     async fn start(&self) -> Result<Session, ErrorData> {
         let started = self.try_start().await;
         let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        // Checked under the lock that forgetting the connector takes after
+        // setting it, so a late start never brings a failure back.
+        if self.retired.load(Ordering::SeqCst) {
+            return started.map_err(|Failed { answer, .. }| answer);
+        }
         match started {
             Ok(session) => {
                 failures.remove(&self.name);
@@ -433,6 +446,7 @@ mod tests {
             secrets: Arc::new(HalfBroken),
             options: ProxyOptions::default(),
             failures: StartFailures::default(),
+            retired: Arc::default(),
         };
         let ok = local(vec![var("A")]);
         let (_, started) = ok.environment().ok().unwrap();
