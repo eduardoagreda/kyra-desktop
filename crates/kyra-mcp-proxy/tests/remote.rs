@@ -546,6 +546,22 @@ async fn a_header_value_never_follows_a_redirect_to_another_origin() {
 }
 
 #[tokio::test]
+async fn a_connector_that_sends_no_header_secret_follows_a_redirect_to_another_origin() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let url = redirect_to_recorder(recorded.clone()).await;
+    let f = fixture(
+        "open",
+        &url,
+        RemoteAuth::None,
+        Arc::new(MemorySecrets::new()),
+        Duration::from_secs(300),
+    );
+    assert!(f.proxy.refresh_tools("open").await.is_err());
+    let names = recorded.lock().unwrap().clone();
+    assert!(!names.is_empty(), "the redirect was not followed");
+}
+
+#[tokio::test]
 async fn a_header_that_cannot_be_sent_is_a_problem_not_ready() {
     let f = header_fixture("https://example.com/mcp", "X-Api-Key", Some("bad\nvalue"));
     assert_eq!(

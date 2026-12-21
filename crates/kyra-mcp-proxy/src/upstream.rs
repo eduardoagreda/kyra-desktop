@@ -29,14 +29,15 @@ pub(crate) trait Connect: Send + Sync + 'static {
 pub(crate) trait Credentials: Send + Sync {
     /// The server refused these credentials: drops them if they are still
     /// the stored ones, and says what the call answers.
-    fn forget_refused(&self) -> ErrorData;
+    fn forget_refused(&self) -> BoxFuture<'_, ErrorData>;
 }
 
 /// One open session with a connector's server.
 pub(crate) struct Session {
     pub(crate) service: RunningService<RoleClient, ()>,
     /// `None` for a session that sends no credentials (a local server): an
-    /// authorization error from it is passed on as the server's own error.
+    /// authorization error from it is no refusal; it ends the session like
+    /// any other transport failure (see [`failure`]).
     pub(crate) credentials: Option<Box<dyn Credentials>>,
 }
 
@@ -115,14 +116,20 @@ impl Failure {
 }
 
 /// How a failed request is told: an authorization error is a refusal only
-/// for a session that sent credentials; anything the server said is passed
-/// on, prefixed with the connector's name.
-fn classify(name: &str, e: ServiceError, credentials: Option<&dyn Credentials>) -> Failure {
-    if e.is_authorization_required() {
-        if let Some(credentials) = credentials {
-            return Failure::Refused(credentials.forget_refused());
+/// for a session that sent credentials, which are then forgotten.
+async fn failure(name: &str, e: ServiceError, credentials: Option<&dyn Credentials>) -> Failure {
+    match credentials {
+        Some(credentials) if e.is_authorization_required() => {
+            Failure::Refused(credentials.forget_refused().await)
         }
+        _ => classify(name, e),
     }
+}
+
+/// Anything the server said is passed on, prefixed with the connector's
+/// name; a transport that closed or failed to send (an authorization error
+/// without credentials among them) means the server went away.
+fn classify(name: &str, e: ServiceError) -> Failure {
     match e {
         ServiceError::McpError(mut e) => {
             e.message = format!("{name}: {}", e.message).into();
@@ -232,7 +239,9 @@ impl Inner {
         let failure = match tokio::time::timeout(timeout, request(peer)).await {
             Ok(Ok(answer)) => return Ok(answer),
             Err(_) => Failure::TimedOut(self_.error(format!("no answer within {timeout:?}"))),
-            Ok(Err(e)) => classify(&self_.name, e, lease.running.session.credentials.as_deref()),
+            Ok(Err(e)) => {
+                failure(&self_.name, e, lease.running.session.credentials.as_deref()).await
+            }
         };
         if failure.ends_session() {
             drop(lease);
@@ -365,9 +374,9 @@ mod tests {
     struct Forget(Arc<AtomicUsize>);
 
     impl Credentials for Forget {
-        fn forget_refused(&self) -> ErrorData {
+        fn forget_refused(&self) -> BoxFuture<'_, ErrorData> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            ErrorData::invalid_request("x: sign in first", None)
+            Box::pin(async { ErrorData::invalid_request("x: sign in first", None) })
         }
     }
 
@@ -379,39 +388,40 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn an_authorization_error_is_a_refusal_only_for_a_session_with_credentials() {
+    #[tokio::test]
+    async fn an_authorization_error_is_a_refusal_only_for_a_session_with_credentials() {
         let forgotten = Arc::new(AtomicUsize::new(0));
         let creds = Forget(Arc::clone(&forgotten));
-        match classify("x", auth_required(), Some(&creds)) {
+        match failure("x", auth_required(), Some(&creds)).await {
             Failure::Refused(e) => assert_eq!(e.message, "x: sign in first"),
             _ => panic!("not a refusal"),
         }
         assert_eq!(forgotten.load(Ordering::SeqCst), 1);
-        // Without credentials nothing is forgotten and nothing is refused.
+        // Without credentials nothing is forgotten and nothing is refused:
+        // the session ends as if the server had stopped.
         assert!(matches!(
-            classify("x", auth_required(), None),
+            failure("x", auth_required(), None).await,
             Failure::Died
         ));
         assert_eq!(forgotten.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn a_servers_own_error_is_passed_on_with_the_connector_name() {
+    #[tokio::test]
+    async fn a_servers_own_error_is_passed_on_with_the_connector_name() {
         let creds = Forget(Arc::new(AtomicUsize::new(0)));
         for credentials in [None, Some(&creds as &dyn Credentials)] {
             let e = ServiceError::McpError(ErrorData::invalid_params("bad id", None));
-            match classify("db", e, credentials) {
+            match failure("db", e, credentials).await {
                 Failure::Other(e) => assert_eq!(e.message, "db: bad id"),
                 _ => panic!("not passed on"),
             }
         }
         assert!(matches!(
-            classify("db", ServiceError::TransportClosed, None),
+            failure("db", ServiceError::TransportClosed, None).await,
             Failure::Died
         ));
         assert!(matches!(
-            classify("db", auth_required(), Some(&creds)),
+            failure("db", auth_required(), Some(&creds)).await,
             Failure::Refused(_)
         ));
     }
