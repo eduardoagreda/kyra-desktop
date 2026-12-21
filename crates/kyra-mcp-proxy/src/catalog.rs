@@ -35,6 +35,14 @@ pub fn store(dir: &Path, connector: &str, tools: &[Tool]) -> io::Result<()> {
     crate::atomic::write_private(&path, &bytes)
 }
 
+/// Deletes the stored tools of `connector`; none stored is no error.
+pub fn remove(dir: &Path, connector: &str) -> io::Result<()> {
+    match std::fs::remove_file(path_of(dir, connector)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

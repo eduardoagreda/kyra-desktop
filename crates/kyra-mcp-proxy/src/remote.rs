@@ -293,6 +293,15 @@ pub(crate) fn sign_out(
     }
 }
 
+/// Forgets every secret a remote connector may hold, whichever way it
+/// signs in now: its header's value and its OAuth credentials.
+pub(crate) fn forget_all(secrets: &dyn Secrets, connector: &str) -> Result<(), SecretError> {
+    let header = secrets.delete(&header_key(connector));
+    let key = oauth_key(connector);
+    let oauth = locked(&key, || secrets.delete(&key));
+    header.and(oauth)
+}
+
 #[derive(Clone)]
 struct Remote {
     name: String,
