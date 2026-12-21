@@ -32,8 +32,13 @@ one of three ways:
 
 `Proxy::sign_in` is the only thing that opens the person's browser; the host
 calls it when the person asks. It waits up to 5 minutes for the browser to
-come back to `http://127.0.0.1:<port>/callback`, then lists the connector's
-tools once and stores them. Until then the connector lists no tools and a
+come back to `http://127.0.0.1:<port>/callback`; any other request to that
+address, or one carrying another `state`, is answered and ignored. Each
+network step of the sign-in (discovery, registration, the token exchange) is
+bounded by the proxy's start timeout. The browser is told "Signed in" only
+once the token exchange succeeded. The proxy then lists the connector's
+tools once and stores them; a listing that fails then is reported among
+`Proxy::problems`, and the connector stays signed in. Until then the connector lists no tools and a
 call answers "<name>: sign in first, in {app_name}'s connectors". A token the
 server refuses is refreshed once; refused again, the credentials are dropped
 and the connector needs a new sign-in. `Proxy::state` tells which, without
@@ -48,3 +53,7 @@ receives the browser's callback.
 
 Credentials live only behind `Secrets`. They never appear in a file, an
 argument list, a log, an error message or an approval preview.
+
+A host that collects `tracing` logs must keep rmcp's authorization logging
+(the `rmcp::transport::auth` target) at `info` or above: at `debug`, rmcp
+logs the authorization code it exchanges and the token response.

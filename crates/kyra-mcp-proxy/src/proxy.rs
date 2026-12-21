@@ -218,9 +218,8 @@ impl Proxy {
             connector,
             &url,
             client_id.as_deref(),
-            Arc::clone(&self.host.secrets),
-            &self.host.browser,
-            &self.host.app_name,
+            &self.host,
+            self.options.start_timeout,
         )
         .await
         .map_err(|why| ProxyError::Connector(format!("{connector}: the sign-in failed: {why}")))?;

@@ -26,7 +26,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use url::Url;
 
-use crate::host::{secret_key, Browser, Host, SecretError, Secrets};
+use crate::host::{secret_key, Host, SecretError, Secrets};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::RemoteAuth;
 use crate::upstream::{Connect, Credentials, Session, Upstream};
@@ -306,7 +306,13 @@ impl Remote {
     }
 
     async fn connect(&self) -> Result<Session, ErrorData> {
-        let http = reqwest::Client::new();
+        // A connection that cannot even be made fails within the start
+        // timeout. A whole request is not bounded here: the session's event
+        // stream stays open; each call and start is bounded by its own timeout.
+        let http = reqwest::Client::builder()
+            .connect_timeout(self.options.start_timeout)
+            .build()
+            .map_err(|e| self.error(format!("the HTTP client could not be built: {e}")))?;
         let sent = Sent {
             remote: self.clone(),
             known: Arc::default(),
@@ -318,7 +324,17 @@ impl Remote {
                 self.serve(http, config, sent).await
             }
             RemoteAuth::OAuth { .. } => {
-                let client = AuthClient::new(http, self.manager(&sent.known).await?);
+                // Discovery happens here, before the session opens.
+                let manager =
+                    tokio::time::timeout(self.options.start_timeout, self.manager(&sent.known))
+                        .await
+                        .map_err(|_| {
+                            self.error(format!(
+                                "the server's sign-in details did not come within {}",
+                                in_words(self.options.start_timeout)
+                            ))
+                        })??;
+                let client = AuthClient::new(http, manager);
                 self.serve(client, self.config(), sent).await
             }
         }
@@ -435,17 +451,45 @@ fn describe(e: &AuthError) -> String {
     }
 }
 
+/// `d` in words: "5 minutes", "30 seconds", "200 ms".
+pub(crate) fn in_words(d: Duration) -> String {
+    let secs = d.as_secs();
+    let plural = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    if d.subsec_nanos() != 0 || secs == 0 {
+        format!("{} ms", d.as_millis())
+    } else if secs.is_multiple_of(60) {
+        plural(secs / 60, "minute")
+    } else {
+        plural(secs, "second")
+    }
+}
+
+/// One network step of a sign-in, bounded by `within`.
+async fn step<T>(
+    within: Duration,
+    work: impl std::future::Future<Output = Result<T, AuthError>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(within, work).await {
+        Ok(result) => result.map_err(|e| describe(&e)),
+        Err(_) => Err(format!(
+            "the server did not answer in time (within {})",
+            in_words(within)
+        )),
+    }
+}
+
 /// Signs a connector in: discovers the server's authorization server,
 /// registers this app unless a client id is given, opens the person's
-/// browser and waits up to 5 minutes for it to come back to a loopback
-/// address. The credentials end up in the secrets; the error never holds them.
+/// browser and waits up to [`SIGN_IN_TIMEOUT`] for it to come back to a
+/// loopback address. Each network step is bounded by `network`. The
+/// browser is told the outcome only once the token exchange is over. The
+/// credentials end up in the secrets; the error never holds them.
 pub(crate) async fn sign_in(
     connector: &str,
     url: &Url,
     client_id: Option<&str>,
-    secrets: Arc<dyn Secrets>,
-    browser: &Browser,
-    app_name: &str,
+    host: &Host,
+    network: Duration,
 ) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -455,23 +499,27 @@ pub(crate) async fn sign_in(
         .map_err(|e| format!("the sign-in could not listen on this computer: {e}"))?
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let app_name = host.app_name.as_str();
 
     let store = SecretStore {
-        secrets,
+        secrets: Arc::clone(&host.secrets),
         key: oauth_key(connector),
         known: None,
     };
-    let mut manager = oauth_manager(url, store).await.map_err(|e| describe(&e))?;
-    let resolution = manager.resolve_metadata().await.map_err(|e| describe(&e))?;
+    let mut manager = step(network, oauth_manager(url, store)).await?;
+    let resolution = step(network, manager.resolve_metadata()).await?;
     manager.set_metadata(resolution.metadata);
     let request = AuthorizationRequest::new(redirect_uri);
     let request = match client_id {
         Some(id) => request.with_preregistered_client(id),
         None => request.with_client_name(app_name),
     };
-    let session = AuthorizationSession::new(manager, request)
-        .await
-        .map_err(|(_, e)| describe(&e))?;
+    let session = step(network, async {
+        AuthorizationSession::new(manager, request)
+            .await
+            .map_err(|(_, e)| e)
+    })
+    .await?;
 
     let authorize = Url::parse(session.get_authorization_url())
         .map_err(|_| "the server's sign-in address is not valid".to_string())?;
@@ -480,19 +528,28 @@ pub(crate) async fn sign_in(
         .find(|(k, _)| k == "state")
         .map(|(_, v)| v.into_owned())
         .ok_or_else(|| "the sign-in address carries no state".to_string())?;
-    browser(&authorize).map_err(|e| format!("the browser could not be opened: {e}"))?;
+    (host.browser)(&authorize).map_err(|e| format!("the browser could not be opened: {e}"))?;
 
-    let callback = tokio::time::timeout(
-        SIGN_IN_TIMEOUT,
-        wait_for_code(listener, state.clone(), app_name.to_string()),
+    let (callback, mut browser) =
+        wait_for_callback(listener, &state, app_name, SIGN_IN_TIMEOUT).await?;
+    let exchanged = step(
+        network,
+        session.handle_callback_with_issuer(&callback.code, &state, callback.issuer.as_deref()),
     )
-    .await
-    .map_err(|_| "the sign-in did not finish within 5 minutes".to_string())??;
-    session
-        .handle_callback_with_issuer(&callback.code, &state, callback.issuer.as_deref())
-        .await
-        .map(|_| ())
-        .map_err(|e| describe(&e))
+    .await;
+    match &exchanged {
+        Ok(_) => {
+            let done = format!("Signed in. You can close this tab and go back to {app_name}.");
+            respond(&mut browser, "200 OK", app_name, &done).await;
+        }
+        Err(_) => {
+            let failed = format!(
+                "The sign-in did not finish. Go back to {app_name} to see why and try again."
+            );
+            respond(&mut browser, "502 Bad Gateway", app_name, &failed).await;
+        }
+    }
+    exchanged.map(|_| ())
 }
 
 struct Callback {
@@ -500,32 +557,57 @@ struct Callback {
     issuer: Option<String>,
 }
 
-/// Serves the callback listener until one request to `/callback` arrives.
-/// Each connection is served on its own task, so an idle one (a browser
-/// preconnect) cannot hold up the real callback.
-async fn wait_for_code(
+/// What one request to the listener turned out to be.
+enum Arrival {
+    /// The callback this sign-in waits for, its browser still waiting for
+    /// the outcome.
+    Code(Callback, TcpStream),
+    /// The real callback, saying the sign-in failed; already answered.
+    Failed(String),
+    /// Anything else; already answered and ignored.
+    Stray,
+}
+
+/// Serves the callback listener until the real callback arrives or
+/// `within` runs out. Each connection is served on its own task, so an
+/// idle one (a browser preconnect) cannot hold up the real callback; a
+/// stray request or a failed accept does not end the wait.
+async fn wait_for_callback(
     listener: TcpListener,
-    state: String,
-    app_name: String,
-) -> Result<Callback, String> {
-    let shared = Arc::new((state, app_name));
-    let (tx, mut rx) = mpsc::channel::<Result<Callback, String>>(1);
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let (stream, _) = accepted
-                    .map_err(|e| format!("the sign-in callback could not be accepted: {e}"))?;
-                let tx = tx.clone();
-                let shared = Arc::clone(&shared);
-                tokio::spawn(async move {
-                    if let Some(result) = serve_callback(stream, &shared.0, &shared.1).await {
-                        let _ = tx.send(result).await;
-                    }
-                });
+    state: &str,
+    app_name: &str,
+    within: Duration,
+) -> Result<(Callback, TcpStream), String> {
+    let shared = Arc::new((state.to_string(), app_name.to_string()));
+    let (tx, mut rx) = mpsc::channel::<Arrival>(1);
+    let wait = async {
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else {
+                        // A failed accept (too many open files, an aborted
+                        // connection) passes; the next one may work.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    };
+                    let tx = tx.clone();
+                    let shared = Arc::clone(&shared);
+                    tokio::spawn(async move {
+                        let arrival = serve_callback(stream, &shared.0, &shared.1).await;
+                        let _ = tx.send(arrival).await;
+                    });
+                }
+                Some(arrival) = rx.recv() => match arrival {
+                    Arrival::Code(callback, stream) => return Ok((callback, stream)),
+                    Arrival::Failed(why) => return Err(why),
+                    Arrival::Stray => {}
+                },
             }
-            Some(result) = rx.recv() => return result,
         }
-    }
+    };
+    tokio::time::timeout(within, wait)
+        .await
+        .map_err(|_| format!("the sign-in did not finish within {}", in_words(within)))?
 }
 
 /// An OAuth error code is a short ASCII word; anything else is not repeated.
@@ -538,59 +620,52 @@ fn safe_error_code(code: &str) -> Option<String> {
     ok.then(|| code.to_string())
 }
 
-/// `None` when the request was not the callback (or could not be read).
-async fn serve_callback(
-    mut stream: TcpStream,
-    state: &str,
-    app_name: &str,
-) -> Option<Result<Callback, String>> {
+/// Reads one request. Only the real callback (its state matches) decides
+/// anything; every other request is answered and ignored.
+async fn serve_callback(mut stream: TcpStream, state: &str, app_name: &str) -> Arrival {
     let target = tokio::time::timeout(CALLBACK_READ_TIMEOUT, read_target(&mut stream))
         .await
         .ok()
-        .flatten()?;
-    let url = Url::parse("http://127.0.0.1/").ok()?.join(&target).ok()?;
+        .flatten();
+    let Some(url) = target.and_then(|t| Url::parse("http://127.0.0.1/").ok()?.join(&t).ok()) else {
+        return Arrival::Stray;
+    };
     if url.path() != "/callback" {
         respond(&mut stream, "404 Not Found", app_name, "Not found.").await;
-        return None;
+        return Arrival::Stray;
     }
     let param = |name: &str| {
         url.query_pairs()
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.into_owned())
     };
-    let (status, message, result) = if param("state").as_deref() != Some(state) {
-        (
-            "400 Bad Request",
-            format!(
-                "This sign-in is not the one {app_name} is waiting for. Start it again from the app."
-            ),
-            Err("the sign-in came back for another request".to_string()),
-        )
-    } else if let Some(error) = param("error") {
+    if param("state").as_deref() != Some(state) {
+        let message = format!(
+            "This sign-in is not the one {app_name} is waiting for. Start it again from the app."
+        );
+        respond(&mut stream, "400 Bad Request", app_name, &message).await;
+        return Arrival::Stray;
+    }
+    if let Some(error) = param("error") {
         let code = safe_error_code(&error).unwrap_or_else(|| "unknown_error".into());
-        (
-            "403 Forbidden",
-            format!("The server refused the sign-in ({code}). You can close this tab."),
-            Err(format!("the server refused the sign-in ({code})")),
-        )
-    } else if let Some(code) = param("code").filter(|code| !code.is_empty()) {
-        (
-            "200 OK",
-            format!("Signed in. You can close this tab and go back to {app_name}."),
-            Ok(Callback {
+        let message = format!("The server refused the sign-in ({code}). You can close this tab.");
+        respond(&mut stream, "403 Forbidden", app_name, &message).await;
+        return Arrival::Failed(format!("the server refused the sign-in ({code})"));
+    }
+    match param("code").filter(|code| !code.is_empty()) {
+        Some(code) => Arrival::Code(
+            Callback {
                 code,
                 issuer: param("iss"),
-            }),
-        )
-    } else {
-        (
-            "400 Bad Request",
-            "The sign-in came back without a code. Start it again from the app.".to_string(),
-            Err("the sign-in came back without a code".to_string()),
-        )
-    };
-    respond(&mut stream, status, app_name, &message).await;
-    Some(result)
+            },
+            stream,
+        ),
+        None => {
+            let message = "The sign-in came back without a code. Start it again from the app.";
+            respond(&mut stream, "400 Bad Request", app_name, message).await;
+            Arrival::Failed("the sign-in came back without a code".to_string())
+        }
+    }
 }
 
 /// The request target of a `GET`, read from the request head.
@@ -638,6 +713,23 @@ async fn respond(stream: &mut TcpStream, status: &str, app_name: &str, message: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn wait(listener: TcpListener, state: &str, within: Duration) -> Result<String, String> {
+        let (callback, mut stream) = wait_for_callback(listener, state, "Test", within).await?;
+        respond(&mut stream, "200 OK", "Test", "Done.").await;
+        Ok(callback.code)
+    }
+
+    #[test]
+    fn durations_read_as_words_and_the_readme_says_the_sign_in_timeout() {
+        assert_eq!(in_words(Duration::from_secs(300)), "5 minutes");
+        assert_eq!(in_words(Duration::from_secs(60)), "1 minute");
+        assert_eq!(in_words(Duration::from_secs(20)), "20 seconds");
+        assert_eq!(in_words(Duration::from_millis(1500)), "1500 ms");
+        let readme = include_str!("../README.md");
+        let says = format!("waits up to {}", in_words(SIGN_IN_TIMEOUT));
+        assert!(readme.contains(&says), "the README should say \"{says}\"");
+    }
     use crate::host::MemorySecrets;
 
     fn credentials(client: &str) -> StoredCredentials {
@@ -741,5 +833,62 @@ mod tests {
         let text = describe(&e);
         assert!(text.contains("mcp.example.com"), "{text}");
         assert!(!text.contains("sekret"), "{text}");
+    }
+
+    /// Sends `GET target` to the listener on `port`; the response's status line.
+    async fn get(port: u16, target: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response).await;
+        response.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// Waits for a callback with state `s1` on a fresh listener; its port
+    /// and the outcome, the code or the error text.
+    async fn listening(within: Duration) -> (u16, tokio::task::JoinHandle<Result<String, String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move { wait(listener, "s1", within).await });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn a_stray_request_is_answered_and_ignored() {
+        let (port, task) = listening(Duration::from_secs(5)).await;
+        assert!(get(port, "/favicon.ico").await.contains("404"));
+        assert!(get(port, "/callback?code=c&state=other")
+            .await
+            .contains("400"));
+        assert!(get(port, "/callback?code=c").await.contains("400"));
+        assert!(get(port, "/callback?error=access_denied&state=other")
+            .await
+            .contains("400"));
+        assert!(!task.is_finished(), "a stray request ended the sign-in");
+        let _ = get(port, "/callback?code=the-code&state=s1").await;
+        assert_eq!(task.await.unwrap().unwrap(), "the-code");
+    }
+
+    #[tokio::test]
+    async fn an_error_or_a_missing_code_in_the_real_callback_ends_the_sign_in() {
+        let (port, task) = listening(Duration::from_secs(5)).await;
+        assert!(get(port, "/callback?error=access_denied&state=s1")
+            .await
+            .contains("403"));
+        let error = task.await.unwrap().unwrap_err();
+        assert!(error.contains("access_denied"), "{error}");
+
+        let (port, task) = listening(Duration::from_secs(5)).await;
+        assert!(get(port, "/callback?state=s1").await.contains("400"));
+        let error = task.await.unwrap().unwrap_err();
+        assert!(error.contains("without a code"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_nobody_finishes_stops_at_its_timeout() {
+        let (_port, task) = listening(Duration::from_millis(200)).await;
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error, "the sign-in did not finish within 200 ms");
     }
 }
