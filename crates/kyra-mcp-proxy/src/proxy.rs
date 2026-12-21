@@ -13,7 +13,7 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
-use crate::gate::{offered, qualified, reads, split};
+use crate::gate::{listed_name, offered, reads, split};
 use crate::host::{ClientIdentity, Host, Proof};
 use crate::local;
 use crate::remote;
@@ -81,6 +81,10 @@ pub struct Proxy {
     settings: Mutex<Settings>,
     /// One per connector, made on first use and shared by every client.
     upstreams: Mutex<HashMap<String, Arc<Upstream>>>,
+    /// Remote connectors that cannot be used until signed in or out again.
+    faults: remote::Faults,
+    /// Connectors whose tools could not be listed after a sign-in.
+    unlisted: Mutex<HashMap<String, String>>,
 }
 
 struct Listing {
@@ -102,6 +106,8 @@ impl Proxy {
             options,
             settings: Mutex::new(settings),
             upstreams: Mutex::new(HashMap::new()),
+            faults: remote::Faults::default(),
+            unlisted: Mutex::new(HashMap::new()),
         };
         Ok((Arc::new(proxy), loaded))
     }
@@ -119,7 +125,27 @@ impl Proxy {
 
     /// Tools left out, as `(connector, reason)`.
     pub fn problems(&self) -> Vec<(String, String)> {
-        self.listing().problems
+        let mut problems = self.listing().problems;
+        let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
+        problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
+        problems
+    }
+
+    fn fault(&self, connector: &str) -> Option<String> {
+        let faults = self.faults.lock().unwrap_or_else(|e| e.into_inner());
+        faults.get(connector).cloned()
+    }
+
+    /// Clears what a sign-in or sign-out settles.
+    fn settle(&self, connector: &str) {
+        self.faults
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
@@ -148,10 +174,9 @@ impl Proxy {
                 name,
                 url,
                 auth,
-                secrets,
-                self.host.app_name.clone(),
-                dir,
+                &self.host,
                 self.options,
+                Arc::clone(&self.faults),
             ),
         };
         let upstream = Arc::new(upstream);
@@ -165,12 +190,18 @@ impl Proxy {
         let upstream = self.upstream(connector).ok_or_else(|| {
             ErrorData::invalid_params(format!("{connector}: no such connector"), None)
         })?;
-        Ok(upstream.list().await?.len())
+        let tools = upstream.list().await?;
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        Ok(tools.len())
     }
 
     /// Signs a remote OAuth connector in, opening the person's browser, then
-    /// lists its tools once and stores them. Only the host app calls this,
-    /// when the person asks.
+    /// lists its tools once and stores them. A listing that fails then does
+    /// not undo the sign-in: it is reported among [`Proxy::problems`]. Only
+    /// the host app calls this, when the person asks.
     pub async fn sign_in(&self, connector: &str) -> Result<(), ProxyError> {
         let (url, client_id) = match self.kind(connector)? {
             Kind::Remote {
@@ -187,17 +218,26 @@ impl Proxy {
             connector,
             &url,
             client_id.as_deref(),
-            Arc::clone(&self.host.secrets),
-            &self.host.browser,
-            &self.host.app_name,
+            &self.host,
+            self.options.start_timeout,
         )
         .await
         .map_err(|why| ProxyError::Connector(format!("{connector}: the sign-in failed: {why}")))?;
+        self.settle(connector);
         // A connection opened before held no credentials.
         self.forget_upstream(connector);
-        self.refresh_tools(connector)
-            .await
-            .map_err(|e| ProxyError::Connector(e.message.into_owned()))?;
+        if let Err(e) = self.refresh_tools(connector).await {
+            self.unlisted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    connector.to_string(),
+                    format!(
+                        "its tool list could not be read after signing in: {}",
+                        e.message
+                    ),
+                );
+        }
         Ok(())
     }
 
@@ -208,6 +248,7 @@ impl Proxy {
                 ProxyError::Connector(format!("{connector}: the secret store failed: {e}"))
             })?;
         }
+        self.settle(connector);
         self.forget_upstream(connector);
         Ok(())
     }
@@ -216,9 +257,10 @@ impl Proxy {
     pub fn state(&self, connector: &str) -> ConnectorState {
         match self.kind(connector) {
             Ok(Kind::Local { .. }) => ConnectorState::Ready,
-            Ok(Kind::Remote { auth, .. }) => {
-                remote::state(self.host.secrets.as_ref(), connector, &auth)
-            }
+            Ok(Kind::Remote { auth, .. }) => match self.fault(connector) {
+                Some(why) => ConnectorState::Problem(why),
+                None => remote::state(self.host.secrets.as_ref(), connector, &auth),
+            },
             Err(e) => ConnectorState::Problem(e.to_string()),
         }
     }
@@ -258,8 +300,8 @@ impl Proxy {
             .map(|c| (c.name.clone(), c.mode, c.marks.clone(), c.kind.clone()))
             .collect();
         for (name, mode, marks, kind) in &connectors {
-            if let Kind::Remote { auth, .. } = kind {
-                match remote::state(self.host.secrets.as_ref(), name, auth) {
+            if let Kind::Remote { .. } = kind {
+                match self.state(name) {
                     ConnectorState::Ready => {}
                     ConnectorState::NeedsSignIn => continue,
                     ConnectorState::Problem(why) => {
@@ -280,7 +322,8 @@ impl Proxy {
                     continue;
                 }
                 let original = tool.name.to_string();
-                let Some(full) = qualified(name, &original, self.host.name_limit) else {
+                let Some(full) = listed_name(name, &tool, *mode, marks, self.host.name_limit)
+                else {
                     problems.push((
                         name.clone(),
                         format!("tool {original} was left out: its name is too long"),
@@ -337,6 +380,13 @@ impl ServerHandler for ProxyClient {
             return Err(unknown());
         }
         let name = request.name.to_string();
+        // The host's own tools are listed unprefixed, ahead of the
+        // connectors', so the same name reaches them here.
+        if let Some(extra) = &proxy.host.extra {
+            if extra.tools().iter().any(|t| t.name == name) {
+                return Ok(extra.call(request, self.who.clone()).await?.into());
+            }
+        }
         let (connector, tool) = split(&name).ok_or_else(unknown)?;
         let (mode, marks, kind) = proxy
             .settings()
@@ -346,8 +396,8 @@ impl ServerHandler for ProxyClient {
             .map(|c| (c.mode, c.marks.clone(), c.kind.clone()))
             .ok_or_else(unknown)?;
         // A remote connector that cannot be used says why, and sends nothing.
-        if let Kind::Remote { auth, .. } = &kind {
-            match remote::state(proxy.host.secrets.as_ref(), connector, auth) {
+        if let Kind::Remote { .. } = &kind {
+            match proxy.state(connector) {
                 ConnectorState::Ready => {}
                 ConnectorState::NeedsSignIn => {
                     return Err(ErrorData::invalid_request(
@@ -368,14 +418,17 @@ impl ServerHandler for ProxyClient {
             .find(|t| t.name == tool);
         // Only what the listing offers right now may run; the server is not
         // contacted otherwise.
-        let Some(stored) = stored.filter(|t| offered(t, mode, &marks)) else {
+        let limit = proxy.host.name_limit;
+        let Some(stored) = stored
+            .filter(|t| listed_name(connector, t, mode, &marks, limit).as_deref() == Some(&name))
+        else {
             return Err(ErrorData::invalid_params(
                 format!("{name} is not available"),
                 None,
             ));
         };
-        // K6: the host is asked to approve the call here, before any server
-        // is contacted, for local and remote tools alike.
+        // No approval is asked yet: the host's approval gate (K6) goes here,
+        // before any server is contacted.
         let upstream = proxy.upstream(connector).ok_or_else(unknown)?;
         let retry = reads(&stored, &marks);
         request.name = tool.to_string().into();

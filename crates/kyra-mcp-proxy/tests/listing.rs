@@ -8,7 +8,9 @@ use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool, ToolAnnotations};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ContentBlock, ErrorData, Tool, ToolAnnotations,
+};
 use rmcp::ServiceExt;
 
 struct NoApprover;
@@ -30,10 +32,11 @@ impl Extra for HostTools {
     }
     fn call(
         &self,
-        _: CallToolRequestParams,
-        _: ClientIdentity,
+        request: CallToolRequestParams,
+        who: ClientIdentity,
     ) -> BoxFuture<'static, Result<CallToolResult, ErrorData>> {
-        Box::pin(async { Ok(CallToolResult::success(vec![])) })
+        let text = format!("{} called {}", who.name, request.name);
+        Box::pin(async move { Ok(CallToolResult::success(vec![ContentBlock::text(text)])) })
     }
 }
 
@@ -297,4 +300,71 @@ async fn after_a_set_aside_settings_file_the_listing_has_no_connector_tools() {
     .await;
     assert_eq!(listed, ["status"]);
     assert!(proxy.problems().is_empty());
+}
+
+/// The text of a call's answer, or the error's message.
+async fn call(proxy: &Arc<Proxy>, who: ClientIdentity, tool: &str) -> Result<String, String> {
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = proxy.client(who);
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    let client = ().serve(client_io).await.unwrap();
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_string()))
+        .await;
+    let _ = client.cancel().await;
+    let result = result.map_err(|e| match e {
+        rmcp::ServiceError::McpError(ErrorData { message, .. }) => message.to_string(),
+        other => other.to_string(),
+    })?;
+    let json = serde_json::to_value(&result).unwrap();
+    Ok(json["content"][0]["text"].as_str().unwrap().to_string())
+}
+
+fn host_client() -> ClientIdentity {
+    ClientIdentity {
+        name: "host".into(),
+        proof: Proof::Host,
+    }
+}
+
+#[tokio::test]
+async fn the_hosts_own_tools_are_callable_by_their_listed_names() {
+    let s = setup(Mode::ReadAndSend, &[], 48, true, &[]);
+    assert!(names(&s.proxy, host_client())
+        .await
+        .contains(&"status".to_string()));
+    assert_eq!(
+        call(&s.proxy, host_client(), "status").await.unwrap(),
+        "host called status"
+    );
+    // An unpaired program reaches none of them.
+    assert_eq!(
+        call(&s.proxy, program("stranger"), "status")
+            .await
+            .unwrap_err(),
+        "unknown tool status"
+    );
+    assert!(!s.dir.path().join("starts").exists());
+}
+
+#[tokio::test]
+async fn a_tool_the_listing_leaves_out_for_its_long_name_cannot_be_called() {
+    // "db__query" is 9 characters: over the limit, so it is not listed.
+    let s = setup(Mode::ReadAndSend, &[], 8, false, &[]);
+    let listed = names(&s.proxy, host_client()).await;
+    assert!(!listed.contains(&"db__query".to_string()), "{listed:?}");
+    assert_eq!(
+        call(&s.proxy, host_client(), "db__query")
+            .await
+            .unwrap_err(),
+        "db__query is not available"
+    );
+    assert!(
+        !s.dir.path().join("starts").exists(),
+        "the server was started"
+    );
 }
