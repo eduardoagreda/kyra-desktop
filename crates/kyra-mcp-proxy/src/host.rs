@@ -1,0 +1,154 @@
+//! What a program embedding the proxy supplies: where secrets live, how the
+//! person is asked, how a browser opens, and where files go.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+/// A failure reading or writing a secret. The message never holds the secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretError(pub String);
+
+impl std::fmt::Display for SecretError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SecretError {}
+
+/// The only place credentials live.
+pub trait Secrets: Send + Sync {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError>;
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError>;
+    fn delete(&self, key: &str) -> Result<(), SecretError>;
+}
+
+/// Secrets held in memory, for tests.
+#[derive(Default)]
+pub struct MemorySecrets {
+    map: Mutex<HashMap<String, String>>,
+}
+
+impl MemorySecrets {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Secrets for MemorySecrets {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        Ok(self.lock().get(key).cloned())
+    }
+
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.lock().insert(key.to_string(), value.to_string());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.lock().remove(key);
+        Ok(())
+    }
+}
+
+/// The key under which a connector's secret `name` is stored.
+pub fn secret_key(connector: &str, name: &str) -> String {
+    format!("connector/{connector}/{name}")
+}
+
+/// The key of the secret that signs the settings file.
+pub const SETTINGS_KEY: &str = "settings-key";
+
+/// How a connecting program proved who it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Proof {
+    Host,
+    Signed { requirement: String },
+    Unsigned { path: PathBuf, sha256: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientIdentity {
+    pub name: String,
+    pub proof: Proof,
+}
+
+/// A request to let a client call one tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolApproval {
+    pub client: String,
+    pub connector: String,
+    pub tool: String,
+    pub preview: String,
+    pub can_mark: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    AllowReadOnly,
+    Refuse,
+    Unavailable,
+}
+
+/// Asks the person. Only the host knows how.
+pub trait Approver: Send + Sync {
+    fn tool(&self, ask: ToolApproval) -> BoxFuture<'static, Decision>;
+    fn pairing(&self, who: ClientIdentity) -> BoxFuture<'static, Decision>;
+}
+
+/// Opens a URL in the person's browser.
+pub type Browser = Arc<dyn Fn(&Url) -> Result<(), String> + Send + Sync>;
+
+/// Tools the host adds next to the connectors' own.
+pub trait Extra: Send + Sync {
+    fn tools(&self) -> Vec<Tool>;
+    fn call(
+        &self,
+        request: CallToolRequestParams,
+        who: ClientIdentity,
+    ) -> BoxFuture<'static, Result<CallToolResult, ErrorData>>;
+}
+
+/// Everything a program supplies to run the proxy.
+pub struct Host {
+    pub secrets: Arc<dyn Secrets>,
+    pub approver: Arc<dyn Approver>,
+    pub browser: Browser,
+    pub dir: PathBuf,
+    pub extra: Option<Arc<dyn Extra>>,
+    /// The longest qualified tool name the host's client accepts.
+    pub name_limit: usize,
+    /// Fills "Open {app_name} to approve this."
+    pub app_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_keys_are_scoped_to_their_connector() {
+        assert_eq!(secret_key("github", "token"), "connector/github/token");
+    }
+
+    #[test]
+    fn memory_secrets_round_trip() {
+        let s = MemorySecrets::new();
+        assert_eq!(s.get("k").unwrap(), None);
+        s.put("k", "v").unwrap();
+        assert_eq!(s.get("k").unwrap().as_deref(), Some("v"));
+        s.delete("k").unwrap();
+        assert_eq!(s.get("k").unwrap(), None);
+    }
+}
