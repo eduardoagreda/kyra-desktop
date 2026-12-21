@@ -1,7 +1,7 @@
 //! The tool lists each connector last reported, kept on disk so the listing
 //! never has to start a server.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rmcp::model::Tool;
@@ -10,12 +10,20 @@ fn path_of(dir: &Path, connector: &str) -> PathBuf {
     dir.join("tools").join(format!("{connector}.json"))
 }
 
+/// The stored tools of `connector`. No file is an empty list; a file that
+/// exists but cannot be read or parsed is an error saying so.
+pub fn load(dir: &Path, connector: &str) -> Result<Vec<Tool>, String> {
+    match std::fs::read(path_of(dir, connector)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| "its stored tool list could not be understood".to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err("its stored tool list could not be read".to_string()),
+    }
+}
+
 /// The stored tools of `connector`; none, or an unreadable file, is empty.
 pub fn stored(dir: &Path, connector: &str) -> Vec<Tool> {
-    std::fs::read(path_of(dir, connector))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    load(dir, connector).unwrap_or_default()
 }
 
 /// Replaces the stored tools of `connector`. The file is readable by its owner only.
@@ -24,19 +32,7 @@ pub fn store(dir: &Path, connector: &str, tools: &[Tool]) -> io::Result<()> {
     let parent = path.parent().expect("a tools path has a parent");
     std::fs::create_dir_all(parent)?;
     let bytes = serde_json::to_vec(tools).map_err(io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, &path)
+    crate::atomic::write_private(&path, &bytes)
 }
 
 #[cfg(test)]
@@ -66,6 +62,30 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("tools")).unwrap();
         std::fs::write(dir.path().join("tools/db.json"), b"not json").unwrap();
         assert!(stored(dir.path(), "db").is_empty());
+    }
+
+    #[test]
+    fn load_tells_a_missing_file_from_a_broken_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path(), "db").unwrap().len(), 0);
+        std::fs::create_dir_all(dir.path().join("tools")).unwrap();
+        std::fs::write(dir.path().join("tools/db.json"), b"not json").unwrap();
+        assert!(load(dir.path(), "db").is_err());
+        // A directory where the file belongs cannot be read.
+        std::fs::create_dir(dir.path().join("tools/dir.json")).unwrap();
+        assert!(load(dir.path(), "dir").is_err());
+    }
+
+    #[test]
+    fn storing_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        store(dir.path(), "db", &[tool("a")]).unwrap();
+        store(dir.path(), "db", &[tool("b")]).unwrap();
+        let names: Vec<_> = std::fs::read_dir(dir.path().join("tools"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["db.json"]);
     }
 
     #[cfg(unix)]

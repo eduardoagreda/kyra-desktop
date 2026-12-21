@@ -160,27 +160,41 @@ impl Proxy {
             .map_or_else(Vec::new, |e| e.tools());
         let mut taken: BTreeSet<String> = tools.iter().map(|t| t.name.to_string()).collect();
         let mut problems = Vec::new();
-        for c in &self.settings().connectors {
-            for mut tool in catalog::stored(&self.host.dir, &c.name) {
-                if !offered(&tool, c.mode, &c.marks) {
+        // Copy what is needed out of the lock: the files are read without it.
+        let connectors: Vec<_> = self
+            .settings()
+            .connectors
+            .iter()
+            .map(|c| (c.name.clone(), c.mode, c.marks.clone()))
+            .collect();
+        for (name, mode, marks) in &connectors {
+            let stored = match catalog::load(&self.host.dir, name) {
+                Ok(stored) => stored,
+                Err(why) => {
+                    problems.push((name.clone(), why));
+                    continue;
+                }
+            };
+            for mut tool in stored {
+                if !offered(&tool, *mode, marks) {
                     continue;
                 }
                 let original = tool.name.to_string();
-                let Some(name) = qualified(&c.name, &original, self.host.name_limit) else {
+                let Some(full) = qualified(name, &original, self.host.name_limit) else {
                     problems.push((
-                        c.name.clone(),
+                        name.clone(),
                         format!("tool {original} was left out: its name is too long"),
                     ));
                     continue;
                 };
-                if !taken.insert(name.clone()) {
+                if !taken.insert(full.clone()) {
                     problems.push((
-                        c.name.clone(),
+                        name.clone(),
                         format!("tool {original} was left out: its name clashes with another tool"),
                     ));
                     continue;
                 }
-                tool.name = name.into();
+                tool.name = full.into();
                 tools.push(tool);
             }
         }
@@ -224,18 +238,26 @@ impl ServerHandler for ProxyClient {
         }
         let name = request.name.to_string();
         let (connector, tool) = split(&name).ok_or_else(unknown)?;
-        let local = proxy.local(connector).ok_or_else(unknown)?;
-        let marks = proxy
+        let (mode, marks) = proxy
             .settings()
             .connectors
             .iter()
             .find(|c| c.name == connector)
-            .map(|c| c.marks.clone())
-            .unwrap_or_default();
-        let retry = catalog::stored(&proxy.host.dir, connector)
-            .iter()
-            .find(|t| t.name == tool)
-            .is_some_and(|t| reads(t, &marks));
+            .map(|c| (c.mode, c.marks.clone()))
+            .ok_or_else(unknown)?;
+        let stored = catalog::stored(&proxy.host.dir, connector)
+            .into_iter()
+            .find(|t| t.name == tool);
+        // Only what the listing offers right now may run; the server is not
+        // contacted otherwise. Asking the host to approve the tool comes later (K6).
+        let Some(stored) = stored.filter(|t| offered(t, mode, &marks)) else {
+            return Err(ErrorData::invalid_params(
+                format!("{name} is not available"),
+                None,
+            ));
+        };
+        let local = proxy.local(connector).ok_or_else(unknown)?;
+        let retry = reads(&stored, &marks);
         request.name = tool.to_string().into();
         Ok(local.call(request, retry).await?.into())
     }
