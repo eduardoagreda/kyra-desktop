@@ -45,6 +45,10 @@ pub struct RemoteState {
     refuse_all: AtomicBool,
     /// Answer 500 to every accepted `/mcp` request.
     broken: AtomicBool,
+    /// Never answer the OAuth metadata requests.
+    stalled: AtomicBool,
+    /// Refuse every authorization code at the token endpoint.
+    refuse_codes: AtomicBool,
     /// code → (client id, PKCE challenge)
     codes: Mutex<HashMap<String, (String, String)>>,
     /// MCP sessions opened (one per `initialize`).
@@ -107,18 +111,28 @@ impl FakeRemote {
             "code_challenge_methods_supported": ["S256"],
         });
         let resource_too = resource.clone();
+        let (s1, s2, s3) = (state.clone(), state.clone(), state.clone());
         let router = mcp
             .route(
                 "/.well-known/oauth-protected-resource",
-                get(move || async move { Json(resource) }),
+                get(move || async move {
+                    stall(&s1).await;
+                    Json(resource)
+                }),
             )
             .route(
                 "/.well-known/oauth-protected-resource/mcp",
-                get(move || async move { Json(resource_too) }),
+                get(move || async move {
+                    stall(&s2).await;
+                    Json(resource_too)
+                }),
             )
             .route(
                 "/.well-known/oauth-authorization-server",
-                get(move || async move { Json(metadata) }),
+                get(move || async move {
+                    stall(&s3).await;
+                    Json(metadata)
+                }),
             )
             .route("/register", post(register).with_state(state.clone()))
             .route("/authorize", get(authorize).with_state(state.clone()))
@@ -143,6 +157,16 @@ impl FakeRemote {
     /// Answer 500 to every `/mcp` request that passes the check, from now on.
     pub fn break_mcp(&self) {
         self.state.broken.store(true, Ordering::SeqCst);
+    }
+
+    /// Never answer the OAuth metadata requests, from now on.
+    pub fn stall_discovery(&self) {
+        self.state.stalled.store(true, Ordering::SeqCst);
+    }
+
+    /// Refuse every authorization code at the token endpoint, from now on.
+    pub fn refuse_codes(&self) {
+        self.state.refuse_codes.store(true, Ordering::SeqCst);
     }
 
     pub fn sessions(&self) -> usize {
@@ -212,6 +236,12 @@ async fn gate(state: Arc<RemoteState>, check: Check, request: Request, next: Nex
     next.run(request).await
 }
 
+async fn stall(state: &RemoteState) {
+    if state.stalled.load(Ordering::SeqCst) {
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn register(
     State(state): State<Arc<RemoteState>>,
     Json(body): Json<serde_json::Value>,
@@ -268,6 +298,9 @@ async fn token(
     };
     match form.get("grant_type").map(String::as_str) {
         Some("authorization_code") => {
+            if state.refuse_codes.load(Ordering::SeqCst) {
+                return refused();
+            }
             let Some((client_id, challenge)) = form
                 .get("code")
                 .and_then(|code| state.codes.lock().unwrap().remove(code))

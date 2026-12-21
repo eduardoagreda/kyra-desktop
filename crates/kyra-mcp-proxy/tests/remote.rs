@@ -31,13 +31,21 @@ impl Approver for NoApprover {
 /// The URLs the proxy opened in the "browser".
 type Opened = Arc<Mutex<Vec<Url>>>;
 
-/// A browser that follows the authorize URL, as a person who agrees would.
-fn following(opened: Opened) -> Browser {
+/// The pages the "browser" was shown at the end of a sign-in.
+type Pages = Arc<Mutex<Vec<String>>>;
+
+/// A browser that follows the authorize URL, as a person who agrees would,
+/// and keeps the page it ends on.
+fn following(opened: Opened, pages: Pages) -> Browser {
     Arc::new(move |url: &Url| {
         opened.lock().unwrap().push(url.clone());
         let url = url.clone();
+        let pages = pages.clone();
         tokio::spawn(async move {
-            let _ = reqwest::get(url).await;
+            if let Ok(response) = reqwest::get(url).await {
+                let page = response.text().await.unwrap_or_default();
+                pages.lock().unwrap().push(page);
+            }
         });
         Ok(())
     })
@@ -47,6 +55,7 @@ struct Fixture {
     dir: tempfile::TempDir,
     secrets: Arc<dyn Secrets>,
     opened: Opened,
+    pages: Pages,
     proxy: Arc<Proxy>,
 }
 
@@ -59,6 +68,7 @@ fn fixture(
 ) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let opened = Opened::default();
+    let pages = Pages::default();
     let mut connector = Connector::new(
         name,
         Kind::Remote {
@@ -72,7 +82,7 @@ fn fixture(
     let host = Host {
         secrets: Arc::clone(&secrets),
         approver: Arc::new(NoApprover),
-        browser: following(opened.clone()),
+        browser: following(opened.clone(), pages.clone()),
         dir: dir.path().to_path_buf(),
         extra: None,
         name_limit: 48,
@@ -81,6 +91,7 @@ fn fixture(
     save(dir.path(), host.secrets.as_ref(), &settings).unwrap();
     let options = ProxyOptions {
         idle,
+        start_timeout: Duration::from_millis(1500),
         ..ProxyOptions::default()
     };
     let (proxy, _) = Proxy::start(host, options).unwrap();
@@ -88,7 +99,22 @@ fn fixture(
         dir,
         secrets,
         opened,
+        pages,
         proxy,
+    }
+}
+
+impl Fixture {
+    /// The page the browser ended on, waited for up to 5 s.
+    async fn last_page(&self) -> String {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(page) = self.pages.lock().unwrap().last() {
+                return page.clone();
+            }
+            assert!(Instant::now() < end, "the browser was shown no page");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
@@ -413,4 +439,38 @@ async fn a_sign_in_whose_first_listing_fails_still_signs_in_and_reports_the_list
             .any(|(c, why)| c == "notion" && why.contains("tool list")),
         "{problems:?}"
     );
+}
+
+#[tokio::test]
+async fn the_browser_is_told_signed_in_only_after_the_token_exchange() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    f.proxy.sign_in("notion").await.unwrap();
+    assert!(f.last_page().await.contains("Signed in."));
+
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    remote.refuse_codes();
+    let error = f.proxy.sign_in("notion").await.unwrap_err().to_string();
+    assert!(error.contains("did not accept the sign-in"), "{error}");
+    let page = f.last_page().await;
+    assert!(!page.contains("Signed in."), "{page}");
+    assert!(page.contains("did not finish"), "{page}");
+    assert_eq!(f.proxy.state("notion"), ConnectorState::NeedsSignIn);
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_the_sign_in_fails_within_the_start_timeout() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    remote.stall_discovery();
+    let began = Instant::now();
+    let error = f.proxy.sign_in("notion").await.unwrap_err().to_string();
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(error.contains("did not answer in time"), "{error}");
+    assert!(f.opened.lock().unwrap().is_empty());
 }
