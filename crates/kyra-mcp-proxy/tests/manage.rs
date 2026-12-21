@@ -1,7 +1,7 @@
 //! Managing connectors: what only the host app does, when the person asks.
 //! Every change is saved in the signed settings.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,6 +33,14 @@ impl Scripted {
             pairings: Mutex::new(pairings.iter().copied().collect()),
             ..Self::default()
         })
+    }
+
+    fn tool_asks(&self) -> usize {
+        *self.tool_asks.lock().unwrap()
+    }
+
+    fn pairing_asks(&self) -> usize {
+        *self.pairing_asks.lock().unwrap()
     }
 }
 
@@ -166,6 +174,15 @@ fn the_host() -> ClientIdentity {
     ClientIdentity {
         name: "host".into(),
         proof: Proof::Host,
+    }
+}
+
+fn editor() -> ClientIdentity {
+    ClientIdentity {
+        name: "Editor".into(),
+        proof: Proof::Signed {
+            requirement: "identifier \"editor\"".into(),
+        },
     }
 }
 
@@ -373,4 +390,93 @@ async fn a_connector_added_again_runs_with_its_new_settings() {
     #[cfg(unix)]
     assert!(gone(pids[0]).await, "the old server stopped");
     assert_eq!(pids.len(), 2);
+}
+
+#[tokio::test]
+async fn set_mode_changes_what_is_listed_and_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.add(fake("db", dir.path())).unwrap();
+    let f = fixture(settings, Scripted::new(&[], &[]));
+    let client = connect(&f.proxy, the_host()).await;
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    assert_eq!(names(&client).await, ["db__read"]);
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    assert_eq!(
+        names(&client).await,
+        ["db__read", "db__query", "db__drop", "db__whoami"]
+    );
+    assert_eq!(f.saved().get("db").unwrap().mode, Mode::ReadAndSend);
+    assert!(matches!(
+        f.proxy.set_mode("nope", Mode::ReadOnly).await,
+        Err(ProxyError::NoSuchConnector(_))
+    ));
+}
+
+#[tokio::test]
+async fn unmark_puts_the_approval_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = fake("db", dir.path());
+    db.mode = Mode::ReadAndSend;
+    db.marks = BTreeSet::from(["query".to_string()]);
+    let mut settings = Settings::default();
+    settings.add(db).unwrap();
+    let approver = Scripted::new(&[Decision::Refuse], &[]);
+    let f = fixture(settings, approver.clone());
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    let client = connect(&f.proxy, the_host()).await;
+    assert_eq!(call(&client, "db__query").await.unwrap(), "query:{}");
+    assert_eq!(approver.tool_asks(), 0, "a marked tool runs");
+    f.proxy.unmark("db", "query").await.unwrap();
+    assert_eq!(
+        call(&client, "db__query").await.unwrap_err(),
+        "The person did not allow db__query."
+    );
+    assert_eq!(approver.tool_asks(), 1);
+    assert!(f.saved().get("db").unwrap().marks.is_empty());
+    // Unmarking what is not marked changes nothing.
+    f.proxy.unmark("db", "query").await.unwrap();
+    assert!(matches!(
+        f.proxy.unmark("nope", "query").await,
+        Err(ProxyError::NoSuchConnector(_))
+    ));
+}
+
+#[tokio::test]
+async fn unpair_asks_again() {
+    let approver = Scripted::new(&[], &[Decision::Allow, Decision::Refuse]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.add(fake("db", dir.path())).unwrap();
+    let f = fixture(settings, approver.clone());
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    let client = connect(&f.proxy, editor()).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(f.saved().paired, [editor()]);
+    f.proxy.unpair(&editor().proof).await.unwrap();
+    assert!(f.saved().paired.is_empty());
+    // The same connection is asked again, and this time refused.
+    assert!(names(&client).await.is_empty());
+    assert_eq!(approver.pairing_asks(), 2);
+    assert_eq!(
+        call(&client, "db__read").await.unwrap_err(),
+        "Editor is not paired with Test."
+    );
+}
+
+#[tokio::test]
+async fn settings_is_a_copy() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let mut copy = f.proxy.settings();
+    copy.add(fake("db", f.dir.path())).unwrap();
+    assert!(f.proxy.settings().connectors.is_empty());
 }

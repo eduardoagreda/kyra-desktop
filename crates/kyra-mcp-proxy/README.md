@@ -55,6 +55,11 @@ one at a time:
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
   (secret variables, a header, OAuth credentials), its stored tool list and
   its problems, and stops its server once no call uses it.
+- `Proxy::set_mode(name, mode)` sets which tools are offered.
+- `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
+  again.
+- `Proxy::unpair(proof)` forgets a paired program: its connections, open
+  ones included, ask to pair again.
 
 ## Approvals
 

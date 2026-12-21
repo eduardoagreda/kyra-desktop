@@ -14,7 +14,7 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
-use crate::gate::{can_mark, listed_name, offered, qualified, reads, split};
+use crate::gate::{can_mark, listed_name, offered, qualified, reads, split, Mode};
 use crate::host::{secret_key, ClientIdentity, Decision, Host, Proof, Secrets, ToolApproval};
 use crate::local;
 use crate::preview::{preview, PREVIEW_CHARS};
@@ -50,6 +50,8 @@ pub enum ProxyError {
     NoSuchConnector(String),
     /// Something about one connector, its message starting with its name.
     Connector(String),
+    /// The settings could not be saved, and why.
+    Saving(String),
 }
 
 impl std::fmt::Display for ProxyError {
@@ -57,7 +59,7 @@ impl std::fmt::Display for ProxyError {
         match self {
             Self::Settings(e) => e.fmt(f),
             Self::NoSuchConnector(name) => write!(f, "there is no connector named \"{name}\""),
-            Self::Connector(m) => f.write_str(m),
+            Self::Connector(m) | Self::Saving(m) => f.write_str(m),
         }
     }
 }
@@ -393,6 +395,54 @@ impl Proxy {
             .await
             .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
             .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))
+    }
+
+    /// Sets which of a connector's tools are offered.
+    pub async fn set_mode(&self, name: &str, mode: Mode) -> Result<(), ProxyError> {
+        self.change_connector(name, |c| std::mem::replace(&mut c.mode, mode) != mode)
+            .await
+    }
+
+    /// Takes the person's read-only mark off a tool: its calls ask again.
+    pub async fn unmark(&self, name: &str, tool: &str) -> Result<(), ProxyError> {
+        self.change_connector(name, |c| c.marks.remove(tool)).await
+    }
+
+    /// Forgets the program paired by `who`. Its connections, open ones
+    /// included, ask to pair again.
+    pub async fn unpair(&self, who: &Proof) -> Result<(), ProxyError> {
+        self.change(|s| {
+            let before = s.paired.len();
+            s.paired.retain(|p| p.proof != *who);
+            Ok(s.paired.len() != before)
+        })
+        .await
+        .map_err(ProxyError::Saving)?;
+        self.unpairs.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Changes connector `name` with `edit`, which answers whether it
+    /// changed anything.
+    async fn change_connector(
+        &self,
+        name: &str,
+        edit: impl FnOnce(&mut Connector) -> bool,
+    ) -> Result<(), ProxyError> {
+        let mut missing = false;
+        self.change(|s| match s.get_mut(name) {
+            Some(c) => Ok(edit(c)),
+            None => {
+                missing = true;
+                Ok(false)
+            }
+        })
+        .await
+        .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        if missing {
+            return Err(ProxyError::NoSuchConnector(name.to_string()));
+        }
+        Ok(())
     }
 
     /// Whether `connector` can be used now. Nothing is sent to its server.
