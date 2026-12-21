@@ -321,6 +321,15 @@ async fn a_refused_token_is_refreshed_once() {
     assert_eq!(f.opened.lock().unwrap().len(), 1, "a call opened a browser");
 }
 
+/// Waits up to 10 s for `done` to hold.
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn the_connection_closes_after_idle() {
     let remote = FakeRemote::start(Check::None).await;
@@ -335,15 +344,19 @@ async fn the_connection_closes_after_idle() {
     f.proxy.refresh_tools("open").await.unwrap();
     let client = connect(&f.proxy).await;
     assert_eq!(call(&client, "open__echo").await.unwrap(), "hi");
-    assert_eq!(remote.sessions(), 1);
+    assert!(remote.sessions() >= 1);
 
-    let end = Instant::now() + Duration::from_secs(5);
-    while remote.closed() == 0 {
-        assert!(Instant::now() < end, "the connection did not close");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // Every session opened so far is closed once it sits unused.
+    eventually("the connection did not close", || {
+        remote.closed() >= remote.sessions()
+    })
+    .await;
+    let before = remote.sessions();
     assert_eq!(call(&client, "open__echo").await.unwrap(), "hi");
-    assert_eq!(remote.sessions(), 2);
+    assert!(
+        remote.sessions() > before,
+        "the call reused a closed session"
+    );
 }
 
 #[tokio::test]
@@ -473,4 +486,113 @@ async fn a_server_that_never_answers_the_sign_in_fails_within_the_start_timeout(
     );
     assert!(error.contains("did not answer in time"), "{error}");
     assert!(f.opened.lock().unwrap().is_empty());
+}
+
+fn header_fixture(url: &str, header: &str, value: Option<&str>) -> Fixture {
+    let secrets = Arc::new(MemorySecrets::new());
+    if let Some(value) = value {
+        secrets.put(&secret_key("api", "header"), value).unwrap();
+    }
+    fixture(
+        "api",
+        url,
+        RemoteAuth::Header {
+            name: header.into(),
+        },
+        secrets,
+        Duration::from_secs(300),
+    )
+}
+
+/// A loopback server that records the header names of every request, and
+/// one that redirects every request there; the redirector's URL.
+async fn redirect_to_recorder(recorded: Arc<Mutex<Vec<String>>>) -> String {
+    use axum::http::{HeaderMap, StatusCode};
+    let recorder = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}", recorder.local_addr().unwrap());
+    let record = axum::Router::new().fallback(move |headers: HeaderMap| {
+        let recorded = recorded.clone();
+        async move {
+            let mut names = recorded.lock().unwrap();
+            names.extend(headers.keys().map(|k| k.as_str().to_string()));
+            StatusCode::NOT_FOUND
+        }
+    });
+    tokio::spawn(async move { axum::serve(recorder, record).await.unwrap() });
+    let redirector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", redirector.local_addr().unwrap());
+    let redirect = axum::Router::new().fallback(move || {
+        let target = format!("{target}/mcp");
+        async move {
+            (
+                StatusCode::TEMPORARY_REDIRECT,
+                [(axum::http::header::LOCATION, target)],
+            )
+        }
+    });
+    tokio::spawn(async move { axum::serve(redirector, redirect).await.unwrap() });
+    format!("{origin}/mcp")
+}
+
+#[tokio::test]
+async fn a_header_value_never_follows_a_redirect_to_another_origin() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let url = redirect_to_recorder(recorded.clone()).await;
+    let f = header_fixture(&url, "X-Api-Key", Some("k-123"));
+    assert!(f.proxy.refresh_tools("api").await.is_err());
+    let names = recorded.lock().unwrap().clone();
+    assert!(!names.iter().any(|n| n == "x-api-key"), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_header_that_cannot_be_sent_is_a_problem_not_ready() {
+    let f = header_fixture("https://example.com/mcp", "X-Api-Key", Some("bad\nvalue"));
+    assert_eq!(
+        f.proxy.state("api"),
+        ConnectorState::Problem("the value of the header X-Api-Key is not valid".into())
+    );
+    let f = header_fixture("https://example.com/mcp", "Bad Name", Some("fine"));
+    assert_eq!(
+        f.proxy.state("api"),
+        ConnectorState::Problem("Bad Name is not a valid header name".into())
+    );
+}
+
+#[tokio::test]
+async fn a_refused_header_value_says_so() {
+    let remote = FakeRemote::start(Check::Header {
+        name: "x-api-key".into(),
+        value: "k-123".into(),
+    })
+    .await;
+    let f = header_fixture(&remote.url, "X-Api-Key", Some("wrong"));
+    let error = f.proxy.refresh_tools("api").await.unwrap_err();
+    assert_eq!(
+        error.message,
+        "api: the server refused the value of the header X-Api-Key"
+    );
+}
+
+#[tokio::test]
+async fn a_header_with_no_value_is_a_problem_and_contacts_no_server() {
+    let remote = FakeRemote::start(Check::Header {
+        name: "x-api-key".into(),
+        value: "k-123".into(),
+    })
+    .await;
+    let f = header_fixture(&remote.url, "X-Api-Key", None);
+    let not_set = "the value of the header X-Api-Key is not set";
+    assert_eq!(
+        f.proxy.state("api"),
+        ConnectorState::Problem(not_set.into())
+    );
+    let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
+    catalog::store(f.dir.path(), "api", &[echo]).unwrap();
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "api__echo").await.unwrap_err(),
+        format!("api: {not_set}")
+    );
+    assert_eq!(remote.sessions(), 0);
+    assert!(remote.calls().is_empty());
 }

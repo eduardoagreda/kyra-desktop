@@ -159,6 +159,32 @@ fn signed_in(secrets: &dyn Secrets, connector: &str) -> Result<bool, SecretError
         .is_some_and(|c| c.token_response.is_some()))
 }
 
+/// The header a connector sends, marked sensitive, or why it cannot be
+/// sent. The reason names the header, never its value.
+fn header_pair(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), String> {
+    let header = HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| format!("{name} is not a valid header name"))?;
+    let mut value = HeaderValue::from_str(value)
+        .map_err(|_| format!("the value of the header {name} is not valid"))?;
+    value.set_sensitive(true);
+    Ok((header, value))
+}
+
+/// Follows a redirect only within the origin it started from, so a header
+/// value or a token never reaches another server.
+fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let first = attempt.previous().first().map(Url::origin);
+        if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else if first == Some(attempt.url().origin()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
 /// A remote connector's state, from what the secrets hold. Nothing is sent.
 pub(crate) fn state(secrets: &dyn Secrets, connector: &str, auth: &RemoteAuth) -> ConnectorState {
     let store_failed =
@@ -166,7 +192,10 @@ pub(crate) fn state(secrets: &dyn Secrets, connector: &str, auth: &RemoteAuth) -
     match auth {
         RemoteAuth::None => ConnectorState::Ready,
         RemoteAuth::Header { name } => match secrets.get(&header_key(connector)) {
-            Ok(Some(_)) => ConnectorState::Ready,
+            Ok(Some(value)) => match header_pair(name, &value) {
+                Ok(_) => ConnectorState::Ready,
+                Err(why) => ConnectorState::Problem(why),
+            },
             Ok(None) => {
                 ConnectorState::Problem(format!("the value of the header {name} is not set"))
             }
@@ -243,8 +272,6 @@ impl Remote {
 
     /// The header holding the pasted value, marked sensitive.
     fn header(&self, name: &str) -> Result<HashMap<HeaderName, HeaderValue>, ErrorData> {
-        let header = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| self.error(format!("{name} is not a valid header name")))?;
         let value = match self.secrets.get(&header_key(&self.name)) {
             Ok(Some(v)) => v,
             Ok(None) => {
@@ -252,9 +279,7 @@ impl Remote {
             }
             Err(e) => return Err(self.error(format!("the secret store failed: {e}"))),
         };
-        let mut value = HeaderValue::from_str(&value)
-            .map_err(|_| self.error(format!("the value of the header {name} is not valid")))?;
-        value.set_sensitive(true);
+        let (header, value) = header_pair(name, &value).map_err(|why| self.error(why))?;
         Ok(HashMap::from([(header, value)]))
     }
 
@@ -311,6 +336,7 @@ impl Remote {
         // stream stays open; each call and start is bounded by its own timeout.
         let http = reqwest::Client::builder()
             .connect_timeout(self.options.start_timeout)
+            .redirect(same_origin_redirects())
             .build()
             .map_err(|e| self.error(format!("the HTTP client could not be built: {e}")))?;
         let sent = Sent {
