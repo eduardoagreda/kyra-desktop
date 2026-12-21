@@ -490,3 +490,35 @@ async fn refreshing_asks_the_server_and_stores_its_tools() {
     assert!(f.proxy.refresh_tools("ghost").await.is_err());
     f.finish(&["db"]).await;
 }
+
+#[tokio::test]
+async fn concurrent_calls_to_a_hung_server_share_one_failed_start() {
+    let f = fixture(
+        vec![spec("slow", &[("FAKE_HANG", "1")])],
+        Arc::new(MemorySecrets::new()),
+        options(5000, 5000, 500),
+    );
+    let a = connect(&f.proxy).await;
+    let b = connect(&f.proxy).await;
+    let c = connect(&f.proxy).await;
+    let began = Instant::now();
+    let (x, y, z) = tokio::join!(
+        call(&a, "slow__read"),
+        call(&b, "slow__read"),
+        call(&c, "slow__query")
+    );
+    // One start timeout, not one per caller.
+    assert!(
+        began.elapsed() < Duration::from_millis(900),
+        "{:?}",
+        began.elapsed()
+    );
+    for e in [x, y, z] {
+        assert!(e.unwrap_err().starts_with("slow: "));
+    }
+    assert_eq!(f.pids("slow").len(), 1);
+    let _ = a.cancel().await;
+    let _ = b.cancel().await;
+    let _ = c.cancel().await;
+    f.finish(&["slow"]).await;
+}

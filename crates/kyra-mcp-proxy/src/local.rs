@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ struct Running {
 struct State {
     running: Option<Running>,
     next_generation: u64,
+    /// The last failed start and the number of the attempt it ended.
+    last_failure: Option<(u64, ErrorData)>,
 }
 
 struct Activity {
@@ -52,6 +55,8 @@ struct Inner {
     /// Held while a server starts, so concurrent first calls start one.
     state: tokio::sync::Mutex<State>,
     activity: Mutex<Activity>,
+    /// Start attempts finished so far (read without the lock).
+    attempts: AtomicU64,
 }
 
 /// Keeps the server in use while it lives.
@@ -144,6 +149,7 @@ impl Inner {
     /// it running. The claim is made under the state lock, so the idle
     /// watcher cannot stop the server in between.
     async fn acquire(self: &Arc<Self>) -> Result<(rmcp::Peer<RoleClient>, u64, InUse), ErrorData> {
+        let seen = self.attempts.load(Ordering::SeqCst);
         let mut state = self.state.lock().await;
         if state
             .running
@@ -153,7 +159,22 @@ impl Inner {
             state.running = None;
         }
         if state.running.is_none() {
-            let service = self.start().await?;
+            // A start that failed while this caller waited is this caller's
+            // result too: waiting callers share one start, not one each.
+            if let Some((attempt, error)) = &state.last_failure {
+                if *attempt > seen {
+                    return Err(error.clone());
+                }
+            }
+            let started = self.start().await;
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            let service = match started {
+                Ok(service) => service,
+                Err(error) => {
+                    state.last_failure = Some((attempt, error.clone()));
+                    return Err(error);
+                }
+            };
             state.next_generation += 1;
             let generation = state.next_generation;
             state.running = Some(Running {
@@ -187,7 +208,10 @@ impl Inner {
 
     fn failure(&self, e: ServiceError) -> Failure {
         match e {
-            ServiceError::McpError(e) => Failure::Other(e),
+            ServiceError::McpError(mut e) => {
+                e.message = format!("{}: {}", self.name, e.message).into();
+                Failure::Other(e)
+            }
             ServiceError::TransportClosed
             | ServiceError::TransportSend(_)
             | ServiceError::Cancelled { .. } => Failure::Died,
@@ -307,6 +331,7 @@ impl Local {
                 dir,
                 options,
                 state: tokio::sync::Mutex::new(State::default()),
+                attempts: AtomicU64::new(0),
                 activity: Mutex::new(Activity {
                     in_flight: 0,
                     last_used: Instant::now(),
