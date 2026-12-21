@@ -480,3 +480,72 @@ async fn settings_is_a_copy() {
     copy.add(fake("db", f.dir.path())).unwrap();
     assert!(f.proxy.settings().connectors.is_empty());
 }
+
+#[tokio::test]
+async fn a_removal_whose_tool_list_cannot_be_deleted_still_deletes_its_secrets() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let mut db = fake("db", f.dir.path());
+    // A program that is not there: nothing is listed at add.
+    db.kind = match db.kind {
+        Kind::Local { env, .. } => Kind::Local {
+            command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
+            args: vec![],
+            env,
+        },
+        other => other,
+    };
+    f.proxy.add(db, token("tok-1")).await.unwrap();
+    // A directory where the stored list belongs cannot be deleted as a file.
+    std::fs::create_dir_all(f.list_file("db").join("inside")).unwrap();
+    let error = f.proxy.remove("db").await.unwrap_err().to_string();
+    assert!(error.starts_with("db: "), "{error}");
+    assert!(
+        error.contains("its stored tool list could not be deleted"),
+        "{error}"
+    );
+    assert!(!error.contains("tok-1"), "{error}");
+    assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+}
+
+/// A store that refuses connectors' secrets with a message that, against
+/// its contract, repeats the value.
+struct Leaky(MemorySecrets);
+
+impl Secrets for Leaky {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        if key.starts_with("connector/") {
+            return Err(SecretError(format!("refused {value}")));
+        }
+        self.0.put(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.0.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn a_store_error_that_repeats_a_secret_is_not_passed_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host {
+        secrets: Arc::new(Leaky(MemorySecrets::new())),
+        approver: Scripted::new(&[], &[]),
+        browser: Arc::new(|_| Ok(())),
+        dir: dir.path().to_path_buf(),
+        extra: None,
+        name_limit: 48,
+        app_name: "Test".into(),
+    };
+    let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    let error = proxy
+        .add(fake("db", dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "db: the secret FAKE_TOKEN could not be stored");
+    assert!(proxy.settings().get("db").is_none());
+}
