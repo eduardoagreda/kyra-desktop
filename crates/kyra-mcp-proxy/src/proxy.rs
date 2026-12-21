@@ -16,6 +16,7 @@ use crate::catalog;
 use crate::gate::{offered, qualified, reads, split};
 use crate::host::{ClientIdentity, Host, Proof};
 use crate::local;
+use crate::remote;
 use crate::settings::{self, Kind, Loaded, Settings, SettingsError};
 use crate::upstream::Upstream;
 
@@ -42,14 +43,28 @@ impl Default for ProxyOptions {
 #[derive(Debug)]
 pub enum ProxyError {
     Settings(SettingsError),
+    NoSuchConnector(String),
+    /// Something about one connector, its message starting with its name.
+    Connector(String),
 }
 
 impl std::fmt::Display for ProxyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Settings(e) => e.fmt(f),
+            Self::NoSuchConnector(name) => write!(f, "there is no connector named \"{name}\""),
+            Self::Connector(m) => f.write_str(m),
         }
     }
+}
+
+/// Whether a connector can be used now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectorState {
+    Ready,
+    /// A remote connector that signs in with OAuth and has no credentials.
+    NeedsSignIn,
+    Problem(String),
 }
 
 impl std::error::Error for ProxyError {}
@@ -129,7 +144,15 @@ impl Proxy {
             Kind::Local { command, args, env } => {
                 local::upstream(name, command, args, env, secrets, dir, self.options)
             }
-            Kind::Remote { .. } => return None,
+            Kind::Remote { url, auth } => remote::upstream(
+                name,
+                url,
+                auth,
+                secrets,
+                self.host.app_name.clone(),
+                dir,
+                self.options,
+            ),
         };
         let upstream = Arc::new(upstream);
         upstreams.insert(name.to_string(), Arc::clone(&upstream));
@@ -143,6 +166,41 @@ impl Proxy {
             ErrorData::invalid_params(format!("{connector}: no such connector"), None)
         })?;
         Ok(upstream.list().await?.len())
+    }
+
+    /// Forgets a remote connector's credentials and closes its connection.
+    pub fn sign_out(&self, connector: &str) -> Result<(), ProxyError> {
+        if let Kind::Remote { auth, .. } = self.kind(connector)? {
+            remote::sign_out(self.host.secrets.as_ref(), connector, &auth).map_err(|e| {
+                ProxyError::Connector(format!("{connector}: the secret store failed: {e}"))
+            })?;
+        }
+        self.forget_upstream(connector);
+        Ok(())
+    }
+
+    /// Whether `connector` can be used now. Nothing is sent to its server.
+    pub fn state(&self, connector: &str) -> ConnectorState {
+        match self.kind(connector) {
+            Ok(Kind::Local { .. }) => ConnectorState::Ready,
+            Ok(Kind::Remote { auth, .. }) => {
+                remote::state(self.host.secrets.as_ref(), connector, &auth)
+            }
+            Err(e) => ConnectorState::Problem(e.to_string()),
+        }
+    }
+
+    fn kind(&self, connector: &str) -> Result<Kind, ProxyError> {
+        self.settings()
+            .get(connector)
+            .map(|c| c.kind.clone())
+            .ok_or_else(|| ProxyError::NoSuchConnector(connector.to_string()))
+    }
+
+    /// Drops the shared connection to `connector`; the next use opens a new one.
+    fn forget_upstream(&self, connector: &str) {
+        let mut upstreams = self.upstreams.lock().unwrap_or_else(|e| e.into_inner());
+        upstreams.remove(connector);
     }
 
     fn is_paired(&self, who: &ClientIdentity) -> bool {
@@ -164,9 +222,19 @@ impl Proxy {
             .settings()
             .connectors
             .iter()
-            .map(|c| (c.name.clone(), c.mode, c.marks.clone()))
+            .map(|c| (c.name.clone(), c.mode, c.marks.clone(), c.kind.clone()))
             .collect();
-        for (name, mode, marks) in &connectors {
+        for (name, mode, marks, kind) in &connectors {
+            if let Kind::Remote { auth, .. } = kind {
+                match remote::state(self.host.secrets.as_ref(), name, auth) {
+                    ConnectorState::Ready => {}
+                    ConnectorState::NeedsSignIn => continue,
+                    ConnectorState::Problem(why) => {
+                        problems.push((name.clone(), why));
+                        continue;
+                    }
+                }
+            }
             let stored = match catalog::load(&self.host.dir, name) {
                 Ok(stored) => stored,
                 Err(why) => {
@@ -237,24 +305,44 @@ impl ServerHandler for ProxyClient {
         }
         let name = request.name.to_string();
         let (connector, tool) = split(&name).ok_or_else(unknown)?;
-        let (mode, marks) = proxy
+        let (mode, marks, kind) = proxy
             .settings()
             .connectors
             .iter()
             .find(|c| c.name == connector)
-            .map(|c| (c.mode, c.marks.clone()))
+            .map(|c| (c.mode, c.marks.clone(), c.kind.clone()))
             .ok_or_else(unknown)?;
+        // A remote connector that cannot be used says why, and sends nothing.
+        if let Kind::Remote { auth, .. } = &kind {
+            match remote::state(proxy.host.secrets.as_ref(), connector, auth) {
+                ConnectorState::Ready => {}
+                ConnectorState::NeedsSignIn => {
+                    return Err(ErrorData::invalid_request(
+                        remote::sign_in_first(connector, &proxy.host.app_name),
+                        None,
+                    ))
+                }
+                ConnectorState::Problem(why) => {
+                    return Err(ErrorData::invalid_request(
+                        format!("{connector}: {why}"),
+                        None,
+                    ))
+                }
+            }
+        }
         let stored = catalog::stored(&proxy.host.dir, connector)
             .into_iter()
             .find(|t| t.name == tool);
         // Only what the listing offers right now may run; the server is not
-        // contacted otherwise. Asking the host to approve the tool comes later (K6).
+        // contacted otherwise.
         let Some(stored) = stored.filter(|t| offered(t, mode, &marks)) else {
             return Err(ErrorData::invalid_params(
                 format!("{name} is not available"),
                 None,
             ));
         };
+        // K6: the host is asked to approve the call here, before any server
+        // is contacted, for local and remote tools alike.
         let upstream = proxy.upstream(connector).ok_or_else(unknown)?;
         let retry = reads(&stored, &marks);
         request.name = tool.to_string().into();

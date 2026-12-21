@@ -17,6 +17,22 @@ A program embeds the crate by building a `Host`:
 - `name_limit`: the longest qualified tool name the host's client accepts.
 - `app_name`: the name shown in "Open {app_name} to approve this."
 
+## Remote connectors
+
+A remote connector is an MCP server reached over streamable HTTP. It signs in
+one of three ways:
+
+- **None.**
+- **A header** whose value the person pastes once, kept as the secret
+  `connector/<name>/header`.
+- **OAuth.** Until it holds credentials, the connector lists no tools and a
+  call answers "<name>: sign in first, in {app_name}'s connectors". A call
+  never opens a browser.
+
+`Proxy::state` tells whether a connector can be used, without contacting its
+server, and `Proxy::sign_out` forgets its credentials. A connection opens on
+first use and closes after `idle`.
+
 ## Credentials
 
 Credentials live only behind `Secrets`. They never appear in a file, an
