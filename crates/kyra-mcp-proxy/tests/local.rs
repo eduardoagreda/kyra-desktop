@@ -522,3 +522,52 @@ async fn concurrent_calls_to_a_hung_server_share_one_failed_start() {
     let _ = c.cancel().await;
     f.finish(&["slow"]).await;
 }
+
+/// The same connector, restarted with its mode set to read only.
+fn read_only_db() -> Fixture {
+    let f = simple(ProxyOptions::default());
+    let mut connectors = settings_of(&f);
+    connectors[0].mode = Mode::ReadOnly;
+    let mut settings = Settings::default();
+    for c in connectors {
+        settings.add(c).unwrap();
+    }
+    save(f.dir.path(), f.secrets.as_ref(), &settings).unwrap();
+    let host = Host {
+        secrets: f.secrets.clone(),
+        approver: Arc::new(NoApprover),
+        browser: Arc::new(|_| Ok(())),
+        dir: f.dir.path().to_path_buf(),
+        extra: None,
+        name_limit: 48,
+        app_name: "Test".into(),
+    };
+    let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    Fixture { proxy, ..f }
+}
+
+#[tokio::test]
+async fn a_tool_the_listing_hides_is_refused_without_starting_the_server() {
+    let f = read_only_db();
+    let client = connect(&f.proxy).await;
+    let refused = call(&client, "db__drop").await.unwrap_err();
+    assert_eq!(refused, "db__drop is not available");
+    assert_eq!(
+        call(&client, "db__read").await.unwrap(),
+        r#"read:{"k":"v"}"#
+    );
+    assert_eq!(f.pids("db").len(), 1, "only the offered call started it");
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn a_tool_missing_from_the_catalog_is_refused_without_starting_the_server() {
+    let f = simple(ProxyOptions::default());
+    let client = connect(&f.proxy).await;
+    let refused = call(&client, "db__ghost").await.unwrap_err();
+    assert_eq!(refused, "db__ghost is not available");
+    assert!(f.pids("db").is_empty());
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}

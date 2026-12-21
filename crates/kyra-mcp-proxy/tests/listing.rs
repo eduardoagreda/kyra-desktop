@@ -228,6 +228,7 @@ async fn a_clashing_name_is_left_out_and_reported() {
     assert_eq!(listed, ["db__read"]);
     let problems = s.proxy.problems();
     assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, "db");
     assert!(problems[0].1.contains("clashes"), "{}", problems[0].1);
 }
 
@@ -250,4 +251,50 @@ async fn an_unpaired_client_sees_nothing() {
     let s = setup(Mode::ReadAndSend, &[], 48, true, &[program("paired-one")]);
     assert!(names(&s.proxy, program("stranger")).await.is_empty());
     assert_eq!(names(&s.proxy, program("paired-one")).await.len(), 4);
+}
+
+#[tokio::test]
+async fn a_stored_list_that_cannot_be_understood_is_a_problem_naming_its_connector() {
+    let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
+    assert!(s.proxy.problems().is_empty());
+    std::fs::write(s.dir.path().join("tools/db.json"), b"not json").unwrap();
+    let problems = s.proxy.problems();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, "db");
+    let host = ClientIdentity {
+        name: "host".into(),
+        proof: Proof::Host,
+    };
+    assert!(names(&s.proxy, host).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_connector_with_no_stored_list_is_quiet() {
+    let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
+    std::fs::remove_file(s.dir.path().join("tools/db.json")).unwrap();
+    assert!(s.proxy.problems().is_empty());
+}
+
+#[tokio::test]
+async fn after_a_set_aside_settings_file_the_listing_has_no_connector_tools() {
+    let s = setup(Mode::ReadAndSend, &[], 48, true, &[]);
+    let dir = s.dir.path().to_path_buf();
+    let path = dir.join("connectors.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("\"db\"", "\"dc\"")).unwrap();
+    // The stored tool list is still on disk; the settings are not trusted.
+    assert!(dir.join("tools/db.json").exists());
+    let (proxy, loaded) =
+        Proxy::start(host(dir.clone(), 48, true), ProxyOptions::default()).unwrap();
+    assert!(matches!(loaded, Loaded::SetAside { .. }));
+    let listed = names(
+        &proxy,
+        ClientIdentity {
+            name: "host".into(),
+            proof: Proof::Host,
+        },
+    )
+    .await;
+    assert_eq!(listed, ["status"]);
+    assert!(proxy.problems().is_empty());
 }
