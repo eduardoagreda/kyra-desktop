@@ -29,8 +29,9 @@ Only programs the person allowed use the proxy. A client connects with a
 - Any other program, on its connection's first `list_tools` or
   `call_tool`, waits for `Approver::pairing`, asked once per connection:
   - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
-    A pairing that cannot be saved lets that connection through; the next
-    one asks again.
+    A pairing that cannot be saved lets that connection through and is
+    among `Proxy::problems` as `(program name, reason)`; the next connection
+    asks again, and a pairing saved then clears the problem.
   - `Refuse`: the connection lists no tools, and its calls answer
     "<name> is not paired with {app_name}."
   - `Unavailable`: the same, answering "Open {app_name} to pair <name>."
@@ -54,7 +55,9 @@ one at a time:
   a listing that fails is among `Proxy::problems`.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
   (secret variables, a header, OAuth credentials), its stored tool list and
-  its problems, and stops its server once no call uses it.
+  its problems, and stops its server once no call uses it. Once the
+  settings are saved, every step is tried, the secrets first, and the error
+  names every step that failed, never a secret's value.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
 - `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
   again.

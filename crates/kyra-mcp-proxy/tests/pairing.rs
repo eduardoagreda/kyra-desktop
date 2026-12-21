@@ -246,3 +246,36 @@ async fn an_unsigned_program_whose_file_changed_is_asked_again() {
     // The file's new contents replace its old pairing.
     assert_eq!(f.proxy.settings().paired, [unsigned("script", "bbbb")]);
 }
+
+/// Only unix can make the settings directory unwritable this way.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pairing_that_cannot_be_saved_is_shown_to_the_app() {
+    use std::os::unix::fs::PermissionsExt;
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Allow]);
+    let f = fixture(approver.clone());
+    let set = |mode| {
+        std::fs::set_permissions(f.dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    set(0o500);
+    let first = connect(&f.proxy, signed("Editor")).await;
+    // The person allowed it: this connection goes through all the same.
+    assert_eq!(names(&first).await, ["db__read"]);
+    set(0o700);
+    assert!(f.proxy.settings().paired.is_empty());
+    let problems = f.proxy.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, "Editor");
+    assert!(
+        problems[0]
+            .1
+            .starts_with("the pairing of Editor could not be saved: "),
+        "{problems:?}"
+    );
+    // The next connection asks again; saved this time, the problem is gone.
+    let second = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&second).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 2);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
