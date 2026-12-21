@@ -1,9 +1,13 @@
 //! Pairing: a program the person has not allowed sees no tools. It is asked
 //! about once per connection and, once allowed, remembered by its proof.
 
+#[path = "support/faulty.rs"]
+mod faulty;
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use kyra_mcp_proxy::catalog;
@@ -15,18 +19,27 @@ use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 
-/// Records every pairing ask and answers with the scripted decisions, in order.
+use faulty::Faulty;
+
+/// Records every pairing ask and answers with the scripted decisions, in
+/// order, after `delay`.
 #[derive(Default)]
 struct Scripted {
     asked: Mutex<Vec<ClientIdentity>>,
     decisions: Mutex<VecDeque<Decision>>,
+    delay: Duration,
 }
 
 impl Scripted {
     fn answering(decisions: &[Decision]) -> Arc<Self> {
+        Self::slowly(decisions, Duration::ZERO)
+    }
+
+    fn slowly(decisions: &[Decision], delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             asked: Mutex::default(),
             decisions: Mutex::new(decisions.iter().copied().collect()),
+            delay,
         })
     }
 
@@ -47,17 +60,21 @@ impl Approver for Scripted {
             .unwrap()
             .pop_front()
             .expect("a pairing nobody scripted");
-        Box::pin(async move { decision })
+        let delay = self.delay;
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            decision
+        })
     }
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<Faulty>,
     proxy: Arc<Proxy>,
 }
 
-fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Host {
+fn host(dir: &Path, secrets: &Arc<Faulty>, approver: Arc<Scripted>) -> Host {
     Host {
         secrets: secrets.clone(),
         approver,
@@ -72,7 +89,7 @@ fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Ho
 /// Connector `db` with its tool `read` stored; its program is never started.
 fn fixture(approver: Arc<Scripted>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(MemorySecrets::new());
+    let secrets = Arc::new(Faulty::default());
     let mut connector = Connector::new(
         "db",
         Kind::Local {
@@ -247,21 +264,15 @@ async fn an_unsigned_program_whose_file_changed_is_asked_again() {
     assert_eq!(f.proxy.settings().paired, [unsigned("script", "bbbb")]);
 }
 
-/// Only unix can make the settings directory unwritable this way.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_pairing_that_cannot_be_saved_is_shown_to_the_app() {
-    use std::os::unix::fs::PermissionsExt;
     let approver = Scripted::answering(&[Decision::Allow, Decision::Allow]);
     let f = fixture(approver.clone());
-    let set = |mode| {
-        std::fs::set_permissions(f.dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
-    };
-    set(0o500);
+    f.secrets.fail_saves(true);
     let first = connect(&f.proxy, signed("Editor")).await;
     // The person allowed it: this connection goes through all the same.
     assert_eq!(names(&first).await, ["db__read"]);
-    set(0o700);
+    f.secrets.fail_saves(false);
     assert!(f.proxy.settings().paired.is_empty());
     let problems = f.proxy.problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
@@ -278,4 +289,115 @@ async fn a_pairing_that_cannot_be_saved_is_shown_to_the_app() {
     assert_eq!(approver.asked().len(), 2);
     assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
     assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
+
+/// Signed as `identifier` by the same team as every other.
+fn of_team(name: &str, identifier: &str) -> ClientIdentity {
+    ClientIdentity {
+        name: name.into(),
+        proof: Proof::Signed {
+            requirement: format!(
+                "identifier \"{identifier}\" and anchor apple generic and certificate leaf[subject.OU] = \"TEAM123\""
+            ),
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_pairing_names_one_program_not_its_whole_team() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    let editor = connect(&f.proxy, of_team("Editor", "com.example.editor")).await;
+    assert_eq!(names(&editor).await, ["db__read"]);
+    // Another program by the same team is asked about on its own.
+    let other = connect(&f.proxy, of_team("Editor", "com.example.other")).await;
+    assert!(names(&other).await.is_empty());
+    assert_eq!(approver.asked().len(), 2);
+}
+
+#[tokio::test]
+async fn requests_at_once_on_one_connection_ask_once() {
+    let approver = Scripted::slowly(&[Decision::Allow], Duration::from_millis(200));
+    let f = fixture(approver.clone());
+    let client = connect(&f.proxy, signed("Editor")).await;
+    let (a, b, c) = tokio::join!(
+        names(&client),
+        names(&client),
+        call_error(&client, "db__none")
+    );
+    assert_eq!(
+        (a, b),
+        (vec!["db__read".to_string()], vec!["db__read".to_string()])
+    );
+    assert_eq!(c, "db__none is not available");
+    assert_eq!(approver.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_pairing_belongs_to_its_program_not_its_name() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Allow, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    f.secrets.fail_saves(true);
+    let first = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&first).await, ["db__read"]);
+    f.secrets.fail_saves(false);
+    // Another program giving the same name, saved, leaves the problem.
+    let mut namesake = signed("Other");
+    namesake.name = "Editor".into();
+    assert_eq!(
+        names(&connect(&f.proxy, namesake).await).await,
+        ["db__read"]
+    );
+    assert_eq!(f.proxy.problems().len(), 1, "{:?}", f.proxy.problems());
+    // Refused this time: the person has settled it, the problem goes.
+    let again = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&again).await.is_empty());
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
+
+#[tokio::test]
+async fn unpairing_a_program_whose_pairing_was_not_saved_ends_it() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    f.secrets.fail_saves(true);
+    let client = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    f.secrets.fail_saves(false);
+    f.proxy.unpair(&signed("Editor").proof).await.unwrap();
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+    // Its open connection is asked again, and refused.
+    assert!(names(&client).await.is_empty());
+    assert_eq!(approver.asked().len(), 2);
+}
+
+#[tokio::test]
+async fn unpairing_a_program_that_was_never_paired_asks_nobody_again() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    f.secrets.fail_saves(true);
+    let client = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    f.secrets.fail_saves(false);
+    f.proxy.unpair(&signed("Stranger").proof).await.unwrap();
+    // Allowed and not saved, it is still let through on this connection.
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unpairing_that_cannot_be_saved_keeps_the_pairing() {
+    let approver = Scripted::answering(&[Decision::Allow]);
+    let f = fixture(approver.clone());
+    let client = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    f.secrets.fail_saves(true);
+    let error = f.proxy.unpair(&signed("Editor").proof).await.unwrap_err();
+    f.secrets.fail_saves(false);
+    assert!(!error.to_string().is_empty());
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+    let restarted = f.restart(Scripted::answering(&[]));
+    assert_eq!(restarted.settings().paired, [signed("Editor")]);
+    // Nothing changed, so the connection is not asked again.
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 1);
 }

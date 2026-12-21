@@ -25,13 +25,16 @@ Only programs the person allowed use the proxy. A client connects with a
 - `Proof::Host` is the host itself and needs no pairing.
 - A program in the settings' `paired` list with the same proof passes,
   whatever name it gives: a program that only copies a paired one's name
-  does not.
+  does not. A signed program's proof (`Proof::Signed`) is its designated
+  requirement, naming the program as well as its team, so pairing one
+  program never pairs another of the same team; the host derives it.
 - Any other program, on its connection's first `list_tools` or
   `call_tool`, waits for `Approver::pairing`, asked once per connection:
   - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
     A pairing that cannot be saved lets that connection through and is
-    among `Proxy::problems` as `(program name, reason)`; the next connection
-    asks again, and a pairing saved then clears the problem.
+    among `Proxy::problems` as `(program name, reason)`, kept by the
+    program's proof; the next connection asks again, and a pairing saved
+    then, a refusal, or an unpairing clears the problem.
   - `Refuse`: the connection lists no tools, and its calls answer
     "<name> is not paired with {app_name}."
   - `Unavailable`: the same, answering "Open {app_name} to pair <name>."
@@ -65,8 +68,13 @@ one at a time:
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
 - `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
   again.
-- `Proxy::unpair(proof)` forgets a paired program: its connections, open
-  ones included, ask to pair again.
+- `Proxy::unpair(proof)` forgets a paired program, or one whose pairing
+  could not be saved: its connections, open ones included, ask to pair
+  again. Unpairing a program that is neither changes nothing.
+
+A change that cannot be saved is an error and changes nothing. Once a change
+is saved it is not an error; anything left over that could not be cleared
+is among `Proxy::problems`.
 
 ## Approvals
 

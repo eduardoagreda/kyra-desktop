@@ -105,8 +105,9 @@ pub struct Proxy {
     /// Connectors whose leftovers could not be cleared once their removal
     /// or change was saved, and why.
     leftovers: Mutex<HashMap<String, String>>,
-    /// Programs, by name, whose last pairing could not be saved, and why.
-    pairing_failures: Mutex<HashMap<String, String>>,
+    /// Programs whose last pairing could not be saved: their proof, the
+    /// name they gave, and why.
+    pairing_failures: Mutex<Vec<(Proof, String, String)>>,
     /// Counts unpairings, so a connection allowed before one asks again.
     unpairs: AtomicU64,
 }
@@ -144,7 +145,7 @@ impl Proxy {
             start_failures: local::StartFailures::default(),
             mark_failures: Mutex::new(HashMap::new()),
             leftovers: Mutex::new(HashMap::new()),
-            pairing_failures: Mutex::new(HashMap::new()),
+            pairing_failures: Mutex::new(Vec::new()),
             unpairs: AtomicU64::new(0),
         };
         Ok((Arc::new(proxy), loaded))
@@ -186,7 +187,11 @@ impl Proxy {
             .pairing_failures
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        problems.extend(pairings.iter().map(|(p, why)| (p.clone(), why.clone())));
+        problems.extend(
+            pairings
+                .iter()
+                .map(|(_, name, why)| (name.clone(), why.clone())),
+        );
         problems
     }
 
@@ -481,17 +486,28 @@ impl Proxy {
         self.change_connector(name, |c| c.marks.remove(tool)).await
     }
 
-    /// Forgets the program paired by `who`. Its connections, open ones
-    /// included, ask to pair again.
+    /// Forgets the program paired by `who`, and any pairing of it that
+    /// could not be saved. Its connections, open ones included, ask to pair
+    /// again; a program that was neither leaves every connection as it is.
     pub async fn unpair(&self, who: &Proof) -> Result<(), ProxyError> {
+        let mut removed = false;
         self.change(|s| {
             let before = s.paired.len();
             s.paired.retain(|p| p.proof != *who);
-            Ok(s.paired.len() != before)
+            removed = s.paired.len() != before;
+            Ok(removed)
         })
         .await
         .map_err(ProxyError::Saving)?;
-        self.unpairs.fetch_add(1, Ordering::SeqCst);
+        let mut failures = self
+            .pairing_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let before = failures.len();
+        failures.retain(|(proof, ..)| proof != who);
+        if removed || failures.len() != before {
+            self.unpairs.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(())
     }
 
@@ -714,7 +730,7 @@ impl Proxy {
     /// Remembers `who` as paired. An unsigned program's earlier pairing by
     /// the same path, for a file that has since changed, is replaced.
     /// A pairing that cannot be saved is shown to the app until a later
-    /// pairing of the same program is saved.
+    /// pairing of the same program is saved, or it is refused or unpaired.
     async fn pair(&self, who: &ClientIdentity) {
         let paired = self
             .change(|s| {
@@ -727,13 +743,20 @@ impl Proxy {
             .pairing_failures
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        match paired {
-            Ok(()) => failures.remove(&who.name),
-            Err(why) => failures.insert(
-                who.name.clone(),
-                format!("the pairing of {} could not be saved: {why}", who.name),
-            ),
-        };
+        failures.retain(|(proof, ..)| !same_program(proof, &who.proof));
+        if let Err(why) = paired {
+            let why = format!("the pairing of {} could not be saved: {why}", who.name);
+            failures.push((who.proof.clone(), who.name.clone(), why));
+        }
+    }
+
+    /// The person refused `who`: a pairing of it that could not be saved
+    /// is settled.
+    fn refused(&self, who: &ClientIdentity) {
+        self.pairing_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(proof, ..)| !same_program(proof, &who.proof));
     }
 
     /// The host's tools unprefixed, then each connector's stored tools that
@@ -897,7 +920,10 @@ impl ProxyClient {
                 proxy.pair(&self.who).await;
                 Pairing::Allowed { unpairs }
             }
-            Decision::Refuse => Pairing::Refused(format!("{name} is not paired with {app}.")),
+            Decision::Refuse => {
+                proxy.refused(&self.who);
+                Pairing::Refused(format!("{name} is not paired with {app}."))
+            }
             Decision::Unavailable => Pairing::Refused(format!("Open {app} to pair {name}.")),
         };
         let admitted = match &answer {
@@ -1223,6 +1249,28 @@ mod tests {
         removed.await.unwrap();
         let error = proxy.mark("db", "query").await.unwrap_err();
         assert!(error.contains("no longer"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_mode_set_while_a_mark_is_saved_and_the_mark_both_reach_the_file() {
+        for _ in 0..20 {
+            let (dir, proxy) = proxy_with(|_| {}, Decision::Allow);
+            let (marked, moded) = tokio::join!(
+                proxy.mark("db", "query"),
+                proxy.set_mode("db", Mode::ReadOnly)
+            );
+            marked.unwrap();
+            moded.unwrap();
+            let loaded = settings::load(dir.path(), proxy.host.secrets.as_ref()).unwrap();
+            let settings::Loaded::Read(saved) = loaded else {
+                panic!("the saved settings are read back");
+            };
+            let file = saved.get("db").unwrap().clone();
+            assert_eq!(file.mode, Mode::ReadOnly);
+            assert!(file.marks.contains("query"));
+            let memory = proxy.settings().get("db").unwrap().clone();
+            assert_eq!((memory.mode, memory.marks), (file.mode, file.marks));
+        }
     }
 
     #[tokio::test]

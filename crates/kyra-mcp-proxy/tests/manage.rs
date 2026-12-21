@@ -483,6 +483,30 @@ async fn unpair_asks_again() {
 }
 
 #[tokio::test]
+async fn a_mode_or_unmarking_that_cannot_be_saved_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    let mut db = fake("db", dir.path());
+    db.marks.insert("query".into());
+    settings.add(db).unwrap();
+    let f = fixture(settings, Scripted::new(&[], &[]));
+    f.secrets.fail_saves(true);
+    let moded = f.proxy.set_mode("db", Mode::ReadAndSend).await;
+    let unmarked = f.proxy.unmark("db", "query").await;
+    f.secrets.fail_saves(false);
+    for error in [moded.unwrap_err(), unmarked.unwrap_err()] {
+        let error = error.to_string();
+        assert!(error.starts_with("db: "), "{error}");
+        assert!(error.contains("the store refused"), "{error}");
+    }
+    for settings in [f.proxy.settings(), f.saved()] {
+        let db = settings.get("db").unwrap();
+        assert_eq!(db.mode, Mode::ReadOnly);
+        assert!(db.marks.contains("query"));
+    }
+}
+
+#[tokio::test]
 async fn settings_is_a_copy() {
     let f = fixture(Settings::default(), Scripted::new(&[], &[]));
     let mut copy = f.proxy.settings();
