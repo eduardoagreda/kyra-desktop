@@ -3,6 +3,14 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.2.4
+
+### Groundwork for connecting your tools
+
+- A new internal piece, the MCP proxy, prepares Kyra to offer your agents one place to reach your MCP connectors (local
+  programs and remote services, with sign-in), with your approval on every call that is not read-only. Kyra does not
+  use it yet, so nothing changes in what you see.
+
 ## 0.2.3
 
 ### Other programs can open a lane
