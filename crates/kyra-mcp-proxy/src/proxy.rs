@@ -1,20 +1,22 @@
-//! The proxy: one endpoint for every connector. This half answers listings
-//! from the stored tool lists; calls come later.
+//! The proxy: one endpoint for every connector. Listings come from the
+//! stored tool lists; calls go to the connector's server.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rmcp::model::{
-    ErrorData, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, ErrorData, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
-use crate::gate::{offered, qualified};
+use crate::gate::{offered, qualified, reads, split};
 use crate::host::{ClientIdentity, Host, Proof};
-use crate::settings::{self, Loaded, Settings, SettingsError};
+use crate::local::Local;
+use crate::settings::{self, Kind, Loaded, Settings, SettingsError};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProxyOptions {
@@ -61,6 +63,8 @@ pub struct Proxy {
     host: Host,
     options: ProxyOptions,
     settings: Mutex<Settings>,
+    /// One per local connector, made on first use and shared by every client.
+    locals: Mutex<HashMap<String, Arc<Local>>>,
 }
 
 struct Listing {
@@ -81,6 +85,7 @@ impl Proxy {
             host,
             options,
             settings: Mutex::new(settings),
+            locals: Mutex::new(HashMap::new()),
         };
         Ok((Arc::new(proxy), loaded))
     }
@@ -103,6 +108,42 @@ impl Proxy {
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The shared local server of connector `name`, if it is a local one.
+    fn local(&self, name: &str) -> Option<Arc<Local>> {
+        let mut locals = self.locals.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(local) = locals.get(name) {
+            return Some(Arc::clone(local));
+        }
+        let (command, args, env) = {
+            let settings = self.settings();
+            let connector = settings.connectors.iter().find(|c| c.name == name)?;
+            match &connector.kind {
+                Kind::Local { command, args, env } => (command.clone(), args.clone(), env.clone()),
+                Kind::Remote { .. } => return None,
+            }
+        };
+        let local = Arc::new(Local::new(
+            name,
+            command,
+            args,
+            env,
+            Arc::clone(&self.host.secrets),
+            self.host.dir.clone(),
+            self.options,
+        ));
+        locals.insert(name.to_string(), Arc::clone(&local));
+        Some(local)
+    }
+
+    /// Asks a local connector's server for its tools, starting it if needed,
+    /// and stores the answer for later listings.
+    pub async fn refresh_tools(&self, connector: &str) -> Result<usize, ErrorData> {
+        let local = self.local(connector).ok_or_else(|| {
+            ErrorData::invalid_params(format!("{connector}: no such local connector"), None)
+        })?;
+        Ok(local.list().await?.len())
     }
 
     fn is_paired(&self, who: &ClientIdentity) -> bool {
@@ -169,5 +210,33 @@ impl ServerHandler for ProxyClient {
             Vec::new()
         };
         Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(
+        &self,
+        mut request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let proxy = &self.proxy;
+        let unknown = || ErrorData::invalid_params(format!("unknown tool {}", request.name), None);
+        if !proxy.is_paired(&self.who) {
+            return Err(unknown());
+        }
+        let name = request.name.to_string();
+        let (connector, tool) = split(&name).ok_or_else(unknown)?;
+        let local = proxy.local(connector).ok_or_else(unknown)?;
+        let marks = proxy
+            .settings()
+            .connectors
+            .iter()
+            .find(|c| c.name == connector)
+            .map(|c| c.marks.clone())
+            .unwrap_or_default();
+        let retry = catalog::stored(&proxy.host.dir, connector)
+            .iter()
+            .find(|t| t.name == tool)
+            .is_some_and(|t| reads(t, &marks));
+        request.name = tool.to_string().into();
+        Ok(local.call(request, retry).await?.into())
     }
 }

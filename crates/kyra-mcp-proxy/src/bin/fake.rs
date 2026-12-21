@@ -1,7 +1,9 @@
 //! A stdio MCP server for tests. Its tools are `read`, `query`, `drop` and
 //! `whoami`. Environment: `FAKE_TOKEN` is echoed by `whoami`; `FAKE_NOISE=1`
-//! prints a line that is not JSON before speaking; `FAKE_HANG=1` never answers
-//! `initialize`; `FAKE_STARTS` names a file that gets one line per start.
+//! prints a line that is not JSON before speaking (`only`: prints it and
+//! exits without speaking at all); `FAKE_HANG=1` never answers
+//! `initialize`; `FAKE_STARTS` names a file that gets one line per start (`start <pid>`);
+//! `FAKE_DELAY_MS` makes every tool call take that long.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -47,6 +49,12 @@ impl ServerHandler for Fake {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(ms) = std::env::var("FAKE_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         let text = if request.name == "whoami" {
             std::env::var("FAKE_TOKEN").unwrap_or_default()
         } else {
@@ -65,10 +73,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .create(true)
             .append(true)
             .open(path)?;
-        writeln!(file, "start")?;
+        writeln!(file, "start {}", std::process::id())?;
     }
-    if std::env::var("FAKE_NOISE").as_deref() == Ok("1") {
-        println!("this line is not JSON");
+    match std::env::var("FAKE_NOISE").as_deref() {
+        Ok("1") => println!("this line is not JSON"),
+        Ok("only") => {
+            println!("this line is not JSON");
+            return Ok(());
+        }
+        _ => {}
     }
     if std::env::var("FAKE_HANG").as_deref() == Ok("1") {
         std::future::pending::<()>().await;

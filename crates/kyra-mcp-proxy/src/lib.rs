@@ -4,5 +4,6 @@
 pub mod catalog;
 pub mod gate;
 pub mod host;
+mod local;
 pub mod proxy;
 pub mod settings;
