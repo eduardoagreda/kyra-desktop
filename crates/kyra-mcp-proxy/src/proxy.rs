@@ -86,6 +86,8 @@ pub struct Proxy {
     faults: remote::Faults,
     /// Connectors whose tools could not be listed after a sign-in.
     unlisted: Mutex<HashMap<String, String>>,
+    /// Local connectors whose last start failed, and why.
+    start_failures: local::StartFailures,
 }
 
 struct Listing {
@@ -109,6 +111,7 @@ impl Proxy {
             upstreams: Mutex::new(HashMap::new()),
             faults: remote::Faults::default(),
             unlisted: Mutex::new(HashMap::new()),
+            start_failures: local::StartFailures::default(),
         };
         Ok((Arc::new(proxy), loaded))
     }
@@ -124,12 +127,29 @@ impl Proxy {
         }
     }
 
-    /// Tools left out, as `(connector, reason)`.
+    /// What the person should know about, as `(connector, reason)`: tools
+    /// left out, lists that could not be read, starts that failed.
     pub fn problems(&self) -> Vec<(String, String)> {
         let mut problems = self.listing().problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
         problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
+        drop(unlisted);
+        problems.extend(self.start_failures());
         problems
+    }
+
+    /// Why local connectors' last starts failed, in name order.
+    fn start_failures(&self) -> Vec<(String, String)> {
+        let failures = self
+            .start_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut failures: Vec<_> = failures
+            .iter()
+            .map(|(c, why)| (c.clone(), why.clone()))
+            .collect();
+        failures.sort();
+        failures
     }
 
     fn fault(&self, connector: &str) -> Option<String> {
@@ -166,11 +186,16 @@ impl Proxy {
             .find(|c| c.name == name)?
             .kind
             .clone();
-        let (secrets, dir) = (Arc::clone(&self.host.secrets), self.host.dir.clone());
         let upstream = match kind {
-            Kind::Local { command, args, env } => {
-                local::upstream(name, command, args, env, secrets, dir, self.options)
-            }
+            Kind::Local { command, args, env } => local::upstream(
+                name,
+                command,
+                args,
+                env,
+                &self.host,
+                self.options,
+                Arc::clone(&self.start_failures),
+            ),
             Kind::Remote { url, auth } => remote::upstream(
                 name,
                 url,
@@ -257,7 +282,16 @@ impl Proxy {
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
         match self.kind(connector) {
-            Ok(Kind::Local { .. }) => ConnectorState::Ready,
+            Ok(Kind::Local { .. }) => {
+                let failures = self
+                    .start_failures
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                match failures.get(connector) {
+                    Some(why) => ConnectorState::Problem(why.clone()),
+                    None => ConnectorState::Ready,
+                }
+            }
             Ok(Kind::Remote { auth, .. }) => match self.fault(connector) {
                 Some(why) => ConnectorState::Problem(why),
                 None => remote::state(self.host.secrets.as_ref(), connector, &auth),

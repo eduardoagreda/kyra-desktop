@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use kyra_mcp_proxy::catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
-use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
+use kyra_mcp_proxy::proxy::{ConnectorState, Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
 use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
 use rmcp::service::RunningService;
@@ -355,7 +355,7 @@ async fn a_server_that_never_answers_fails_within_the_start_timeout() {
         "{:?}",
         began.elapsed()
     );
-    assert!(error.starts_with("slow: "), "{error}");
+    assert_eq!(error, "slow did not start; see the app");
     // The other connector and the listing are not affected.
     assert_eq!(
         call(&client, "db__read").await.unwrap(),
@@ -386,7 +386,7 @@ async fn noise_before_the_protocol_fails_the_call_cleanly() {
         "{:?}",
         began.elapsed()
     );
-    assert!(error.starts_with("noisy: "), "{error}");
+    assert_eq!(error, "noisy did not start; see the app");
     // The proxy and the other connectors keep working.
     assert_eq!(
         call(&client, "db__read").await.unwrap(),
@@ -530,7 +530,7 @@ async fn concurrent_calls_to_a_hung_server_share_one_failed_start() {
         began.elapsed()
     );
     for e in [x, y, z] {
-        assert!(e.unwrap_err().starts_with("slow: "));
+        assert_eq!(e.unwrap_err(), "slow did not start; see the app");
     }
     assert_eq!(f.pids("slow").len(), 1);
     let _ = a.cancel().await;
@@ -644,7 +644,7 @@ async fn a_call_that_times_out_leaves_the_next_call_a_fresh_server() {
 }
 
 #[tokio::test]
-async fn a_failed_start_shows_the_end_of_the_servers_error_output_with_secrets_masked() {
+async fn a_failed_start_tells_the_agent_to_see_the_app_and_shows_the_app_the_masked_error_output() {
     let secret = "s3cr3t-stderr-77";
     let secrets = Arc::new(MemorySecrets::new());
     secrets
@@ -656,17 +656,62 @@ async fn a_failed_start_shows_the_end_of_the_servers_error_output_with_secrets_m
     let mut noisy = spec("noisy", &[("FAKE_NOISE", "only"), ("FAKE_STDERR", &stderr)]);
     noisy.env.push(("FAKE_TOKEN", EnvValue::Secret));
     let f = fixture(vec![noisy], secrets, options(5000, 3000, 3000));
+    assert_eq!(f.proxy.state("noisy"), ConnectorState::Ready);
     let client = connect(&f.proxy).await;
+    // The agent learns only that it did not start: the error output may
+    // hold secrets the proxy cannot know.
     let error = call(&client, "noisy__read").await.unwrap_err();
-    assert!(error.starts_with("noisy: "), "{error}");
-    assert!(error.contains("the token is ••••"), "{error}");
-    assert!(!error.contains(secret), "{error}");
-    assert!(error.contains("line-30"), "{error}");
+    assert_eq!(error, "noisy did not start; see the app");
+    // The app sees why, with the end of the error output, secrets masked.
+    let problems = f.proxy.problems();
+    let shown: Vec<&String> = problems
+        .iter()
+        .filter(|(c, _)| c == "noisy")
+        .map(|(_, why)| why)
+        .collect();
+    assert_eq!(shown.len(), 1, "{problems:?}");
+    let why = shown[0];
+    assert!(why.contains("the token is ••••"), "{why}");
+    assert!(!why.contains(secret), "{why}");
+    assert!(why.contains("line-30"), "{why}");
     assert!(
-        !error.contains("line-01"),
-        "only the last lines are kept: {error}"
+        !why.contains("line-01"),
+        "only the last lines are kept: {why}"
     );
-    assert!(error.len() < 2048 + 512, "{}", error.len());
+    assert!(why.len() < 2048 + 512, "{}", why.len());
+    match f.proxy.state("noisy") {
+        ConnectorState::Problem(state) => assert_eq!(&state, why),
+        other => panic!("expected a problem, got {other:?}"),
+    }
     let _ = client.cancel().await;
     f.finish(&["noisy"]).await;
+}
+
+#[tokio::test]
+async fn a_start_that_works_again_clears_the_problem() {
+    let marks = tempfile::tempdir().unwrap();
+    let once = marks.path().join("failed-once");
+    let f = fixture(
+        vec![spec(
+            "db",
+            &[("FAKE_FAIL_ONCE", &once.display().to_string())],
+        )],
+        Arc::new(MemorySecrets::new()),
+        options(5000, 5000, 3000),
+    );
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__read").await.unwrap_err(),
+        "db did not start; see the app"
+    );
+    assert!(matches!(f.proxy.state("db"), ConnectorState::Problem(_)));
+    assert!(f.proxy.problems().iter().any(|(c, _)| c == "db"));
+    assert_eq!(
+        call(&client, "db__read").await.unwrap(),
+        r#"read:{"k":"v"}"#
+    );
+    assert_eq!(f.proxy.state("db"), ConnectorState::Ready);
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
 }
