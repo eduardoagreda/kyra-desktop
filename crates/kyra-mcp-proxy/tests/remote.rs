@@ -678,18 +678,36 @@ async fn redirect_to_recorder(recorded: Arc<Mutex<Vec<String>>>) -> String {
     format!("{origin}/mcp")
 }
 
+/// What a connector redirected to another origin answers.
+const ELSEWHERE: &str = "the server redirected to another origin";
+
 #[tokio::test]
 async fn a_header_value_never_follows_a_redirect_to_another_origin() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let url = redirect_to_recorder(recorded.clone()).await;
     let f = header_fixture(&url, "X-Api-Key", Some("k-123"));
-    assert!(f.proxy.refresh_tools("api").await.is_err());
-    let names = recorded.lock().unwrap().clone();
-    assert!(!names.iter().any(|n| n == "x-api-key"), "{names:?}");
+    let error = f.proxy.refresh_tools("api").await.unwrap_err().message;
+    assert!(error.contains(ELSEWHERE), "{error}");
+    assert!(!error.contains("k-123"), "{error}");
+    assert!(recorded.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn a_connector_that_sends_no_header_secret_follows_a_redirect_to_another_origin() {
+async fn a_redirect_within_the_origin_is_followed() {
+    let remote = FakeRemote::start(Check::None).await;
+    let moved = remote.url.replace("/mcp", "/moved");
+    let f = fixture(
+        "open",
+        &moved,
+        RemoteAuth::None,
+        Arc::new(MemorySecrets::new()),
+        Duration::from_secs(300),
+    );
+    assert!(f.proxy.refresh_tools("open").await.unwrap() > 0);
+}
+
+#[tokio::test]
+async fn every_remote_connector_refuses_a_redirect_to_another_origin() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let url = redirect_to_recorder(recorded.clone()).await;
     let f = fixture(
@@ -699,9 +717,13 @@ async fn a_connector_that_sends_no_header_secret_follows_a_redirect_to_another_o
         Arc::new(MemorySecrets::new()),
         Duration::from_secs(300),
     );
-    assert!(f.proxy.refresh_tools("open").await.is_err());
-    let names = recorded.lock().unwrap().clone();
-    assert!(!names.is_empty(), "the redirect was not followed");
+    let error = f.proxy.refresh_tools("open").await.unwrap_err().message;
+    assert!(error.starts_with("open: "), "{error}");
+    assert!(error.contains(ELSEWHERE), "{error}");
+    assert!(
+        recorded.lock().unwrap().is_empty(),
+        "the redirect was followed"
+    );
 }
 
 #[tokio::test]
