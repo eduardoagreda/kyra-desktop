@@ -7,15 +7,14 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use rmcp::model::ErrorData;
-use rmcp::service::RunningService;
 use rmcp::transport::child_process::process_wrap::tokio::CommandWrap;
 use rmcp::transport::TokioChildProcess;
-use rmcp::{RoleClient, ServiceExt};
+use rmcp::ServiceExt;
 
 use crate::host::{secret_key, Secrets};
 use crate::proxy::ProxyOptions;
 use crate::settings::{EnvValue, EnvVar};
-use crate::upstream::{Connect, Upstream};
+use crate::upstream::{Connect, Session, Upstream};
 
 /// The variables a local server inherits from the proxy.
 const INHERITED: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
@@ -83,7 +82,7 @@ impl Local {
         Ok(env)
     }
 
-    async fn start(&self) -> Result<RunningService<RoleClient, ()>, ErrorData> {
+    async fn start(&self) -> Result<Session, ErrorData> {
         let env = self.environment()?;
         let command = CommandWrap::with_new(&self.command, |command| {
             command.args(&self.args).env_clear().envs(env);
@@ -99,17 +98,16 @@ impl Local {
                 self.options.start_timeout
             ))),
             Ok(Err(e)) => Err(self.error(format!("the server did not speak MCP: {e}"))),
-            Ok(Ok(service)) => Ok(service),
+            Ok(Ok(service)) => Ok(Session {
+                service,
+                credentials: None,
+            }),
         }
     }
 }
 
 impl Connect for Local {
-    fn open(&self) -> BoxFuture<'_, Result<RunningService<RoleClient, ()>, ErrorData>> {
+    fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>> {
         Box::pin(self.start())
-    }
-
-    fn refused(&self) -> ErrorData {
-        self.error("the server refused the call")
     }
 }

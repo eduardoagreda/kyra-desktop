@@ -13,7 +13,6 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::ErrorData;
-use rmcp::service::RunningService;
 use rmcp::transport::auth::{
     AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
     CredentialStore, StoredCredentials,
@@ -22,7 +21,7 @@ use rmcp::transport::streamable_http_client::{
     StreamableHttpClient, StreamableHttpClientTransportConfig,
 };
 use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::{RoleClient, ServiceExt};
+use rmcp::ServiceExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -31,7 +30,7 @@ use url::Url;
 use crate::host::{secret_key, Browser, SecretError, Secrets};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::RemoteAuth;
-use crate::upstream::{Connect, Upstream};
+use crate::upstream::{Connect, Credentials, Session, Upstream};
 
 /// How long `sign_in` waits for the browser to come back.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -126,6 +125,7 @@ pub(crate) fn sign_out(
     }
 }
 
+#[derive(Clone)]
 struct Remote {
     name: String,
     url: Url,
@@ -212,7 +212,7 @@ impl Remote {
         &self,
         client: C,
         config: StreamableHttpClientTransportConfig,
-    ) -> Result<RunningService<RoleClient, ()>, ErrorData>
+    ) -> Result<Session, ErrorData>
     where
         C: StreamableHttpClient + Send + Sync + 'static,
     {
@@ -222,13 +222,16 @@ impl Remote {
                 "the server did not answer within {:?} of connecting",
                 self.options.start_timeout
             ))),
-            Ok(Err(e)) if e.is_authorization_required() => Err(self.refused()),
+            Ok(Err(e)) if e.is_authorization_required() => Err(self.forget_refused()),
             Ok(Err(e)) => Err(self.error(format!("the server did not speak MCP: {e}"))),
-            Ok(Ok(service)) => Ok(service),
+            Ok(Ok(service)) => Ok(Session {
+                service,
+                credentials: Some(Box::new(self.clone())),
+            }),
         }
     }
 
-    async fn connect(&self) -> Result<RunningService<RoleClient, ()>, ErrorData> {
+    async fn connect(&self) -> Result<Session, ErrorData> {
         let http = reqwest::Client::new();
         match &self.auth {
             RemoteAuth::None => self.serve(http, self.config()).await,
@@ -245,13 +248,15 @@ impl Remote {
 }
 
 impl Connect for Remote {
-    fn open(&self) -> BoxFuture<'_, Result<RunningService<RoleClient, ()>, ErrorData>> {
+    fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>> {
         Box::pin(self.connect())
     }
+}
 
+impl Credentials for Remote {
     /// rmcp has already refreshed a refused OAuth token once: the stored
     /// credentials are of no more use, and the person signs in again.
-    fn refused(&self) -> ErrorData {
+    fn forget_refused(&self) -> ErrorData {
         match &self.auth {
             RemoteAuth::OAuth { .. } => {
                 let _ = self.secrets.delete(&oauth_key(&self.name));
