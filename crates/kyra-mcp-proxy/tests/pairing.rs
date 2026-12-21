@@ -1,0 +1,281 @@
+//! Pairing: a program the person has not allowed sees no tools. It is asked
+//! about once per connection and, once allowed, remembered by its proof.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::gate::Mode;
+use kyra_mcp_proxy::host::*;
+use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
+use kyra_mcp_proxy::settings::*;
+use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
+use rmcp::service::RunningService;
+use rmcp::{RoleClient, ServiceExt};
+
+/// Records every pairing ask and answers with the scripted decisions, in order.
+#[derive(Default)]
+struct Scripted {
+    asked: Mutex<Vec<ClientIdentity>>,
+    decisions: Mutex<VecDeque<Decision>>,
+}
+
+impl Scripted {
+    fn answering(decisions: &[Decision]) -> Arc<Self> {
+        Arc::new(Self {
+            asked: Mutex::default(),
+            decisions: Mutex::new(decisions.iter().copied().collect()),
+        })
+    }
+
+    fn asked(&self) -> Vec<ClientIdentity> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Approver for Scripted {
+    fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+        panic!("these tests call no tool that asks")
+    }
+    fn pairing(&self, who: ClientIdentity) -> BoxFuture<'static, Decision> {
+        self.asked.lock().unwrap().push(who);
+        let decision = self
+            .decisions
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("a pairing nobody scripted");
+        Box::pin(async move { decision })
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    secrets: Arc<MemorySecrets>,
+    proxy: Arc<Proxy>,
+}
+
+fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Host {
+    Host {
+        secrets: secrets.clone(),
+        approver,
+        browser: Arc::new(|_| Ok(())),
+        dir: dir.to_path_buf(),
+        extra: None,
+        name_limit: 48,
+        app_name: "Test".into(),
+    }
+}
+
+/// Connector `db` with its tool `read` stored; its program is never started.
+fn fixture(approver: Arc<Scripted>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    let mut connector = Connector::new(
+        "db",
+        Kind::Local {
+            command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
+            args: vec![],
+            env: vec![],
+        },
+    );
+    connector.mode = Mode::ReadOnly;
+    let mut settings = Settings::default();
+    settings.add(connector).unwrap();
+    save(dir.path(), secrets.as_ref(), &settings).unwrap();
+    let read = Tool::new("read", "", Arc::new(serde_json::Map::new()))
+        .with_annotations(ToolAnnotations::new().read_only(true));
+    catalog::store(dir.path(), "db", &[read]).unwrap();
+    let (proxy, _) = Proxy::start(
+        host(dir.path(), &secrets, approver),
+        ProxyOptions::default(),
+    )
+    .unwrap();
+    Fixture {
+        dir,
+        secrets,
+        proxy,
+    }
+}
+
+impl Fixture {
+    /// The same files, read by a new proxy that asks `approver`.
+    fn restart(&self, approver: Arc<Scripted>) -> Arc<Proxy> {
+        let host = host(self.dir.path(), &self.secrets, approver);
+        Proxy::start(host, ProxyOptions::default()).unwrap().0
+    }
+}
+
+fn signed(name: &str) -> ClientIdentity {
+    ClientIdentity {
+        name: name.into(),
+        proof: Proof::Signed {
+            requirement: format!("identifier \"{name}\""),
+        },
+    }
+}
+
+fn unsigned(name: &str, sha256: &str) -> ClientIdentity {
+    ClientIdentity {
+        name: name.into(),
+        proof: Proof::Unsigned {
+            path: PathBuf::from(format!("/usr/local/bin/{name}")),
+            sha256: sha256.into(),
+        },
+    }
+}
+
+type Client = RunningService<RoleClient, ()>;
+
+async fn connect(proxy: &Arc<Proxy>, who: ClientIdentity) -> Client {
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = proxy.client(who);
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    ().serve(client_io).await.unwrap()
+}
+
+async fn names(client: &Client) -> Vec<String> {
+    let tools = client.list_all_tools().await.unwrap();
+    tools.into_iter().map(|t| t.name.to_string()).collect()
+}
+
+/// The error a call answers. A paired program reaches the gate, which
+/// answers that the unknown tool `db__none` is not available.
+async fn call_error(client: &Client, tool: &str) -> String {
+    match client
+        .call_tool(CallToolRequestParams::new(tool.to_string()))
+        .await
+        .unwrap_err()
+    {
+        rmcp::ServiceError::McpError(ErrorData { message, .. }) => message.to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn a_new_program_is_asked_once_and_remembered() {
+    let approver = Scripted::answering(&[Decision::Allow]);
+    let f = fixture(approver.clone());
+    let client = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(
+        call_error(&client, "db__none").await,
+        "db__none is not available"
+    );
+    assert_eq!(approver.asked(), [signed("Editor")]);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+    // Another connection, and the same program renamed, need no new pairing.
+    let other = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&other).await, ["db__read"]);
+    let mut renamed = signed("Editor");
+    renamed.name = "Editor 2".into();
+    assert_eq!(names(&connect(&f.proxy, renamed).await).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 1);
+    // A program that only copies the name does not pass.
+    let mut copy = signed("Other");
+    copy.name = "Editor".into();
+    let none = Scripted::answering(&[Decision::Refuse]);
+    let restarted = f.restart(none.clone());
+    assert!(names(&connect(&restarted, copy).await).await.is_empty());
+    // The pairing is in the signed settings file.
+    let after = connect(&restarted, signed("Editor")).await;
+    assert_eq!(names(&after).await, ["db__read"]);
+    assert_eq!(none.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_program_sees_no_tools() {
+    let approver = Scripted::answering(&[Decision::Refuse, Decision::Unavailable]);
+    let f = fixture(approver.clone());
+    let refused = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&refused).await.is_empty());
+    assert_eq!(
+        call_error(&refused, "db__read").await,
+        "Editor is not paired with Test."
+    );
+    assert!(names(&refused).await.is_empty());
+    assert_eq!(approver.asked().len(), 1, "asked once per connection");
+    // With the app closed nobody can be asked: the error says what to do.
+    let closed = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(
+        call_error(&closed, "db__read").await,
+        "Open Test to pair Editor."
+    );
+    assert!(names(&closed).await.is_empty());
+    assert_eq!(approver.asked().len(), 2);
+    assert!(f.proxy.settings().paired.is_empty());
+}
+
+#[tokio::test]
+async fn the_host_itself_needs_no_pairing() {
+    let approver = Scripted::answering(&[]);
+    let f = fixture(approver.clone());
+    let host = ClientIdentity {
+        name: "host".into(),
+        proof: Proof::Host,
+    };
+    let client = connect(&f.proxy, host).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(
+        call_error(&client, "db__none").await,
+        "db__none is not available"
+    );
+    assert!(approver.asked().is_empty());
+    assert!(f.proxy.settings().paired.is_empty());
+}
+
+#[tokio::test]
+async fn an_unsigned_program_whose_file_changed_is_asked_again() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Allow]);
+    let f = fixture(approver.clone());
+    let first = connect(&f.proxy, unsigned("script", "aaaa")).await;
+    assert_eq!(names(&first).await, ["db__read"]);
+    let changed = connect(&f.proxy, unsigned("script", "bbbb")).await;
+    assert_eq!(names(&changed).await, ["db__read"]);
+    assert_eq!(
+        approver.asked(),
+        [unsigned("script", "aaaa"), unsigned("script", "bbbb")]
+    );
+    // The file's new contents replace its old pairing.
+    assert_eq!(f.proxy.settings().paired, [unsigned("script", "bbbb")]);
+}
+
+/// Only unix can make the settings directory unwritable this way.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pairing_that_cannot_be_saved_is_shown_to_the_app() {
+    use std::os::unix::fs::PermissionsExt;
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Allow]);
+    let f = fixture(approver.clone());
+    let set = |mode| {
+        std::fs::set_permissions(f.dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    set(0o500);
+    let first = connect(&f.proxy, signed("Editor")).await;
+    // The person allowed it: this connection goes through all the same.
+    assert_eq!(names(&first).await, ["db__read"]);
+    set(0o700);
+    assert!(f.proxy.settings().paired.is_empty());
+    let problems = f.proxy.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, "Editor");
+    assert!(
+        problems[0]
+            .1
+            .starts_with("the pairing of Editor could not be saved: "),
+        "{problems:?}"
+    );
+    // The next connection asks again; saved this time, the problem is gone.
+    let second = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&second).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 2);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}

@@ -72,7 +72,7 @@ fn program(name: &str) -> ClientIdentity {
     ClientIdentity {
         name: name.into(),
         proof: Proof::Signed {
-            requirement: "anchor apple".into(),
+            requirement: format!("identifier \"{name}\""),
         },
     }
 }
@@ -341,12 +341,13 @@ async fn the_hosts_own_tools_are_callable_by_their_listed_names() {
         call(&s.proxy, host_client(), "status").await.unwrap(),
         "host called status"
     );
-    // An unpaired program reaches none of them.
+    // An unpaired program reaches none of them; with the app closed,
+    // nobody can pair it.
     assert_eq!(
         call(&s.proxy, program("stranger"), "status")
             .await
             .unwrap_err(),
-        "unknown tool status"
+        "Open Test to pair stranger."
     );
     assert!(!s.dir.path().join("starts").exists());
 }

@@ -1,0 +1,551 @@
+//! Managing connectors: what only the host app does, when the person asks.
+//! Every change is saved in the signed settings.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use kyra_mcp_proxy::gate::Mode;
+use kyra_mcp_proxy::host::*;
+use kyra_mcp_proxy::proxy::{ConnectorState, Proxy, ProxyError, ProxyOptions};
+use kyra_mcp_proxy::settings::*;
+use rmcp::model::{CallToolRequestParams, ErrorData};
+use rmcp::service::RunningService;
+use rmcp::{RoleClient, ServiceExt};
+use url::Url;
+
+/// Answers tool and pairing asks with the scripted decisions, in order,
+/// counting each kind.
+#[derive(Default)]
+struct Scripted {
+    tools: Mutex<VecDeque<Decision>>,
+    pairings: Mutex<VecDeque<Decision>>,
+    tool_asks: Mutex<usize>,
+    pairing_asks: Mutex<usize>,
+}
+
+impl Scripted {
+    fn new(tools: &[Decision], pairings: &[Decision]) -> Arc<Self> {
+        Arc::new(Self {
+            tools: Mutex::new(tools.iter().copied().collect()),
+            pairings: Mutex::new(pairings.iter().copied().collect()),
+            ..Self::default()
+        })
+    }
+
+    fn tool_asks(&self) -> usize {
+        *self.tool_asks.lock().unwrap()
+    }
+
+    fn pairing_asks(&self) -> usize {
+        *self.pairing_asks.lock().unwrap()
+    }
+}
+
+impl Approver for Scripted {
+    fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+        *self.tool_asks.lock().unwrap() += 1;
+        let d = self.tools.lock().unwrap().pop_front().expect("unscripted");
+        Box::pin(async move { d })
+    }
+    fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+        *self.pairing_asks.lock().unwrap() += 1;
+        let d = self
+            .pairings
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unscripted");
+        Box::pin(async move { d })
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    secrets: Arc<MemorySecrets>,
+    proxy: Arc<Proxy>,
+}
+
+fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Host {
+    Host {
+        secrets: secrets.clone(),
+        approver,
+        browser: Arc::new(|_| Ok(())),
+        dir: dir.to_path_buf(),
+        extra: None,
+        name_limit: 48,
+        app_name: "Test".into(),
+    }
+}
+
+fn fixture(settings: Settings, approver: Arc<Scripted>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    save(dir.path(), secrets.as_ref(), &settings).unwrap();
+    let host = host(dir.path(), &secrets, approver);
+    let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    Fixture {
+        dir,
+        secrets,
+        proxy,
+    }
+}
+
+impl Fixture {
+    /// The settings a new proxy reads from the same files.
+    fn saved(&self) -> Settings {
+        let host = host(self.dir.path(), &self.secrets, Scripted::new(&[], &[]));
+        Proxy::start(host, ProxyOptions::default())
+            .unwrap()
+            .0
+            .settings()
+    }
+
+    fn secret(&self, connector: &str, name: &str) -> Option<String> {
+        self.secrets.get(&secret_key(connector, name)).unwrap()
+    }
+
+    fn starts(&self) -> PathBuf {
+        self.dir.path().join("starts")
+    }
+
+    fn list_file(&self, connector: &str) -> PathBuf {
+        self.dir
+            .path()
+            .join("tools")
+            .join(format!("{connector}.json"))
+    }
+}
+
+/// Local connector `name` running the fake, its starts logged to `starts`,
+/// with the secret variable `FAKE_TOKEN`.
+fn fake(name: &str, dir: &Path) -> Connector {
+    Connector::new(
+        name,
+        Kind::Local {
+            command: PathBuf::from(env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake")),
+            args: vec![],
+            env: vec![
+                EnvVar {
+                    name: "FAKE_STARTS".into(),
+                    value: EnvValue::Plain(dir.join("starts").display().to_string()),
+                },
+                EnvVar {
+                    name: "FAKE_TOKEN".into(),
+                    value: EnvValue::Secret,
+                },
+            ],
+        },
+    )
+}
+
+fn token(value: &str) -> Vec<(String, String)> {
+    vec![("FAKE_TOKEN".into(), value.into())]
+}
+
+fn pids(path: &Path) -> Vec<i32> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("start ")?.trim().parse().ok())
+        .collect()
+}
+
+/// Waits up to 5 s for a process to be gone. Only unix can probe a
+/// process this way.
+#[cfg(unix)]
+async fn gone(pid: i32) -> bool {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    // SAFETY: signal 0 only checks that the process exists.
+    while unsafe { libc::kill(pid, 0) == 0 } {
+        if std::time::Instant::now() > end {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+type Client = RunningService<RoleClient, ()>;
+
+fn the_host() -> ClientIdentity {
+    ClientIdentity {
+        name: "host".into(),
+        proof: Proof::Host,
+    }
+}
+
+fn editor() -> ClientIdentity {
+    ClientIdentity {
+        name: "Editor".into(),
+        proof: Proof::Signed {
+            requirement: "identifier \"editor\"".into(),
+        },
+    }
+}
+
+async fn connect(proxy: &Arc<Proxy>, who: ClientIdentity) -> Client {
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = proxy.client(who);
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    ().serve(client_io).await.unwrap()
+}
+
+async fn names(client: &Client) -> Vec<String> {
+    let tools = client.list_all_tools().await.unwrap();
+    tools.into_iter().map(|t| t.name.to_string()).collect()
+}
+
+async fn call(client: &Client, tool: &str) -> Result<String, String> {
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_string()))
+        .await
+        .map_err(|e| match e {
+            rmcp::ServiceError::McpError(ErrorData { message, .. }) => message.to_string(),
+            other => other.to_string(),
+        })?;
+    let json = serde_json::to_value(&result).unwrap();
+    Ok(json["content"][0]["text"].as_str().unwrap().to_string())
+}
+
+fn problems_of(proxy: &Proxy, connector: &str) -> Vec<String> {
+    proxy
+        .problems()
+        .into_iter()
+        .filter(|(c, _)| c == connector)
+        .map(|(_, why)| why)
+        .collect()
+}
+
+#[tokio::test]
+async fn adding_a_local_connector_stores_its_secrets_and_lists_it_once() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("tok-1"));
+    assert!(f.list_file("db").exists(), "the tools were listed at add");
+    assert_eq!(pids(&f.starts()).len(), 1);
+    assert_eq!(f.saved().get("db"), f.proxy.settings().get("db"));
+    // The settings file holds no secret.
+    let file = std::fs::read_to_string(f.dir.path().join("connectors.json")).unwrap();
+    assert!(!file.contains("tok-1"));
+    let client = connect(&f.proxy, the_host()).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+}
+
+#[tokio::test]
+async fn adding_checks_the_connector_and_its_secrets_before_storing_anything() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    let duplicate = f.proxy.add(fake("db", f.dir.path()), token("tok-2")).await;
+    assert!(
+        matches!(
+            duplicate,
+            Err(ProxyError::Settings(SettingsError::Duplicate(_)))
+        ),
+        "{duplicate:?}"
+    );
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("tok-1"));
+    let unknown = f
+        .proxy
+        .add(
+            fake("other", f.dir.path()),
+            vec![("NOPE".into(), "tok-3".into())],
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(unknown, "other: NOPE is not one of its secrets");
+    assert_eq!(f.secret("other", "NOPE"), None);
+    assert!(f.proxy.settings().get("other").is_none());
+    let invalid = f
+        .proxy
+        .add(fake("Bad Name", f.dir.path()), token("tok-4"))
+        .await;
+    assert!(
+        matches!(
+            invalid,
+            Err(ProxyError::Settings(SettingsError::InvalidName(_)))
+        ),
+        "{invalid:?}"
+    );
+    assert_eq!(f.secret("Bad Name", "FAKE_TOKEN"), None);
+}
+
+#[tokio::test]
+async fn removing_a_connector_deletes_its_secrets_and_list() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.secrets
+        .put(&secret_key("keep", "FAKE_TOKEN"), "kept")
+        .unwrap();
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    let pid = pids(&f.starts())[0];
+    f.proxy.remove("db").await.unwrap();
+    assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+    assert!(!f.list_file("db").exists());
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+    assert_eq!(f.secret("keep", "FAKE_TOKEN").as_deref(), Some("kept"));
+    #[cfg(unix)]
+    assert!(gone(pid).await, "the server of a removed connector stopped");
+    #[cfg(not(unix))]
+    let _ = pid;
+    let client = connect(&f.proxy, the_host()).await;
+    assert!(names(&client).await.is_empty());
+    assert!(matches!(
+        f.proxy.remove("db").await,
+        Err(ProxyError::NoSuchConnector(_))
+    ));
+}
+
+#[tokio::test]
+async fn removing_a_remote_connector_deletes_its_header_and_its_sign_in() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let api = Connector::new(
+        "api",
+        Kind::Remote {
+            // Nothing listens there: the listing at add fails.
+            url: Url::parse("http://127.0.0.1:9/mcp").unwrap(),
+            auth: RemoteAuth::Header {
+                name: "Authorization".into(),
+            },
+        },
+    );
+    f.proxy
+        .add(api, vec![("header".into(), "Bearer tok-1".into())])
+        .await
+        .unwrap();
+    assert_eq!(f.secret("api", "header").as_deref(), Some("Bearer tok-1"));
+    let problems = problems_of(&f.proxy, "api");
+    assert!(!problems.is_empty(), "the failed listing is shown");
+    assert!(
+        problems.iter().all(|p| !p.contains("tok-1")),
+        "{problems:?}"
+    );
+    // Left from an earlier sign-in with OAuth.
+    f.secrets
+        .put(&secret_key("api", "oauth"), "{\"stale\":true}")
+        .unwrap();
+    f.proxy.remove("api").await.unwrap();
+    assert_eq!(f.secret("api", "header"), None);
+    assert_eq!(f.secret("api", "oauth"), None);
+    assert!(problems_of(&f.proxy, "api").is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_connector_leaves_no_problem_and_a_new_one_by_its_name_starts_clean() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let broken = Connector::new(
+        "db",
+        Kind::Local {
+            command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
+            args: vec![],
+            env: vec![],
+        },
+    );
+    f.proxy.add(broken, vec![]).await.unwrap();
+    assert!(matches!(f.proxy.state("db"), ConnectorState::Problem(_)));
+    assert!(!problems_of(&f.proxy, "db").is_empty());
+    f.proxy.remove("db").await.unwrap();
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+    assert_eq!(
+        f.proxy.state("db"),
+        ConnectorState::Problem("there is no connector named \"db\"".into())
+    );
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert_eq!(f.proxy.state("db"), ConnectorState::Ready);
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
+
+#[tokio::test]
+async fn a_connector_added_again_runs_with_its_new_settings() {
+    let approver = Scripted::new(&[Decision::Allow, Decision::Allow], &[]);
+    let f = fixture(Settings::default(), approver);
+    let mut db = fake("db", f.dir.path());
+    db.mode = Mode::ReadAndSend;
+    f.proxy.add(db.clone(), token("tok-1")).await.unwrap();
+    let client = connect(&f.proxy, the_host()).await;
+    assert_eq!(call(&client, "db__whoami").await.unwrap(), "tok-1");
+    f.proxy.remove("db").await.unwrap();
+    f.proxy.add(db, token("tok-2")).await.unwrap();
+    assert_eq!(call(&client, "db__whoami").await.unwrap(), "tok-2");
+    let pids = pids(&f.starts());
+    #[cfg(unix)]
+    assert!(gone(pids[0]).await, "the old server stopped");
+    assert_eq!(pids.len(), 2);
+}
+
+#[tokio::test]
+async fn set_mode_changes_what_is_listed_and_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.add(fake("db", dir.path())).unwrap();
+    let f = fixture(settings, Scripted::new(&[], &[]));
+    let client = connect(&f.proxy, the_host()).await;
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    assert_eq!(names(&client).await, ["db__read"]);
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    assert_eq!(
+        names(&client).await,
+        ["db__read", "db__query", "db__drop", "db__whoami"]
+    );
+    assert_eq!(f.saved().get("db").unwrap().mode, Mode::ReadAndSend);
+    assert!(matches!(
+        f.proxy.set_mode("nope", Mode::ReadOnly).await,
+        Err(ProxyError::NoSuchConnector(_))
+    ));
+}
+
+#[tokio::test]
+async fn unmark_puts_the_approval_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = fake("db", dir.path());
+    db.mode = Mode::ReadAndSend;
+    db.marks = BTreeSet::from(["query".to_string()]);
+    let mut settings = Settings::default();
+    settings.add(db).unwrap();
+    let approver = Scripted::new(&[Decision::Refuse], &[]);
+    let f = fixture(settings, approver.clone());
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    let client = connect(&f.proxy, the_host()).await;
+    assert_eq!(call(&client, "db__query").await.unwrap(), "query:{}");
+    assert_eq!(approver.tool_asks(), 0, "a marked tool runs");
+    f.proxy.unmark("db", "query").await.unwrap();
+    assert_eq!(
+        call(&client, "db__query").await.unwrap_err(),
+        "The person did not allow db__query."
+    );
+    assert_eq!(approver.tool_asks(), 1);
+    assert!(f.saved().get("db").unwrap().marks.is_empty());
+    // Unmarking what is not marked changes nothing.
+    f.proxy.unmark("db", "query").await.unwrap();
+    assert!(matches!(
+        f.proxy.unmark("nope", "query").await,
+        Err(ProxyError::NoSuchConnector(_))
+    ));
+}
+
+#[tokio::test]
+async fn unpair_asks_again() {
+    let approver = Scripted::new(&[], &[Decision::Allow, Decision::Refuse]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.add(fake("db", dir.path())).unwrap();
+    let f = fixture(settings, approver.clone());
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    let client = connect(&f.proxy, editor()).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(f.saved().paired, [editor()]);
+    f.proxy.unpair(&editor().proof).await.unwrap();
+    assert!(f.saved().paired.is_empty());
+    // The same connection is asked again, and this time refused.
+    assert!(names(&client).await.is_empty());
+    assert_eq!(approver.pairing_asks(), 2);
+    assert_eq!(
+        call(&client, "db__read").await.unwrap_err(),
+        "Editor is not paired with Test."
+    );
+}
+
+#[tokio::test]
+async fn settings_is_a_copy() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let mut copy = f.proxy.settings();
+    copy.add(fake("db", f.dir.path())).unwrap();
+    assert!(f.proxy.settings().connectors.is_empty());
+}
+
+#[tokio::test]
+async fn a_removal_whose_tool_list_cannot_be_deleted_still_deletes_its_secrets() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let mut db = fake("db", f.dir.path());
+    // A program that is not there: nothing is listed at add.
+    db.kind = match db.kind {
+        Kind::Local { env, .. } => Kind::Local {
+            command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
+            args: vec![],
+            env,
+        },
+        other => other,
+    };
+    f.proxy.add(db, token("tok-1")).await.unwrap();
+    // A directory where the stored list belongs cannot be deleted as a file.
+    std::fs::create_dir_all(f.list_file("db").join("inside")).unwrap();
+    let error = f.proxy.remove("db").await.unwrap_err().to_string();
+    assert!(error.starts_with("db: "), "{error}");
+    assert!(
+        error.contains("its stored tool list could not be deleted"),
+        "{error}"
+    );
+    assert!(!error.contains("tok-1"), "{error}");
+    assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+}
+
+/// A store that refuses connectors' secrets with a message that, against
+/// its contract, repeats the value.
+struct Leaky(MemorySecrets);
+
+impl Secrets for Leaky {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        if key.starts_with("connector/") {
+            return Err(SecretError(format!("refused {value}")));
+        }
+        self.0.put(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.0.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn a_store_error_that_repeats_a_secret_is_not_passed_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host {
+        secrets: Arc::new(Leaky(MemorySecrets::new())),
+        approver: Scripted::new(&[], &[]),
+        browser: Arc::new(|_| Ok(())),
+        dir: dir.path().to_path_buf(),
+        extra: None,
+        name_limit: 48,
+        app_name: "Test".into(),
+    };
+    let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    let error = proxy
+        .add(fake("db", dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "db: the secret FAKE_TOKEN could not be stored");
+    assert!(proxy.settings().get("db").is_none());
+}
