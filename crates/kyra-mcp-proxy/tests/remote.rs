@@ -45,7 +45,7 @@ fn following(opened: Opened) -> Browser {
 
 struct Fixture {
     dir: tempfile::TempDir,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<dyn Secrets>,
     opened: Opened,
     proxy: Arc<Proxy>,
 }
@@ -54,7 +54,7 @@ fn fixture(
     name: &str,
     url: &str,
     auth: RemoteAuth,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<dyn Secrets>,
     idle: Duration,
 ) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
@@ -70,7 +70,7 @@ fn fixture(
     let mut settings = Settings::default();
     settings.add(connector).unwrap();
     let host = Host {
-        secrets: secrets.clone(),
+        secrets: Arc::clone(&secrets),
         approver: Arc::new(NoApprover),
         browser: following(opened.clone()),
         dir: dir.path().to_path_buf(),
@@ -332,4 +332,85 @@ async fn refreshing_a_remote_connector_reaches_it_or_says_why_not() {
     assert_eq!(f.proxy.refresh_tools("notion").await.unwrap(), 2);
     let error = f.proxy.refresh_tools("ghost").await.unwrap_err();
     assert_eq!(error.message, "ghost: no such connector");
+}
+
+/// Secrets whose deletes fail.
+#[derive(Default)]
+struct NoDelete(MemorySecrets);
+
+impl Secrets for NoDelete {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.0.put(key, value)
+    }
+    fn delete(&self, _key: &str) -> Result<(), SecretError> {
+        Err(SecretError("the keychain is locked".into()))
+    }
+}
+
+#[tokio::test]
+async fn refused_credentials_that_cannot_be_removed_are_a_problem() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = fixture(
+        "notion",
+        &remote.url,
+        RemoteAuth::OAuth { client_id: None },
+        Arc::new(NoDelete::default()),
+        Duration::from_secs(300),
+    );
+    f.proxy.sign_in("notion").await.unwrap();
+    let client = connect(&f.proxy).await;
+    remote.refuse_all();
+    let error = call(&client, "notion__echo").await.unwrap_err();
+    assert!(error.contains("the keychain is locked"), "{error}");
+    match f.proxy.state("notion") {
+        ConnectorState::Problem(why) => assert!(why.contains("could not be removed"), "{why}"),
+        other => panic!("expected a problem, got {other:?}"),
+    }
+    // A listing does not offer its tools while the problem stands.
+    assert!(names(&client).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_old_session_never_removes_credentials_from_a_newer_sign_in() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    f.proxy.sign_in("notion").await.unwrap();
+    let client = connect(&f.proxy).await;
+    call(&client, "notion__echo").await.unwrap();
+    // Someone signs in again while the old session is still open: the
+    // stored credentials are now other ones.
+    let key = secret_key("notion", "oauth");
+    let mut newer: serde_json::Value =
+        serde_json::from_str(&f.secrets.get(&key).unwrap().unwrap()).unwrap();
+    newer["token_received_at"] = serde_json::json!(1);
+    let newer = newer.to_string();
+    f.secrets.put(&key, &newer).unwrap();
+
+    remote.refuse_all();
+    let error = call(&client, "notion__echo").await.unwrap_err();
+    assert!(error.starts_with("notion: "), "{error}");
+    assert_eq!(
+        f.secrets.get(&key).unwrap().as_deref(),
+        Some(newer.as_str())
+    );
+    assert_eq!(f.proxy.state("notion"), ConnectorState::Ready);
+}
+
+#[tokio::test]
+async fn a_sign_in_whose_first_listing_fails_still_signs_in_and_reports_the_listing() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    remote.break_mcp();
+    f.proxy.sign_in("notion").await.unwrap();
+    assert_eq!(f.proxy.state("notion"), ConnectorState::Ready);
+    let problems = f.proxy.problems();
+    assert!(
+        problems
+            .iter()
+            .any(|(c, why)| c == "notion" && why.contains("tool list")),
+        "{problems:?}"
+    );
 }

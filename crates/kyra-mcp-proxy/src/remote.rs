@@ -6,8 +6,7 @@
 //! app, opens a browser; a call never does.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -27,7 +26,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use url::Url;
 
-use crate::host::{secret_key, Browser, SecretError, Secrets};
+use crate::host::{secret_key, Browser, Host, SecretError, Secrets};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::RemoteAuth;
 use crate::upstream::{Connect, Credentials, Session, Upstream};
@@ -53,20 +52,67 @@ pub(crate) fn sign_in_first(connector: &str, app_name: &str) -> String {
     format!("{connector}: sign in first, in {app_name}'s connectors")
 }
 
+/// Problems a connector has until it is signed in or out again, by name.
+pub(crate) type Faults = Arc<Mutex<HashMap<String, String>>>;
+
+/// Held while stored OAuth credentials are compared and then changed, so a
+/// check and the change it allows are one step for this process.
+static CREDENTIALS: Mutex<()> = Mutex::new(());
+
+fn credentials_lock() -> std::sync::MutexGuard<'static, ()> {
+    CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Stands for stored credentials without holding them.
+type Fingerprint = [u8; 32];
+
+fn fingerprint(json: &str) -> Fingerprint {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(json.as_bytes()).into()
+}
+
+/// The credentials one session started from, or last saved itself.
+type Known = Arc<Mutex<Option<Fingerprint>>>;
+
+fn known_now(known: &Known) -> Option<Fingerprint> {
+    *known.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_known(known: &Known, value: Fingerprint) {
+    *known.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+}
+
 /// rmcp's credentials, as JSON under the connector's `oauth` secret.
+///
+/// A sign-in writes whatever it gets. A session (`known` set) only changes
+/// the stored credentials while they are still the ones it knows, so a
+/// session older than a sign-in or a sign-out never undoes it.
 struct SecretStore {
     secrets: Arc<dyn Secrets>,
     key: String,
+    known: Option<Known>,
 }
 
 fn store_error(e: SecretError) -> AuthError {
     AuthError::CredentialStoreError(e.0)
 }
 
+impl SecretStore {
+    /// Whether the stored credentials are still the ones this session knows.
+    fn still_known(&self, known: &Known) -> Result<bool, AuthError> {
+        let current = self.secrets.get(&self.key).map_err(store_error)?;
+        Ok(current.is_some() && current.as_deref().map(fingerprint) == known_now(known))
+    }
+}
+
 #[async_trait::async_trait]
 impl CredentialStore for SecretStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
         let stored = self.secrets.get(&self.key).map_err(store_error)?;
+        if let (Some(known), Some(json)) = (&self.known, &stored) {
+            let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+            known.get_or_insert_with(|| fingerprint(json));
+        }
         // Credentials that cannot be read are none: the person signs in again.
         Ok(stored.and_then(|json| serde_json::from_str(&json).ok()))
     }
@@ -75,12 +121,34 @@ impl CredentialStore for SecretStore {
         let json = serde_json::to_string(&credentials).map_err(|_| {
             AuthError::CredentialStoreError("the credentials could not be encoded".into())
         })?;
+        let _lock = credentials_lock();
+        if let Some(known) = &self.known {
+            if !self.still_known(known)? {
+                return Err(AuthError::CredentialStoreError(
+                    "the connector was signed out or signed in again meanwhile".into(),
+                ));
+            }
+            set_known(known, fingerprint(&json));
+        }
         self.secrets.put(&self.key, &json).map_err(store_error)
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
+        let _lock = credentials_lock();
+        if let Some(known) = &self.known {
+            if !self.still_known(known)? {
+                return Ok(());
+            }
+        }
         self.secrets.delete(&self.key).map_err(store_error)
     }
+}
+
+/// An authorization manager for `url` whose credentials live in `store`.
+async fn oauth_manager(url: &Url, store: SecretStore) -> Result<AuthorizationManager, AuthError> {
+    let mut manager = AuthorizationManager::new(url.as_str()).await?;
+    manager.set_credential_store(store);
+    Ok(manager)
 }
 
 /// Whether stored credentials hold a token, reading nothing but the secret.
@@ -121,7 +189,10 @@ pub(crate) fn sign_out(
     match auth {
         RemoteAuth::None => Ok(()),
         RemoteAuth::Header { .. } => secrets.delete(&header_key(connector)),
-        RemoteAuth::OAuth { .. } => secrets.delete(&oauth_key(connector)),
+        RemoteAuth::OAuth { .. } => {
+            let _lock = credentials_lock();
+            secrets.delete(&oauth_key(connector))
+        }
     }
 }
 
@@ -133,6 +204,7 @@ struct Remote {
     secrets: Arc<dyn Secrets>,
     app_name: String,
     options: ProxyOptions,
+    faults: Faults,
 }
 
 /// The shared connection to a remote connector's server.
@@ -140,20 +212,20 @@ pub(crate) fn upstream(
     name: &str,
     url: Url,
     auth: RemoteAuth,
-    secrets: Arc<dyn Secrets>,
-    app_name: String,
-    dir: PathBuf,
+    host: &Host,
     options: ProxyOptions,
+    faults: Faults,
 ) -> Upstream {
     let remote = Remote {
         name: name.to_string(),
         url,
         auth,
-        secrets,
-        app_name,
+        secrets: Arc::clone(&host.secrets),
+        app_name: host.app_name.clone(),
         options,
+        faults,
     };
-    Upstream::new(name, Box::new(remote), dir, options)
+    Upstream::new(name, Box::new(remote), host.dir.clone(), options)
 }
 
 impl Remote {
@@ -186,21 +258,22 @@ impl Remote {
         Ok(HashMap::from([(header, value)]))
     }
 
-    /// An authorization manager restored from the stored credentials; none
-    /// stored is "sign in first", answered without sending anything.
-    async fn manager(&self) -> Result<AuthorizationManager, ErrorData> {
+    /// An authorization manager restored from the stored credentials;
+    /// none stored is "sign in first", answered without sending anything.
+    async fn manager(&self, known: &Known) -> Result<AuthorizationManager, ErrorData> {
         match signed_in(self.secrets.as_ref(), &self.name) {
             Ok(true) => {}
             Ok(false) => return Err(self.sign_in_first()),
             Err(e) => return Err(self.error(format!("the secret store failed: {e}"))),
         }
-        let mut manager = AuthorizationManager::new(self.url.as_str())
-            .await
-            .map_err(|e| self.error(describe(&e)))?;
-        manager.set_credential_store(SecretStore {
+        let store = SecretStore {
             secrets: Arc::clone(&self.secrets),
             key: oauth_key(&self.name),
-        });
+            known: Some(Arc::clone(known)),
+        };
+        let mut manager = oauth_manager(&self.url, store)
+            .await
+            .map_err(|e| self.error(describe(&e)))?;
         match manager.initialize_from_store().await {
             Ok(true) => Ok(manager),
             Ok(false) => Err(self.sign_in_first()),
@@ -212,6 +285,7 @@ impl Remote {
         &self,
         client: C,
         config: StreamableHttpClientTransportConfig,
+        credentials: Sent,
     ) -> Result<Session, ErrorData>
     where
         C: StreamableHttpClient + Send + Sync + 'static,
@@ -222,26 +296,30 @@ impl Remote {
                 "the server did not answer within {:?} of connecting",
                 self.options.start_timeout
             ))),
-            Ok(Err(e)) if e.is_authorization_required() => Err(self.forget_refused()),
+            Ok(Err(e)) if e.is_authorization_required() => Err(credentials.forget_refused()),
             Ok(Err(e)) => Err(self.error(format!("the server did not speak MCP: {e}"))),
             Ok(Ok(service)) => Ok(Session {
                 service,
-                credentials: Some(Box::new(self.clone())),
+                credentials: Some(Box::new(credentials)),
             }),
         }
     }
 
     async fn connect(&self) -> Result<Session, ErrorData> {
         let http = reqwest::Client::new();
+        let sent = Sent {
+            remote: self.clone(),
+            known: Arc::default(),
+        };
         match &self.auth {
-            RemoteAuth::None => self.serve(http, self.config()).await,
+            RemoteAuth::None => self.serve(http, self.config(), sent).await,
             RemoteAuth::Header { name } => {
                 let config = self.config().custom_headers(self.header(name)?);
-                self.serve(http, config).await
+                self.serve(http, config, sent).await
             }
             RemoteAuth::OAuth { .. } => {
-                let client = AuthClient::new(http, self.manager().await?);
-                self.serve(client, self.config()).await
+                let client = AuthClient::new(http, self.manager(&sent.known).await?);
+                self.serve(client, self.config(), sent).await
             }
         }
     }
@@ -253,20 +331,56 @@ impl Connect for Remote {
     }
 }
 
-impl Credentials for Remote {
+/// The credentials one session sent.
+struct Sent {
+    remote: Remote,
+    /// For OAuth: the stored credentials the session started from.
+    known: Known,
+}
+
+impl Sent {
     /// rmcp has already refreshed a refused OAuth token once: the stored
-    /// credentials are of no more use, and the person signs in again.
-    fn forget_refused(&self) -> ErrorData {
-        match &self.auth {
-            RemoteAuth::OAuth { .. } => {
-                let _ = self.secrets.delete(&oauth_key(&self.name));
-                self.sign_in_first()
+    /// credentials are of no more use and are removed, unless they are no
+    /// longer the ones this session used (a newer sign-in, or a sign-out).
+    fn forget_refused_oauth(&self) -> ErrorData {
+        let remote = &self.remote;
+        let key = oauth_key(&remote.name);
+        let _lock = credentials_lock();
+        let current = match remote.secrets.get(&key) {
+            Ok(current) => current,
+            Err(e) => return remote.error(format!("the secret store failed: {e}")),
+        };
+        let Some(current) = current else {
+            return remote.sign_in_first();
+        };
+        if Some(fingerprint(&current)) != known_now(&self.known) {
+            return remote.error("the server refused the credentials this call used; the connector was signed in again since, so try again");
+        }
+        match remote.secrets.delete(&key) {
+            Ok(()) => remote.sign_in_first(),
+            Err(e) => {
+                let why = format!("the refused credentials could not be removed: {e}");
+                remote
+                    .faults
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(remote.name.clone(), why.clone());
+                remote.error(why)
             }
+        }
+    }
+}
+
+impl Credentials for Sent {
+    fn forget_refused(&self) -> ErrorData {
+        let remote = &self.remote;
+        match &remote.auth {
+            RemoteAuth::OAuth { .. } => self.forget_refused_oauth(),
             RemoteAuth::Header { name } => {
-                self.error(format!("the server refused the value of the header {name}"))
+                remote.error(format!("the server refused the value of the header {name}"))
             }
             RemoteAuth::None => {
-                self.error("the server asks for credentials this connector has none of")
+                remote.error("the server asks for credentials this connector has none of")
             }
         }
     }
@@ -315,13 +429,12 @@ pub(crate) async fn sign_in(
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
-    let mut manager = AuthorizationManager::new(url.as_str())
-        .await
-        .map_err(|e| describe(&e))?;
-    manager.set_credential_store(SecretStore {
+    let store = SecretStore {
         secrets,
         key: oauth_key(connector),
-    });
+        known: None,
+    };
+    let mut manager = oauth_manager(url, store).await.map_err(|e| describe(&e))?;
     let resolution = manager.resolve_metadata().await.map_err(|e| describe(&e))?;
     manager.set_metadata(resolution.metadata);
     let request = AuthorizationRequest::new(redirect_uri);
@@ -493,4 +606,73 @@ async fn respond(stream: &mut TcpStream, status: &str, app_name: &str, message: 
     );
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::MemorySecrets;
+
+    fn credentials(client: &str) -> StoredCredentials {
+        serde_json::from_value(serde_json::json!({
+            "client_id": client,
+            "token_response": null,
+            "granted_scopes": [],
+        }))
+        .unwrap()
+    }
+
+    fn session_store(secrets: &Arc<MemorySecrets>) -> SecretStore {
+        SecretStore {
+            secrets: Arc::clone(secrets) as Arc<dyn Secrets>,
+            key: "k".into(),
+            known: Some(Known::default()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_never_saves_over_a_sign_out() {
+        let secrets = Arc::new(MemorySecrets::new());
+        secrets
+            .put("k", &serde_json::to_string(&credentials("a")).unwrap())
+            .unwrap();
+        let store = session_store(&secrets);
+        store.load().await.unwrap();
+        // Signed out while the session refreshes.
+        secrets.delete("k").unwrap();
+        assert!(store.save(credentials("refreshed")).await.is_err());
+        assert_eq!(secrets.get("k").unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_session_never_touches_credentials_from_a_newer_sign_in() {
+        let secrets = Arc::new(MemorySecrets::new());
+        secrets
+            .put("k", &serde_json::to_string(&credentials("a")).unwrap())
+            .unwrap();
+        let store = session_store(&secrets);
+        store.load().await.unwrap();
+        let newer = serde_json::to_string(&credentials("b")).unwrap();
+        secrets.put("k", &newer).unwrap();
+        // A later load does not make the newer credentials this session's.
+        store.load().await.unwrap();
+        assert!(store.save(credentials("refreshed")).await.is_err());
+        store.clear().await.unwrap();
+        assert_eq!(secrets.get("k").unwrap().as_deref(), Some(newer.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_session_keeps_saving_its_own_refreshes() {
+        let secrets = Arc::new(MemorySecrets::new());
+        secrets
+            .put("k", &serde_json::to_string(&credentials("a")).unwrap())
+            .unwrap();
+        let store = session_store(&secrets);
+        store.load().await.unwrap();
+        store.save(credentials("one")).await.unwrap();
+        store.save(credentials("two")).await.unwrap();
+        assert!(secrets.get("k").unwrap().unwrap().contains("two"));
+        store.clear().await.unwrap();
+        assert_eq!(secrets.get("k").unwrap(), None);
+    }
 }
