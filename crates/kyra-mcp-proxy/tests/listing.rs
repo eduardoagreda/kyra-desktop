@@ -368,3 +368,49 @@ async fn a_tool_the_listing_leaves_out_for_its_long_name_cannot_be_called() {
         "the server was started"
     );
 }
+
+#[tokio::test]
+async fn a_tool_whose_name_cannot_be_a_tool_name_is_reported_as_not_valid() {
+    let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
+    catalog::store(
+        s.dir.path(),
+        "db",
+        &[the_tool("read", None), the_tool("drop table", None)],
+    )
+    .unwrap();
+    assert_eq!(names(&s.proxy, host_client()).await, ["db__read"]);
+    let problems = s.proxy.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].1.contains("drop table"), "{}", problems[0].1);
+    assert!(problems[0].1.contains("not valid"), "{}", problems[0].1);
+    // A tool the mode does not offer is left out quietly.
+    let s = setup(Mode::ReadOnly, &[], 48, false, &[]);
+    assert_eq!(names(&s.proxy, host_client()).await, ["db__read"]);
+    assert!(s.proxy.problems().is_empty(), "{:?}", s.proxy.problems());
+}
+
+#[tokio::test]
+async fn a_paired_program_calls_the_hosts_own_tools_only_by_their_listed_names() {
+    let paired = program("paired-one");
+    let s = setup(
+        Mode::ReadAndSend,
+        &[],
+        48,
+        true,
+        std::slice::from_ref(&paired),
+    );
+    assert!(names(&s.proxy, paired.clone())
+        .await
+        .contains(&"status".to_string()));
+    assert_eq!(
+        call(&s.proxy, paired.clone(), "status").await.unwrap(),
+        "paired-one called status"
+    );
+    for unlisted in ["db__status", "Status", "status__x"] {
+        assert_eq!(
+            call(&s.proxy, paired.clone(), unlisted).await.unwrap_err(),
+            format!("{unlisted} is not available")
+        );
+    }
+    assert!(!s.dir.path().join("starts").exists());
+}
