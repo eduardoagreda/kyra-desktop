@@ -1,0 +1,492 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::gate::Mode;
+use kyra_mcp_proxy::host::*;
+use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
+use kyra_mcp_proxy::settings::*;
+use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
+use rmcp::service::RunningService;
+use rmcp::{RoleClient, ServiceExt};
+
+struct NoApprover;
+
+impl Approver for NoApprover {
+    fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+        Box::pin(async { Decision::Unavailable })
+    }
+    fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+        Box::pin(async { Decision::Unavailable })
+    }
+}
+
+fn the_tool(name: &'static str, ann: Option<ToolAnnotations>) -> Tool {
+    let t = Tool::new(name, "", Arc::new(serde_json::Map::new()));
+    match ann {
+        Some(a) => t.with_annotations(a),
+        None => t,
+    }
+}
+
+fn fake_tools() -> Vec<Tool> {
+    vec![
+        the_tool("read", Some(ToolAnnotations::new().read_only(true))),
+        the_tool("query", None),
+        the_tool("drop", Some(ToolAnnotations::new().destructive(true))),
+        the_tool("whoami", None),
+    ]
+}
+
+/// A local connector running the fake server, its starts logged to
+/// `starts-<name>` in the settings directory.
+struct Spec {
+    name: &'static str,
+    env: Vec<(&'static str, EnvValue)>,
+}
+
+fn spec(name: &'static str, env: &[(&'static str, &str)]) -> Spec {
+    Spec {
+        name,
+        env: env
+            .iter()
+            .map(|(k, v)| (*k, EnvValue::Plain(v.to_string())))
+            .collect(),
+    }
+}
+
+fn options(idle_ms: u64, call_ms: u64, start_ms: u64) -> ProxyOptions {
+    ProxyOptions {
+        idle: Duration::from_millis(idle_ms),
+        call_timeout: Duration::from_millis(call_ms),
+        start_timeout: Duration::from_millis(start_ms),
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    secrets: Arc<MemorySecrets>,
+    proxy: Arc<Proxy>,
+}
+
+fn fixture(specs: Vec<Spec>, secrets: Arc<MemorySecrets>, options: ProxyOptions) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    for s in specs {
+        let mut env = vec![EnvVar {
+            name: "FAKE_STARTS".into(),
+            value: EnvValue::Plain(
+                dir.path()
+                    .join(format!("starts-{}", s.name))
+                    .display()
+                    .to_string(),
+            ),
+        }];
+        env.extend(s.env.into_iter().map(|(name, value)| EnvVar {
+            name: name.into(),
+            value,
+        }));
+        let mut connector = Connector::new(
+            s.name,
+            Kind::Local {
+                command: PathBuf::from(env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake")),
+                args: vec![],
+                env,
+            },
+        );
+        connector.mode = Mode::ReadAndSend;
+        settings.add(connector).unwrap();
+        catalog::store(dir.path(), s.name, &fake_tools()).unwrap();
+    }
+    let host = Host {
+        secrets: secrets.clone(),
+        approver: Arc::new(NoApprover),
+        browser: Arc::new(|_| Ok(())),
+        dir: dir.path().to_path_buf(),
+        extra: None,
+        name_limit: 48,
+        app_name: "Test".into(),
+    };
+    save(dir.path(), host.secrets.as_ref(), &settings).unwrap();
+    let (proxy, loaded) = Proxy::start(host, options).unwrap();
+    assert!(matches!(loaded, Loaded::Read(_)));
+    Fixture {
+        dir,
+        secrets,
+        proxy,
+    }
+}
+
+fn simple(options: ProxyOptions) -> Fixture {
+    fixture(
+        vec![spec("db", &[])],
+        Arc::new(MemorySecrets::new()),
+        options,
+    )
+}
+
+impl Fixture {
+    fn starts_file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(format!("starts-{name}"))
+    }
+
+    /// The pids of every start of `name`, oldest first.
+    fn pids(&self, name: &str) -> Vec<i32> {
+        pids_in(&self.starts_file(name))
+    }
+
+    /// Drops the proxy and waits for every server it started to be gone.
+    async fn finish(self, names: &[&str]) {
+        let pids: Vec<i32> = names.iter().flat_map(|n| self.pids(n)).collect();
+        drop(self.proxy);
+        for pid in pids {
+            assert!(gone(pid).await, "process {pid} is still running");
+        }
+    }
+}
+
+fn pids_in(path: &Path) -> Vec<i32> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("start ")?.trim().parse().ok())
+        .collect()
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Waits up to 5 s for a process to be gone.
+async fn gone(pid: i32) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        if Instant::now() > end {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+async fn wait_for_start(f: &Fixture, name: &str, count: usize) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while f.pids(name).len() < count {
+        assert!(Instant::now() < end, "{name} did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+type Client = RunningService<RoleClient, ()>;
+
+async fn connect(proxy: &Arc<Proxy>) -> Client {
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = proxy.client(ClientIdentity {
+        name: "host".into(),
+        proof: Proof::Host,
+    });
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    ().serve(client_io).await.unwrap()
+}
+
+/// The text of a call's answer, or the error's message.
+async fn call(client: &Client, tool: &str) -> Result<String, String> {
+    let mut args = serde_json::Map::new();
+    args.insert("k".into(), "v".into());
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args))
+        .await
+        .map_err(|e| match e {
+            rmcp::ServiceError::McpError(ErrorData { message, .. }) => message.to_string(),
+            other => other.to_string(),
+        })?;
+    let json = serde_json::to_value(&result).unwrap();
+    Ok(json["content"][0]["text"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn a_first_call_starts_the_server_and_answers() {
+    let f = simple(ProxyOptions::default());
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__query").await.unwrap(),
+        r#"query:{"k":"v"}"#
+    );
+    assert_eq!(f.pids("db").len(), 1);
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn two_first_calls_at_once_start_one_process() {
+    let f = simple(ProxyOptions::default());
+    let a = connect(&f.proxy).await;
+    let b = connect(&f.proxy).await;
+    let (x, y) = tokio::join!(call(&a, "db__read"), call(&b, "db__query"));
+    assert_eq!(x.unwrap(), r#"read:{"k":"v"}"#);
+    assert_eq!(y.unwrap(), r#"query:{"k":"v"}"#);
+    assert_eq!(f.pids("db").len(), 1);
+    let _ = a.cancel().await;
+    let _ = b.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn the_server_stops_after_idle_and_starts_again_on_the_next_call() {
+    let f = simple(options(200, 5000, 5000));
+    let client = connect(&f.proxy).await;
+    call(&client, "db__read").await.unwrap();
+    let first = f.pids("db")[0];
+    assert!(gone(first).await, "the idle server was not stopped");
+    call(&client, "db__read").await.unwrap();
+    let pids = f.pids("db");
+    assert_eq!(pids.len(), 2);
+    assert_ne!(pids[0], pids[1]);
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn a_call_in_flight_keeps_it_running() {
+    let f = fixture(
+        vec![spec("db", &[("FAKE_DELAY_MS", "700")])],
+        Arc::new(MemorySecrets::new()),
+        options(200, 5000, 5000),
+    );
+    let client = connect(&f.proxy).await;
+    // The call lasts three times the idle time; the server must survive it.
+    call(&client, "db__read").await.unwrap();
+    assert_eq!(f.pids("db").len(), 1);
+    // The idle time counts from the end of the call, not from its start.
+    call(&client, "db__read").await.unwrap();
+    assert_eq!(f.pids("db").len(), 1);
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn a_secret_reaches_the_server_only_in_its_environment() {
+    let secret = "s3cr3t-value-42";
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), secret)
+        .unwrap();
+    secrets
+        .put(&secret_key("slow", "FAKE_TOKEN"), secret)
+        .unwrap();
+    let mut db = spec("db", &[]);
+    db.env.push(("FAKE_TOKEN", EnvValue::Secret));
+    let mut slow = spec("slow", &[("FAKE_HANG", "1")]);
+    slow.env.push(("FAKE_TOKEN", EnvValue::Secret));
+    let f = fixture(vec![db, slow], secrets.clone(), options(5000, 5000, 400));
+    let client = connect(&f.proxy).await;
+    assert_eq!(call(&client, "db__whoami").await.unwrap(), secret);
+
+    let mut texts = vec![
+        call(&client, "slow__read").await.unwrap_err(),
+        call(&client, "db__nope")
+            .await
+            .map(|_| String::new())
+            .unwrap_or_else(|e| e),
+        call(&client, "ghost__read").await.unwrap_err(),
+    ];
+    // A secret that is not stored fails by name, never by value.
+    secrets.delete(&secret_key("db", "FAKE_TOKEN")).unwrap();
+    let _ = client.cancel().await;
+    let f2 = fixture(
+        vec![{
+            let mut s = spec("db", &[]);
+            s.env.push(("FAKE_TOKEN", EnvValue::Secret));
+            s
+        }],
+        secrets.clone(),
+        options(5000, 5000, 400),
+    );
+    let c2 = connect(&f2.proxy).await;
+    texts.push(call(&c2, "db__whoami").await.unwrap_err());
+    assert!(texts[3].contains("FAKE_TOKEN"), "{}", texts[3]);
+    for t in &texts {
+        assert!(!t.contains(secret), "an error text holds the secret: {t}");
+    }
+    let json = serde_json::to_string(&settings_of(&f)).unwrap();
+    assert!(!json.contains(secret), "{json}");
+    let file = std::fs::read_to_string(f.dir.path().join("connectors.json")).unwrap();
+    assert!(!file.contains(secret));
+    let _ = c2.cancel().await;
+    f2.finish(&["db"]).await;
+    f.finish(&["db", "slow"]).await;
+}
+
+fn settings_of(f: &Fixture) -> Vec<Connector> {
+    match load(f.dir.path(), f.secrets.as_ref()).unwrap() {
+        Loaded::Read(s) | Loaded::Fresh(s) => s.connectors,
+        Loaded::SetAside { .. } => panic!("set aside"),
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_fails_within_the_start_timeout() {
+    let f = fixture(
+        vec![spec("slow", &[("FAKE_HANG", "1")]), spec("db", &[])],
+        Arc::new(MemorySecrets::new()),
+        options(5000, 5000, 400),
+    );
+    let client = connect(&f.proxy).await;
+    let began = Instant::now();
+    let error = call(&client, "slow__read").await.unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(error.starts_with("slow: "), "{error}");
+    // The other connector and the listing are not affected.
+    assert_eq!(
+        call(&client, "db__read").await.unwrap(),
+        r#"read:{"k":"v"}"#
+    );
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 8);
+    // The server that never answered was killed.
+    for pid in f.pids("slow") {
+        assert!(gone(pid).await);
+    }
+    let _ = client.cancel().await;
+    f.finish(&["db", "slow"]).await;
+}
+
+#[tokio::test]
+async fn noise_before_the_protocol_fails_the_call_cleanly() {
+    let f = fixture(
+        vec![spec("noisy", &[("FAKE_NOISE", "only")]), spec("db", &[])],
+        Arc::new(MemorySecrets::new()),
+        options(5000, 3000, 3000),
+    );
+    let client = connect(&f.proxy).await;
+    // A server that prints something that is not MCP and never speaks.
+    let began = Instant::now();
+    let error = call(&client, "noisy__read").await.unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(error.starts_with("noisy: "), "{error}");
+    // The proxy and the other connectors keep working.
+    assert_eq!(
+        call(&client, "db__read").await.unwrap(),
+        r#"read:{"k":"v"}"#
+    );
+    let _ = client.cancel().await;
+    f.finish(&["noisy", "db"]).await;
+}
+
+#[tokio::test]
+async fn a_noise_line_before_a_server_that_does_speak_is_ignored() {
+    // rmcp drops lines that are not JSON, so a banner does no harm.
+    let f = fixture(
+        vec![spec("noisy", &[("FAKE_NOISE", "1")])],
+        Arc::new(MemorySecrets::new()),
+        options(5000, 3000, 3000),
+    );
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "noisy__read").await.unwrap(),
+        r#"read:{"k":"v"}"#
+    );
+    let _ = client.cancel().await;
+    f.finish(&["noisy"]).await;
+}
+
+/// Starts a call that lasts 600 ms and kills the server 300 ms into it.
+async fn kill_during(f: &Fixture, tool: &'static str) -> Result<String, String> {
+    let client = connect(&f.proxy).await;
+    let call_task = {
+        let client = client;
+        tokio::spawn(async move {
+            let r = call(&client, tool).await;
+            let _ = client.cancel().await;
+            r
+        })
+    };
+    wait_for_start(f, "db", 1).await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    // SAFETY: the pid is the fake server this test started.
+    unsafe { libc::kill(f.pids("db")[0], libc::SIGKILL) };
+    call_task.await.unwrap()
+}
+
+fn slow_db() -> Fixture {
+    fixture(
+        vec![spec("db", &[("FAKE_DELAY_MS", "600")])],
+        Arc::new(MemorySecrets::new()),
+        options(5000, 5000, 5000),
+    )
+}
+
+#[tokio::test]
+async fn a_dead_server_is_retried_once_only_for_reads() {
+    // A read is run again on a fresh server.
+    let f = slow_db();
+    assert_eq!(
+        kill_during(&f, "db__read").await.unwrap(),
+        r#"read:{"k":"v"}"#
+    );
+    assert_eq!(f.pids("db").len(), 2);
+    f.finish(&["db"]).await;
+
+    // Anything else fails, and is not run again.
+    let f = slow_db();
+    let error = kill_during(&f, "db__query").await.unwrap_err();
+    assert!(error.starts_with("db: "), "{error}");
+    assert_eq!(f.pids("db").len(), 1);
+    // The next call starts a fresh server.
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__query").await.unwrap(),
+        r#"query:{"k":"v"}"#
+    );
+    assert_eq!(f.pids("db").len(), 2);
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn a_call_that_takes_too_long_fails_after_the_call_timeout() {
+    let f = fixture(
+        vec![spec("db", &[("FAKE_DELAY_MS", "3000")])],
+        Arc::new(MemorySecrets::new()),
+        options(5000, 300, 5000),
+    );
+    let client = connect(&f.proxy).await;
+    let began = Instant::now();
+    let error = call(&client, "db__read").await.unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(error.starts_with("db: "), "{error}");
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn refreshing_asks_the_server_and_stores_its_tools() {
+    let f = simple(ProxyOptions::default());
+    catalog::store(f.dir.path(), "db", &[]).unwrap();
+    assert_eq!(f.proxy.refresh_tools("db").await.unwrap(), 4);
+    let stored: Vec<String> = catalog::stored(f.dir.path(), "db")
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    assert_eq!(stored, ["read", "query", "drop", "whoami"]);
+    assert!(f.proxy.refresh_tools("ghost").await.is_err());
+    f.finish(&["db"]).await;
+}

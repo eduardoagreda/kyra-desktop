@@ -1842,6 +1842,7 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "hmac",
+ "libc",
  "rand 0.10.5",
  "rmcp",
  "serde",
