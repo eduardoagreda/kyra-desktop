@@ -180,21 +180,21 @@ impl Proxy {
                     continue;
                 }
                 let original = tool.name.to_string();
-                let Some(name) = qualified(name, &original, self.host.name_limit) else {
+                let Some(full) = qualified(name, &original, self.host.name_limit) else {
                     problems.push((
                         name.clone(),
                         format!("tool {original} was left out: its name is too long"),
                     ));
                     continue;
                 };
-                if !taken.insert(name.clone()) {
+                if !taken.insert(full.clone()) {
                     problems.push((
                         name.clone(),
                         format!("tool {original} was left out: its name clashes with another tool"),
                     ));
                     continue;
                 }
-                tool.name = name.into();
+                tool.name = full.into();
                 tools.push(tool);
             }
         }

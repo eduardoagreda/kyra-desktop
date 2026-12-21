@@ -228,6 +228,7 @@ async fn a_clashing_name_is_left_out_and_reported() {
     assert_eq!(listed, ["db__read"]);
     let problems = s.proxy.problems();
     assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, "db");
     assert!(problems[0].1.contains("clashes"), "{}", problems[0].1);
 }
 
