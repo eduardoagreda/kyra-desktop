@@ -31,15 +31,19 @@ A call reaches its connector's server only through the gate:
    the connector, the tool, a preview of the arguments, and whether the tool
    can be marked. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens) shown as `••••`. The answer:
+   tokens) shown as `••••`; a secret shorter than 4 characters is masked
+   only where it is a whole value. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` marks the tool as read only in the signed settings, then
      runs it; later calls do not ask. A tool its server declares destructive
-     is never marked, so this answer runs it once, like `Allow`.
+     is never marked, so this answer runs it once, like `Allow`. A mark that
+     cannot be saved is not kept: the call runs, the next one asks again,
+     and the failure is among `Proxy::problems`.
    - `Refuse` answers "The person did not allow <connector>__<tool>."
    - `Unavailable` answers "Open {app_name} to approve this."
 
-Nothing is sent to a server before the person allows it.
+Nothing is sent to a server before the person allows it, and only if the
+connector's mode still offers the tool once the person has answered.
 
 ## Local connectors
 

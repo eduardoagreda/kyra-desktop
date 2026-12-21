@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -73,12 +74,12 @@ fn fake_tools() -> Vec<Tool> {
 
 struct Fixture {
     dir: tempfile::TempDir,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<dyn Secrets>,
     approver: Arc<Scripted>,
     proxy: Arc<Proxy>,
 }
 
-fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: &Arc<Scripted>) -> Host {
+fn host(dir: &Path, secrets: &Arc<dyn Secrets>, approver: &Arc<Scripted>) -> Host {
     Host {
         secrets: secrets.clone(),
         approver: approver.clone(),
@@ -92,8 +93,11 @@ fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: &Arc<Scripted>) -> H
 
 /// Connector `db`, local, running the fake with the secret `FAKE_TOKEN`.
 fn fixture(mode: Mode, approver: Scripted) -> Fixture {
+    fixture_with(mode, approver, Arc::new(MemorySecrets::new()))
+}
+
+fn fixture_with(mode: Mode, approver: Scripted, secrets: Arc<dyn Secrets>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(MemorySecrets::new());
     secrets
         .put(&secret_key("db", "FAKE_TOKEN"), SECRET)
         .unwrap();
@@ -258,8 +262,12 @@ async fn a_write_waits_for_the_approver_and_runs_when_allowed() {
         .unwrap()
         .push_back(Decision::Allow);
     hold.notify_one();
-    call(&client, "db__query").await.unwrap();
+    assert_eq!(
+        call(&client, "db__query").await.unwrap(),
+        r#"query:{"k":"v"}"#
+    );
     assert_eq!(f.approver.asks().len(), 2);
+    assert_eq!(f.calls(), 2, "the allowed call did not reach the server");
 }
 
 #[tokio::test]
@@ -363,4 +371,97 @@ async fn a_tool_hidden_by_the_mode_cannot_be_called() {
     assert!(f.approver.asks().is_empty());
     assert_eq!(f.calls(), 0);
     let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn a_mark_that_cannot_be_saved_is_undone_shown_to_the_app_and_the_call_still_runs_once() {
+    let f = fixture(
+        Mode::ReadAndSend,
+        scripted(&[Decision::AllowReadOnly, Decision::Allow]),
+    );
+    // The settings file cannot be replaced any more.
+    let file = f.dir.path().join("connectors.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__query").await.unwrap(),
+        r#"query:{"k":"v"}"#
+    );
+    assert_eq!(f.calls(), 1);
+    let problems = f.proxy.problems();
+    assert!(
+        problems.iter().any(|(c, why)| c == "db"
+            && why.contains("query")
+            && why.contains("could not be saved")),
+        "{problems:?}"
+    );
+    // The mark was not kept: the next call asks again.
+    assert_eq!(
+        call(&client, "db__query").await.unwrap(),
+        r#"query:{"k":"v"}"#
+    );
+    assert_eq!(f.approver.asks().len(), 2);
+    assert_eq!(f.calls(), 2);
+    let _ = client.cancel().await;
+}
+
+/// Secrets whose reads of the settings key wait, once armed, until released.
+#[derive(Default)]
+struct SlowSettingsKey {
+    inner: MemorySecrets,
+    armed: AtomicBool,
+    entered: AtomicBool,
+    released: AtomicBool,
+}
+
+impl Secrets for SlowSettingsKey {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        if key == SETTINGS_KEY && self.armed.load(SeqCst) {
+            self.entered.store(true, SeqCst);
+            while !self.released.load(SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        self.inner.get(key)
+    }
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.inner.put(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_listing_never_waits_for_a_mark_being_saved() {
+    let secrets = Arc::new(SlowSettingsKey::default());
+    let f = fixture_with(
+        Mode::ReadAndSend,
+        scripted(&[Decision::AllowReadOnly]),
+        secrets.clone(),
+    );
+    secrets.armed.store(true, SeqCst);
+    let client = connect(&f.proxy).await;
+    let pending = tokio::spawn(async move {
+        let r = call(&client, "db__query").await;
+        let _ = client.cancel().await;
+        r
+    });
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !secrets.entered.load(SeqCst) {
+        assert!(std::time::Instant::now() < end, "the mark was never saved");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // The save waits on the secret store; the settings stay readable.
+    let (done, listed) = std::sync::mpsc::channel();
+    let proxy = f.proxy.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(proxy.problems());
+    });
+    let listed = listed.recv_timeout(std::time::Duration::from_secs(2));
+    secrets.released.store(true, SeqCst);
+    assert!(listed.is_ok(), "the listing waited for the save");
+    assert_eq!(pending.await.unwrap().unwrap(), r#"query:{"k":"v"}"#);
+    assert_eq!(f.saved_marks(), ["query"]);
 }
