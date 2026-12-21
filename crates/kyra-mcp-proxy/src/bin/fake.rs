@@ -7,6 +7,8 @@
 //! argument makes that one call take that long. Each call that begins adds
 //! `call <pid>` to the `FAKE_STARTS` file. `FAKE_STDERR` is printed to
 //! stderr at start (`\n` separates lines; `$FAKE_TOKEN` is replaced by its value).
+//! `FAKE_FAIL_ONCE` names a file: a start that finds no such file creates it
+//! and exits without speaking; later starts run normally.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -98,6 +100,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let token = std::env::var("FAKE_TOKEN").unwrap_or_default();
         for line in text.replace("$FAKE_TOKEN", &token).split("\\n") {
             eprintln!("{line}");
+        }
+    }
+    if let Ok(path) = std::env::var("FAKE_FAIL_ONCE") {
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .is_ok()
+        {
+            return Ok(());
         }
     }
     match std::env::var("FAKE_NOISE").as_deref() {

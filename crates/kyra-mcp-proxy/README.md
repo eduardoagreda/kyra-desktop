@@ -41,6 +41,16 @@ A call reaches its connector's server only through the gate:
 
 Nothing is sent to a server before the person allows it.
 
+## Local connectors
+
+A local connector is a program run as an MCP server over stdio, started on
+the first call and shared by every client. A start that fails answers the
+calling client only "<name> did not start; see the app": a server's error
+output may hold secrets the proxy cannot know. The reason, with the last
+lines of the server's error output (the connector's secret values shown as
+`••••`), is among `Proxy::problems` and in `Proxy::state` until a start
+works.
+
 ## Remote connectors
 
 A remote connector is an MCP server reached over streamable HTTP. It signs in
