@@ -33,8 +33,10 @@ Only programs the person allowed use the proxy. A client connects with a
   - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
     A pairing that cannot be saved lets that connection through and is
     among `Proxy::problems` as `(program name, reason)`, kept by the
-    program's proof; the next connection asks again, and a pairing saved
-    then, a refusal, or an unpairing clears the problem.
+    program's proof; `Proxy::unsaved_pairings()` gives those programs'
+    identities, proof included. The next connection asks again, and a
+    pairing saved then, a refusal, or `Proxy::unpair` of that proof (or of
+    the same unsigned program) clears the problem.
   - `Refuse`: the connection lists no tools, and its calls answer
     "<name> is not paired with {app_name}."
   - `Unavailable`: the same, answering "Open {app_name} to pair <name>."
@@ -42,6 +44,16 @@ Only programs the person allowed use the proxy. A client connects with a
 An unsigned program (`Proof::Unsigned`) is paired by its path and file
 hash: once the file changes it is asked again, and allowing it replaces the
 pairing of the old file.
+
+A program the host cannot identify reliably, such as a script run by an
+interpreter (node, python, sh), connects with `Proof::Unverified { detail }`,
+`detail` being what the host knows of it ("node /path/to/script.js"), never a
+secret. It is never remembered: `Approver::pairing` is asked on every new
+connection (once per connection, and the host can tell this case by the
+proof, to say it is asked every time); `Allow` lets only that connection
+through and saves nothing, a refusal is not remembered either, and no other
+proof, an unverified one included, ever matches it. Unpairing one changes
+nothing.
 
 ## Managing connectors
 

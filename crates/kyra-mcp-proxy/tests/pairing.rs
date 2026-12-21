@@ -363,8 +363,11 @@ async fn unpairing_a_program_whose_pairing_was_not_saved_ends_it() {
     let client = connect(&f.proxy, signed("Editor")).await;
     assert_eq!(names(&client).await, ["db__read"]);
     f.secrets.fail_saves(false);
+    // The app finds the proof of what problems() names, to unpair it.
+    assert_eq!(f.proxy.unsaved_pairings(), [signed("Editor")]);
     f.proxy.unpair(&signed("Editor").proof).await.unwrap();
     assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+    assert!(f.proxy.unsaved_pairings().is_empty());
     // Its open connection is asked again, and refused.
     assert!(names(&client).await.is_empty());
     assert_eq!(approver.asked().len(), 2);
@@ -400,4 +403,83 @@ async fn an_unpairing_that_cannot_be_saved_keeps_the_pairing() {
     // Nothing changed, so the connection is not asked again.
     assert_eq!(names(&client).await, ["db__read"]);
     assert_eq!(approver.asked().len(), 1);
+}
+
+fn unverified(name: &str) -> ClientIdentity {
+    ClientIdentity {
+        name: name.into(),
+        proof: Proof::Unverified {
+            detail: format!("node /Users/someone/{name}.js"),
+        },
+    }
+}
+
+#[tokio::test]
+async fn an_unverified_program_is_asked_on_every_connection() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Allow, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    let first = connect(&f.proxy, unverified("script")).await;
+    assert_eq!(names(&first).await, ["db__read"]);
+    // Once per connection, like any other program.
+    assert_eq!(names(&first).await, ["db__read"]);
+    assert_eq!(approver.asked(), [unverified("script")]);
+    // Allowed, it is never remembered: the next connection asks again.
+    let second = connect(&f.proxy, unverified("script")).await;
+    assert_eq!(names(&second).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 2);
+    assert!(f.proxy.settings().paired.is_empty());
+    let restarted = f.restart(Scripted::answering(&[]));
+    assert!(restarted.settings().paired.is_empty());
+    // A refusal is not remembered either, and nothing is a problem.
+    let third = connect(&f.proxy, unverified("script")).await;
+    assert!(names(&third).await.is_empty());
+    let fourth_asks = Scripted::answering(&[Decision::Allow]);
+    let fourth = connect(&f.restart(fourth_asks.clone()), unverified("script")).await;
+    assert_eq!(names(&fourth).await, ["db__read"]);
+    assert_eq!(fourth_asks.asked().len(), 1);
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
+
+#[tokio::test]
+async fn an_unverified_program_never_matches_a_paired_one() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Refuse, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    let paired = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&paired).await, ["db__read"]);
+    // The same name, or a detail that copies a paired proof, does not pass.
+    let mut copy = unverified("Editor");
+    copy.name = "Editor".into();
+    assert!(names(&connect(&f.proxy, copy).await).await.is_empty());
+    let Proof::Signed { requirement } = signed("Editor").proof else {
+        unreachable!()
+    };
+    let lookalike = ClientIdentity {
+        name: "Editor".into(),
+        proof: Proof::Unverified {
+            detail: requirement,
+        },
+    };
+    assert!(names(&connect(&f.proxy, lookalike).await).await.is_empty());
+    assert_eq!(approver.asked().len(), 3);
+    // Unpairing one changes nothing, and asks nobody again.
+    f.proxy.unpair(&unverified("Editor").proof).await.unwrap();
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+    assert_eq!(names(&paired).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 3);
+}
+
+#[tokio::test]
+async fn unpairing_a_changed_unsigned_program_settles_its_unsaved_pairing() {
+    let approver = Scripted::answering(&[Decision::Allow]);
+    let f = fixture(approver.clone());
+    f.secrets.fail_saves(true);
+    let client = connect(&f.proxy, unsigned("script", "aaaa")).await;
+    assert_eq!(names(&client).await, ["db__read"]);
+    f.secrets.fail_saves(false);
+    // The same program, by its path, whatever its file holds now.
+    f.proxy
+        .unpair(&unsigned("script", "bbbb").proof)
+        .await
+        .unwrap();
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
 }
