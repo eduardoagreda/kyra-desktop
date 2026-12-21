@@ -91,21 +91,51 @@ fn a_file_without_its_key_is_set_aside() {
     }
 }
 
-#[test]
-fn a_wrong_version_or_bad_json_is_set_aside() {
-    for body in [
-        r#"{"v":2,"settings":{"connectors":[],"paired":[]},"mac":""}"#,
-        "not json",
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let secrets = MemorySecrets::new();
-        secrets.put(SETTINGS_KEY, &"A".repeat(44)).unwrap();
-        std::fs::write(dir.path().join("connectors.json"), body).unwrap();
-        assert!(matches!(
-            load(dir.path(), &secrets).unwrap(),
-            Loaded::SetAside { .. }
-        ));
+/// Saves a real file (so the key is a valid one), then rewrites its text.
+fn set_aside_after(edit: impl Fn(&str) -> String) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = MemorySecrets::new();
+    save(dir.path(), &secrets, &sample()).unwrap();
+    let path = dir.path().join("connectors.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // The untouched file reads back, so only the edit can set it aside.
+    assert!(matches!(
+        load(dir.path(), &secrets).unwrap(),
+        Loaded::Read(_)
+    ));
+    std::fs::write(&path, edit(&text)).unwrap();
+    match load(dir.path(), &secrets).unwrap() {
+        Loaded::SetAside { moved_to } => {
+            assert!(!path.exists());
+            assert!(moved_to.exists());
+        }
+        other => panic!("expected SetAside, got {other:?}"),
     }
+}
+
+#[test]
+fn a_wrong_version_is_set_aside() {
+    // The signature stays valid; only the version differs.
+    set_aside_after(|t| t.replace("\"v\":1", "\"v\":2"));
+}
+
+#[test]
+fn bad_json_is_set_aside() {
+    set_aside_after(|_| "not json".to_string());
+}
+
+#[test]
+fn a_wrong_or_empty_mac_is_set_aside() {
+    set_aside_after(|t| {
+        let i = t.find("\"mac\":\"").unwrap() + 7;
+        let j = i + t[i..].find('"').unwrap();
+        format!("{}{}{}", &t[..i], "A".repeat(43) + "=", &t[j..])
+    });
+    set_aside_after(|t| {
+        let i = t.find("\"mac\":\"").unwrap() + 7;
+        let j = i + t[i..].find('"').unwrap();
+        format!("{}{}", &t[..i], &t[j..])
+    });
 }
 
 #[cfg(unix)]
