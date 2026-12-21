@@ -8,3 +8,4 @@ pub mod host;
 mod local;
 pub mod proxy;
 pub mod settings;
+mod upstream;
