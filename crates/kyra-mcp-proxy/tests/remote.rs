@@ -17,11 +17,12 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use url::Url;
 
-struct NoApprover;
+/// Allows every call: these tests are about reaching servers, not the gate.
+struct AllowAll;
 
-impl Approver for NoApprover {
+impl Approver for AllowAll {
     fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
-        Box::pin(async { Decision::Unavailable })
+        Box::pin(async { Decision::Allow })
     }
     fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
         Box::pin(async { Decision::Unavailable })
@@ -81,7 +82,7 @@ fn fixture(
     settings.add(connector).unwrap();
     let host = Host {
         secrets: Arc::clone(&secrets),
-        approver: Arc::new(NoApprover),
+        approver: Arc::new(AllowAll),
         browser: following(opened.clone(), pages.clone()),
         dir: dir.path().to_path_buf(),
         extra: None,

@@ -12,11 +12,12 @@ use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 
-struct NoApprover;
+/// Allows every call: these tests are about reaching servers, not the gate.
+struct AllowAll;
 
-impl Approver for NoApprover {
+impl Approver for AllowAll {
     fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
-        Box::pin(async { Decision::Unavailable })
+        Box::pin(async { Decision::Allow })
     }
     fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
         Box::pin(async { Decision::Unavailable })
@@ -102,7 +103,7 @@ fn fixture(specs: Vec<Spec>, secrets: Arc<MemorySecrets>, options: ProxyOptions)
     }
     let host = Host {
         secrets: secrets.clone(),
-        approver: Arc::new(NoApprover),
+        approver: Arc::new(AllowAll),
         browser: Arc::new(|_| Ok(())),
         dir: dir.path().to_path_buf(),
         extra: None,
@@ -550,7 +551,7 @@ fn read_only_db() -> Fixture {
     save(f.dir.path(), f.secrets.as_ref(), &settings).unwrap();
     let host = Host {
         secrets: f.secrets.clone(),
-        approver: Arc::new(NoApprover),
+        approver: Arc::new(AllowAll),
         browser: Arc::new(|_| Ok(())),
         dir: f.dir.path().to_path_buf(),
         extra: None,

@@ -151,6 +151,24 @@ pub(crate) fn upstream(
     Upstream::new(name, Box::new(local), dir, options)
 }
 
+/// The values of a local connector's secret variables that are set, for
+/// masking. The error names the variable, never a value.
+pub(crate) fn secret_values(
+    connector: &str,
+    env: &[EnvVar],
+    secrets: &dyn Secrets,
+) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    for var in env.iter().filter(|v| v.value == EnvValue::Secret) {
+        match secrets.get(&secret_key(connector, &var.name)) {
+            Ok(Some(v)) => values.push(v),
+            Ok(None) => {}
+            Err(e) => return Err(format!("the secret {} cannot be read: {e}", var.name)),
+        }
+    }
+    Ok(values)
+}
+
 impl Local {
     fn error(&self, what: impl std::fmt::Display) -> ErrorData {
         ErrorData::internal_error(format!("{}: {what}", self.name), None)
