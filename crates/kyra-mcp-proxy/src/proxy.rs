@@ -238,18 +238,26 @@ impl ServerHandler for ProxyClient {
         }
         let name = request.name.to_string();
         let (connector, tool) = split(&name).ok_or_else(unknown)?;
-        let local = proxy.local(connector).ok_or_else(unknown)?;
-        let marks = proxy
+        let (mode, marks) = proxy
             .settings()
             .connectors
             .iter()
             .find(|c| c.name == connector)
-            .map(|c| c.marks.clone())
-            .unwrap_or_default();
-        let retry = catalog::stored(&proxy.host.dir, connector)
-            .iter()
-            .find(|t| t.name == tool)
-            .is_some_and(|t| reads(t, &marks));
+            .map(|c| (c.mode, c.marks.clone()))
+            .ok_or_else(unknown)?;
+        let stored = catalog::stored(&proxy.host.dir, connector)
+            .into_iter()
+            .find(|t| t.name == tool);
+        // Only what the listing offers right now may run; the server is not
+        // contacted otherwise. Asking the host to approve the tool comes later (K6).
+        let Some(stored) = stored.filter(|t| offered(t, mode, &marks)) else {
+            return Err(ErrorData::invalid_params(
+                format!("{name} is not available"),
+                None,
+            ));
+        };
+        let local = proxy.local(connector).ok_or_else(unknown)?;
+        let retry = reads(&stored, &marks);
         request.name = tool.to_string().into();
         Ok(local.call(request, retry).await?.into())
     }
