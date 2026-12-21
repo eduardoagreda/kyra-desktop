@@ -13,7 +13,7 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
-use crate::gate::{offered, qualified, reads, split};
+use crate::gate::{listed_name, offered, reads, split};
 use crate::host::{ClientIdentity, Host, Proof};
 use crate::local;
 use crate::remote;
@@ -280,7 +280,8 @@ impl Proxy {
                     continue;
                 }
                 let original = tool.name.to_string();
-                let Some(full) = qualified(name, &original, self.host.name_limit) else {
+                let Some(full) = listed_name(name, &tool, *mode, marks, self.host.name_limit)
+                else {
                     problems.push((
                         name.clone(),
                         format!("tool {original} was left out: its name is too long"),
@@ -337,6 +338,13 @@ impl ServerHandler for ProxyClient {
             return Err(unknown());
         }
         let name = request.name.to_string();
+        // The host's own tools are listed unprefixed, ahead of the
+        // connectors', so the same name reaches them here.
+        if let Some(extra) = &proxy.host.extra {
+            if extra.tools().iter().any(|t| t.name == name) {
+                return Ok(extra.call(request, self.who.clone()).await?.into());
+            }
+        }
         let (connector, tool) = split(&name).ok_or_else(unknown)?;
         let (mode, marks, kind) = proxy
             .settings()
@@ -368,14 +376,17 @@ impl ServerHandler for ProxyClient {
             .find(|t| t.name == tool);
         // Only what the listing offers right now may run; the server is not
         // contacted otherwise.
-        let Some(stored) = stored.filter(|t| offered(t, mode, &marks)) else {
+        let limit = proxy.host.name_limit;
+        let Some(stored) = stored
+            .filter(|t| listed_name(connector, t, mode, &marks, limit).as_deref() == Some(&name))
+        else {
             return Err(ErrorData::invalid_params(
                 format!("{name} is not available"),
                 None,
             ));
         };
-        // K6: the host is asked to approve the call here, before any server
-        // is contacted, for local and remote tools alike.
+        // No approval is asked yet: the host's approval gate (K6) goes here,
+        // before any server is contacted.
         let upstream = proxy.upstream(connector).ok_or_else(unknown)?;
         let retry = reads(&stored, &marks);
         request.name = tool.to_string().into();

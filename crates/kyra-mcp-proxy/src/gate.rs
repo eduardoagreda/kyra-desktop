@@ -64,6 +64,22 @@ pub fn offered(tool: &Tool, mode: Mode, marks: &BTreeSet<String>) -> bool {
     }
 }
 
+/// The name a connector's tool is listed under, or `None` when the listing
+/// leaves it out: its mode does not offer it, or its qualified name is not
+/// valid or longer than `limit`. Listing and calling both ask this.
+pub fn listed_name(
+    connector: &str,
+    tool: &Tool,
+    mode: Mode,
+    marks: &BTreeSet<String>,
+    limit: usize,
+) -> Option<String> {
+    if !offered(tool, mode, marks) {
+        return None;
+    }
+    qualified(connector, &tool.name, limit)
+}
+
 /// A tool can be marked as a read only when its server did not already say
 /// it reads or that it is destructive.
 pub fn can_mark(tool: &Tool) -> bool {
@@ -170,6 +186,20 @@ mod tests {
         assert!(can_mark(&query));
         assert!(!can_mark(&read));
         assert!(!can_mark(&drop));
+    }
+
+    #[test]
+    fn a_listed_name_needs_the_mode_to_offer_it_and_a_valid_short_name() {
+        let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
+        let query = tool("query", None);
+        let m = marks(&[]);
+        assert_eq!(
+            listed_name("db", &read, Mode::ReadOnly, &m, 48).as_deref(),
+            Some("db__read")
+        );
+        assert_eq!(listed_name("db", &query, Mode::ReadOnly, &m, 48), None);
+        assert_eq!(listed_name("db", &read, Mode::ReadOnly, &m, 7), None);
+        assert_eq!(listed_name("DB", &read, Mode::ReadAndSend, &m, 48), None);
     }
 
     #[test]
