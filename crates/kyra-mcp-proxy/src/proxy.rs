@@ -15,11 +15,13 @@ use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
 use crate::gate::{can_mark, listed_name, offered, qualified, reads, split};
-use crate::host::{ClientIdentity, Decision, Host, Proof, ToolApproval};
+use crate::host::{secret_key, ClientIdentity, Decision, Host, Proof, Secrets, ToolApproval};
 use crate::local;
 use crate::preview::{preview, PREVIEW_CHARS};
 use crate::remote;
-use crate::settings::{self, Kind, Loaded, RemoteAuth, Settings, SettingsError};
+use crate::settings::{
+    self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
+};
 use crate::upstream::Upstream;
 
 #[derive(Debug, Clone, Copy)]
@@ -85,6 +87,9 @@ pub struct Proxy {
     /// while `settings` stays free for listings and calls. Every change of
     /// the settings takes it.
     saving: tokio::sync::Mutex<()>,
+    /// Held by adding and removing connectors, across their secrets' work
+    /// as well as the change of the settings.
+    managing: tokio::sync::Mutex<()>,
     /// One per connector, made on first use and shared by every client.
     upstreams: Mutex<HashMap<String, Arc<Upstream>>>,
     /// Remote connectors that cannot be used until signed in or out again.
@@ -118,6 +123,7 @@ impl Proxy {
             options,
             settings: Mutex::new(settings),
             saving: tokio::sync::Mutex::new(()),
+            managing: tokio::sync::Mutex::new(()),
             upstreams: Mutex::new(HashMap::new()),
             faults: remote::Faults::default(),
             unlisted: Mutex::new(HashMap::new()),
@@ -300,6 +306,95 @@ impl Proxy {
         Ok(())
     }
 
+    /// Adds a connector and stores its secrets, each `(name, value)` under
+    /// [`secret_key`]: a local connector's secret variables, or a remote
+    /// one's `header`. Nothing is stored unless the connector is valid and
+    /// new and every secret is one it uses. Its tools are then listed once,
+    /// if it can be used without signing in; a listing that fails does not
+    /// undo the add and is among [`Proxy::problems`].
+    pub async fn add(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+    ) -> Result<(), ProxyError> {
+        let name = connector.name.clone();
+        let managing = self.managing.lock().await;
+        let uses = secret_names(&connector.kind);
+        self.locked().clone().add(connector.clone())?;
+        if let Some((unknown, _)) = secrets.iter().find(|(s, _)| !uses.contains(s)) {
+            return Err(ProxyError::Connector(format!(
+                "{name}: {unknown} is not one of its secrets"
+            )));
+        }
+        // Whatever an earlier connector by this name left behind.
+        self.forget(&name)
+            .await
+            .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        let store = Arc::clone(&self.host.secrets);
+        let owner = name.clone();
+        let stored = tokio::task::spawn_blocking(move || {
+            for (secret, value) in &secrets {
+                store
+                    .put(&secret_key(&owner, secret), value)
+                    .map_err(|e| format!("the secret {secret} could not be stored: {e}"))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
+        let added = match stored {
+            Ok(()) => {
+                self.change(|s| s.add(connector).map(|()| true).map_err(|e| e.to_string()))
+                    .await
+            }
+            Err(why) => Err(why),
+        };
+        if let Err(why) = added {
+            // Nothing of a connector that was not added is kept.
+            let (store, keys) = (Arc::clone(&self.host.secrets), uses_keys(&name, &uses));
+            let _ = tokio::task::spawn_blocking(move || {
+                for key in keys {
+                    let _ = store.delete(&key);
+                }
+            })
+            .await;
+            return Err(ProxyError::Connector(format!("{name}: {why}")));
+        }
+        drop(managing);
+        if self.state(&name) == ConnectorState::Ready {
+            if let Err(e) = self.refresh_tools(&name).await {
+                self.unlisted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(
+                        name,
+                        format!("its tool list could not be read: {}", e.message),
+                    );
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes a connector with every secret it may hold (secret variables,
+    /// a header, OAuth credentials), its stored tool list and its problems;
+    /// its server stops once no call uses it.
+    pub async fn remove(&self, name: &str) -> Result<(), ProxyError> {
+        let _managing = self.managing.lock().await;
+        let removed = self
+            .locked()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| ProxyError::NoSuchConnector(name.to_string()))?;
+        self.change(|s| Ok(s.remove(name).is_some()))
+            .await
+            .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        let store = Arc::clone(&self.host.secrets);
+        tokio::task::spawn_blocking(move || delete_secrets(store.as_ref(), &removed))
+            .await
+            .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
+            .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))
+    }
+
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
         match self.kind(connector) {
@@ -350,6 +445,7 @@ impl Proxy {
     /// file. Changes run one at a time, so none is lost to another; the save
     /// runs on a blocking thread while the settings stay readable. `edit`
     /// answers whether it changed anything; nothing is saved when it did not.
+    /// A connector the change drops, or changes the kind of, is forgotten.
     pub(crate) async fn change(
         &self,
         edit: impl FnOnce(&mut Settings) -> Result<bool, String>,
@@ -365,8 +461,36 @@ impl Proxy {
             .await
             .map_err(|_| "the save stopped".to_string())?
             .map_err(|e| e.to_string())?;
-        *self.locked() = next;
+        let before = std::mem::replace(&mut *self.locked(), next.clone());
+        for old in &before.connectors {
+            if next.get(&old.name).map(|c| &c.kind) != Some(&old.kind) {
+                self.forget(&old.name).await?;
+            }
+        }
         Ok(())
+    }
+
+    /// Forgets everything kept about `connector` besides its settings and
+    /// secrets: its problems, its stored tool list, and its connection, whose
+    /// server stops once no call uses it.
+    async fn forget(&self, connector: &str) -> Result<(), String> {
+        self.settle(connector);
+        for records in [&*self.start_failures, &self.mark_failures] {
+            records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(connector);
+        }
+        let upstream = self
+            .upstreams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        if let Some(upstream) = upstream {
+            upstream.close().await;
+        }
+        catalog::remove(&self.host.dir, connector)
+            .map_err(|e| format!("its stored tool list could not be deleted: {e}"))
     }
 
     /// Marks `tool` of `connector` as read only and saves the settings.
@@ -521,6 +645,46 @@ impl Proxy {
             }
         }
         Listing { tools, problems }
+    }
+}
+
+/// The names of the secrets a connector of `kind` uses.
+fn secret_names(kind: &Kind) -> Vec<String> {
+    match kind {
+        Kind::Local { env, .. } => env
+            .iter()
+            .filter(|v| v.value == EnvValue::Secret)
+            .map(|v| v.name.clone())
+            .collect(),
+        Kind::Remote {
+            auth: RemoteAuth::Header { .. },
+            ..
+        } => vec!["header".to_string()],
+        Kind::Remote { .. } => Vec::new(),
+    }
+}
+
+fn uses_keys(connector: &str, names: &[String]) -> Vec<String> {
+    names.iter().map(|n| secret_key(connector, n)).collect()
+}
+
+/// Deletes every secret `c` may hold. The error names the first secret that
+/// could not be deleted, never a value.
+fn delete_secrets(secrets: &dyn Secrets, c: &Connector) -> Result<(), String> {
+    match &c.kind {
+        Kind::Local { .. } => {
+            let mut failed = Ok(());
+            for name in secret_names(&c.kind) {
+                if let Err(e) = secrets.delete(&secret_key(&c.name, &name)) {
+                    if failed.is_ok() {
+                        failed = Err(format!("the secret {name} could not be deleted: {e}"));
+                    }
+                }
+            }
+            failed
+        }
+        Kind::Remote { .. } => remote::forget_all(secrets, &c.name)
+            .map_err(|e| format!("its credentials could not be deleted: {e}")),
     }
 }
 

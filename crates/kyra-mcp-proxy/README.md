@@ -39,6 +39,23 @@ An unsigned program (`Proof::Unsigned`) is paired by its path and file
 hash: once the file changes it is asked again, and allowing it replaces the
 pairing of the old file.
 
+## Managing connectors
+
+Only the host app changes the settings, when the person asks; no MCP tool
+does. Each change is saved in the signed settings file before it is used,
+one at a time:
+
+- `Proxy::settings()` returns a copy of the settings in use.
+- `Proxy::add(connector, secrets)` adds a connector and stores each
+  `(name, value)` secret under `connector/<name>/<secret>`: a local
+  connector's secret variables, or a remote one's `header`. A connector
+  that is not valid or not new, or a secret it does not use, stores
+  nothing. A connector usable without signing in has its tools listed once;
+  a listing that fails is among `Proxy::problems`.
+- `Proxy::remove(name)` deletes the connector, every secret it may hold
+  (secret variables, a header, OAuth credentials), its stored tool list and
+  its problems, and stops its server once no call uses it.
+
 ## Approvals
 
 A call reaches its connector's server only through the gate:
