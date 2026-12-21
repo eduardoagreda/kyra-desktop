@@ -16,6 +16,7 @@ base64.workspace = true
 rand.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
+async-trait.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

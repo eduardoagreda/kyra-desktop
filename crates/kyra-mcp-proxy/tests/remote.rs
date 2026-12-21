@@ -1,6 +1,7 @@
 #[path = "support/fake_remote.rs"]
 mod fake_remote;
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -144,6 +145,24 @@ async fn call(client: &Client, tool: &str) -> Result<String, String> {
     Ok(json["content"][0]["text"].as_str().unwrap().to_string())
 }
 
+/// Every file under `dir`, read whole.
+fn every_file(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(every_file(&path));
+        } else {
+            out.push((path.display().to_string(), std::fs::read(&path).unwrap()));
+        }
+    }
+    out
+}
+
+fn holds(bytes: &[u8], needle: &str) -> bool {
+    bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
 #[tokio::test]
 async fn a_header_token_reaches_the_server() {
     let remote = FakeRemote::start(Check::Header {
@@ -174,6 +193,65 @@ async fn a_header_token_reaches_the_server() {
 }
 
 #[tokio::test]
+async fn oauth_with_dynamic_registration_signs_in_lists_and_calls() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    assert_eq!(f.proxy.state("notion"), ConnectorState::NeedsSignIn);
+
+    f.proxy.sign_in("notion").await.unwrap();
+    assert_eq!(remote.registered(), ["Test"]);
+    assert_eq!(remote.authorized(), ["registered-1"]);
+    assert_eq!(f.opened.lock().unwrap().len(), 1);
+    assert_eq!(f.proxy.state("notion"), ConnectorState::Ready);
+
+    // Listed once at sign-in and stored: listing sends nothing more.
+    let sessions = remote.sessions();
+    assert_eq!(sessions, 1);
+    let client = connect(&f.proxy).await;
+    assert_eq!(names(&client).await, ["notion__echo", "notion__write"]);
+    assert_eq!(call(&client, "notion__echo").await.unwrap(), "hi");
+    assert_eq!(remote.calls(), ["echo"]);
+
+    f.proxy.sign_out("notion").unwrap();
+    assert_eq!(f.proxy.state("notion"), ConnectorState::NeedsSignIn);
+    assert!(names(&client).await.is_empty());
+}
+
+#[tokio::test]
+async fn oauth_with_a_given_client_id_skips_registration() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, Some("given-id"));
+    f.proxy.sign_in("notion").await.unwrap();
+    assert!(remote.registered().is_empty());
+    assert_eq!(remote.authorized(), ["given-id"]);
+    let client = connect(&f.proxy).await;
+    assert_eq!(call(&client, "notion__echo").await.unwrap(), "hi");
+}
+
+#[tokio::test]
+async fn credentials_live_only_in_secrets() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    f.proxy.sign_in("notion").await.unwrap();
+    let client = connect(&f.proxy).await;
+    call(&client, "notion__echo").await.unwrap();
+
+    let stored = f
+        .secrets
+        .get(&secret_key("notion", "oauth"))
+        .unwrap()
+        .unwrap();
+    assert!(stored.contains("signed-in-access"));
+    let files = every_file(f.dir.path());
+    assert!(!files.is_empty());
+    for token in remote.issued() {
+        for (path, bytes) in &files {
+            assert!(!holds(bytes, &token), "{path} holds a token");
+        }
+    }
+}
+
+#[tokio::test]
 async fn not_signed_in_lists_nothing_and_a_call_says_sign_in_first() {
     let remote = FakeRemote::start(Check::OAuth).await;
     let f = oauth(&remote, None);
@@ -193,6 +271,28 @@ async fn not_signed_in_lists_nothing_and_a_call_says_sign_in_first() {
     );
     assert_eq!(remote.sessions(), 0);
     assert_eq!(f.proxy.state("notion"), ConnectorState::NeedsSignIn);
+}
+
+#[tokio::test]
+async fn a_refused_token_is_refreshed_once() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    f.proxy.sign_in("notion").await.unwrap();
+    let client = connect(&f.proxy).await;
+
+    remote.refuse("signed-in-access");
+    assert_eq!(call(&client, "notion__echo").await.unwrap(), "hi");
+    assert_eq!(remote.renewals(), 1);
+
+    // Refused again after one refresh: the person signs in again.
+    remote.refuse_all();
+    assert_eq!(
+        call(&client, "notion__echo").await.unwrap_err(),
+        "notion: sign in first, in Test's connectors"
+    );
+    assert_eq!(remote.renewals(), 2);
+    assert_eq!(f.proxy.state("notion"), ConnectorState::NeedsSignIn);
+    assert_eq!(f.opened.lock().unwrap().len(), 1, "a call opened a browser");
 }
 
 #[tokio::test]
