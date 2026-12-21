@@ -1,6 +1,9 @@
 //! Managing connectors: what only the host app does, when the person asks.
 //! Every change is saved in the signed settings.
 
+#[path = "support/faulty.rs"]
+mod faulty;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,6 +18,8 @@ use rmcp::model::{CallToolRequestParams, ErrorData};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use url::Url;
+
+use faulty::Faulty;
 
 /// Answers tool and pairing asks with the scripted decisions, in order,
 /// counting each kind.
@@ -64,11 +69,11 @@ impl Approver for Scripted {
 
 struct Fixture {
     dir: tempfile::TempDir,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<Faulty>,
     proxy: Arc<Proxy>,
 }
 
-fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Host {
+fn host(dir: &Path, secrets: &Arc<Faulty>, approver: Arc<Scripted>) -> Host {
     Host {
         secrets: secrets.clone(),
         approver,
@@ -81,11 +86,15 @@ fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Ho
 }
 
 fn fixture(settings: Settings, approver: Arc<Scripted>) -> Fixture {
+    fixture_with(settings, approver, ProxyOptions::default())
+}
+
+fn fixture_with(settings: Settings, approver: Arc<Scripted>, options: ProxyOptions) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(MemorySecrets::new());
+    let secrets = Arc::new(Faulty::default());
     save(dir.path(), secrets.as_ref(), &settings).unwrap();
     let host = host(dir.path(), &secrets, approver);
-    let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    let (proxy, _) = Proxy::start(host, options).unwrap();
     Fixture {
         dir,
         secrets,
@@ -507,6 +516,73 @@ async fn a_removal_whose_tool_list_cannot_be_deleted_still_deletes_its_secrets()
     assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
     assert!(f.proxy.settings().get("db").is_none());
     assert!(f.saved().get("db").is_none());
+}
+
+#[tokio::test]
+async fn a_removal_whose_secrets_cannot_be_deleted_is_saved_and_says_so() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert!(f.list_file("db").exists());
+    f.secrets.fail_deletes(true);
+    let error = f.proxy.remove("db").await.unwrap_err().to_string();
+    f.secrets.fail_deletes(false);
+    assert_eq!(
+        error,
+        "db: the secret FAKE_TOKEN could not be deleted: the store refused"
+    );
+    // Every other step was done all the same.
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+    assert!(!f.list_file("db").exists());
+}
+
+#[tokio::test]
+async fn an_add_whose_secret_cannot_be_stored_keeps_nothing() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let mut db = fake("db", f.dir.path());
+    if let Kind::Local { env, .. } = &mut db.kind {
+        env.push(EnvVar {
+            name: "OTHER".into(),
+            value: EnvValue::Secret,
+        });
+    }
+    f.secrets.fail_puts_of("/OTHER");
+    let mut secrets = token("tok-1");
+    secrets.push(("OTHER".into(), "other-1".into()));
+    let error = f.proxy.add(db, secrets).await.unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "db: the secret OTHER could not be stored: the store refused"
+    );
+    assert_eq!(
+        f.secret("db", "FAKE_TOKEN"),
+        None,
+        "stored before, then undone"
+    );
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+}
+
+#[tokio::test]
+async fn an_add_whose_settings_cannot_be_saved_keeps_nothing() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.secrets.fail_saves(true);
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    f.secrets.fail_saves(false);
+    assert!(error.starts_with("db: "), "{error}");
+    assert!(!error.contains("tok-1"), "{error}");
+    assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+    assert!(!f.list_file("db").exists());
 }
 
 /// A store that refuses connectors' secrets with a message that, against
