@@ -55,12 +55,33 @@ pub(crate) fn sign_in_first(connector: &str, app_name: &str) -> String {
 /// Problems a connector has until it is signed in or out again, by name.
 pub(crate) type Faults = Arc<Mutex<HashMap<String, String>>>;
 
-/// Held while stored OAuth credentials are compared and then changed, so a
-/// check and the change it allows are one step for this process.
-static CREDENTIALS: Mutex<()> = Mutex::new(());
+/// One lock per stored credentials key, held while they are compared and
+/// then changed, so a check and the change it allows are one step for this
+/// process. Each connector has its own: a slow secret store for one never
+/// holds up another. Taken only on a blocking thread or in the host's own
+/// synchronous calls, never across an `.await`.
+fn credentials_lock(key: &str) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        std::sync::LazyLock::new(Mutex::default);
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(locks.entry(key.to_string()).or_default())
+}
 
-fn credentials_lock() -> std::sync::MutexGuard<'static, ()> {
-    CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner())
+/// Runs `work` with `key`'s credentials lock held.
+fn locked<T>(key: &str, work: impl FnOnce() -> T) -> T {
+    let lock = credentials_lock(key);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    work()
+}
+
+/// Runs secret-store work on a blocking thread: a store such as a keychain
+/// may take its time, and the async threads keep serving meanwhile.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
+) -> Result<T, AuthError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| AuthError::CredentialStoreError("the secret store stopped".into()))?
 }
 
 /// Stands for stored credentials without holding them.
@@ -97,18 +118,17 @@ fn store_error(e: SecretError) -> AuthError {
     AuthError::CredentialStoreError(e.0)
 }
 
-impl SecretStore {
-    /// Whether the stored credentials are still the ones this session knows.
-    fn still_known(&self, known: &Known) -> Result<bool, AuthError> {
-        let current = self.secrets.get(&self.key).map_err(store_error)?;
-        Ok(current.is_some() && current.as_deref().map(fingerprint) == known_now(known))
-    }
+/// Whether the stored credentials under `key` are still the ones `known`.
+fn still_known(secrets: &dyn Secrets, key: &str, known: &Known) -> Result<bool, AuthError> {
+    let current = secrets.get(key).map_err(store_error)?;
+    Ok(current.is_some() && current.as_deref().map(fingerprint) == known_now(known))
 }
 
 #[async_trait::async_trait]
 impl CredentialStore for SecretStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let stored = self.secrets.get(&self.key).map_err(store_error)?;
+        let (secrets, key) = (Arc::clone(&self.secrets), self.key.clone());
+        let stored = blocking(move || secrets.get(&key).map_err(store_error)).await?;
         if let (Some(known), Some(json)) = (&self.known, &stored) {
             let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
             known.get_or_insert_with(|| fingerprint(json));
@@ -121,26 +141,44 @@ impl CredentialStore for SecretStore {
         let json = serde_json::to_string(&credentials).map_err(|_| {
             AuthError::CredentialStoreError("the credentials could not be encoded".into())
         })?;
-        let _lock = credentials_lock();
-        if let Some(known) = &self.known {
-            if !self.still_known(known)? {
-                return Err(AuthError::CredentialStoreError(
-                    "the connector was signed out or signed in again meanwhile".into(),
-                ));
-            }
-            set_known(known, fingerprint(&json));
-        }
-        self.secrets.put(&self.key, &json).map_err(store_error)
+        let (secrets, key, known) = (
+            Arc::clone(&self.secrets),
+            self.key.clone(),
+            self.known.clone(),
+        );
+        blocking(move || {
+            locked(&key, || {
+                if let Some(known) = &known {
+                    if !still_known(secrets.as_ref(), &key, known)? {
+                        return Err(AuthError::CredentialStoreError(
+                            "the connector was signed out or signed in again meanwhile".into(),
+                        ));
+                    }
+                    set_known(known, fingerprint(&json));
+                }
+                secrets.put(&key, &json).map_err(store_error)
+            })
+        })
+        .await
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
-        let _lock = credentials_lock();
-        if let Some(known) = &self.known {
-            if !self.still_known(known)? {
-                return Ok(());
-            }
-        }
-        self.secrets.delete(&self.key).map_err(store_error)
+        let (secrets, key, known) = (
+            Arc::clone(&self.secrets),
+            self.key.clone(),
+            self.known.clone(),
+        );
+        blocking(move || {
+            locked(&key, || {
+                if let Some(known) = &known {
+                    if !still_known(secrets.as_ref(), &key, known)? {
+                        return Ok(());
+                    }
+                }
+                secrets.delete(&key).map_err(store_error)
+            })
+        })
+        .await
     }
 }
 
@@ -193,12 +231,19 @@ fn header_pair(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), Str
     Ok((header, value))
 }
 
-/// Follows a redirect only within the origin it started from, so a header
-/// value or a token never reaches another server.
-fn same_origin_redirects() -> reqwest::redirect::Policy {
+/// As many redirects as reqwest's own default policy follows.
+const MAX_REDIRECTS: usize = 10;
+
+/// For a connector that sends a pasted header: follows a redirect only within
+/// the origin it started from, so the header's value never reaches another
+/// server. reqwest drops only its known credential headers (such as
+/// `Authorization`, which carries an OAuth token) on a redirect to another
+/// host, never a header of the person's choosing; connectors without one
+/// keep reqwest's default policy.
+fn redirects_within_origin() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         let first = attempt.previous().first().map(Url::origin);
-        if attempt.previous().len() > 10 {
+        if attempt.previous().len() > MAX_REDIRECTS {
             attempt.error("too many redirects")
         } else if first == Some(attempt.url().origin()) {
             attempt.follow()
@@ -242,8 +287,8 @@ pub(crate) fn sign_out(
         RemoteAuth::None => Ok(()),
         RemoteAuth::Header { .. } => secrets.delete(&header_key(connector)),
         RemoteAuth::OAuth { .. } => {
-            let _lock = credentials_lock();
-            secrets.delete(&oauth_key(connector))
+            let key = oauth_key(connector);
+            locked(&key, || secrets.delete(&key))
         }
     }
 }
@@ -344,7 +389,7 @@ impl Remote {
                 "the server did not answer within {:?} of connecting",
                 self.options.start_timeout
             ))),
-            Ok(Err(e)) if e.is_authorization_required() => Err(credentials.forget_refused()),
+            Ok(Err(e)) if e.is_authorization_required() => Err(credentials.forget_refused().await),
             Ok(Err(e)) => Err(self.error(format!("the server did not speak MCP: {e}"))),
             Ok(Ok(service)) => Ok(Session {
                 service,
@@ -357,9 +402,11 @@ impl Remote {
         // A connection that cannot even be made fails within the start
         // timeout. A whole request is not bounded here: the session's event
         // stream stays open; each call and start is bounded by its own timeout.
-        let http = reqwest::Client::builder()
-            .connect_timeout(self.options.start_timeout)
-            .redirect(same_origin_redirects())
+        let mut http = reqwest::Client::builder().connect_timeout(self.options.start_timeout);
+        if let RemoteAuth::Header { .. } = &self.auth {
+            http = http.redirect(redirects_within_origin());
+        }
+        let http = http
             .build()
             .map_err(|e| self.error(format!("the HTTP client could not be built: {e}")))?;
         let sent = Sent {
@@ -403,14 +450,13 @@ struct Sent {
     known: Known,
 }
 
-impl Sent {
-    /// rmcp has already refreshed a refused OAuth token once: the stored
-    /// credentials are of no more use and are removed, unless they are no
-    /// longer the ones this session used (a newer sign-in, or a sign-out).
-    fn forget_refused_oauth(&self) -> ErrorData {
-        let remote = &self.remote;
-        let key = oauth_key(&remote.name);
-        let _lock = credentials_lock();
+/// rmcp has already refreshed a refused OAuth token once: the stored
+/// credentials are of no more use and are removed, unless they are no
+/// longer the ones the session used (`known`: a newer sign-in, or a
+/// sign-out). Blocking: it reads and changes the secret store.
+fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
+    let key = oauth_key(&remote.name);
+    locked(&key, || {
         let current = match remote.secrets.get(&key) {
             Ok(current) => current,
             Err(e) => return remote.error(format!("the secret store failed: {e}")),
@@ -418,7 +464,7 @@ impl Sent {
         let Some(current) = current else {
             return remote.sign_in_first();
         };
-        if Some(fingerprint(&current)) != known_now(&self.known) {
+        if Some(fingerprint(&current)) != known_now(known) {
             return remote.error("the server refused the credentials this call used; the connector was signed in again since, so try again");
         }
         match remote.secrets.delete(&key) {
@@ -433,19 +479,30 @@ impl Sent {
                 remote.error(why)
             }
         }
-    }
+    })
 }
 
 impl Credentials for Sent {
-    fn forget_refused(&self) -> ErrorData {
+    fn forget_refused(&self) -> BoxFuture<'_, ErrorData> {
         let remote = &self.remote;
         match &remote.auth {
-            RemoteAuth::OAuth { .. } => self.forget_refused_oauth(),
+            RemoteAuth::OAuth { .. } => {
+                let (blocking_remote, known) = (remote.clone(), Arc::clone(&self.known));
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        forget_refused_oauth(&blocking_remote, &known)
+                    })
+                    .await
+                    .unwrap_or_else(|_| remote.error("the secret store stopped"))
+                })
+            }
             RemoteAuth::Header { name } => {
-                remote.error(format!("the server refused the value of the header {name}"))
+                let e = remote.error(format!("the server refused the value of the header {name}"));
+                Box::pin(async move { e })
             }
             RemoteAuth::None => {
-                remote.error("the server asks for credentials this connector has none of")
+                let e = remote.error("the server asks for credentials this connector has none of");
+                Box::pin(async move { e })
             }
         }
     }
@@ -875,6 +932,70 @@ mod tests {
         assert!(secrets.get("k").unwrap().unwrap().contains("two"));
         store.clear().await.unwrap();
         assert_eq!(secrets.get("k").unwrap(), None);
+    }
+
+    /// Secrets whose `put` of one key waits until the test releases it.
+    #[derive(Default)]
+    struct SlowPut {
+        inner: MemorySecrets,
+        slow_key: Mutex<Option<String>>,
+        entered: std::sync::atomic::AtomicBool,
+        released: std::sync::atomic::AtomicBool,
+    }
+
+    impl Secrets for SlowPut {
+        fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+            self.inner.get(key)
+        }
+        fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.slow_key.lock().unwrap().as_deref() == Some(key) {
+                self.entered.store(true, SeqCst);
+                while !self.released.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            self.inner.put(key, value)
+        }
+        fn delete(&self, key: &str) -> Result<(), SecretError> {
+            self.inner.delete(key)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_connectors_slow_secret_store_never_holds_up_another() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let secrets = Arc::new(SlowPut::default());
+        let store = |connector: &str| SecretStore {
+            secrets: Arc::clone(&secrets) as Arc<dyn Secrets>,
+            key: oauth_key(connector),
+            known: Some(Known::default()),
+        };
+        let (a, b) = (store("a"), store("b"));
+        for (connector, s) in [("a", &a), ("b", &b)] {
+            let json = serde_json::to_string(&credentials(connector)).unwrap();
+            secrets.put(&oauth_key(connector), &json).unwrap();
+            s.load().await.unwrap();
+        }
+        *secrets.slow_key.lock().unwrap() = Some(oauth_key("a"));
+        let saving = tokio::spawn(async move { a.save(credentials("a2")).await });
+        while !secrets.entered.load(SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // While "a" waits on the store, "b" changes its own credentials.
+        let (done, finished) = std::sync::mpsc::channel();
+        let handle = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            let _ = done.send(handle.block_on(b.clear()));
+        });
+        let cleared = finished.recv_timeout(Duration::from_secs(2));
+        secrets.released.store(true, SeqCst);
+        assert!(
+            matches!(cleared, Ok(Ok(()))),
+            "the other connector waited: {cleared:?}"
+        );
+        saving.await.unwrap().unwrap();
+        assert_eq!(secrets.get(&oauth_key("b")).unwrap(), None);
     }
 
     /// A loopback server that answers every request with `status`.

@@ -13,7 +13,7 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
-use crate::gate::{can_mark, listed_name, offered, reads, split};
+use crate::gate::{can_mark, listed_name, offered, qualified, reads, split};
 use crate::host::{ClientIdentity, Decision, Host, Proof, ToolApproval};
 use crate::local;
 use crate::preview::{preview, PREVIEW_CHARS};
@@ -80,12 +80,20 @@ pub struct Proxy {
     host: Host,
     options: ProxyOptions,
     settings: Mutex<Settings>,
+    /// Held across a save of the settings, so saves happen one at a time
+    /// while `settings` stays free for listings and calls. Every change of
+    /// the settings takes it.
+    saving: tokio::sync::Mutex<()>,
     /// One per connector, made on first use and shared by every client.
     upstreams: Mutex<HashMap<String, Arc<Upstream>>>,
     /// Remote connectors that cannot be used until signed in or out again.
     faults: remote::Faults,
     /// Connectors whose tools could not be listed after a sign-in.
     unlisted: Mutex<HashMap<String, String>>,
+    /// Local connectors whose last start failed, and why.
+    start_failures: local::StartFailures,
+    /// Connectors whose last read-only mark could not be saved, and why.
+    mark_failures: Mutex<HashMap<String, String>>,
 }
 
 struct Listing {
@@ -106,9 +114,12 @@ impl Proxy {
             host,
             options,
             settings: Mutex::new(settings),
+            saving: tokio::sync::Mutex::new(()),
             upstreams: Mutex::new(HashMap::new()),
             faults: remote::Faults::default(),
             unlisted: Mutex::new(HashMap::new()),
+            start_failures: local::StartFailures::default(),
+            mark_failures: Mutex::new(HashMap::new()),
         };
         Ok((Arc::new(proxy), loaded))
     }
@@ -124,12 +135,32 @@ impl Proxy {
         }
     }
 
-    /// Tools left out, as `(connector, reason)`.
+    /// What the person should know about, as `(connector, reason)`: tools
+    /// left out, lists that could not be read, starts that failed, marks
+    /// that could not be saved.
     pub fn problems(&self) -> Vec<(String, String)> {
         let mut problems = self.listing().problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
         problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
+        drop(unlisted);
+        problems.extend(self.start_failures());
+        let marks = self.mark_failures.lock().unwrap_or_else(|e| e.into_inner());
+        problems.extend(marks.iter().map(|(c, why)| (c.clone(), why.clone())));
         problems
+    }
+
+    /// Why local connectors' last starts failed, in name order.
+    fn start_failures(&self) -> Vec<(String, String)> {
+        let failures = self
+            .start_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut failures: Vec<_> = failures
+            .iter()
+            .map(|(c, why)| (c.clone(), why.clone()))
+            .collect();
+        failures.sort();
+        failures
     }
 
     fn fault(&self, connector: &str) -> Option<String> {
@@ -166,11 +197,16 @@ impl Proxy {
             .find(|c| c.name == name)?
             .kind
             .clone();
-        let (secrets, dir) = (Arc::clone(&self.host.secrets), self.host.dir.clone());
         let upstream = match kind {
-            Kind::Local { command, args, env } => {
-                local::upstream(name, command, args, env, secrets, dir, self.options)
-            }
+            Kind::Local { command, args, env } => local::upstream(
+                name,
+                command,
+                args,
+                env,
+                &self.host,
+                self.options,
+                Arc::clone(&self.start_failures),
+            ),
             Kind::Remote { url, auth } => remote::upstream(
                 name,
                 url,
@@ -257,7 +293,16 @@ impl Proxy {
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
         match self.kind(connector) {
-            Ok(Kind::Local { .. }) => ConnectorState::Ready,
+            Ok(Kind::Local { .. }) => {
+                let failures = self
+                    .start_failures
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                match failures.get(connector) {
+                    Some(why) => ConnectorState::Problem(why.clone()),
+                    None => ConnectorState::Ready,
+                }
+            }
             Ok(Kind::Remote { auth, .. }) => match self.fault(connector) {
                 Some(why) => ConnectorState::Problem(why),
                 None => remote::state(self.host.secrets.as_ref(), connector, &auth),
@@ -290,23 +335,52 @@ impl Proxy {
         }
     }
 
-    /// Marks `tool` of `connector` as read only and saves the settings. A
-    /// mark that cannot be saved is not kept, so memory matches the file.
-    fn mark(&self, connector: &str, tool: &str) -> Result<(), SettingsError> {
-        let mut settings = self.settings();
-        let Some(c) = settings.get_mut(connector) else {
-            return Ok(());
+    /// Marks `tool` of `connector` as read only and saves the settings. The
+    /// mark is kept only once the file holds it, so memory matches the file;
+    /// the save runs on a blocking thread with the settings free meanwhile.
+    async fn mark(&self, connector: &str, tool: &str) -> Result<(), String> {
+        let _saving = self.saving.lock().await;
+        let gone = || format!("{connector} is no longer a connector");
+        let mut next = self.settings().clone();
+        let Some(c) = next.get_mut(connector) else {
+            return Err(gone());
         };
         if !c.marks.insert(tool.to_string()) {
             return Ok(());
         }
-        let saved = settings::save(&self.host.dir, self.host.secrets.as_ref(), &settings);
-        if saved.is_err() {
-            if let Some(c) = settings.get_mut(connector) {
-                c.marks.remove(tool);
+        let (dir, secrets) = (self.host.dir.clone(), Arc::clone(&self.host.secrets));
+        tokio::task::spawn_blocking(move || settings::save(&dir, secrets.as_ref(), &next))
+            .await
+            .map_err(|_| "the save stopped".to_string())?
+            .map_err(|e| e.to_string())?;
+        // Nothing else changed the settings meanwhile: changes take `saving`.
+        let mut settings = self.settings();
+        let c = settings.get_mut(connector).ok_or_else(gone)?;
+        c.marks.insert(tool.to_string());
+        Ok(())
+    }
+
+    /// Marks a tool the person allowed as read only. A mark that cannot be
+    /// saved is shown to the app and only means the next call asks again.
+    async fn mark_allowed(&self, connector: &str, tool: &str) -> bool {
+        let marked = self.mark(connector, tool).await;
+        let still_there = self.settings().get(connector).is_some();
+        let mut failures = self.mark_failures.lock().unwrap_or_else(|e| e.into_inner());
+        match marked {
+            Ok(()) => {
+                failures.remove(connector);
+                true
+            }
+            Err(why) => {
+                if still_there {
+                    failures.insert(
+                        connector.to_string(),
+                        format!("the read-only mark on {tool} could not be saved: {why}"),
+                    );
+                }
+                false
             }
         }
-        saved
     }
 
     /// Asks the person about one call of a tool that does not read. Returns
@@ -335,9 +409,7 @@ impl Proxy {
         match self.host.approver.tool(ask).await {
             Decision::Allow => Ok(false),
             Decision::AllowReadOnly if markable => {
-                // The person allowed this call: a mark that cannot be saved
-                // only means the next call asks again.
-                Ok(self.mark(connector, &stored.name).is_ok())
+                Ok(self.mark_allowed(connector, &stored.name).await)
             }
             Decision::AllowReadOnly => Ok(false),
             Decision::Refuse => Err(ErrorData::invalid_request(
@@ -391,16 +463,19 @@ impl Proxy {
                 }
             };
             for mut tool in stored {
-                if !offered(&tool, *mode, marks) {
-                    continue;
-                }
                 let original = tool.name.to_string();
                 let Some(full) = listed_name(name, &tool, *mode, marks, self.host.name_limit)
                 else {
-                    problems.push((
-                        name.clone(),
-                        format!("tool {original} was left out: its name is too long"),
-                    ));
+                    // A tool the mode does not offer is left out quietly.
+                    if offered(&tool, *mode, marks) {
+                        let why = if qualified(name, &original, usize::MAX).is_some() {
+                            "its name is too long"
+                        } else {
+                            "its name is not valid"
+                        };
+                        problems
+                            .push((name.clone(), format!("tool {original} was left out: {why}")));
+                    }
                     continue;
                 };
                 if !taken.insert(full.clone()) {
@@ -505,7 +580,7 @@ impl ServerHandler for ProxyClient {
         // any server is contacted.
         let mut retry = reads(&stored, &marks);
         if !retry {
-            retry = proxy
+            let marked = proxy
                 .approve(
                     &self.who,
                     &name,
@@ -515,9 +590,148 @@ impl ServerHandler for ProxyClient {
                     request.arguments.as_ref(),
                 )
                 .await?;
+            // The person may have changed the connector while asked: the
+            // call runs only if the listing still offers it.
+            let Some(marks) = proxy.settings().get(connector).and_then(|c| {
+                let offered = listed_name(connector, &stored, c.mode, &c.marks, limit);
+                (offered.as_deref() == Some(&name)).then(|| c.marks.clone())
+            }) else {
+                return Err(not_available());
+            };
+            retry = marked || reads(&stored, &marks);
         }
         let upstream = proxy.upstream(connector).ok_or_else(not_available)?;
         request.name = tool.to_string().into();
         Ok(upstream.call(request, retry).await?.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gate::Mode;
+    use crate::host::{Approver, MemorySecrets};
+    use crate::settings::Connector;
+    use futures::future::BoxFuture;
+    use rmcp::ServiceExt;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    /// While asked, changes the settings as `meanwhile` says, then answers.
+    struct Meanwhile {
+        proxy: Arc<OnceLock<Arc<Proxy>>>,
+        meanwhile: fn(&mut Settings),
+        answer: Decision,
+    }
+
+    impl Approver for Meanwhile {
+        fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+            let proxy = self.proxy.get().expect("the proxy is set").clone();
+            (self.meanwhile)(&mut proxy.settings());
+            let answer = self.answer;
+            Box::pin(async move { answer })
+        }
+        fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+            Box::pin(async { Decision::Unavailable })
+        }
+    }
+
+    /// Connector `db` in read-and-send, its program missing, `query` stored.
+    fn proxy_with(
+        meanwhile: fn(&mut Settings),
+        answer: Decision,
+    ) -> (tempfile::TempDir, Arc<Proxy>) {
+        let dir = tempfile::tempdir().unwrap();
+        let slot = Arc::new(OnceLock::new());
+        let host = Host {
+            secrets: Arc::new(MemorySecrets::new()),
+            approver: Arc::new(Meanwhile {
+                proxy: Arc::clone(&slot),
+                meanwhile,
+                answer,
+            }),
+            browser: Arc::new(|_| Ok(())),
+            dir: dir.path().to_path_buf(),
+            extra: None,
+            name_limit: 48,
+            app_name: "Test".into(),
+        };
+        let mut connector = Connector::new(
+            "db",
+            Kind::Local {
+                command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
+                args: vec![],
+                env: vec![],
+            },
+        );
+        connector.mode = Mode::ReadAndSend;
+        let mut settings = Settings::default();
+        settings.add(connector).unwrap();
+        settings::save(dir.path(), host.secrets.as_ref(), &settings).unwrap();
+        let query = Tool::new("query", "", Arc::new(serde_json::Map::new()));
+        catalog::store(dir.path(), "db", &[query]).unwrap();
+        let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+        slot.set(Arc::clone(&proxy)).ok();
+        (dir, proxy)
+    }
+
+    async fn call(proxy: &Arc<Proxy>, tool: &str) -> String {
+        let (server_io, client_io) = tokio::io::duplex(65536);
+        let handler = proxy.client(ClientIdentity {
+            name: "agent".into(),
+            proof: Proof::Host,
+        });
+        tokio::spawn(async move {
+            if let Ok(service) = handler.serve(server_io).await {
+                let _ = service.waiting().await;
+            }
+        });
+        let client = ().serve(client_io).await.unwrap();
+        let error = client
+            .call_tool(CallToolRequestParams::new(tool.to_string()))
+            .await
+            .unwrap_err();
+        let _ = client.cancel().await;
+        match error {
+            rmcp::ServiceError::McpError(e) => e.message.to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_the_mode_stopped_offering_while_the_person_was_asked_does_not_run() {
+        let (_dir, proxy) = proxy_with(
+            |s| s.get_mut("db").unwrap().mode = Mode::ReadOnly,
+            Decision::Allow,
+        );
+        assert_eq!(
+            call(&proxy, "db__query").await,
+            "db__query is not available"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connector_removed_while_the_person_was_asked_does_not_run() {
+        for answer in [Decision::Allow, Decision::AllowReadOnly] {
+            let (_dir, proxy) = proxy_with(
+                |s| {
+                    s.remove("db");
+                },
+                answer,
+            );
+            assert_eq!(
+                call(&proxy, "db__query").await,
+                "db__query is not available"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn marking_a_tool_of_a_connector_that_is_gone_is_an_error() {
+        let (_dir, proxy) = proxy_with(|_| {}, Decision::Allow);
+        assert!(proxy.mark("db", "query").await.is_ok());
+        proxy.settings().remove("db");
+        let error = proxy.mark("db", "query").await.unwrap_err();
+        assert!(error.contains("no longer"), "{error}");
     }
 }
