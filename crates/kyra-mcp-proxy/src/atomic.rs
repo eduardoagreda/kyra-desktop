@@ -15,10 +15,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .into_owned();
     let mut attempts = 0;
     let (tmp, mut file) = loop {
-        let mut suffix = [0u8; 8];
-        rand::fill(&mut suffix);
-        let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
-        let tmp = path.with_file_name(format!("{name}.tmp-{hex}"));
+        let tmp = path.with_file_name(format!("{name}.tmp-{}", suffix()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -41,8 +38,59 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         });
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
+        return result;
     }
-    result
+    sync_parent(path)
+}
+
+/// Makes the rename itself durable: the directory entry is flushed too.
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// A random name part for the temporary file.
+fn suffix() -> String {
+    #[cfg(test)]
+    if let Some(forced) = test_hook::next() {
+        return forced;
+    }
+    let mut bytes = [0u8; 8];
+    rand::fill(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Lets a test choose the temporary names, so it can plant a file at the
+/// exact name a write will try first.
+#[cfg(test)]
+pub(crate) mod test_hook {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    thread_local! {
+        static FORCED: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    /// The next writes on this thread use these suffixes, in order.
+    pub(crate) fn force(suffixes: &[&str]) {
+        FORCED.with(|f| {
+            f.borrow_mut()
+                .extend(suffixes.iter().map(|s| s.to_string()))
+        });
+    }
+
+    pub(super) fn next() -> Option<String> {
+        FORCED.with(|f| f.borrow_mut().pop_front())
+    }
 }
 
 #[cfg(test)]
@@ -90,19 +138,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn it_never_follows_a_symlink_planted_at_the_old_temporary_name() {
+    fn it_never_follows_a_symlink_planted_at_the_temporary_name() {
         let dir = tempfile::tempdir().unwrap();
         let victim = dir.path().join("victim");
         std::fs::write(&victim, b"keep").unwrap();
         let path = dir.path().join("a.json");
-        for name in [
-            format!("a.json.tmp-{}", std::process::id()),
-            "a.json.tmp".to_string(),
-        ] {
-            std::os::unix::fs::symlink(&victim, dir.path().join(name)).unwrap();
-        }
+        // The first name the write tries is taken by a symlink to the victim.
+        let planted = dir.path().join("a.json.tmp-planted");
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        test_hook::force(&["planted", "fresh"]);
         write_private(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        // The symlink is still a symlink: it was neither written nor replaced.
+        assert!(std::fs::symlink_metadata(&planted)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!dir.path().join("a.json.tmp-fresh").exists());
     }
 }
