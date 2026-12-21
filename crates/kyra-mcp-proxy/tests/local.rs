@@ -138,13 +138,17 @@ impl Fixture {
         pids_in(&self.starts_file(name))
     }
 
-    /// Drops the proxy and waits for every server it started to be gone.
+    /// Drops the proxy and, on unix, waits for every server it started to
+    /// be gone.
     async fn finish(self, names: &[&str]) {
         let pids: Vec<i32> = names.iter().flat_map(|n| self.pids(n)).collect();
         drop(self.proxy);
+        #[cfg(unix)]
         for pid in pids {
             assert!(gone(pid).await, "process {pid} is still running");
         }
+        #[cfg(not(unix))]
+        let _ = pids;
     }
 }
 
@@ -156,16 +160,12 @@ fn pids_in(path: &Path) -> Vec<i32> {
         .collect()
 }
 
+/// Only unix can probe a process this way: elsewhere the tests that check
+/// a server is gone do not run, rather than pass without checking.
 #[cfg(unix)]
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
-}
-
-/// Elsewhere a process cannot be probed this way, so none is checked.
-#[cfg(not(unix))]
-fn alive(_pid: i32) -> bool {
-    false
 }
 
 /// How many calls the servers of `name` have begun.
@@ -178,6 +178,7 @@ fn calls_begun(f: &Fixture, name: &str) -> usize {
 }
 
 /// Waits up to 5 s for a process to be gone.
+#[cfg(unix)]
 async fn gone(pid: i32) -> bool {
     let end = Instant::now() + Duration::from_secs(5);
     while alive(pid) {
@@ -247,6 +248,7 @@ async fn two_first_calls_at_once_start_one_process() {
     f.finish(&["db"]).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_server_stops_after_idle_and_starts_again_on_the_next_call() {
     let f = simple(options(200, 5000, 5000));
@@ -363,6 +365,7 @@ async fn a_server_that_never_answers_fails_within_the_start_timeout() {
     );
     assert_eq!(client.list_all_tools().await.unwrap().len(), 8);
     // The server that never answered was killed.
+    #[cfg(unix)]
     for pid in f.pids("slow") {
         assert!(gone(pid).await);
     }
@@ -603,6 +606,24 @@ async fn call_slow(client: &Client, tool: &str, delay_ms: u64) -> Result<String,
     Ok(json["content"][0]["text"].as_str().unwrap().to_string())
 }
 
+/// The pid of every call the servers of `name` began, in order.
+fn call_pids(f: &Fixture, name: &str) -> Vec<i32> {
+    std::fs::read_to_string(f.starts_file(name))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("call ")?.trim().parse().ok())
+        .collect()
+}
+
+/// Waits up to 5 s for the servers of `name` to have begun `n` calls.
+async fn calls_reach(f: &Fixture, name: &str, n: usize) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while calls_begun(f, name) < n {
+        assert!(Instant::now() < end, "call {n} never reached the server");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_call_that_times_out_leaves_the_next_call_a_fresh_server() {
     let f = simple(options(10_000, 1500, 5000));
@@ -610,34 +631,44 @@ async fn a_call_that_times_out_leaves_the_next_call_a_fresh_server() {
     call(&client, "db__read").await.unwrap();
     let first = f.pids("db")[0];
 
-    // A call that will time out, and, while it waits, one that finishes
-    // after the timeout but within its own.
+    // A call that will time out, and, while it waits, one that runs on the
+    // same server until the test lets it finish.
     let stuck = {
         let c = connect(&f.proxy).await;
         tokio::spawn(async move { call_slow(&c, "db__query", 10_000).await })
     };
-    let end = Instant::now() + Duration::from_secs(5);
-    while calls_begun(&f, "db") < 2 {
-        assert!(
-            Instant::now() < end,
-            "the slow call never reached the server"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    calls_reach(&f, "db", 2).await;
+    // Well inside the stuck call's timeout, and leaving the next call room
+    // within its own.
     tokio::time::sleep(Duration::from_millis(700)).await;
+    let release = f.dir.path().join("release");
     let in_flight = {
         let c = connect(&f.proxy).await;
-        tokio::spawn(async move { call_slow(&c, "db__read", 1100).await })
+        let mut args = serde_json::Map::new();
+        args.insert("wait_for".into(), release.display().to_string().into());
+        tokio::spawn(async move {
+            let result = c
+                .call_tool(CallToolRequestParams::new("db__read").with_arguments(args))
+                .await
+                .map_err(|e| e.to_string())?;
+            let json = serde_json::to_value(&result).unwrap();
+            Ok::<_, String>(json["content"][0]["text"].as_str().unwrap().to_string())
+        })
     };
+    calls_reach(&f, "db", 3).await;
+    assert_eq!(call_pids(&f, "db")[2], first, "not on the old server");
 
     let error = stuck.await.unwrap().unwrap_err();
     assert!(error.starts_with("db: no answer within"), "{error}");
     // The call still running on the old server is not cut short.
+    assert!(!in_flight.is_finished(), "the call ended with the timeout");
+    std::fs::write(&release, b"").unwrap();
     assert!(in_flight.await.unwrap().unwrap().starts_with("read:"));
     // The next call starts a new server; the old one goes away.
     call(&client, "db__read").await.unwrap();
     let pids = f.pids("db");
     assert_eq!(pids.len(), 2, "{pids:?}");
+    #[cfg(unix)]
     assert!(gone(first).await, "the timed-out server was not stopped");
     let _ = client.cancel().await;
     f.finish(&["db"]).await;

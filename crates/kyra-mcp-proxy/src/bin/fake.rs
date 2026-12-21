@@ -5,7 +5,8 @@
 //! `initialize`; `FAKE_STARTS` names a file that gets one line per start (`start <pid>`);
 //! `FAKE_DELAY_MS` makes every tool call take that long, and a `delay_ms`
 //! argument makes that one call take that long. Each call that begins adds
-//! `call <pid>` to the `FAKE_STARTS` file. `FAKE_STDERR` is printed to
+//! `call <pid>` to the `FAKE_STARTS` file. A `wait_for` argument naming a
+//! file makes that call wait until the file exists. `FAKE_STDERR` is printed to
 //! stderr at start (`\n` separates lines; `$FAKE_TOKEN` is replaced by its value).
 //! `FAKE_FAIL_ONCE` names a file: a start that finds no such file creates it
 //! and exits without speaking; later starts run normally.
@@ -75,6 +76,17 @@ impl ServerHandler for Fake {
         });
         if let Some(ms) = delay {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        let wait_for = request
+            .arguments
+            .as_ref()
+            .and_then(|a| a.get("wait_for"))
+            .and_then(|v| v.as_str())
+            .map(std::path::PathBuf::from);
+        if let Some(path) = wait_for {
+            while !path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
         let text = if request.name == "whoami" {
             std::env::var("FAKE_TOKEN").unwrap_or_default()
