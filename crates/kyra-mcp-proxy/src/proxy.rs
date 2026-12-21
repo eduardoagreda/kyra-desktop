@@ -13,9 +13,10 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
-use crate::gate::{listed_name, offered, reads, split};
-use crate::host::{ClientIdentity, Host, Proof};
+use crate::gate::{can_mark, listed_name, offered, reads, split};
+use crate::host::{ClientIdentity, Decision, Host, Proof, ToolApproval};
 use crate::local;
+use crate::preview::{preview, PREVIEW_CHARS};
 use crate::remote;
 use crate::settings::{self, Kind, Loaded, RemoteAuth, Settings, SettingsError};
 use crate::upstream::Upstream;
@@ -278,6 +279,78 @@ impl Proxy {
         upstreams.remove(connector);
     }
 
+    /// The values of `connector`'s secrets, for masking an approval's
+    /// preview. The error names what failed, never a value.
+    fn secret_values(&self, connector: &str, kind: &Kind) -> Result<Vec<String>, String> {
+        let secrets = self.host.secrets.as_ref();
+        match kind {
+            Kind::Local { env, .. } => local::secret_values(connector, env, secrets),
+            Kind::Remote { auth, .. } => remote::secret_values(secrets, connector, auth)
+                .map_err(|e| format!("the secret store failed: {e}")),
+        }
+    }
+
+    /// Marks `tool` of `connector` as read only and saves the settings. A
+    /// mark that cannot be saved is not kept, so memory matches the file.
+    fn mark(&self, connector: &str, tool: &str) -> Result<(), SettingsError> {
+        let mut settings = self.settings();
+        let Some(c) = settings.get_mut(connector) else {
+            return Ok(());
+        };
+        if !c.marks.insert(tool.to_string()) {
+            return Ok(());
+        }
+        let saved = settings::save(&self.host.dir, self.host.secrets.as_ref(), &settings);
+        if saved.is_err() {
+            if let Some(c) = settings.get_mut(connector) {
+                c.marks.remove(tool);
+            }
+        }
+        saved
+    }
+
+    /// Asks the person about one call of a tool that does not read. Returns
+    /// whether the tool reads from now on, or the error the agent gets.
+    async fn approve(
+        &self,
+        who: &ClientIdentity,
+        name: &str,
+        connector: &str,
+        stored: &Tool,
+        kind: &Kind,
+        arguments: Option<&rmcp::model::JsonObject>,
+    ) -> Result<bool, ErrorData> {
+        let secrets = self
+            .secret_values(connector, kind)
+            .map_err(|why| ErrorData::internal_error(format!("{connector}: {why}"), None))?;
+        let empty = rmcp::model::JsonObject::new();
+        let markable = can_mark(stored);
+        let ask = ToolApproval {
+            client: who.name.clone(),
+            connector: connector.to_string(),
+            tool: stored.name.to_string(),
+            preview: preview(arguments.unwrap_or(&empty), &secrets, PREVIEW_CHARS),
+            can_mark: markable,
+        };
+        match self.host.approver.tool(ask).await {
+            Decision::Allow => Ok(false),
+            Decision::AllowReadOnly if markable => {
+                // The person allowed this call: a mark that cannot be saved
+                // only means the next call asks again.
+                Ok(self.mark(connector, &stored.name).is_ok())
+            }
+            Decision::AllowReadOnly => Ok(false),
+            Decision::Refuse => Err(ErrorData::invalid_request(
+                format!("The person did not allow {name}."),
+                None,
+            )),
+            Decision::Unavailable => Err(ErrorData::invalid_request(
+                format!("Open {} to approve this.", self.host.app_name),
+                None,
+            )),
+        }
+    }
+
     fn is_paired(&self, who: &ClientIdentity) -> bool {
         who.proof == Proof::Host || self.settings().paired.contains(who)
     }
@@ -375,26 +448,30 @@ impl ServerHandler for ProxyClient {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let proxy = &self.proxy;
-        let unknown = || ErrorData::invalid_params(format!("unknown tool {}", request.name), None);
         if !proxy.is_paired(&self.who) {
-            return Err(unknown());
+            return Err(ErrorData::invalid_params(
+                format!("unknown tool {}", request.name),
+                None,
+            ));
         }
         let name = request.name.to_string();
         // The host's own tools are listed unprefixed, ahead of the
-        // connectors', so the same name reaches them here.
+        // connectors', so the same name reaches them here. They carry their
+        // own approvals, if any.
         if let Some(extra) = &proxy.host.extra {
             if extra.tools().iter().any(|t| t.name == name) {
                 return Ok(extra.call(request, self.who.clone()).await?.into());
             }
         }
-        let (connector, tool) = split(&name).ok_or_else(unknown)?;
+        let not_available = || ErrorData::invalid_params(format!("{name} is not available"), None);
+        let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let (mode, marks, kind) = proxy
             .settings()
             .connectors
             .iter()
             .find(|c| c.name == connector)
             .map(|c| (c.mode, c.marks.clone(), c.kind.clone()))
-            .ok_or_else(unknown)?;
+            .ok_or_else(not_available)?;
         // A remote connector that cannot be used says why, and sends nothing.
         if let Kind::Remote { .. } = &kind {
             match proxy.state(connector) {
@@ -422,15 +499,24 @@ impl ServerHandler for ProxyClient {
         let Some(stored) = stored
             .filter(|t| listed_name(connector, t, mode, &marks, limit).as_deref() == Some(&name))
         else {
-            return Err(ErrorData::invalid_params(
-                format!("{name} is not available"),
-                None,
-            ));
+            return Err(not_available());
         };
-        // No approval is asked yet: the host's approval gate (K6) goes here,
-        // before any server is contacted.
-        let upstream = proxy.upstream(connector).ok_or_else(unknown)?;
-        let retry = reads(&stored, &marks);
+        // A tool that reads runs; any other waits for the person, before
+        // any server is contacted.
+        let mut retry = reads(&stored, &marks);
+        if !retry {
+            retry = proxy
+                .approve(
+                    &self.who,
+                    &name,
+                    connector,
+                    &stored,
+                    &kind,
+                    request.arguments.as_ref(),
+                )
+                .await?;
+        }
+        let upstream = proxy.upstream(connector).ok_or_else(not_available)?;
         request.name = tool.to_string().into();
         Ok(upstream.call(request, retry).await?.into())
     }

@@ -1,0 +1,366 @@
+//! The approval gate on every call: reads run, everything else waits for the
+//! person.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::gate::Mode;
+use kyra_mcp_proxy::host::*;
+use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
+use kyra_mcp_proxy::settings::*;
+use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
+use rmcp::service::RunningService;
+use rmcp::{RoleClient, ServiceExt};
+use tokio::sync::Notify;
+
+const SECRET: &str = "s3cr3t-value-42";
+
+/// Records every ask and answers with the scripted decisions, in order.
+/// With `hold`, each answer waits until the test releases it.
+#[derive(Default)]
+struct Scripted {
+    asks: Mutex<Vec<ToolApproval>>,
+    decisions: Mutex<VecDeque<Decision>>,
+    hold: Option<Arc<Notify>>,
+}
+
+impl Scripted {
+    fn asks(&self) -> Vec<ToolApproval> {
+        self.asks.lock().unwrap().clone()
+    }
+}
+
+impl Approver for Scripted {
+    fn tool(&self, ask: ToolApproval) -> BoxFuture<'static, Decision> {
+        self.asks.lock().unwrap().push(ask);
+        let decision = self
+            .decisions
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("an ask nobody scripted");
+        let hold = self.hold.clone();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            decision
+        })
+    }
+    fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+        Box::pin(async { Decision::Unavailable })
+    }
+}
+
+fn the_tool(name: &'static str, ann: Option<ToolAnnotations>) -> Tool {
+    let t = Tool::new(name, "", Arc::new(serde_json::Map::new()));
+    match ann {
+        Some(a) => t.with_annotations(a),
+        None => t,
+    }
+}
+
+fn fake_tools() -> Vec<Tool> {
+    vec![
+        the_tool("read", Some(ToolAnnotations::new().read_only(true))),
+        the_tool("query", None),
+        the_tool("drop", Some(ToolAnnotations::new().destructive(true))),
+    ]
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    secrets: Arc<MemorySecrets>,
+    approver: Arc<Scripted>,
+    proxy: Arc<Proxy>,
+}
+
+fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: &Arc<Scripted>) -> Host {
+    Host {
+        secrets: secrets.clone(),
+        approver: approver.clone(),
+        browser: Arc::new(|_| Ok(())),
+        dir: dir.to_path_buf(),
+        extra: None,
+        name_limit: 48,
+        app_name: "Test".into(),
+    }
+}
+
+/// Connector `db`, local, running the fake with the secret `FAKE_TOKEN`.
+fn fixture(mode: Mode, approver: Scripted) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), SECRET)
+        .unwrap();
+    let mut connector = Connector::new(
+        "db",
+        Kind::Local {
+            command: PathBuf::from(env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake")),
+            args: vec![],
+            env: vec![
+                EnvVar {
+                    name: "FAKE_STARTS".into(),
+                    value: EnvValue::Plain(dir.path().join("starts").display().to_string()),
+                },
+                EnvVar {
+                    name: "FAKE_TOKEN".into(),
+                    value: EnvValue::Secret,
+                },
+            ],
+        },
+    );
+    connector.mode = mode;
+    let mut settings = Settings::default();
+    settings.add(connector).unwrap();
+    save(dir.path(), secrets.as_ref(), &settings).unwrap();
+    catalog::store(dir.path(), "db", &fake_tools()).unwrap();
+    let approver = Arc::new(approver);
+    let (proxy, loaded) = Proxy::start(
+        host(dir.path(), &secrets, &approver),
+        ProxyOptions::default(),
+    )
+    .unwrap();
+    assert!(matches!(loaded, Loaded::Read(_)));
+    Fixture {
+        dir,
+        secrets,
+        approver,
+        proxy,
+    }
+}
+
+fn scripted(decisions: &[Decision]) -> Scripted {
+    Scripted {
+        decisions: Mutex::new(decisions.iter().copied().collect()),
+        ..Scripted::default()
+    }
+}
+
+impl Fixture {
+    /// How many calls reached the server.
+    fn calls(&self) -> usize {
+        std::fs::read_to_string(self.dir.path().join("starts"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("call "))
+            .count()
+    }
+
+    /// The marks of `db` as a fresh start reads them from the file.
+    fn saved_marks(&self) -> Vec<String> {
+        let approver = Arc::new(Scripted::default());
+        let (_, loaded) = Proxy::start(
+            host(self.dir.path(), &self.secrets, &approver),
+            ProxyOptions::default(),
+        )
+        .unwrap();
+        let Loaded::Read(settings) = loaded else {
+            panic!("the settings were not read: {loaded:?}");
+        };
+        settings.get("db").unwrap().marks.iter().cloned().collect()
+    }
+}
+
+type Client = RunningService<RoleClient, ()>;
+
+async fn connect(proxy: &Arc<Proxy>) -> Client {
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = proxy.client(ClientIdentity {
+        name: "agent".into(),
+        proof: Proof::Host,
+    });
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    ().serve(client_io).await.unwrap()
+}
+
+/// The text of a call's answer, or the error's message.
+async fn call_with(client: &Client, tool: &str, args: serde_json::Value) -> Result<String, String> {
+    let args = args.as_object().unwrap().clone();
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args))
+        .await
+        .map_err(|e| match e {
+            rmcp::ServiceError::McpError(ErrorData { message, .. }) => message.to_string(),
+            other => other.to_string(),
+        })?;
+    let json = serde_json::to_value(&result).unwrap();
+    Ok(json["content"][0]["text"].as_str().unwrap().to_string())
+}
+
+async fn call(client: &Client, tool: &str) -> Result<String, String> {
+    call_with(client, tool, serde_json::json!({"k": "v"})).await
+}
+
+#[tokio::test]
+async fn a_read_runs_without_asking() {
+    let f = fixture(Mode::ReadAndSend, scripted(&[]));
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__read").await.unwrap(),
+        r#"read:{"k":"v"}"#
+    );
+    assert!(f.approver.asks().is_empty());
+    let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn a_write_waits_for_the_approver_and_runs_when_allowed() {
+    let hold = Arc::new(Notify::new());
+    let f = fixture(
+        Mode::ReadAndSend,
+        Scripted {
+            hold: Some(hold.clone()),
+            ..scripted(&[Decision::Allow])
+        },
+    );
+    let client = Arc::new(connect(&f.proxy).await);
+    let pending = tokio::spawn({
+        let client = client.clone();
+        async move { call(&client, "db__query").await }
+    });
+    let asked = async {
+        while f.approver.asks().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+        .await
+        .expect("the approver was never asked");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(f.calls(), 0, "the call ran before the person answered");
+    hold.notify_one();
+    assert_eq!(pending.await.unwrap().unwrap(), r#"query:{"k":"v"}"#);
+    assert_eq!(f.calls(), 1);
+    let asks = f.approver.asks();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].client, "agent");
+    assert_eq!(asks[0].connector, "db");
+    assert_eq!(asks[0].tool, "query");
+    assert!(asks[0].can_mark);
+    assert!(
+        asks[0].preview.contains(r#""k": "v""#),
+        "{}",
+        asks[0].preview
+    );
+    // Allow runs it once: the next call asks again.
+    f.approver
+        .decisions
+        .lock()
+        .unwrap()
+        .push_back(Decision::Allow);
+    hold.notify_one();
+    call(&client, "db__query").await.unwrap();
+    assert_eq!(f.approver.asks().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refusal_answers_the_agent_and_never_reaches_the_server() {
+    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Refuse]));
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__query").await.unwrap_err(),
+        "The person did not allow db__query."
+    );
+    assert_eq!(f.calls(), 0);
+    assert!(
+        !f.dir.path().join("starts").exists(),
+        "the server was started"
+    );
+    let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn allow_read_only_marks_the_tool_and_the_next_call_does_not_ask() {
+    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::AllowReadOnly]));
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__query").await.unwrap(),
+        r#"query:{"k":"v"}"#
+    );
+    assert_eq!(
+        call(&client, "db__query").await.unwrap(),
+        r#"query:{"k":"v"}"#
+    );
+    assert_eq!(f.approver.asks().len(), 1);
+    assert_eq!(f.calls(), 2);
+    // The mark is in the signed file: a new start keeps it.
+    assert_eq!(f.saved_marks(), ["query"]);
+    let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn a_destructive_tool_is_never_marked() {
+    let f = fixture(
+        Mode::ReadAndSend,
+        scripted(&[Decision::AllowReadOnly, Decision::Allow]),
+    );
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__drop").await.unwrap(),
+        r#"drop:{"k":"v"}"#
+    );
+    assert_eq!(
+        call(&client, "db__drop").await.unwrap(),
+        r#"drop:{"k":"v"}"#
+    );
+    let asks = f.approver.asks();
+    assert_eq!(asks.len(), 2, "the second call did not ask");
+    assert!(asks.iter().all(|a| !a.can_mark));
+    assert!(f.saved_marks().is_empty());
+    let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn unavailable_says_open_the_app() {
+    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Unavailable]));
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__query").await.unwrap_err(),
+        "Open Test to approve this."
+    );
+    assert_eq!(f.calls(), 0);
+    let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn a_secret_in_the_arguments_is_masked_in_the_preview() {
+    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Refuse]));
+    let client = connect(&f.proxy).await;
+    let args = serde_json::json!({
+        "token": SECRET,
+        "nested": {"list": [SECRET, "plain"]},
+        "note": format!("Bearer {SECRET}"),
+    });
+    call_with(&client, "db__query", args).await.unwrap_err();
+    let preview = &f.approver.asks()[0].preview;
+    assert!(!preview.contains(SECRET), "{preview}");
+    assert!(preview.contains(r#""token": "••••""#), "{preview}");
+    assert!(preview.contains("plain"), "{preview}");
+    let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn a_tool_hidden_by_the_mode_cannot_be_called() {
+    let f = fixture(Mode::ReadOnly, scripted(&[]));
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "db__query").await.unwrap_err(),
+        "db__query is not available"
+    );
+    assert_eq!(
+        call(&client, "ghost__read").await.unwrap_err(),
+        "ghost__read is not available"
+    );
+    assert!(f.approver.asks().is_empty());
+    assert_eq!(f.calls(), 0);
+    let _ = client.cancel().await;
+}

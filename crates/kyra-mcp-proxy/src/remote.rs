@@ -159,6 +159,29 @@ fn signed_in(secrets: &dyn Secrets, connector: &str) -> Result<bool, SecretError
         .is_some_and(|c| c.token_response.is_some()))
 }
 
+/// The values of a remote connector's secrets that are stored, for masking:
+/// its header's value, or its OAuth access and refresh tokens.
+pub(crate) fn secret_values(
+    secrets: &dyn Secrets,
+    connector: &str,
+    auth: &RemoteAuth,
+) -> Result<Vec<String>, SecretError> {
+    Ok(match auth {
+        RemoteAuth::None => Vec::new(),
+        RemoteAuth::Header { .. } => secrets.get(&header_key(connector))?.into_iter().collect(),
+        RemoteAuth::OAuth { .. } => {
+            let stored = secrets.get(&oauth_key(connector))?;
+            let json: Option<serde_json::Value> =
+                stored.and_then(|s| serde_json::from_str(&s).ok());
+            let token = json.as_ref().map(|j| &j["token_response"]);
+            ["access_token", "refresh_token"]
+                .iter()
+                .filter_map(|k| token?.get(k)?.as_str().map(str::to_string))
+                .collect()
+        }
+    })
+}
+
 /// The header a connector sends, marked sensitive, or why it cannot be
 /// sent. The reason names the header, never its value.
 fn header_pair(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), String> {
@@ -765,6 +788,39 @@ mod tests {
             "granted_scopes": [],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_secrets_to_mask_are_the_header_value_and_the_oauth_tokens() {
+        let secrets = MemorySecrets::new();
+        let header = RemoteAuth::Header {
+            name: "X-Key".into(),
+        };
+        let oauth = RemoteAuth::OAuth { client_id: None };
+        assert!(secret_values(&secrets, "gh", &header).unwrap().is_empty());
+        assert!(secret_values(&secrets, "gh", &oauth).unwrap().is_empty());
+        secrets.put(&header_key("gh"), "pasted").unwrap();
+        assert_eq!(secret_values(&secrets, "gh", &header).unwrap(), ["pasted"]);
+        // Stored as the credential store stores them.
+        let signed_in: StoredCredentials = serde_json::from_value(serde_json::json!({
+            "client_id": "c",
+            "token_response": {
+                "access_token": "acc-123",
+                "token_type": "bearer",
+                "refresh_token": "ref-456",
+            },
+            "granted_scopes": [],
+        }))
+        .unwrap();
+        let json = serde_json::to_string(&signed_in).unwrap();
+        secrets.put(&oauth_key("gh"), &json).unwrap();
+        assert_eq!(
+            secret_values(&secrets, "gh", &oauth).unwrap(),
+            ["acc-123", "ref-456"]
+        );
+        assert!(secret_values(&secrets, "gh", &RemoteAuth::None)
+            .unwrap()
+            .is_empty());
     }
 
     fn session_store(secrets: &Arc<MemorySecrets>) -> SecretStore {
