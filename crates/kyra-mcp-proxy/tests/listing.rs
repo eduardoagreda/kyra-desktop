@@ -140,6 +140,9 @@ async fn the_listing_comes_from_the_stored_lists_without_starting_anything() {
     .await;
     assert_eq!(listed.len(), 3);
     assert!(!s.dir.path().join("starts").exists());
+    // The check can fail: a call to the same connector does start the server.
+    s.proxy.refresh_tools("db").await.unwrap();
+    assert!(s.dir.path().join("starts").exists());
 }
 
 #[tokio::test]
