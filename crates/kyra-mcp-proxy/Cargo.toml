@@ -1,0 +1,14 @@
+[package]
+name = "kyra-mcp-proxy"
+version = "0.2.3"
+edition = "2021"
+description = "A generic MCP proxy: one MCP endpoint in front of many local and remote MCP servers."
+
+[dependencies]
+rmcp.workspace = true
+serde.workspace = true
+futures.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

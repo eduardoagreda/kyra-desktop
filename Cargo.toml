@@ -12,3 +12,11 @@ time = { version = "0.3.44", features = ["formatting"] }
 tempfile = "3.23.0"
 libc = "0.2.177"
 uuid = { version = "1.29.3", features = ["v4"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["server", "client", "transport-async-rw", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "auth"] }
+tokio = { version = "1.54", features = ["net", "io-util", "sync", "time", "rt", "rt-multi-thread", "macros", "process"] }
+reqwest = "0.13"
+url = "2.5"
+hmac = "0.13"
+sha2 = "0.11"
+rand = "0.10"
+futures = "0.3"

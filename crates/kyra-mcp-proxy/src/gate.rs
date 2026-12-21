@@ -1,0 +1,153 @@
+//! Which tools a client may see, and how tool names are built.
+
+use std::collections::BTreeSet;
+
+use rmcp::model::Tool;
+use serde::{Deserialize, Serialize};
+
+/// Whether a connector may show its tools to a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    #[serde(rename = "read-only")]
+    ReadOnly,
+    #[serde(rename = "read-and-send")]
+    ReadAndSend,
+}
+
+/// Lowercase letters, digits and `-`, 1 to 32 characters.
+pub fn is_connector_name(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `<connector>__<tool>`, or `None` when it is longer than `limit` or the
+/// tool name has characters outside `[A-Za-z0-9_-]`. Never truncates.
+pub fn qualified(connector: &str, tool: &str, limit: usize) -> Option<String> {
+    let clean = !tool.is_empty()
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let name = format!("{connector}__{tool}");
+    (clean && name.len() <= limit).then_some(name)
+}
+
+/// Splits a qualified name at its first `__`.
+pub fn split(qualified: &str) -> Option<(&str, &str)> {
+    qualified.split_once("__")
+}
+
+pub fn declared_read_only(tool: &Tool) -> bool {
+    tool.annotations
+        .as_ref()
+        .is_some_and(|a| a.read_only_hint == Some(true))
+}
+
+pub fn declared_destructive(tool: &Tool) -> bool {
+    tool.annotations
+        .as_ref()
+        .is_some_and(|a| a.destructive_hint == Some(true))
+}
+
+/// Declared read only, or marked by the person and not declared destructive.
+pub fn reads(tool: &Tool, marks: &BTreeSet<String>) -> bool {
+    declared_read_only(tool) || (marks.contains(tool.name.as_ref()) && !declared_destructive(tool))
+}
+
+pub fn offered(tool: &Tool, mode: Mode, marks: &BTreeSet<String>) -> bool {
+    match mode {
+        Mode::ReadOnly => reads(tool, marks),
+        Mode::ReadAndSend => true,
+    }
+}
+
+/// A tool can be marked as a read only when its server did not already say
+/// it reads or that it is destructive.
+pub fn can_mark(tool: &Tool) -> bool {
+    !declared_read_only(tool) && !declared_destructive(tool)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::model::ToolAnnotations;
+    use std::sync::Arc;
+
+    fn tool(name: &'static str, ann: Option<ToolAnnotations>) -> Tool {
+        let t = Tool::new(name, "", Arc::new(serde_json::Map::new()));
+        match ann {
+            Some(a) => t.with_annotations(a),
+            None => t,
+        }
+    }
+
+    fn marks(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn connector_names_are_lowercase_digits_and_dashes() {
+        assert!(is_connector_name("github"));
+        assert!(is_connector_name("my-db2"));
+        assert!(!is_connector_name(""));
+        assert!(!is_connector_name("GitHub"));
+        assert!(!is_connector_name("a_b"));
+        assert!(!is_connector_name("a b"));
+        assert!(!is_connector_name(&"a".repeat(33)));
+        assert!(is_connector_name(&"a".repeat(32)));
+    }
+
+    #[test]
+    fn a_qualified_name_joins_with_two_underscores_and_respects_the_limit() {
+        assert_eq!(
+            qualified("github", "create_issue", 48),
+            Some("github__create_issue".to_string())
+        );
+        // "github__" is 8 characters, so 40 more fit exactly and 41 do not.
+        assert!(qualified("github", &"t".repeat(40), 48).is_some());
+        assert_eq!(qualified("github", &"t".repeat(41), 48), None);
+        assert_eq!(qualified("db", "drop table", 48), None);
+    }
+
+    #[test]
+    fn split_takes_the_first_double_underscore() {
+        assert_eq!(split("db__run__fast"), Some(("db", "run__fast")));
+        assert_eq!(split("start_sol"), None);
+    }
+
+    #[test]
+    fn read_only_mode_offers_declared_and_marked_reads_only() {
+        let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
+        let query = tool("query", None);
+        let drop = tool("drop", Some(ToolAnnotations::new().destructive(true)));
+        let m = marks(&["query", "drop"]);
+        assert!(offered(&read, Mode::ReadOnly, &m));
+        assert!(offered(&query, Mode::ReadOnly, &m));
+        assert!(!offered(&drop, Mode::ReadOnly, &m));
+        for t in [&read, &query, &drop] {
+            assert!(offered(t, Mode::ReadAndSend, &m));
+        }
+    }
+
+    #[test]
+    fn a_tool_can_be_marked_only_when_its_server_said_nothing_of_it() {
+        let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
+        let query = tool("query", None);
+        let drop = tool("drop", Some(ToolAnnotations::new().destructive(true)));
+        assert!(can_mark(&query));
+        assert!(!can_mark(&read));
+        assert!(!can_mark(&drop));
+    }
+
+    #[test]
+    fn modes_use_their_kebab_case_names() {
+        assert_eq!(
+            serde_json::to_string(&Mode::ReadOnly).unwrap(),
+            "\"read-only\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Mode>("\"read-and-send\"").unwrap(),
+            Mode::ReadAndSend
+        );
+    }
+}
