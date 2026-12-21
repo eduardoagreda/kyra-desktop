@@ -486,10 +486,15 @@ impl Proxy {
         self.change_connector(name, |c| c.marks.remove(tool)).await
     }
 
-    /// Forgets the program paired by `who`, and any pairing of it that
-    /// could not be saved. Its connections, open ones included, ask to pair
-    /// again; a program that was neither leaves every connection as it is.
+    /// Forgets the program paired by `who`, and any pairing of the same
+    /// program that could not be saved (see [`Proxy::unsaved_pairings`]).
+    /// Its connections, open ones included, ask to pair again; a program
+    /// that was neither leaves every connection as it is. An unverified
+    /// program is never paired, so unpairing one changes nothing.
     pub async fn unpair(&self, who: &Proof) -> Result<(), ProxyError> {
+        if let Proof::Unverified { .. } = who {
+            return Ok(());
+        }
         let mut removed = false;
         self.change(|s| {
             let before = s.paired.len();
@@ -504,7 +509,7 @@ impl Proxy {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let before = failures.len();
-        failures.retain(|(proof, ..)| proof != who);
+        failures.retain(|(proof, ..)| !same_program(proof, who));
         if removed || failures.len() != before {
             self.unpairs.fetch_add(1, Ordering::SeqCst);
         }
@@ -721,17 +726,43 @@ impl Proxy {
         }
     }
 
+    /// Programs allowed whose pairing could not be saved, as they
+    /// connected: what [`Proxy::problems`] names, with the proof that
+    /// [`Proxy::unpair`] takes.
+    pub fn unsaved_pairings(&self) -> Vec<ClientIdentity> {
+        let failures = self
+            .pairing_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        failures
+            .iter()
+            .map(|(proof, name, _)| ClientIdentity {
+                name: name.clone(),
+                proof: proof.clone(),
+            })
+            .collect()
+    }
+
     /// The host itself, or a program paired by the same proof: a program
-    /// that only copies a paired one's name does not pass.
+    /// that only copies a paired one's name does not pass, and an
+    /// unverified one never does.
     fn is_paired(&self, who: &ClientIdentity) -> bool {
-        who.proof == Proof::Host || self.locked().paired.iter().any(|p| p.proof == who.proof)
+        match &who.proof {
+            Proof::Host => true,
+            Proof::Unverified { .. } => false,
+            proof => self.locked().paired.iter().any(|p| p.proof == *proof),
+        }
     }
 
     /// Remembers `who` as paired. An unsigned program's earlier pairing by
     /// the same path, for a file that has since changed, is replaced.
     /// A pairing that cannot be saved is shown to the app until a later
     /// pairing of the same program is saved, or it is refused or unpaired.
+    /// An unverified program is never remembered.
     async fn pair(&self, who: &ClientIdentity) {
+        if let Proof::Unverified { .. } = who.proof {
+            return;
+        }
         let paired = self
             .change(|s| {
                 s.paired.retain(|p| !same_program(&p.proof, &who.proof));
@@ -872,8 +903,10 @@ fn delete_secrets(secrets: &dyn Secrets, c: &Connector) -> Result<(), String> {
 }
 
 /// Whether two proofs are the same program, an unsigned one by its path.
+/// An unverified proof is never the same program as any, itself included.
 fn same_program(a: &Proof, b: &Proof) -> bool {
     match (a, b) {
+        (Proof::Unverified { .. }, _) | (_, Proof::Unverified { .. }) => false,
         (Proof::Unsigned { path: x, .. }, Proof::Unsigned { path: y, .. }) => x == y,
         _ => a == b,
     }
@@ -897,7 +930,8 @@ pub struct ProxyClient {
 
 impl ProxyClient {
     /// Lets a paired program through. Any other is asked about once per
-    /// connection; allowed, it is remembered in the settings. Refused, or
+    /// connection; allowed, it is remembered in the settings, unless it is
+    /// unverified, which only this connection lets through. Refused, or
     /// with nobody to ask, the error its calls answer.
     async fn admit(&self) -> Result<(), String> {
         let proxy = &self.proxy;
