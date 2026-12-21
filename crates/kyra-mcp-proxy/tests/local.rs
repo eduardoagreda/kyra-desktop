@@ -586,3 +586,58 @@ async fn a_tool_missing_from_the_catalog_is_refused_without_starting_the_server(
     let _ = client.cancel().await;
     f.finish(&["db"]).await;
 }
+
+/// Calls `tool` with a `delay_ms` argument: the fake takes that long.
+async fn call_slow(client: &Client, tool: &str, delay_ms: u64) -> Result<String, String> {
+    let mut args = serde_json::Map::new();
+    args.insert("delay_ms".into(), delay_ms.into());
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args))
+        .await
+        .map_err(|e| match e {
+            rmcp::ServiceError::McpError(ErrorData { message, .. }) => message.to_string(),
+            other => other.to_string(),
+        })?;
+    let json = serde_json::to_value(&result).unwrap();
+    Ok(json["content"][0]["text"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn a_call_that_times_out_leaves_the_next_call_a_fresh_server() {
+    let f = simple(options(10_000, 1500, 5000));
+    let client = connect(&f.proxy).await;
+    call(&client, "db__read").await.unwrap();
+    let first = f.pids("db")[0];
+
+    // A call that will time out, and, while it waits, one that finishes
+    // after the timeout but within its own.
+    let stuck = {
+        let c = connect(&f.proxy).await;
+        tokio::spawn(async move { call_slow(&c, "db__query", 10_000).await })
+    };
+    let end = Instant::now() + Duration::from_secs(5);
+    while calls_begun(&f, "db") < 2 {
+        assert!(
+            Instant::now() < end,
+            "the slow call never reached the server"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let in_flight = {
+        let c = connect(&f.proxy).await;
+        tokio::spawn(async move { call_slow(&c, "db__read", 1100).await })
+    };
+
+    let error = stuck.await.unwrap().unwrap_err();
+    assert!(error.starts_with("db: no answer within"), "{error}");
+    // The call still running on the old server is not cut short.
+    assert!(in_flight.await.unwrap().unwrap().starts_with("read:"));
+    // The next call starts a new server; the old one goes away.
+    call(&client, "db__read").await.unwrap();
+    let pids = f.pids("db");
+    assert_eq!(pids.len(), 2, "{pids:?}");
+    assert!(gone(first).await, "the timed-out server was not stopped");
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}

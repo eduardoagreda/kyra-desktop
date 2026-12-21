@@ -22,21 +22,34 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 /// How a connector's server is reached.
 pub(crate) trait Connect: Send + Sync + 'static {
     /// Opens a new session with the server. Errors already name the connector.
-    fn open(&self) -> BoxFuture<'_, Result<RunningService<RoleClient, ()>, ErrorData>>;
-
-    /// What a call answers when the server refused its credentials, after
-    /// whatever the connector does about it.
-    fn refused(&self) -> ErrorData;
+    fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>>;
 }
 
+/// The credentials one session sent, if it sent any.
+pub(crate) trait Credentials: Send + Sync {
+    /// The server refused these credentials: drops them if they are still
+    /// the stored ones, and says what the call answers.
+    fn forget_refused(&self) -> ErrorData;
+}
+
+/// One open session with a connector's server.
+pub(crate) struct Session {
+    pub(crate) service: RunningService<RoleClient, ()>,
+    /// `None` for a session that sends no credentials (a local server): an
+    /// authorization error from it is passed on as the server's own error.
+    pub(crate) credentials: Option<Box<dyn Credentials>>,
+}
+
+/// A session in use. Every call holds it, so a session that is discarded
+/// while other calls still run on it lives until the last of them ends.
 struct Running {
-    service: RunningService<RoleClient, ()>,
+    session: Session,
     generation: u64,
 }
 
 #[derive(Default)]
 struct State {
-    running: Option<Running>,
+    running: Option<Arc<Running>>,
     next_generation: u64,
     /// The last failed start and the number of the attempt it ended.
     last_failure: Option<(u64, ErrorData)>,
@@ -62,6 +75,12 @@ struct Inner {
 /// Keeps the server in use while it lives.
 struct InUse(Arc<Inner>);
 
+/// What one call holds while it runs.
+struct Lease {
+    running: Arc<Running>,
+    _in_use: InUse,
+}
+
 impl InUse {
     fn new(inner: &Arc<Inner>) -> Self {
         inner.activity().in_flight += 1;
@@ -81,9 +100,39 @@ impl Drop for InUse {
 enum Failure {
     /// The server went away during the attempt.
     Died,
-    /// The server refused the credentials.
-    Refused,
+    /// The server refused the session's credentials; what the call answers.
+    Refused(ErrorData),
+    /// The server did not answer in time.
+    TimedOut(ErrorData),
     Other(ErrorData),
+}
+
+impl Failure {
+    /// Whether the session is of no more use after this failure.
+    fn ends_session(&self) -> bool {
+        !matches!(self, Failure::Other(_))
+    }
+}
+
+/// How a failed request is told: an authorization error is a refusal only
+/// for a session that sent credentials; anything the server said is passed
+/// on, prefixed with the connector's name.
+fn classify(name: &str, e: ServiceError, credentials: Option<&dyn Credentials>) -> Failure {
+    if e.is_authorization_required() {
+        if let Some(credentials) = credentials {
+            return Failure::Refused(credentials.forget_refused());
+        }
+    }
+    match e {
+        ServiceError::McpError(mut e) => {
+            e.message = format!("{name}: {}", e.message).into();
+            Failure::Other(e)
+        }
+        ServiceError::TransportClosed
+        | ServiceError::TransportSend(_)
+        | ServiceError::Cancelled { .. } => Failure::Died,
+        other => Failure::Other(ErrorData::internal_error(format!("{name}: {other}"), None)),
+    }
 }
 
 pub(crate) struct Upstream {
@@ -102,14 +151,12 @@ impl Inner {
     /// The running server's peer, started if needed, with a claim that keeps
     /// it running. The claim is made under the state lock, so the idle
     /// watcher cannot stop the server in between.
-    async fn acquire(self: &Arc<Self>) -> Result<(rmcp::Peer<RoleClient>, u64, InUse), ErrorData> {
+    async fn acquire(self: &Arc<Self>) -> Result<Lease, ErrorData> {
         let seen = self.attempts.load(Ordering::SeqCst);
         let mut state = self.state.lock().await;
-        if state
-            .running
-            .as_ref()
-            .is_some_and(|r| r.service.is_closed() || r.service.is_transport_closed())
-        {
+        if state.running.as_ref().is_some_and(|r| {
+            r.session.service.is_closed() || r.session.service.is_transport_closed()
+        }) {
             state.running = None;
         }
         if state.running.is_none() {
@@ -122,8 +169,8 @@ impl Inner {
             }
             let started = self.connect.open().await;
             let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-            let service = match started {
-                Ok(service) => service,
+            let session = match started {
+                Ok(session) => session,
                 Err(error) => {
                     state.last_failure = Some((attempt, error.clone()));
                     return Err(error);
@@ -131,19 +178,18 @@ impl Inner {
             };
             state.next_generation += 1;
             let generation = state.next_generation;
-            state.running = Some(Running {
-                service,
+            state.running = Some(Arc::new(Running {
+                session,
                 generation,
-            });
+            }));
             self.activity().last_used = Instant::now();
             tokio::spawn(watch(Arc::downgrade(self), generation));
         }
         let running = state.running.as_ref().expect("just started");
-        Ok((
-            running.service.peer().clone(),
-            running.generation,
-            InUse::new(self),
-        ))
+        Ok(Lease {
+            running: Arc::clone(running),
+            _in_use: InUse::new(self),
+        })
     }
 
     /// Forgets generation `generation` if it is still the one running.
@@ -156,23 +202,8 @@ impl Inner {
         {
             let running = state.running.take();
             drop(state);
-            stop(running).await;
-        }
-    }
-
-    fn failure(&self, e: ServiceError) -> Failure {
-        if e.is_authorization_required() {
-            return Failure::Refused;
-        }
-        match e {
-            ServiceError::McpError(mut e) => {
-                e.message = format!("{}: {}", self.name, e.message).into();
-                Failure::Other(e)
-            }
-            ServiceError::TransportClosed
-            | ServiceError::TransportSend(_)
-            | ServiceError::Cancelled { .. } => Failure::Died,
-            other => Failure::Other(self.error(other)),
+            // Closing may take a while; the caller does not wait for it.
+            tokio::spawn(stop(running));
         }
     }
 
@@ -180,56 +211,44 @@ impl Inner {
     fn answer(&self, failure: Failure) -> ErrorData {
         match failure {
             Failure::Died => self.error("the server stopped during the call"),
-            Failure::Refused => self.connect.refused(),
-            Failure::Other(e) => e,
+            Failure::Refused(e) | Failure::TimedOut(e) | Failure::Other(e) => e,
         }
     }
 
-    async fn attempt_call(
+    /// Runs one request on the running session. A session that died, was
+    /// refused or did not answer in time is discarded, so the next request
+    /// opens a new one; calls still running on it are left to finish.
+    async fn attempt<T, F>(
         self_: &Arc<Self>,
-        request: CallToolRequestParams,
-    ) -> Result<CallToolResult, Failure> {
-        let (peer, generation, _in_use) = self_.acquire().await.map_err(Failure::Other)?;
+        request: impl FnOnce(rmcp::Peer<RoleClient>) -> F,
+    ) -> Result<T, Failure>
+    where
+        F: std::future::Future<Output = Result<T, ServiceError>>,
+    {
+        let lease = self_.acquire().await.map_err(Failure::Other)?;
+        let generation = lease.running.generation;
+        let peer = lease.running.session.service.peer().clone();
         let timeout = self_.options.call_timeout;
-        let outcome = tokio::time::timeout(timeout, peer.call_tool(request)).await;
-        match outcome {
-            Err(_) => Err(Failure::Other(
-                self_.error(format!("no answer within {timeout:?}")),
-            )),
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(e)) => {
-                let failure = self_.failure(e);
-                if matches!(failure, Failure::Died | Failure::Refused) {
-                    self_.discard(generation).await;
-                }
-                Err(failure)
-            }
+        let failure = match tokio::time::timeout(timeout, request(peer)).await {
+            Ok(Ok(answer)) => return Ok(answer),
+            Err(_) => Failure::TimedOut(self_.error(format!("no answer within {timeout:?}"))),
+            Ok(Err(e)) => classify(&self_.name, e, lease.running.session.credentials.as_deref()),
+        };
+        if failure.ends_session() {
+            drop(lease);
+            self_.discard(generation).await;
         }
-    }
-
-    async fn attempt_list(self_: &Arc<Self>) -> Result<Vec<Tool>, Failure> {
-        let (peer, generation, _in_use) = self_.acquire().await.map_err(Failure::Other)?;
-        let timeout = self_.options.call_timeout;
-        match tokio::time::timeout(timeout, peer.list_all_tools()).await {
-            Err(_) => Err(Failure::Other(
-                self_.error(format!("no answer within {timeout:?}")),
-            )),
-            Ok(Ok(tools)) => Ok(tools),
-            Ok(Err(e)) => {
-                let failure = self_.failure(e);
-                if matches!(failure, Failure::Died | Failure::Refused) {
-                    self_.discard(generation).await;
-                }
-                Err(failure)
-            }
-        }
+        Err(failure)
     }
 }
 
-async fn stop(running: Option<Running>) {
-    if let Some(mut running) = running {
+/// Closes a session no call uses any more. One that calls still use is only
+/// let go: the last of them drops it, which closes it (a local server is
+/// killed then).
+async fn stop(running: Option<Arc<Running>>) {
+    if let Some(Ok(mut running)) = running.map(Arc::try_unwrap) {
         // Dropping the service kills the child if it does not leave in time.
-        let _ = tokio::time::timeout(STOP_GRACE, running.service.close()).await;
+        let _ = tokio::time::timeout(STOP_GRACE, running.session.service.close()).await;
     }
 }
 
@@ -304,9 +323,15 @@ impl Upstream {
         retry: bool,
     ) -> Result<CallToolResult, ErrorData> {
         let inner = &self.inner;
-        let mut outcome = Inner::attempt_call(inner, request.clone()).await;
+        let call = |request: CallToolRequestParams| {
+            Inner::attempt(
+                inner,
+                move |peer| async move { peer.call_tool(request).await },
+            )
+        };
+        let mut outcome = call(request.clone()).await;
         if retry && matches!(outcome, Err(Failure::Died)) {
-            outcome = Inner::attempt_call(inner, request).await;
+            outcome = call(request).await;
         }
         outcome.map_err(|f| inner.answer(f))
     }
@@ -314,11 +339,166 @@ impl Upstream {
     /// The server's tools, which are also stored for later listings.
     pub(crate) async fn list(&self) -> Result<Vec<Tool>, ErrorData> {
         let inner = &self.inner;
-        let tools = Inner::attempt_list(inner)
+        let tools = Inner::attempt(inner, |peer| async move { peer.list_all_tools().await })
             .await
             .map_err(|f| inner.answer(f))?;
         catalog::store(&inner.dir, &inner.name, &tools)
             .map_err(|e| inner.error(format!("the tool list could not be stored: {e}")))?;
         Ok(tools)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::model::{
+        CallToolResponse, ContentBlock, ListToolsResult, PaginatedRequestParams,
+        ServerCapabilities, ServerConfig,
+    };
+    use rmcp::service::RequestContext;
+    use rmcp::transport::auth::AuthError;
+    use rmcp::transport::DynamicTransportError;
+    use rmcp::{RoleServer, ServerHandler, ServiceExt};
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    struct Forget(Arc<AtomicUsize>);
+
+    impl Credentials for Forget {
+        fn forget_refused(&self) -> ErrorData {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ErrorData::invalid_request("x: sign in first", None)
+        }
+    }
+
+    fn auth_required() -> ServiceError {
+        ServiceError::TransportSend(DynamicTransportError::from_parts(
+            "test",
+            std::any::TypeId::of::<()>(),
+            Box::new(AuthError::AuthorizationRequired),
+        ))
+    }
+
+    #[test]
+    fn an_authorization_error_is_a_refusal_only_for_a_session_with_credentials() {
+        let forgotten = Arc::new(AtomicUsize::new(0));
+        let creds = Forget(Arc::clone(&forgotten));
+        match classify("x", auth_required(), Some(&creds)) {
+            Failure::Refused(e) => assert_eq!(e.message, "x: sign in first"),
+            _ => panic!("not a refusal"),
+        }
+        assert_eq!(forgotten.load(Ordering::SeqCst), 1);
+        // Without credentials nothing is forgotten and nothing is refused.
+        assert!(matches!(
+            classify("x", auth_required(), None),
+            Failure::Died
+        ));
+        assert_eq!(forgotten.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_servers_own_error_is_passed_on_with_the_connector_name() {
+        let creds = Forget(Arc::new(AtomicUsize::new(0)));
+        for credentials in [None, Some(&creds as &dyn Credentials)] {
+            let e = ServiceError::McpError(ErrorData::invalid_params("bad id", None));
+            match classify("db", e, credentials) {
+                Failure::Other(e) => assert_eq!(e.message, "db: bad id"),
+                _ => panic!("not passed on"),
+            }
+        }
+        assert!(matches!(
+            classify("db", ServiceError::TransportClosed, None),
+            Failure::Died
+        ));
+        assert!(matches!(
+            classify("db", auth_required(), Some(&creds)),
+            Failure::Refused(_)
+        ));
+    }
+
+    /// An in-process server whose `call_tool` waits `delay_ms` milliseconds.
+    struct Slow;
+
+    impl ServerHandler for Slow {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        }
+
+        async fn list_tools(
+            &self,
+            _request: Option<PaginatedRequestParams>,
+            _context: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, ErrorData> {
+            Ok(ListToolsResult::with_all_items(vec![]))
+        }
+
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            _context: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            let ms = request
+                .arguments
+                .as_ref()
+                .and_then(|a| a.get("delay_ms"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(CallToolResult::success(vec![ContentBlock::text("done")]).into())
+        }
+    }
+
+    /// Opens sessions to in-process servers, counting them.
+    struct InProcess(Arc<AtomicUsize>);
+
+    impl Connect for InProcess {
+        fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                let (server_io, client_io) = tokio::io::duplex(65536);
+                tokio::spawn(async move {
+                    if let Ok(service) = Slow.serve(server_io).await {
+                        let _ = service.waiting().await;
+                    }
+                });
+                let service = ().serve(client_io).await.unwrap();
+                Ok(Session {
+                    service,
+                    credentials: None,
+                })
+            })
+        }
+    }
+
+    fn request(delay_ms: u64) -> CallToolRequestParams {
+        let mut args = serde_json::Map::new();
+        args.insert("delay_ms".into(), delay_ms.into());
+        CallToolRequestParams::new("t").with_arguments(args)
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_session_is_discarded_and_the_next_call_opens_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let options = ProxyOptions {
+            call_timeout: Duration::from_millis(300),
+            ..ProxyOptions::default()
+        };
+        let upstream = Upstream::new(
+            "x",
+            Box::new(InProcess(Arc::clone(&opened))),
+            dir.path().to_path_buf(),
+            options,
+        );
+        upstream.call(request(0), false).await.unwrap();
+        upstream.call(request(0), false).await.unwrap();
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        let error = upstream.call(request(2000), false).await.unwrap_err();
+        assert!(
+            error.message.starts_with("x: no answer within"),
+            "{error:?}"
+        );
+        upstream.call(request(0), false).await.unwrap();
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
     }
 }
