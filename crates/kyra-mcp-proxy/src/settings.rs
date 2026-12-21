@@ -337,6 +337,29 @@ pub fn save(dir: &Path, secrets: &dyn Secrets, settings: &Settings) -> Result<()
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn saving_never_writes_through_a_symlink_at_the_temporary_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        // Planted at the exact name the save tries first.
+        let planted = dir.path().join(format!("{FILE_NAME}.tmp-planted"));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        crate::atomic::test_hook::force(&["planted", "fresh"]);
+        let secrets = crate::host::MemorySecrets::new();
+        save(dir.path(), &secrets, &Settings::default()).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(std::fs::symlink_metadata(&planted)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(matches!(
+            load(dir.path(), &secrets).unwrap(),
+            Loaded::Read(_)
+        ));
+    }
+
     /// A file with a valid signature over `settings`, whatever they hold.
     fn signed_file(dir: &Path, secrets: &dyn Secrets, settings: &Settings) {
         let mut key = [0u8; 32];

@@ -3,7 +3,10 @@
 //! prints a line that is not JSON before speaking (`only`: prints it and
 //! exits without speaking at all); `FAKE_HANG=1` never answers
 //! `initialize`; `FAKE_STARTS` names a file that gets one line per start (`start <pid>`);
-//! `FAKE_DELAY_MS` makes every tool call take that long.
+//! `FAKE_DELAY_MS` makes every tool call take that long, and a `delay_ms`
+//! argument makes that one call take that long. Each call that begins adds
+//! `call <pid>` to the `FAKE_STARTS` file. `FAKE_STDERR` is printed to
+//! stderr at start (`\n` separates lines; `$FAKE_TOKEN` is replaced by its value).
 
 use std::io::Write;
 use std::sync::Arc;
@@ -49,10 +52,26 @@ impl ServerHandler for Fake {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(ms) = std::env::var("FAKE_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-        {
+        if let Ok(path) = std::env::var("FAKE_STARTS") {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(file, "call {}", std::process::id());
+            }
+        }
+        let asked = request
+            .arguments
+            .as_ref()
+            .and_then(|a| a.get("delay_ms"))
+            .and_then(|v| v.as_u64());
+        let delay = asked.or_else(|| {
+            std::env::var("FAKE_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+        });
+        if let Some(ms) = delay {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
         let text = if request.name == "whoami" {
@@ -74,6 +93,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .append(true)
             .open(path)?;
         writeln!(file, "start {}", std::process::id())?;
+    }
+    if let Ok(text) = std::env::var("FAKE_STDERR") {
+        let token = std::env::var("FAKE_TOKEN").unwrap_or_default();
+        for line in text.replace("$FAKE_TOKEN", &token).split("\\n") {
+            eprintln!("{line}");
+        }
     }
     match std::env::var("FAKE_NOISE").as_deref() {
         Ok("1") => println!("this line is not JSON"),
