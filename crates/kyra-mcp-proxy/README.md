@@ -17,11 +17,58 @@ A program embeds the crate by building a `Host`:
 - `name_limit`: the longest qualified tool name the host's client accepts.
 - `app_name`: the name shown in "Open {app_name} to approve this."
 
+## Pairing
+
+Only programs the person allowed use the proxy. A client connects with a
+`ClientIdentity`: its name and the `Proof` of who it is.
+
+- `Proof::Host` is the host itself and needs no pairing.
+- A program in the settings' `paired` list with the same proof passes,
+  whatever name it gives: a program that only copies a paired one's name
+  does not.
+- Any other program, on its connection's first `list_tools` or
+  `call_tool`, waits for `Approver::pairing`, asked once per connection:
+  - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
+    A pairing that cannot be saved lets that connection through and is
+    among `Proxy::problems` as `(program name, reason)`; the next connection
+    asks again, and a pairing saved then clears the problem.
+  - `Refuse`: the connection lists no tools, and its calls answer
+    "<name> is not paired with {app_name}."
+  - `Unavailable`: the same, answering "Open {app_name} to pair <name>."
+
+An unsigned program (`Proof::Unsigned`) is paired by its path and file
+hash: once the file changes it is asked again, and allowing it replaces the
+pairing of the old file.
+
+## Managing connectors
+
+Only the host app changes the settings, when the person asks; no MCP tool
+does. Each change is saved in the signed settings file before it is used,
+one at a time:
+
+- `Proxy::settings()` returns a copy of the settings in use.
+- `Proxy::add(connector, secrets)` adds a connector and stores each
+  `(name, value)` secret under `connector/<name>/<secret>`: a local
+  connector's secret variables, or a remote one's `header`. A connector
+  that is not valid or not new, or a secret it does not use, stores
+  nothing. A connector usable without signing in has its tools listed once;
+  a listing that fails is among `Proxy::problems`.
+- `Proxy::remove(name)` deletes the connector, every secret it may hold
+  (secret variables, a header, OAuth credentials), its stored tool list and
+  its problems, and stops its server once no call uses it. Once the
+  settings are saved, every step is tried, the secrets first, and the error
+  names every step that failed, never a secret's value.
+- `Proxy::set_mode(name, mode)` sets which tools are offered.
+- `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
+  again.
+- `Proxy::unpair(proof)` forgets a paired program: its connections, open
+  ones included, ask to pair again.
+
 ## Approvals
 
 A call reaches its connector's server only through the gate:
 
-1. A program that is not paired gets an error.
+1. A program that is not paired gets the error its pairing answered.
 2. One of the host's `extra` tools goes to `Extra::call`.
 3. A tool that is unknown, or that the connector's mode does not offer,
    answers "<name> is not available".

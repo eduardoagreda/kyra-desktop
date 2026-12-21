@@ -345,6 +345,13 @@ impl Upstream {
         outcome.map_err(|f| inner.answer(f))
     }
 
+    /// Closes the session now, used or not; calls still running keep it
+    /// until they end. The next call opens a new one.
+    pub(crate) async fn close(&self) {
+        let running = self.inner.state.lock().await.running.take();
+        stop(running).await;
+    }
+
     /// The server's tools, which are also stored for later listings.
     pub(crate) async fn list(&self) -> Result<Vec<Tool>, ErrorData> {
         let inner = &self.inner;

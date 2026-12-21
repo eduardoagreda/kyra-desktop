@@ -2,6 +2,7 @@
 //! stored tool lists; calls go to the connector's server.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -13,12 +14,14 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
 use crate::catalog;
-use crate::gate::{can_mark, listed_name, offered, qualified, reads, split};
-use crate::host::{ClientIdentity, Decision, Host, Proof, ToolApproval};
+use crate::gate::{can_mark, listed_name, offered, qualified, reads, split, Mode};
+use crate::host::{secret_key, ClientIdentity, Decision, Host, Proof, Secrets, ToolApproval};
 use crate::local;
 use crate::preview::{preview, PREVIEW_CHARS};
 use crate::remote;
-use crate::settings::{self, Kind, Loaded, RemoteAuth, Settings, SettingsError};
+use crate::settings::{
+    self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
+};
 use crate::upstream::Upstream;
 
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +50,8 @@ pub enum ProxyError {
     NoSuchConnector(String),
     /// Something about one connector, its message starting with its name.
     Connector(String),
+    /// The settings could not be saved, and why.
+    Saving(String),
 }
 
 impl std::fmt::Display for ProxyError {
@@ -54,7 +59,7 @@ impl std::fmt::Display for ProxyError {
         match self {
             Self::Settings(e) => e.fmt(f),
             Self::NoSuchConnector(name) => write!(f, "there is no connector named \"{name}\""),
-            Self::Connector(m) => f.write_str(m),
+            Self::Connector(m) | Self::Saving(m) => f.write_str(m),
         }
     }
 }
@@ -84,6 +89,9 @@ pub struct Proxy {
     /// while `settings` stays free for listings and calls. Every change of
     /// the settings takes it.
     saving: tokio::sync::Mutex<()>,
+    /// Held by adding and removing connectors, across their secrets' work
+    /// as well as the change of the settings.
+    managing: tokio::sync::Mutex<()>,
     /// One per connector, made on first use and shared by every client.
     upstreams: Mutex<HashMap<String, Arc<Upstream>>>,
     /// Remote connectors that cannot be used until signed in or out again.
@@ -94,6 +102,10 @@ pub struct Proxy {
     start_failures: local::StartFailures,
     /// Connectors whose last read-only mark could not be saved, and why.
     mark_failures: Mutex<HashMap<String, String>>,
+    /// Programs, by name, whose last pairing could not be saved, and why.
+    pairing_failures: Mutex<HashMap<String, String>>,
+    /// Counts unpairings, so a connection allowed before one asks again.
+    unpairs: AtomicU64,
 }
 
 struct Listing {
@@ -115,13 +127,21 @@ impl Proxy {
             options,
             settings: Mutex::new(settings),
             saving: tokio::sync::Mutex::new(()),
+            managing: tokio::sync::Mutex::new(()),
             upstreams: Mutex::new(HashMap::new()),
             faults: remote::Faults::default(),
             unlisted: Mutex::new(HashMap::new()),
             start_failures: local::StartFailures::default(),
             mark_failures: Mutex::new(HashMap::new()),
+            pairing_failures: Mutex::new(HashMap::new()),
+            unpairs: AtomicU64::new(0),
         };
         Ok((Arc::new(proxy), loaded))
+    }
+
+    /// A copy of the settings in use.
+    pub fn settings(&self) -> Settings {
+        self.locked().clone()
     }
 
     pub fn options(&self) -> &ProxyOptions {
@@ -132,12 +152,14 @@ impl Proxy {
         ProxyClient {
             proxy: Arc::clone(self),
             who,
+            pairing: tokio::sync::Mutex::new(None),
         }
     }
 
     /// What the person should know about, as `(connector, reason)`: tools
     /// left out, lists that could not be read, starts that failed, marks
-    /// that could not be saved.
+    /// that could not be saved. A pairing that could not be saved is told
+    /// as `(program name, reason)`.
     pub fn problems(&self) -> Vec<(String, String)> {
         let mut problems = self.listing().problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
@@ -146,6 +168,12 @@ impl Proxy {
         problems.extend(self.start_failures());
         let marks = self.mark_failures.lock().unwrap_or_else(|e| e.into_inner());
         problems.extend(marks.iter().map(|(c, why)| (c.clone(), why.clone())));
+        drop(marks);
+        let pairings = self
+            .pairing_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        problems.extend(pairings.iter().map(|(p, why)| (p.clone(), why.clone())));
         problems
     }
 
@@ -180,7 +208,7 @@ impl Proxy {
             .remove(connector);
     }
 
-    fn settings(&self) -> MutexGuard<'_, Settings> {
+    fn locked(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -191,7 +219,7 @@ impl Proxy {
             return Some(Arc::clone(upstream));
         }
         let kind = self
-            .settings()
+            .locked()
             .connectors
             .iter()
             .find(|c| c.name == name)?
@@ -290,6 +318,171 @@ impl Proxy {
         Ok(())
     }
 
+    /// Adds a connector and stores its secrets, each `(name, value)` under
+    /// [`secret_key`]: a local connector's secret variables, or a remote
+    /// one's `header`. Nothing is stored unless the connector is valid and
+    /// new and every secret is one it uses. Its tools are then listed once,
+    /// if it can be used without signing in; a listing that fails does not
+    /// undo the add and is among [`Proxy::problems`].
+    pub async fn add(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+    ) -> Result<(), ProxyError> {
+        let name = connector.name.clone();
+        let managing = self.managing.lock().await;
+        let uses = secret_names(&connector.kind);
+        self.locked().clone().add(connector.clone())?;
+        if let Some((unknown, _)) = secrets.iter().find(|(s, _)| !uses.contains(s)) {
+            return Err(ProxyError::Connector(format!(
+                "{name}: {unknown} is not one of its secrets"
+            )));
+        }
+        // Whatever an earlier connector by this name left behind.
+        self.forget(&name)
+            .await
+            .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        let store = Arc::clone(&self.host.secrets);
+        let owner = name.clone();
+        let stored = tokio::task::spawn_blocking(move || {
+            for (secret, value) in &secrets {
+                store.put(&secret_key(&owner, secret), value).map_err(|e| {
+                    // The store's message should hold no value; one that
+                    // does is not repeated.
+                    let e = e.to_string();
+                    if secrets
+                        .iter()
+                        .any(|(_, v)| !v.is_empty() && e.contains(v.as_str()))
+                    {
+                        format!("the secret {secret} could not be stored")
+                    } else {
+                        format!("the secret {secret} could not be stored: {e}")
+                    }
+                })?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
+        let added = match stored {
+            Ok(()) => {
+                self.change(|s| s.add(connector).map(|()| true).map_err(|e| e.to_string()))
+                    .await
+            }
+            Err(why) => Err(why),
+        };
+        if let Err(why) = added {
+            // Nothing of a connector that was not added is kept.
+            let (store, keys) = (Arc::clone(&self.host.secrets), uses_keys(&name, &uses));
+            let _ = tokio::task::spawn_blocking(move || {
+                for key in keys {
+                    let _ = store.delete(&key);
+                }
+            })
+            .await;
+            return Err(ProxyError::Connector(format!("{name}: {why}")));
+        }
+        drop(managing);
+        if self.state(&name) == ConnectorState::Ready {
+            if let Err(e) = self.refresh_tools(&name).await {
+                self.unlisted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(
+                        name,
+                        format!("its tool list could not be read: {}", e.message),
+                    );
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes a connector with every secret it may hold (secret variables,
+    /// a header, OAuth credentials), its stored tool list and its problems;
+    /// its server stops once no call uses it.
+    pub async fn remove(&self, name: &str) -> Result<(), ProxyError> {
+        let _managing = self.managing.lock().await;
+        let removed = self
+            .locked()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| ProxyError::NoSuchConnector(name.to_string()))?;
+        let changed = self.change(|s| Ok(s.remove(name).is_some())).await;
+        // Only `add` and `remove` change which connectors there are, and
+        // `managing` is held: still there means the settings were not saved.
+        if let Err(why) = &changed {
+            if self.locked().get(name).is_some() {
+                return Err(ProxyError::Connector(format!("{name}: {why}")));
+            }
+        }
+        // Saved: every step of the cleanup is tried, the secrets first, and
+        // every failure is told.
+        let store = Arc::clone(&self.host.secrets);
+        let deleted = tokio::task::spawn_blocking(move || delete_secrets(store.as_ref(), &removed))
+            .await
+            .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
+        let failures: Vec<String> = [deleted, changed]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(ProxyError::Connector(format!(
+                "{name}: {}",
+                failures.join("; ")
+            )))
+        }
+    }
+
+    /// Sets which of a connector's tools are offered.
+    pub async fn set_mode(&self, name: &str, mode: Mode) -> Result<(), ProxyError> {
+        self.change_connector(name, |c| std::mem::replace(&mut c.mode, mode) != mode)
+            .await
+    }
+
+    /// Takes the person's read-only mark off a tool: its calls ask again.
+    pub async fn unmark(&self, name: &str, tool: &str) -> Result<(), ProxyError> {
+        self.change_connector(name, |c| c.marks.remove(tool)).await
+    }
+
+    /// Forgets the program paired by `who`. Its connections, open ones
+    /// included, ask to pair again.
+    pub async fn unpair(&self, who: &Proof) -> Result<(), ProxyError> {
+        self.change(|s| {
+            let before = s.paired.len();
+            s.paired.retain(|p| p.proof != *who);
+            Ok(s.paired.len() != before)
+        })
+        .await
+        .map_err(ProxyError::Saving)?;
+        self.unpairs.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Changes connector `name` with `edit`, which answers whether it
+    /// changed anything.
+    async fn change_connector(
+        &self,
+        name: &str,
+        edit: impl FnOnce(&mut Connector) -> bool,
+    ) -> Result<(), ProxyError> {
+        let mut missing = false;
+        self.change(|s| match s.get_mut(name) {
+            Some(c) => Ok(edit(c)),
+            None => {
+                missing = true;
+                Ok(false)
+            }
+        })
+        .await
+        .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        if missing {
+            return Err(ProxyError::NoSuchConnector(name.to_string()));
+        }
+        Ok(())
+    }
+
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
         match self.kind(connector) {
@@ -312,7 +505,7 @@ impl Proxy {
     }
 
     fn kind(&self, connector: &str) -> Result<Kind, ProxyError> {
-        self.settings()
+        self.locked()
             .get(connector)
             .map(|c| c.kind.clone())
             .ok_or_else(|| ProxyError::NoSuchConnector(connector.to_string()))
@@ -335,36 +528,82 @@ impl Proxy {
         }
     }
 
-    /// Marks `tool` of `connector` as read only and saves the settings. The
-    /// mark is kept only once the file holds it, so memory matches the file;
-    /// the save runs on a blocking thread with the settings free meanwhile.
-    async fn mark(&self, connector: &str, tool: &str) -> Result<(), String> {
+    /// The one way to change the settings: `edit` changes a copy, which is
+    /// saved and only then becomes the settings, so memory always matches the
+    /// file. Changes run one at a time, so none is lost to another; the save
+    /// runs on a blocking thread while the settings stay readable. `edit`
+    /// answers whether it changed anything; nothing is saved when it did not.
+    /// A connector the change drops, or changes the kind of, is forgotten;
+    /// a failure to forget it is an error after the settings were saved.
+    pub(crate) async fn change(
+        &self,
+        edit: impl FnOnce(&mut Settings) -> Result<bool, String>,
+    ) -> Result<(), String> {
         let _saving = self.saving.lock().await;
-        let gone = || format!("{connector} is no longer a connector");
-        let mut next = self.settings().clone();
-        let Some(c) = next.get_mut(connector) else {
-            return Err(gone());
-        };
-        if !c.marks.insert(tool.to_string()) {
+        let mut next = self.locked().clone();
+        if !edit(&mut next)? {
             return Ok(());
         }
+        let saved = next.clone();
         let (dir, secrets) = (self.host.dir.clone(), Arc::clone(&self.host.secrets));
-        tokio::task::spawn_blocking(move || settings::save(&dir, secrets.as_ref(), &next))
+        tokio::task::spawn_blocking(move || settings::save(&dir, secrets.as_ref(), &saved))
             .await
             .map_err(|_| "the save stopped".to_string())?
             .map_err(|e| e.to_string())?;
-        // Nothing else changed the settings meanwhile: changes take `saving`.
-        let mut settings = self.settings();
-        let c = settings.get_mut(connector).ok_or_else(gone)?;
-        c.marks.insert(tool.to_string());
-        Ok(())
+        let before = std::mem::replace(&mut *self.locked(), next.clone());
+        let mut failures = Vec::new();
+        for old in &before.connectors {
+            if next.get(&old.name).map(|c| &c.kind) != Some(&old.kind) {
+                if let Err(why) = self.forget(&old.name).await {
+                    failures.push(why);
+                }
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            // Saved all the same: only the cleanup failed.
+            Err(failures.join("; "))
+        }
+    }
+
+    /// Forgets everything kept about `connector` besides its settings and
+    /// secrets: its problems, its stored tool list, and its connection, whose
+    /// server stops once no call uses it.
+    async fn forget(&self, connector: &str) -> Result<(), String> {
+        self.settle(connector);
+        for records in [&*self.start_failures, &self.mark_failures] {
+            records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(connector);
+        }
+        let upstream = self
+            .upstreams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        if let Some(upstream) = upstream {
+            upstream.close().await;
+        }
+        catalog::remove(&self.host.dir, connector)
+            .map_err(|e| format!("its stored tool list could not be deleted: {e}"))
+    }
+
+    /// Marks `tool` of `connector` as read only and saves the settings.
+    async fn mark(&self, connector: &str, tool: &str) -> Result<(), String> {
+        self.change(|settings| match settings.get_mut(connector) {
+            Some(c) => Ok(c.marks.insert(tool.to_string())),
+            None => Err(format!("{connector} is no longer a connector")),
+        })
+        .await
     }
 
     /// Marks a tool the person allowed as read only. A mark that cannot be
     /// saved is shown to the app and only means the next call asks again.
     async fn mark_allowed(&self, connector: &str, tool: &str) -> bool {
         let marked = self.mark(connector, tool).await;
-        let still_there = self.settings().get(connector).is_some();
+        let still_there = self.locked().get(connector).is_some();
         let mut failures = self.mark_failures.lock().unwrap_or_else(|e| e.into_inner());
         match marked {
             Ok(()) => {
@@ -423,8 +662,35 @@ impl Proxy {
         }
     }
 
+    /// The host itself, or a program paired by the same proof: a program
+    /// that only copies a paired one's name does not pass.
     fn is_paired(&self, who: &ClientIdentity) -> bool {
-        who.proof == Proof::Host || self.settings().paired.contains(who)
+        who.proof == Proof::Host || self.locked().paired.iter().any(|p| p.proof == who.proof)
+    }
+
+    /// Remembers `who` as paired. An unsigned program's earlier pairing by
+    /// the same path, for a file that has since changed, is replaced.
+    /// A pairing that cannot be saved is shown to the app until a later
+    /// pairing of the same program is saved.
+    async fn pair(&self, who: &ClientIdentity) {
+        let paired = self
+            .change(|s| {
+                s.paired.retain(|p| !same_program(&p.proof, &who.proof));
+                s.paired.push(who.clone());
+                Ok(true)
+            })
+            .await;
+        let mut failures = self
+            .pairing_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match paired {
+            Ok(()) => failures.remove(&who.name),
+            Err(why) => failures.insert(
+                who.name.clone(),
+                format!("the pairing of {} could not be saved: {why}", who.name),
+            ),
+        };
     }
 
     /// The host's tools unprefixed, then each connector's stored tools that
@@ -439,7 +705,7 @@ impl Proxy {
         let mut problems = Vec::new();
         // Copy what is needed out of the lock: the files are read without it.
         let connectors: Vec<_> = self
-            .settings()
+            .locked()
             .connectors
             .iter()
             .map(|c| (c.name.clone(), c.mode, c.marks.clone(), c.kind.clone()))
@@ -493,10 +759,111 @@ impl Proxy {
     }
 }
 
+/// The names of the secrets a connector of `kind` uses.
+fn secret_names(kind: &Kind) -> Vec<String> {
+    match kind {
+        Kind::Local { env, .. } => env
+            .iter()
+            .filter(|v| v.value == EnvValue::Secret)
+            .map(|v| v.name.clone())
+            .collect(),
+        Kind::Remote {
+            auth: RemoteAuth::Header { .. },
+            ..
+        } => vec!["header".to_string()],
+        Kind::Remote { .. } => Vec::new(),
+    }
+}
+
+fn uses_keys(connector: &str, names: &[String]) -> Vec<String> {
+    names.iter().map(|n| secret_key(connector, n)).collect()
+}
+
+/// Deletes every secret `c` may hold, trying each. The error names every
+/// secret that could not be deleted, never a value.
+fn delete_secrets(secrets: &dyn Secrets, c: &Connector) -> Result<(), String> {
+    let failures: Vec<String> = match &c.kind {
+        Kind::Local { .. } => secret_names(&c.kind)
+            .into_iter()
+            .filter_map(|name| {
+                let deleted = secrets.delete(&secret_key(&c.name, &name));
+                deleted
+                    .err()
+                    .map(|e| format!("the secret {name} could not be deleted: {e}"))
+            })
+            .collect(),
+        Kind::Remote { .. } => remote::forget_all(secrets, &c.name)
+            .err()
+            .map(|e| format!("its credentials could not be deleted: {e}"))
+            .into_iter()
+            .collect(),
+    };
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+/// Whether two proofs are the same program, an unsigned one by its path.
+fn same_program(a: &Proof, b: &Proof) -> bool {
+    match (a, b) {
+        (Proof::Unsigned { path: x, .. }, Proof::Unsigned { path: y, .. }) => x == y,
+        _ => a == b,
+    }
+}
+
+/// What a connection's program was answered when it asked to pair.
+enum Pairing {
+    /// Allowed, before the unpairing numbered here.
+    Allowed { unpairs: u64 },
+    /// Not allowed: the error its calls answer.
+    Refused(String),
+}
+
 /// One connected program's view of the proxy.
 pub struct ProxyClient {
     proxy: Arc<Proxy>,
     who: ClientIdentity,
+    /// Held while the person is asked, so a connection asks once.
+    pairing: tokio::sync::Mutex<Option<Pairing>>,
+}
+
+impl ProxyClient {
+    /// Lets a paired program through. Any other is asked about once per
+    /// connection; allowed, it is remembered in the settings. Refused, or
+    /// with nobody to ask, the error its calls answer.
+    async fn admit(&self) -> Result<(), String> {
+        let proxy = &self.proxy;
+        if proxy.is_paired(&self.who) {
+            return Ok(());
+        }
+        let mut pairing = self.pairing.lock().await;
+        let unpairs = proxy.unpairs.load(Ordering::SeqCst);
+        match &*pairing {
+            _ if proxy.is_paired(&self.who) => return Ok(()),
+            Some(Pairing::Refused(why)) => return Err(why.clone()),
+            Some(Pairing::Allowed { unpairs: then }) if *then == unpairs => return Ok(()),
+            _ => {}
+        }
+        let (name, app) = (&self.who.name, &proxy.host.app_name);
+        let answer = match proxy.host.approver.pairing(self.who.clone()).await {
+            Decision::Allow | Decision::AllowReadOnly => {
+                // A pairing that cannot be saved still lets this connection
+                // through and is shown to the app; the next one asks again.
+                proxy.pair(&self.who).await;
+                Pairing::Allowed { unpairs }
+            }
+            Decision::Refuse => Pairing::Refused(format!("{name} is not paired with {app}.")),
+            Decision::Unavailable => Pairing::Refused(format!("Open {app} to pair {name}.")),
+        };
+        let admitted = match &answer {
+            Pairing::Allowed { .. } => Ok(()),
+            Pairing::Refused(why) => Err(why.clone()),
+        };
+        *pairing = Some(answer);
+        admitted
+    }
 }
 
 impl ServerHandler for ProxyClient {
@@ -509,7 +876,7 @@ impl ServerHandler for ProxyClient {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = if self.proxy.is_paired(&self.who) {
+        let tools = if self.admit().await.is_ok() {
             self.proxy.listing().tools
         } else {
             Vec::new()
@@ -523,12 +890,9 @@ impl ServerHandler for ProxyClient {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let proxy = &self.proxy;
-        if !proxy.is_paired(&self.who) {
-            return Err(ErrorData::invalid_params(
-                format!("unknown tool {}", request.name),
-                None,
-            ));
-        }
+        self.admit()
+            .await
+            .map_err(|why| ErrorData::invalid_request(why, None))?;
         let name = request.name.to_string();
         // The host's own tools are listed unprefixed, ahead of the
         // connectors', so the same name reaches them here. They carry their
@@ -541,7 +905,7 @@ impl ServerHandler for ProxyClient {
         let not_available = || ErrorData::invalid_params(format!("{name} is not available"), None);
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let (mode, marks, kind) = proxy
-            .settings()
+            .locked()
             .connectors
             .iter()
             .find(|c| c.name == connector)
@@ -592,7 +956,7 @@ impl ServerHandler for ProxyClient {
                 .await?;
             // The person may have changed the connector while asked: the
             // call runs only if the listing still offers it.
-            let Some(marks) = proxy.settings().get(connector).and_then(|c| {
+            let Some(marks) = proxy.locked().get(connector).and_then(|c| {
                 let offered = listed_name(connector, &stored, c.mode, &c.marks, limit);
                 (offered.as_deref() == Some(&name)).then(|| c.marks.clone())
             }) else {
@@ -627,9 +991,15 @@ mod tests {
     impl Approver for Meanwhile {
         fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
             let proxy = self.proxy.get().expect("the proxy is set").clone();
-            (self.meanwhile)(&mut proxy.settings());
-            let answer = self.answer;
-            Box::pin(async move { answer })
+            let (meanwhile, answer) = (self.meanwhile, self.answer);
+            Box::pin(async move {
+                let changed = proxy.change(|settings| {
+                    meanwhile(settings);
+                    Ok(true)
+                });
+                changed.await.expect("the change is saved");
+                answer
+            })
         }
         fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
             Box::pin(async { Decision::Unavailable })
@@ -730,8 +1100,30 @@ mod tests {
     async fn marking_a_tool_of_a_connector_that_is_gone_is_an_error() {
         let (_dir, proxy) = proxy_with(|_| {}, Decision::Allow);
         assert!(proxy.mark("db", "query").await.is_ok());
-        proxy.settings().remove("db");
+        let removed = proxy.change(|settings| Ok(settings.remove("db").is_some()));
+        removed.await.unwrap();
         let error = proxy.mark("db", "query").await.unwrap_err();
         assert!(error.contains("no longer"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_change_made_while_a_mark_is_saved_reaches_the_file_too() {
+        let (dir, proxy) = proxy_with(|_| {}, Decision::Allow);
+        let mode = proxy.change(|settings| {
+            settings.get_mut("db").unwrap().mode = Mode::ReadOnly;
+            Ok(true)
+        });
+        let (marked, moded) = tokio::join!(proxy.mark("db", "query"), mode);
+        marked.unwrap();
+        moded.unwrap();
+        let loaded = settings::load(dir.path(), proxy.host.secrets.as_ref()).unwrap();
+        let settings::Loaded::Read(saved) = loaded else {
+            panic!("the saved settings are read back");
+        };
+        let file = saved.get("db").unwrap().clone();
+        assert_eq!(file.mode, Mode::ReadOnly);
+        assert!(file.marks.contains("query"));
+        let memory = proxy.settings().get("db").unwrap().clone();
+        assert_eq!((memory.mode, memory.marks), (file.mode, file.marks));
     }
 }
