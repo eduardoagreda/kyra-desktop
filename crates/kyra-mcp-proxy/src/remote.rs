@@ -315,9 +315,13 @@ struct Remote {
     app_name: String,
     options: ProxyOptions,
     faults: Faults,
+    /// Set once the connector is forgotten: work still running then
+    /// records no fault.
+    retired: Arc<AtomicBool>,
 }
 
-/// The shared connection to a remote connector's server.
+/// The shared connection to a remote connector's server. Once `retired`
+/// is set, it no longer records in `faults`.
 pub(crate) fn upstream(
     name: &str,
     url: Url,
@@ -325,6 +329,7 @@ pub(crate) fn upstream(
     host: &Host,
     options: ProxyOptions,
     faults: Faults,
+    retired: Arc<AtomicBool>,
 ) -> Upstream {
     let remote = Remote {
         name: name.to_string(),
@@ -334,6 +339,7 @@ pub(crate) fn upstream(
         app_name: host.app_name.clone(),
         options,
         faults,
+        retired,
     };
     Upstream::new(name, Box::new(remote), host.dir.clone(), options)
 }
@@ -485,11 +491,10 @@ fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
             Ok(()) => remote.sign_in_first(),
             Err(e) => {
                 let why = format!("the refused credentials could not be removed: {e}");
-                remote
-                    .faults
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(remote.name.clone(), why.clone());
+                let mut faults = remote.faults.lock().unwrap_or_else(|e| e.into_inner());
+                if !remote.retired.load(Ordering::SeqCst) {
+                    faults.insert(remote.name.clone(), why.clone());
+                }
                 remote.error(why)
             }
         }

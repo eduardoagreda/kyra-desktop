@@ -51,13 +51,17 @@ one at a time:
   `(name, value)` secret under `connector/<name>/<secret>`: a local
   connector's secret variables, or a remote one's `header`. A connector
   that is not valid or not new, or a secret it does not use, stores
-  nothing. A connector usable without signing in has its tools listed once;
-  a listing that fails is among `Proxy::problems`.
+  nothing. Whatever an earlier connector by the same name left in the
+  secrets is deleted first: a secret given no value is not set, and an
+  OAuth connector needs signing in. A connector usable without signing in
+  has its tools listed once; a listing that fails is among
+  `Proxy::problems`, and one the connector was removed during keeps nothing.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
   (secret variables, a header, OAuth credentials), its stored tool list and
-  its problems, and stops its server once no call uses it. Once the
-  settings are saved, every step is tried, the secrets first, and the error
-  names every step that failed, never a secret's value.
+  its problems, and stops its server once no call uses it. An error means
+  the connector was not removed, or, once the removal was saved, that a
+  secret could not be deleted (named, never its value); a stored tool list
+  that could not be deleted is among `Proxy::problems`.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
 - `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
   again.

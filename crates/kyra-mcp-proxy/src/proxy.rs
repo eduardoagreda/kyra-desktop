@@ -2,7 +2,7 @@
 //! stored tool lists; calls go to the connector's server.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -93,7 +93,7 @@ pub struct Proxy {
     /// as well as the change of the settings.
     managing: tokio::sync::Mutex<()>,
     /// One per connector, made on first use and shared by every client.
-    upstreams: Mutex<HashMap<String, Arc<Upstream>>>,
+    upstreams: Mutex<HashMap<String, Shared>>,
     /// Remote connectors that cannot be used until signed in or out again.
     faults: remote::Faults,
     /// Connectors whose tools could not be listed after a sign-in.
@@ -102,10 +102,20 @@ pub struct Proxy {
     start_failures: local::StartFailures,
     /// Connectors whose last read-only mark could not be saved, and why.
     mark_failures: Mutex<HashMap<String, String>>,
+    /// Connectors whose leftovers could not be cleared once their removal
+    /// or change was saved, and why.
+    leftovers: Mutex<HashMap<String, String>>,
     /// Programs, by name, whose last pairing could not be saved, and why.
     pairing_failures: Mutex<HashMap<String, String>>,
     /// Counts unpairings, so a connection allowed before one asks again.
     unpairs: AtomicU64,
+}
+
+/// A connector's shared connection, and the flag that, once set, keeps
+/// work it still runs from recording anything.
+struct Shared {
+    upstream: Arc<Upstream>,
+    retired: Arc<AtomicBool>,
 }
 
 struct Listing {
@@ -133,6 +143,7 @@ impl Proxy {
             unlisted: Mutex::new(HashMap::new()),
             start_failures: local::StartFailures::default(),
             mark_failures: Mutex::new(HashMap::new()),
+            leftovers: Mutex::new(HashMap::new()),
             pairing_failures: Mutex::new(HashMap::new()),
             unpairs: AtomicU64::new(0),
         };
@@ -158,7 +169,8 @@ impl Proxy {
 
     /// What the person should know about, as `(connector, reason)`: tools
     /// left out, lists that could not be read, starts that failed, marks
-    /// that could not be saved. A pairing that could not be saved is told
+    /// that could not be saved, leftovers of a removed connector that
+    /// could not be deleted. A pairing that could not be saved is told
     /// as `(program name, reason)`.
     pub fn problems(&self) -> Vec<(String, String)> {
         let mut problems = self.listing().problems;
@@ -166,9 +178,10 @@ impl Proxy {
         problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
         drop(unlisted);
         problems.extend(self.start_failures());
-        let marks = self.mark_failures.lock().unwrap_or_else(|e| e.into_inner());
-        problems.extend(marks.iter().map(|(c, why)| (c.clone(), why.clone())));
-        drop(marks);
+        for records in [&self.mark_failures, &self.leftovers] {
+            let records = records.lock().unwrap_or_else(|e| e.into_inner());
+            problems.extend(records.iter().map(|(c, why)| (c.clone(), why.clone())));
+        }
         let pairings = self
             .pairing_failures
             .lock()
@@ -215,8 +228,8 @@ impl Proxy {
     /// The shared connection to connector `name`'s server.
     fn upstream(&self, name: &str) -> Option<Arc<Upstream>> {
         let mut upstreams = self.upstreams.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(upstream) = upstreams.get(name) {
-            return Some(Arc::clone(upstream));
+        if let Some(shared) = upstreams.get(name) {
+            return Some(Arc::clone(&shared.upstream));
         }
         let kind = self
             .locked()
@@ -225,6 +238,7 @@ impl Proxy {
             .find(|c| c.name == name)?
             .kind
             .clone();
+        let retired = Arc::new(AtomicBool::new(false));
         let upstream = match kind {
             Kind::Local { command, args, env } => local::upstream(
                 name,
@@ -234,6 +248,7 @@ impl Proxy {
                 &self.host,
                 self.options,
                 Arc::clone(&self.start_failures),
+                Arc::clone(&retired),
             ),
             Kind::Remote { url, auth } => remote::upstream(
                 name,
@@ -242,10 +257,15 @@ impl Proxy {
                 &self.host,
                 self.options,
                 Arc::clone(&self.faults),
+                Arc::clone(&retired),
             ),
         };
         let upstream = Arc::new(upstream);
-        upstreams.insert(name.to_string(), Arc::clone(&upstream));
+        let shared = Shared {
+            upstream: Arc::clone(&upstream),
+            retired,
+        };
+        upstreams.insert(name.to_string(), shared);
         Some(upstream)
     }
 
@@ -321,7 +341,9 @@ impl Proxy {
     /// Adds a connector and stores its secrets, each `(name, value)` under
     /// [`secret_key`]: a local connector's secret variables, or a remote
     /// one's `header`. Nothing is stored unless the connector is valid and
-    /// new and every secret is one it uses. Its tools are then listed once,
+    /// new and every secret is one it uses. Whatever an earlier connector by
+    /// its name left in the secrets is deleted first, so a secret given no
+    /// value is not set and an OAuth connector needs signing in. Its tools are then listed once,
     /// if it can be used without signing in; a listing that fails does not
     /// undo the add and is among [`Proxy::problems`].
     pub async fn add(
@@ -344,7 +366,17 @@ impl Proxy {
             .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
         let store = Arc::clone(&self.host.secrets);
         let owner = name.clone();
+        let earlier = uses_keys(&name, &uses);
         let stored = tokio::task::spawn_blocking(move || {
+            // An earlier connector's secrets are never inherited: those this
+            // one reads, and a remote one's header and sign-in.
+            for key in &earlier {
+                store
+                    .delete(key)
+                    .map_err(|e| format!("an earlier secret could not be deleted: {e}"))?;
+            }
+            remote::forget_all(store.as_ref(), &owner)
+                .map_err(|e| format!("an earlier secret could not be deleted: {e}"))?;
             for (secret, value) in &secrets {
                 store.put(&secret_key(&owner, secret), value).map_err(|e| {
                     // The store's message should hold no value; one that
@@ -364,6 +396,7 @@ impl Proxy {
         })
         .await
         .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
+        let kind = connector.kind.clone();
         let added = match stored {
             Ok(()) => {
                 self.change(|s| s.add(connector).map(|()| true).map_err(|e| e.to_string()))
@@ -384,22 +417,40 @@ impl Proxy {
         }
         drop(managing);
         if self.state(&name) == ConnectorState::Ready {
-            if let Err(e) = self.refresh_tools(&name).await {
-                self.unlisted
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(
-                        name,
-                        format!("its tool list could not be read: {}", e.message),
-                    );
-            }
+            self.list_once(&name, &kind).await;
         }
         Ok(())
     }
 
+    /// Lists a connector's tools once, just after it was added. A listing
+    /// that fails is among [`Proxy::problems`]. What it found is kept only
+    /// if the connector is still the one added, checked while nothing can
+    /// remove it.
+    async fn list_once(&self, name: &str, kind: &Kind) {
+        let Some(upstream) = self.upstream(name) else {
+            return;
+        };
+        let tools = upstream.tools().await;
+        let _managing = self.managing.lock().await;
+        if self.locked().get(name).map(|c| &c.kind) != Some(kind) {
+            return;
+        }
+        if let Err(e) = tools.and_then(|tools| upstream.store(&tools)) {
+            self.unlisted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    name.to_string(),
+                    format!("its tool list could not be read: {}", e.message),
+                );
+        }
+    }
+
     /// Removes a connector with every secret it may hold (secret variables,
     /// a header, OAuth credentials), its stored tool list and its problems;
-    /// its server stops once no call uses it.
+    /// its server stops once no call uses it. Once the removal is saved, a
+    /// secret that cannot be deleted is the error; a stored tool list that
+    /// cannot be is among [`Proxy::problems`].
     pub async fn remove(&self, name: &str) -> Result<(), ProxyError> {
         let _managing = self.managing.lock().await;
         let removed = self
@@ -407,32 +458,16 @@ impl Proxy {
             .get(name)
             .cloned()
             .ok_or_else(|| ProxyError::NoSuchConnector(name.to_string()))?;
-        let changed = self.change(|s| Ok(s.remove(name).is_some())).await;
-        // Only `add` and `remove` change which connectors there are, and
-        // `managing` is held: still there means the settings were not saved.
-        if let Err(why) = &changed {
-            if self.locked().get(name).is_some() {
-                return Err(ProxyError::Connector(format!("{name}: {why}")));
-            }
-        }
-        // Saved: every step of the cleanup is tried, the secrets first, and
-        // every failure is told.
-        let store = Arc::clone(&self.host.secrets);
-        let deleted = tokio::task::spawn_blocking(move || delete_secrets(store.as_ref(), &removed))
+        self.change(|s| Ok(s.remove(name).is_some()))
             .await
-            .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
-        let failures: Vec<String> = [deleted, changed]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(ProxyError::Connector(format!(
-                "{name}: {}",
-                failures.join("; ")
-            )))
-        }
+            .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        // Saved: the secrets are deleted whatever else failed; what could
+        // not be is the error, never a value.
+        let store = Arc::clone(&self.host.secrets);
+        tokio::task::spawn_blocking(move || delete_secrets(store.as_ref(), &removed))
+            .await
+            .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
+            .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))
     }
 
     /// Sets which of a connector's tools are offered.
@@ -511,10 +546,13 @@ impl Proxy {
             .ok_or_else(|| ProxyError::NoSuchConnector(connector.to_string()))
     }
 
-    /// Drops the shared connection to `connector`; the next use opens a new one.
-    fn forget_upstream(&self, connector: &str) {
+    /// Drops the shared connection to `connector`, which records nothing
+    /// from then on; the next use opens a new one.
+    fn forget_upstream(&self, connector: &str) -> Option<Arc<Upstream>> {
         let mut upstreams = self.upstreams.lock().unwrap_or_else(|e| e.into_inner());
-        upstreams.remove(connector);
+        let shared = upstreams.remove(connector)?;
+        shared.retired.store(true, Ordering::SeqCst);
+        Some(shared.upstream)
     }
 
     /// The values of `connector`'s secrets, for masking an approval's
@@ -543,8 +581,9 @@ impl Proxy {
     /// file. Changes run one at a time, so none is lost to another; the save
     /// runs on a blocking thread while the settings stay readable. `edit`
     /// answers whether it changed anything; nothing is saved when it did not.
-    /// A connector the change drops, or changes the kind of, is forgotten;
-    /// a failure to forget it is an error after the settings were saved.
+    /// An error means nothing changed. A connector the change drops, or
+    /// changes the kind of, is forgotten; what of it cannot be is among
+    /// [`Proxy::problems`], since the change itself was made.
     pub(crate) async fn change(
         &self,
         edit: impl FnOnce(&mut Settings) -> Result<bool, String>,
@@ -561,38 +600,31 @@ impl Proxy {
             .map_err(|_| "the save stopped".to_string())?
             .map_err(|e| e.to_string())?;
         let before = std::mem::replace(&mut *self.locked(), next.clone());
-        let mut failures = Vec::new();
         for old in &before.connectors {
             if next.get(&old.name).map(|c| &c.kind) != Some(&old.kind) {
                 if let Err(why) = self.forget(&old.name).await {
-                    failures.push(why);
+                    self.leftovers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(old.name.clone(), why);
                 }
             }
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            // Saved all the same: only the cleanup failed.
-            Err(failures.join("; "))
-        }
+        Ok(())
     }
 
     /// Forgets everything kept about `connector` besides its settings and
     /// secrets: its problems, its stored tool list, and its connection, whose
-    /// server stops once no call uses it.
+    /// server stops once no call uses it and records nothing more.
     async fn forget(&self, connector: &str) -> Result<(), String> {
+        let upstream = self.forget_upstream(connector);
         self.settle(connector);
-        for records in [&*self.start_failures, &self.mark_failures] {
+        for records in [&*self.start_failures, &self.mark_failures, &self.leftovers] {
             records
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(connector);
         }
-        let upstream = self
-            .upstreams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(connector);
         if let Some(upstream) = upstream {
             upstream.close().await;
         }
