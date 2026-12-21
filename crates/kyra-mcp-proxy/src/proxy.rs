@@ -335,29 +335,37 @@ impl Proxy {
         }
     }
 
-    /// Marks `tool` of `connector` as read only and saves the settings. The
-    /// mark is kept only once the file holds it, so memory matches the file;
-    /// the save runs on a blocking thread with the settings free meanwhile.
-    async fn mark(&self, connector: &str, tool: &str) -> Result<(), String> {
+    /// The one way to change the settings: `edit` changes a copy, which is
+    /// saved and only then becomes the settings, so memory always matches the
+    /// file. Changes run one at a time, so none is lost to another; the save
+    /// runs on a blocking thread while the settings stay readable. `edit`
+    /// answers whether it changed anything; nothing is saved when it did not.
+    pub(crate) async fn change(
+        &self,
+        edit: impl FnOnce(&mut Settings) -> Result<bool, String>,
+    ) -> Result<(), String> {
         let _saving = self.saving.lock().await;
-        let gone = || format!("{connector} is no longer a connector");
         let mut next = self.settings().clone();
-        let Some(c) = next.get_mut(connector) else {
-            return Err(gone());
-        };
-        if !c.marks.insert(tool.to_string()) {
+        if !edit(&mut next)? {
             return Ok(());
         }
+        let saved = next.clone();
         let (dir, secrets) = (self.host.dir.clone(), Arc::clone(&self.host.secrets));
-        tokio::task::spawn_blocking(move || settings::save(&dir, secrets.as_ref(), &next))
+        tokio::task::spawn_blocking(move || settings::save(&dir, secrets.as_ref(), &saved))
             .await
             .map_err(|_| "the save stopped".to_string())?
             .map_err(|e| e.to_string())?;
-        // Nothing else changed the settings meanwhile: changes take `saving`.
-        let mut settings = self.settings();
-        let c = settings.get_mut(connector).ok_or_else(gone)?;
-        c.marks.insert(tool.to_string());
+        *self.settings() = next;
         Ok(())
+    }
+
+    /// Marks `tool` of `connector` as read only and saves the settings.
+    async fn mark(&self, connector: &str, tool: &str) -> Result<(), String> {
+        self.change(|settings| match settings.get_mut(connector) {
+            Some(c) => Ok(c.marks.insert(tool.to_string())),
+            None => Err(format!("{connector} is no longer a connector")),
+        })
+        .await
     }
 
     /// Marks a tool the person allowed as read only. A mark that cannot be
@@ -627,9 +635,15 @@ mod tests {
     impl Approver for Meanwhile {
         fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
             let proxy = self.proxy.get().expect("the proxy is set").clone();
-            (self.meanwhile)(&mut proxy.settings());
-            let answer = self.answer;
-            Box::pin(async move { answer })
+            let (meanwhile, answer) = (self.meanwhile, self.answer);
+            Box::pin(async move {
+                let changed = proxy.change(|settings| {
+                    meanwhile(settings);
+                    Ok(true)
+                });
+                changed.await.expect("the change is saved");
+                answer
+            })
         }
         fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
             Box::pin(async { Decision::Unavailable })
@@ -730,8 +744,30 @@ mod tests {
     async fn marking_a_tool_of_a_connector_that_is_gone_is_an_error() {
         let (_dir, proxy) = proxy_with(|_| {}, Decision::Allow);
         assert!(proxy.mark("db", "query").await.is_ok());
-        proxy.settings().remove("db");
+        let removed = proxy.change(|settings| Ok(settings.remove("db").is_some()));
+        removed.await.unwrap();
         let error = proxy.mark("db", "query").await.unwrap_err();
         assert!(error.contains("no longer"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_change_made_while_a_mark_is_saved_reaches_the_file_too() {
+        let (dir, proxy) = proxy_with(|_| {}, Decision::Allow);
+        let mode = proxy.change(|settings| {
+            settings.get_mut("db").unwrap().mode = Mode::ReadOnly;
+            Ok(true)
+        });
+        let (marked, moded) = tokio::join!(proxy.mark("db", "query"), mode);
+        marked.unwrap();
+        moded.unwrap();
+        let loaded = settings::load(dir.path(), proxy.host.secrets.as_ref()).unwrap();
+        let settings::Loaded::Read(saved) = loaded else {
+            panic!("the saved settings are read back");
+        };
+        let file = saved.get("db").unwrap().clone();
+        assert_eq!(file.mode, Mode::ReadOnly);
+        assert!(file.marks.contains("query"));
+        let memory = proxy.settings().get("db").unwrap().clone();
+        assert_eq!((memory.mode, memory.marks), (file.mode, file.marks));
     }
 }
