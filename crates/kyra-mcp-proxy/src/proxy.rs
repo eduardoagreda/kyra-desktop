@@ -518,14 +518,24 @@ impl Proxy {
     }
 
     /// The values of `connector`'s secrets, for masking an approval's
-    /// preview. The error names what failed, never a value.
-    fn secret_values(&self, connector: &str, kind: &Kind) -> Result<Vec<String>, String> {
-        let secrets = self.host.secrets.as_ref();
-        match kind {
-            Kind::Local { env, .. } => local::secret_values(connector, env, secrets),
-            Kind::Remote { auth, .. } => remote::secret_values(secrets, connector, auth)
-                .map_err(|e| format!("the secret store failed: {e}")),
-        }
+    /// preview, read on a blocking thread: a store such as a keychain may
+    /// take its time. The error names what failed, never a value.
+    async fn secret_values(&self, connector: &str, kind: &Kind) -> Result<Vec<String>, String> {
+        let (secrets, connector, kind) = (
+            Arc::clone(&self.host.secrets),
+            connector.to_string(),
+            kind.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let secrets = secrets.as_ref();
+            match &kind {
+                Kind::Local { env, .. } => local::secret_values(&connector, env, secrets),
+                Kind::Remote { auth, .. } => remote::secret_values(secrets, &connector, auth)
+                    .map_err(|e| format!("the secret store failed: {e}")),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
     }
 
     /// The one way to change the settings: `edit` changes a copy, which is
@@ -635,6 +645,7 @@ impl Proxy {
     ) -> Result<bool, ErrorData> {
         let secrets = self
             .secret_values(connector, kind)
+            .await
             .map_err(|why| ErrorData::internal_error(format!("{connector}: {why}"), None))?;
         let empty = rmcp::model::JsonObject::new();
         let markable = can_mark(stored);
@@ -1066,6 +1077,82 @@ mod tests {
             rmcp::ServiceError::McpError(e) => e.message.to_string(),
             other => other.to_string(),
         }
+    }
+
+    /// Secrets whose reads of connectors' secrets wait until released,
+    /// or 2 s at most.
+    #[derive(Default)]
+    struct SlowGet {
+        inner: MemorySecrets,
+        entered: std::sync::atomic::AtomicBool,
+        released: std::sync::atomic::AtomicBool,
+        timed_out: std::sync::atomic::AtomicBool,
+    }
+
+    impl Secrets for SlowGet {
+        fn get(&self, key: &str) -> Result<Option<String>, crate::host::SecretError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if key.starts_with("connector/") {
+                self.entered.store(true, SeqCst);
+                let end = std::time::Instant::now() + Duration::from_secs(2);
+                while !self.released.load(SeqCst) {
+                    if std::time::Instant::now() > end {
+                        self.timed_out.store(true, SeqCst);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            self.inner.get(key)
+        }
+        fn put(&self, key: &str, value: &str) -> Result<(), crate::host::SecretError> {
+            self.inner.put(key, value)
+        }
+        fn delete(&self, key: &str) -> Result<(), crate::host::SecretError> {
+            self.inner.delete(key)
+        }
+    }
+
+    /// On a runtime of one thread: had the approval read the secrets there,
+    /// nothing else could run until the store answered.
+    #[tokio::test]
+    async fn an_approval_reads_the_secrets_off_the_async_threads() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (dir, proxy) = proxy_with(|_| {}, Decision::Refuse);
+        let secrets = Arc::new(SlowGet::default());
+        let mut settings = proxy.settings();
+        if let Kind::Local { env, .. } = &mut settings.get_mut("db").unwrap().kind {
+            env.push(crate::settings::EnvVar {
+                name: "TOKEN".into(),
+                value: EnvValue::Secret,
+            });
+        }
+        settings::save(dir.path(), secrets.as_ref(), &settings).unwrap();
+        let host = Host {
+            secrets: Arc::clone(&secrets) as Arc<dyn Secrets>,
+            approver: Arc::new(Meanwhile {
+                proxy: Arc::new(OnceLock::from(Arc::clone(&proxy))),
+                meanwhile: |_| {},
+                answer: Decision::Refuse,
+            }),
+            browser: Arc::new(|_| Ok(())),
+            dir: dir.path().to_path_buf(),
+            extra: None,
+            name_limit: 48,
+            app_name: "Test".into(),
+        };
+        let (slow, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+        let calling = tokio::spawn(async move { call(&slow, "db__query").await });
+        while !secrets.entered.load(SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        secrets.released.store(true, SeqCst);
+        let answer = calling.await.unwrap();
+        assert!(
+            !secrets.timed_out.load(SeqCst),
+            "the store was read in line"
+        );
+        assert_eq!(answer, "The person did not allow db__query.");
     }
 
     #[tokio::test]

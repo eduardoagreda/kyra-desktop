@@ -11,39 +11,31 @@ pub const MASK: &str = "••••";
 /// How many characters of the arguments an approval shows.
 pub const PREVIEW_CHARS: usize = 600;
 
-/// A secret shorter than this is too likely to occur by chance inside other
-/// text, so it is masked only where it is a whole value or line.
-const SHORTEST_SUBSTRING_SECRET: usize = 4;
-
 /// Replaces secrets with [`MASK`]: the approval preview and a local
-/// server's error output both mask through it.
+/// server's error output both mask through it. Every secret is masked
+/// wherever it occurs, however short: a short one may mask more than it
+/// needs to, never less.
 pub(crate) struct Masker {
-    /// Masked wherever they occur; where occurrences overlap, all of them
-    /// become one mask, so one secret holding another is masked whole.
-    long: Vec<String>,
-    /// Masked only where they are the whole text.
-    short: Vec<String>,
+    /// Where occurrences overlap, all of them become one mask, so one
+    /// secret holding another is masked whole.
+    secrets: Vec<String>,
 }
 
 impl Masker {
     pub(crate) fn new(secrets: &[String]) -> Self {
-        let (long, short) = secrets
-            .iter()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .partition(|s| s.chars().count() >= SHORTEST_SUBSTRING_SECRET);
-        Self { long, short }
+        let secrets = secrets.iter().filter(|s| !s.is_empty()).cloned().collect();
+        Self { secrets }
     }
 
-    /// The longest secret masked inside other text, in bytes.
+    /// The longest secret, in bytes.
     pub(crate) fn longest(&self) -> usize {
-        self.long.iter().map(String::len).max().unwrap_or(0)
+        self.secrets.iter().map(String::len).max().unwrap_or(0)
     }
 
     /// Where secrets occur in `text`, overlapping occurrences merged, in order.
     pub(crate) fn hits(&self, text: &str) -> Vec<Range<usize>> {
         let mut hits: Vec<Range<usize>> = Vec::new();
-        for secret in &self.long {
+        for secret in &self.secrets {
             let mut from = 0;
             while let Some(at) = text[from..].find(secret.as_str()) {
                 let start = from + at;
@@ -64,16 +56,8 @@ impl Masker {
         merged
     }
 
-    /// Whether `text` is all of a very short secret.
-    fn is_short_secret(&self, text: &str) -> bool {
-        self.short.iter().any(|s| s == text)
-    }
-
     /// `text` with every secret masked.
     pub(crate) fn text(&self, text: &str) -> String {
-        if self.is_short_secret(text) {
-            return MASK.to_string();
-        }
         masked(text, &self.hits(text))
     }
 
@@ -89,8 +73,9 @@ impl Masker {
             Value::String(s) => Value::String(self.text(s)),
             Value::Array(items) => Value::Array(items.iter().map(|v| self.value(v)).collect()),
             Value::Object(o) => Value::Object(self.object(o)),
-            Value::Number(n) if self.is_short_secret(&n.to_string()) => {
-                Value::String(MASK.to_string())
+            // A number holding a secret becomes text, so it can be masked.
+            Value::Number(n) if !self.hits(&n.to_string()).is_empty() => {
+                Value::String(self.text(&n.to_string()))
             }
             other => other.clone(),
         }
@@ -115,8 +100,7 @@ pub(crate) fn masked(text: &str, hits: &[Range<usize>]) -> String {
 ///
 /// A string equal to a secret becomes the mask; a secret inside a longer
 /// string or a key is masked there too, and the finished text is masked once
-/// more so a secret never shows in any form. A very short secret is masked
-/// only where it is a whole value.
+/// more so a secret never shows in any form, however short it is.
 pub fn preview(arguments: &JsonObject, secrets: &[String], max: usize) -> String {
     let masker = Masker::new(secrets);
     let masked = Value::Object(masker.object(arguments));
@@ -168,15 +152,20 @@ mod tests {
     }
 
     #[test]
-    fn a_very_short_secret_is_masked_only_where_it_is_the_whole_value() {
+    fn a_very_short_secret_is_masked_wherever_it_occurs() {
         let secrets = ["ab".to_string()];
-        let args = object(json!({"x": "ab", "y": "abc", "label": 12, "n": 7}));
+        let args = object(json!({"x": "ab", "y": "abc", "ab": 1}));
         let text = preview(&args, &secrets, 600);
+        assert!(!text.contains("ab"), "{text}");
         assert!(text.contains(r#""x": "••••""#), "{text}");
-        assert!(text.contains(r#""y": "abc""#), "{text}");
-        assert!(text.contains(r#""label": 12"#), "{text}");
-        let text = preview(&object(json!({"n": 12})), &["12".to_string()], 600);
+        assert!(text.contains(r#""y": "••••c""#), "{text}");
+        let text = preview(
+            &object(json!({"n": 12, "m": 3120})),
+            &["12".to_string()],
+            600,
+        );
         assert!(text.contains(r#""n": "••••""#), "{text}");
+        assert!(text.contains(r#""m": "3••••0""#), "{text}");
     }
 
     #[test]

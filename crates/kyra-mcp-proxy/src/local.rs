@@ -32,6 +32,8 @@ const WINDOW_BYTES: usize = 4 * TAIL_BYTES;
 const TAIL_WAIT: Duration = Duration::from_millis(500);
 /// How long the drain waits after a failed read before reading again.
 const READ_RETRY: Duration = Duration::from_millis(20);
+/// How many failed reads in a row end the drain: a second of them.
+const MAX_READ_ERRORS: usize = 50;
 /// What stands for a line too long to repeat.
 const LEFT_OUT: &str = "(a very long line was left out)";
 
@@ -121,18 +123,28 @@ impl Tail {
 }
 
 /// Reads a server's error output to its end, keeping only the tail. A
-/// failed read is tried again: the pipe is never closed while the server
-/// runs, so a server writing to it never meets a broken pipe.
+/// failed read is tried again, so a passing fault never closes the pipe
+/// under a server still writing to it; [`MAX_READ_ERRORS`] in a row end
+/// the drain, so a pipe that only fails is not read forever.
 async fn drain(mut from: impl AsyncRead + Unpin, tail: Arc<Mutex<Tail>>) {
     let mut chunk = [0u8; 4096];
+    let mut failed = 0;
     loop {
         match from.read(&mut chunk).await {
             Ok(0) => break,
-            Ok(n) => tail
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(&chunk[..n]),
-            Err(_) => tokio::time::sleep(READ_RETRY).await,
+            Ok(n) => {
+                failed = 0;
+                tail.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(&chunk[..n]);
+            }
+            Err(_) => {
+                failed += 1;
+                if failed == MAX_READ_ERRORS {
+                    break;
+                }
+                tokio::time::sleep(READ_RETRY).await;
+            }
         }
     }
 }
@@ -182,6 +194,15 @@ pub(crate) fn upstream(
     Upstream::new(name, Box::new(local), host.dir.clone(), options)
 }
 
+/// The value of a local connector's secret variable `var`, if set. The
+/// error names the variable, never a value. Starting a server and masking
+/// a preview both read secrets through it.
+fn secret(secrets: &dyn Secrets, connector: &str, var: &str) -> Result<Option<String>, String> {
+    secrets
+        .get(&secret_key(connector, var))
+        .map_err(|e| format!("the secret {var} cannot be read: {e}"))
+}
+
 /// The values of a local connector's secret variables that are set, for
 /// masking. The error names the variable, never a value.
 pub(crate) fn secret_values(
@@ -191,11 +212,7 @@ pub(crate) fn secret_values(
 ) -> Result<Vec<String>, String> {
     let mut values = Vec::new();
     for var in env.iter().filter(|v| v.value == EnvValue::Secret) {
-        match secrets.get(&secret_key(connector, &var.name)) {
-            Ok(Some(v)) => values.push(v),
-            Ok(None) => {}
-            Err(e) => return Err(format!("the secret {} cannot be read: {e}", var.name)),
-        }
+        values.extend(secret(secrets, connector, &var.name)?);
     }
     Ok(values)
 }
@@ -218,7 +235,7 @@ impl Local {
         for var in &self.env {
             let value = match &var.value {
                 EnvValue::Plain(v) => v.clone(),
-                EnvValue::Secret => match self.secrets.get(&secret_key(&self.name, &var.name)) {
+                EnvValue::Secret => match secret(self.secrets.as_ref(), &self.name, &var.name) {
                     Ok(Some(v)) => {
                         secrets.push(v.clone());
                         v
@@ -226,11 +243,7 @@ impl Local {
                     Ok(None) => {
                         return Err(self.failed(format!("the secret {} is not set", var.name)))
                     }
-                    Err(e) => {
-                        return Err(
-                            self.failed(format!("the secret {} cannot be read: {e}", var.name))
-                        )
-                    }
+                    Err(why) => return Err(self.failed(why)),
                 },
             };
             env.retain(|(k, _)| k != &var.name);
@@ -388,11 +401,54 @@ mod tests {
         }
     }
 
+    /// A store that holds `A` and fails on `B`.
+    struct HalfBroken;
+
+    impl Secrets for HalfBroken {
+        fn get(&self, key: &str) -> Result<Option<String>, crate::host::SecretError> {
+            match key {
+                "connector/db/A" => Ok(Some("a-value".into())),
+                _ => Err(crate::host::SecretError("locked".into())),
+            }
+        }
+        fn put(&self, _: &str, _: &str) -> Result<(), crate::host::SecretError> {
+            unreachable!()
+        }
+        fn delete(&self, _: &str) -> Result<(), crate::host::SecretError> {
+            unreachable!()
+        }
+    }
+
     #[test]
-    fn a_very_short_secret_masks_only_a_line_that_is_all_of_it() {
+    fn masking_and_starting_read_the_secrets_the_same_way() {
+        let var = |name: &str| EnvVar {
+            name: name.into(),
+            value: EnvValue::Secret,
+        };
+        let local = |env: Vec<EnvVar>| Local {
+            name: "db".into(),
+            command: PathBuf::from("/nonexistent"),
+            args: vec![],
+            env,
+            secrets: Arc::new(HalfBroken),
+            options: ProxyOptions::default(),
+            failures: StartFailures::default(),
+        };
+        let ok = local(vec![var("A")]);
+        let (_, started) = ok.environment().ok().unwrap();
+        assert_eq!(secret_values("db", &ok.env, &HalfBroken).unwrap(), started);
+        let broken = local(vec![var("A"), var("B")]);
+        let Err(Failed { why, .. }) = broken.environment() else {
+            panic!("a store that fails fails the start");
+        };
+        assert_eq!(secret_values("db", &broken.env, &HalfBroken), Err(why));
+    }
+
+    #[test]
+    fn a_very_short_secret_is_masked_wherever_it_occurs() {
         let mut tail = Tail::new(vec!["ab".into()]);
         tail.push(b"ab\nabout\n");
-        assert_eq!(tail.text(), "••••\nabout");
+        assert_eq!(tail.text(), "••••\n••••out");
     }
 
     /// Reads `steps` in order: bytes, or an error.
@@ -417,6 +473,20 @@ mod tests {
                 None => Ok(()),
             })
         }
+    }
+
+    #[tokio::test]
+    async fn the_drain_stops_after_a_run_of_failed_reads() {
+        let reads = Arc::new(Mutex::new(0));
+        // Failures broken by a read that works start the count again.
+        let mut steps: std::collections::VecDeque<Result<Vec<u8>, ()>> =
+            std::iter::repeat_n(Err(()), MAX_READ_ERRORS - 1).collect();
+        steps.push_back(Ok(b"between\n".to_vec()));
+        steps.extend(std::iter::repeat_n(Err(()), 10 * MAX_READ_ERRORS));
+        let tail = Arc::new(Mutex::new(Tail::new(vec![])));
+        drain(Script(steps, Arc::clone(&reads)), Arc::clone(&tail)).await;
+        assert_eq!(*reads.lock().unwrap(), 2 * MAX_READ_ERRORS);
+        assert_eq!(tail.lock().unwrap().text(), "between");
     }
 
     #[tokio::test]
