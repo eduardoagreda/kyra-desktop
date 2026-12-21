@@ -3,6 +3,14 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.2.4
+
+### Base para conectar tus herramientas
+
+- Una pieza interna nueva, el proxy MCP, prepara a Kyra para ofrecer a tus agentes un solo lugar para llegar a tus
+  conectores MCP (programas locales y servicios remotos, con inicio de sesión), con tu aprobación en cada llamada que no
+  sea de solo lectura. Kyra todavía no lo usa, así que no cambia nada de lo que ves.
+
 ## 0.2.3
 
 ### Otros programas pueden abrir un carril
