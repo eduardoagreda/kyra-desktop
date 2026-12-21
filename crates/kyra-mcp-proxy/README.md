@@ -128,6 +128,10 @@ server refuses is refreshed once; refused again, the credentials are dropped
 and the connector needs a new sign-in. `Proxy::state` tells which, without
 contacting the server, and `Proxy::sign_out` forgets the credentials.
 
+Whichever way it signs in, a remote connector follows a redirect only
+within the origin it started from: a redirect to another origin fails with
+"<name>: the server redirected to another origin", and nothing is sent there.
+
 rmcp's `auth` feature does discovery, registration, the token exchange and
 refreshing. Two pieces are written in this crate (`src/remote.rs`): the
 credential store over the host's `Secrets`, and the loopback listener that
