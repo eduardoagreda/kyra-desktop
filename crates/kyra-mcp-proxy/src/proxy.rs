@@ -2,6 +2,7 @@
 //! stored tool lists; calls go to the connector's server.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -94,6 +95,8 @@ pub struct Proxy {
     start_failures: local::StartFailures,
     /// Connectors whose last read-only mark could not be saved, and why.
     mark_failures: Mutex<HashMap<String, String>>,
+    /// Counts unpairings, so a connection allowed before one asks again.
+    unpairs: AtomicU64,
 }
 
 struct Listing {
@@ -120,8 +123,14 @@ impl Proxy {
             unlisted: Mutex::new(HashMap::new()),
             start_failures: local::StartFailures::default(),
             mark_failures: Mutex::new(HashMap::new()),
+            unpairs: AtomicU64::new(0),
         };
         Ok((Arc::new(proxy), loaded))
+    }
+
+    /// A copy of the settings in use.
+    pub fn settings(&self) -> Settings {
+        self.locked().clone()
     }
 
     pub fn options(&self) -> &ProxyOptions {
@@ -132,6 +141,7 @@ impl Proxy {
         ProxyClient {
             proxy: Arc::clone(self),
             who,
+            pairing: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -180,7 +190,7 @@ impl Proxy {
             .remove(connector);
     }
 
-    fn settings(&self) -> MutexGuard<'_, Settings> {
+    fn locked(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -191,7 +201,7 @@ impl Proxy {
             return Some(Arc::clone(upstream));
         }
         let kind = self
-            .settings()
+            .locked()
             .connectors
             .iter()
             .find(|c| c.name == name)?
@@ -312,7 +322,7 @@ impl Proxy {
     }
 
     fn kind(&self, connector: &str) -> Result<Kind, ProxyError> {
-        self.settings()
+        self.locked()
             .get(connector)
             .map(|c| c.kind.clone())
             .ok_or_else(|| ProxyError::NoSuchConnector(connector.to_string()))
@@ -345,7 +355,7 @@ impl Proxy {
         edit: impl FnOnce(&mut Settings) -> Result<bool, String>,
     ) -> Result<(), String> {
         let _saving = self.saving.lock().await;
-        let mut next = self.settings().clone();
+        let mut next = self.locked().clone();
         if !edit(&mut next)? {
             return Ok(());
         }
@@ -355,7 +365,7 @@ impl Proxy {
             .await
             .map_err(|_| "the save stopped".to_string())?
             .map_err(|e| e.to_string())?;
-        *self.settings() = next;
+        *self.locked() = next;
         Ok(())
     }
 
@@ -372,7 +382,7 @@ impl Proxy {
     /// saved is shown to the app and only means the next call asks again.
     async fn mark_allowed(&self, connector: &str, tool: &str) -> bool {
         let marked = self.mark(connector, tool).await;
-        let still_there = self.settings().get(connector).is_some();
+        let still_there = self.locked().get(connector).is_some();
         let mut failures = self.mark_failures.lock().unwrap_or_else(|e| e.into_inner());
         match marked {
             Ok(()) => {
@@ -431,8 +441,21 @@ impl Proxy {
         }
     }
 
+    /// The host itself, or a program paired by the same proof: a program
+    /// that only copies a paired one's name does not pass.
     fn is_paired(&self, who: &ClientIdentity) -> bool {
-        who.proof == Proof::Host || self.settings().paired.contains(who)
+        who.proof == Proof::Host || self.locked().paired.iter().any(|p| p.proof == who.proof)
+    }
+
+    /// Remembers `who` as paired. An unsigned program's earlier pairing by
+    /// the same path, for a file that has since changed, is replaced.
+    async fn pair(&self, who: &ClientIdentity) -> Result<(), String> {
+        self.change(|s| {
+            s.paired.retain(|p| !same_program(&p.proof, &who.proof));
+            s.paired.push(who.clone());
+            Ok(true)
+        })
+        .await
     }
 
     /// The host's tools unprefixed, then each connector's stored tools that
@@ -447,7 +470,7 @@ impl Proxy {
         let mut problems = Vec::new();
         // Copy what is needed out of the lock: the files are read without it.
         let connectors: Vec<_> = self
-            .settings()
+            .locked()
             .connectors
             .iter()
             .map(|c| (c.name.clone(), c.mode, c.marks.clone(), c.kind.clone()))
@@ -501,10 +524,65 @@ impl Proxy {
     }
 }
 
+/// Whether two proofs are the same program, an unsigned one by its path.
+fn same_program(a: &Proof, b: &Proof) -> bool {
+    match (a, b) {
+        (Proof::Unsigned { path: x, .. }, Proof::Unsigned { path: y, .. }) => x == y,
+        _ => a == b,
+    }
+}
+
+/// What a connection's program was answered when it asked to pair.
+enum Pairing {
+    /// Allowed, before the unpairing numbered here.
+    Allowed { unpairs: u64 },
+    /// Not allowed: the error its calls answer.
+    Refused(String),
+}
+
 /// One connected program's view of the proxy.
 pub struct ProxyClient {
     proxy: Arc<Proxy>,
     who: ClientIdentity,
+    /// Held while the person is asked, so a connection asks once.
+    pairing: tokio::sync::Mutex<Option<Pairing>>,
+}
+
+impl ProxyClient {
+    /// Lets a paired program through. Any other is asked about once per
+    /// connection; allowed, it is remembered in the settings. Refused, or
+    /// with nobody to ask, the error its calls answer.
+    async fn admit(&self) -> Result<(), String> {
+        let proxy = &self.proxy;
+        if proxy.is_paired(&self.who) {
+            return Ok(());
+        }
+        let mut pairing = self.pairing.lock().await;
+        let unpairs = proxy.unpairs.load(Ordering::SeqCst);
+        match &*pairing {
+            _ if proxy.is_paired(&self.who) => return Ok(()),
+            Some(Pairing::Refused(why)) => return Err(why.clone()),
+            Some(Pairing::Allowed { unpairs: then }) if *then == unpairs => return Ok(()),
+            _ => {}
+        }
+        let (name, app) = (&self.who.name, &proxy.host.app_name);
+        let answer = match proxy.host.approver.pairing(self.who.clone()).await {
+            Decision::Allow | Decision::AllowReadOnly => {
+                // A pairing that cannot be saved still lets this connection
+                // through; the next one asks again.
+                let _ = proxy.pair(&self.who).await;
+                Pairing::Allowed { unpairs }
+            }
+            Decision::Refuse => Pairing::Refused(format!("{name} is not paired with {app}.")),
+            Decision::Unavailable => Pairing::Refused(format!("Open {app} to pair {name}.")),
+        };
+        let admitted = match &answer {
+            Pairing::Allowed { .. } => Ok(()),
+            Pairing::Refused(why) => Err(why.clone()),
+        };
+        *pairing = Some(answer);
+        admitted
+    }
 }
 
 impl ServerHandler for ProxyClient {
@@ -517,7 +595,7 @@ impl ServerHandler for ProxyClient {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = if self.proxy.is_paired(&self.who) {
+        let tools = if self.admit().await.is_ok() {
             self.proxy.listing().tools
         } else {
             Vec::new()
@@ -531,12 +609,9 @@ impl ServerHandler for ProxyClient {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let proxy = &self.proxy;
-        if !proxy.is_paired(&self.who) {
-            return Err(ErrorData::invalid_params(
-                format!("unknown tool {}", request.name),
-                None,
-            ));
-        }
+        self.admit()
+            .await
+            .map_err(|why| ErrorData::invalid_request(why, None))?;
         let name = request.name.to_string();
         // The host's own tools are listed unprefixed, ahead of the
         // connectors', so the same name reaches them here. They carry their
@@ -549,7 +624,7 @@ impl ServerHandler for ProxyClient {
         let not_available = || ErrorData::invalid_params(format!("{name} is not available"), None);
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let (mode, marks, kind) = proxy
-            .settings()
+            .locked()
             .connectors
             .iter()
             .find(|c| c.name == connector)
@@ -600,7 +675,7 @@ impl ServerHandler for ProxyClient {
                 .await?;
             // The person may have changed the connector while asked: the
             // call runs only if the listing still offers it.
-            let Some(marks) = proxy.settings().get(connector).and_then(|c| {
+            let Some(marks) = proxy.locked().get(connector).and_then(|c| {
                 let offered = listed_name(connector, &stored, c.mode, &c.marks, limit);
                 (offered.as_deref() == Some(&name)).then(|| c.marks.clone())
             }) else {
