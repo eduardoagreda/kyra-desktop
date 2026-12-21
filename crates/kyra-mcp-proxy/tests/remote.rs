@@ -17,11 +17,16 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use url::Url;
 
-/// Allows every call: these tests are about reaching servers, not the gate.
-struct AllowAll;
+/// Allows every call, keeping what it was asked: these tests are about
+/// reaching servers, not the gate.
+#[derive(Default)]
+struct AllowAll {
+    asks: Mutex<Vec<ToolApproval>>,
+}
 
 impl Approver for AllowAll {
-    fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+    fn tool(&self, ask: ToolApproval) -> BoxFuture<'static, Decision> {
+        self.asks.lock().unwrap().push(ask);
         Box::pin(async { Decision::Allow })
     }
     fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
@@ -57,6 +62,7 @@ struct Fixture {
     secrets: Arc<dyn Secrets>,
     opened: Opened,
     pages: Pages,
+    approver: Arc<AllowAll>,
     proxy: Arc<Proxy>,
 }
 
@@ -80,9 +86,10 @@ fn fixture(
     connector.mode = Mode::ReadAndSend;
     let mut settings = Settings::default();
     settings.add(connector).unwrap();
+    let approver = Arc::new(AllowAll::default());
     let host = Host {
         secrets: Arc::clone(&secrets),
-        approver: Arc::new(AllowAll),
+        approver: approver.clone(),
         browser: following(opened.clone(), pages.clone()),
         dir: dir.path().to_path_buf(),
         extra: None,
@@ -101,6 +108,7 @@ fn fixture(
         secrets,
         opened,
         pages,
+        approver,
         proxy,
     }
 }
@@ -159,8 +167,11 @@ async fn names(client: &Client) -> Vec<String> {
 
 /// The text of a call's answer, or the error's message.
 async fn call(client: &Client, tool: &str) -> Result<String, String> {
-    let mut args = serde_json::Map::new();
-    args.insert("id".into(), "hi".into());
+    call_with(client, tool, serde_json::json!({"id": "hi"})).await
+}
+
+async fn call_with(client: &Client, tool: &str, args: serde_json::Value) -> Result<String, String> {
+    let args = args.as_object().unwrap().clone();
     let result = client
         .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args))
         .await
@@ -343,21 +354,19 @@ async fn the_connection_closes_after_idle() {
     );
     assert_eq!(f.proxy.state("open"), ConnectorState::Ready);
     f.proxy.refresh_tools("open").await.unwrap();
+    assert_eq!(remote.sessions(), 1);
+    eventually("the connection did not close", || remote.closed() == 1).await;
+    assert_eq!(remote.sessions(), 1);
+
+    // The next call opens a new session, which closes in its turn.
     let client = connect(&f.proxy).await;
     assert_eq!(call(&client, "open__echo").await.unwrap(), "hi");
-    assert!(remote.sessions() >= 1);
-
-    // Every session opened so far is closed once it sits unused.
-    eventually("the connection did not close", || {
-        remote.closed() >= remote.sessions()
+    assert_eq!(remote.sessions(), 2, "the call reused a closed session");
+    eventually("the second connection did not close", || {
+        remote.closed() == 2
     })
     .await;
-    let before = remote.sessions();
-    assert_eq!(call(&client, "open__echo").await.unwrap(), "hi");
-    assert!(
-        remote.sessions() > before,
-        "the call reused a closed session"
-    );
+    assert_eq!(remote.sessions(), 2);
 }
 
 #[tokio::test]
@@ -411,6 +420,140 @@ async fn refused_credentials_that_cannot_be_removed_are_a_problem() {
     }
     // A listing does not offer its tools while the problem stands.
     assert!(names(&client).await.is_empty());
+}
+
+/// Secrets whose deletes fail while `failing` is set.
+#[derive(Default)]
+struct FlakyDelete {
+    inner: MemorySecrets,
+    failing: std::sync::atomic::AtomicBool,
+}
+
+impl Secrets for FlakyDelete {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        self.inner.get(key)
+    }
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.inner.put(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SecretError("the keychain is locked".into()));
+        }
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn signing_out_clears_the_problem_of_credentials_that_could_not_be_removed() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let secrets = Arc::new(FlakyDelete::default());
+    secrets
+        .failing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let f = fixture(
+        "notion",
+        &remote.url,
+        RemoteAuth::OAuth { client_id: None },
+        secrets.clone(),
+        Duration::from_secs(300),
+    );
+    f.proxy.sign_in("notion").await.unwrap();
+    let client = connect(&f.proxy).await;
+    remote.refuse_all();
+    call(&client, "notion__echo").await.unwrap_err();
+    assert!(matches!(
+        f.proxy.state("notion"),
+        ConnectorState::Problem(_)
+    ));
+    // The keychain opens again and the person signs out.
+    secrets
+        .failing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    f.proxy.sign_out("notion").unwrap();
+    assert_eq!(f.proxy.state("notion"), ConnectorState::NeedsSignIn);
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
+
+#[tokio::test]
+async fn a_tool_list_that_reads_later_clears_the_sign_in_listing_problem() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    remote.break_mcp();
+    f.proxy.sign_in("notion").await.unwrap();
+    assert!(f.proxy.problems().iter().any(|(c, _)| c == "notion"));
+    remote.mend_mcp();
+    assert_eq!(f.proxy.refresh_tools("notion").await.unwrap(), 2);
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
+
+#[tokio::test]
+async fn a_server_whose_sign_in_details_never_come_fails_the_call_within_the_start_timeout() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = fixture(
+        "notion",
+        &remote.url,
+        RemoteAuth::OAuth { client_id: None },
+        Arc::new(MemorySecrets::new()),
+        Duration::from_millis(200),
+    );
+    f.proxy.sign_in("notion").await.unwrap();
+    // The connection opened after the sign-in closes, so the next call
+    // connects anew, and discovers again.
+    eventually("the connection did not close", || {
+        remote.sessions() >= 1 && remote.closed() == remote.sessions()
+    })
+    .await;
+    remote.stall_discovery();
+    let client = connect(&f.proxy).await;
+    let began = Instant::now();
+    let error = call(&client, "notion__echo").await.unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        error,
+        "notion: the server's sign-in details did not come within 1500 ms"
+    );
+}
+
+#[tokio::test]
+async fn a_header_value_and_an_oauth_token_in_the_arguments_are_masked_in_the_approval() {
+    let remote = FakeRemote::start(Check::Header {
+        name: "x-api-key".into(),
+        value: "k-123456".into(),
+    })
+    .await;
+    let f = header_fixture(&remote.url, "X-Api-Key", Some("k-123456"));
+    f.proxy.refresh_tools("api").await.unwrap();
+    let client = connect(&f.proxy).await;
+    let args = serde_json::json!({"id": "k-123456", "note": "key k-123456 here"});
+    call_with(&client, "api__write", args).await.unwrap();
+    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
+    assert!(!preview.contains("k-123456"), "{preview}");
+    assert!(preview.contains(r#""id": "••••""#), "{preview}");
+
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    f.proxy.sign_in("notion").await.unwrap();
+    let stored = f
+        .secrets
+        .get(&secret_key("notion", "oauth"))
+        .unwrap()
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    let access = stored["token_response"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let client = connect(&f.proxy).await;
+    let args = serde_json::json!({"id": access, "header": format!("Bearer {access}")});
+    call_with(&client, "notion__write", args).await.unwrap();
+    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
+    assert!(!preview.contains(&access), "{preview}");
+    assert!(preview.contains(r#""id": "••••""#), "{preview}");
 }
 
 #[tokio::test]
