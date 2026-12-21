@@ -319,3 +319,17 @@ async fn the_connection_closes_after_idle() {
     assert_eq!(call(&client, "open__echo").await.unwrap(), "hi");
     assert_eq!(remote.sessions(), 2);
 }
+
+#[tokio::test]
+async fn refreshing_a_remote_connector_reaches_it_or_says_why_not() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    // Not signed in: it says so, and sends nothing.
+    let error = f.proxy.refresh_tools("notion").await.unwrap_err();
+    assert_eq!(error.message, "notion: sign in first, in Test's connectors");
+    assert_eq!(remote.sessions(), 0);
+    f.proxy.sign_in("notion").await.unwrap();
+    assert_eq!(f.proxy.refresh_tools("notion").await.unwrap(), 2);
+    let error = f.proxy.refresh_tools("ghost").await.unwrap_err();
+    assert_eq!(error.message, "ghost: no such connector");
+}
