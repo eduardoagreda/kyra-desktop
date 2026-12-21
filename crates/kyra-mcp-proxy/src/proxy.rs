@@ -81,6 +81,10 @@ pub struct Proxy {
     settings: Mutex<Settings>,
     /// One per connector, made on first use and shared by every client.
     upstreams: Mutex<HashMap<String, Arc<Upstream>>>,
+    /// Remote connectors that cannot be used until signed in or out again.
+    faults: remote::Faults,
+    /// Connectors whose tools could not be listed after a sign-in.
+    unlisted: Mutex<HashMap<String, String>>,
 }
 
 struct Listing {
@@ -102,6 +106,8 @@ impl Proxy {
             options,
             settings: Mutex::new(settings),
             upstreams: Mutex::new(HashMap::new()),
+            faults: remote::Faults::default(),
+            unlisted: Mutex::new(HashMap::new()),
         };
         Ok((Arc::new(proxy), loaded))
     }
@@ -119,7 +125,27 @@ impl Proxy {
 
     /// Tools left out, as `(connector, reason)`.
     pub fn problems(&self) -> Vec<(String, String)> {
-        self.listing().problems
+        let mut problems = self.listing().problems;
+        let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
+        problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
+        problems
+    }
+
+    fn fault(&self, connector: &str) -> Option<String> {
+        let faults = self.faults.lock().unwrap_or_else(|e| e.into_inner());
+        faults.get(connector).cloned()
+    }
+
+    /// Clears what a sign-in or sign-out settles.
+    fn settle(&self, connector: &str) {
+        self.faults
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
@@ -148,10 +174,9 @@ impl Proxy {
                 name,
                 url,
                 auth,
-                secrets,
-                self.host.app_name.clone(),
-                dir,
+                &self.host,
                 self.options,
+                Arc::clone(&self.faults),
             ),
         };
         let upstream = Arc::new(upstream);
@@ -165,12 +190,18 @@ impl Proxy {
         let upstream = self.upstream(connector).ok_or_else(|| {
             ErrorData::invalid_params(format!("{connector}: no such connector"), None)
         })?;
-        Ok(upstream.list().await?.len())
+        let tools = upstream.list().await?;
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        Ok(tools.len())
     }
 
     /// Signs a remote OAuth connector in, opening the person's browser, then
-    /// lists its tools once and stores them. Only the host app calls this,
-    /// when the person asks.
+    /// lists its tools once and stores them. A listing that fails then does
+    /// not undo the sign-in: it is reported among [`Proxy::problems`]. Only
+    /// the host app calls this, when the person asks.
     pub async fn sign_in(&self, connector: &str) -> Result<(), ProxyError> {
         let (url, client_id) = match self.kind(connector)? {
             Kind::Remote {
@@ -193,11 +224,21 @@ impl Proxy {
         )
         .await
         .map_err(|why| ProxyError::Connector(format!("{connector}: the sign-in failed: {why}")))?;
+        self.settle(connector);
         // A connection opened before held no credentials.
         self.forget_upstream(connector);
-        self.refresh_tools(connector)
-            .await
-            .map_err(|e| ProxyError::Connector(e.message.into_owned()))?;
+        if let Err(e) = self.refresh_tools(connector).await {
+            self.unlisted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    connector.to_string(),
+                    format!(
+                        "its tool list could not be read after signing in: {}",
+                        e.message
+                    ),
+                );
+        }
         Ok(())
     }
 
@@ -208,6 +249,7 @@ impl Proxy {
                 ProxyError::Connector(format!("{connector}: the secret store failed: {e}"))
             })?;
         }
+        self.settle(connector);
         self.forget_upstream(connector);
         Ok(())
     }
@@ -216,9 +258,10 @@ impl Proxy {
     pub fn state(&self, connector: &str) -> ConnectorState {
         match self.kind(connector) {
             Ok(Kind::Local { .. }) => ConnectorState::Ready,
-            Ok(Kind::Remote { auth, .. }) => {
-                remote::state(self.host.secrets.as_ref(), connector, &auth)
-            }
+            Ok(Kind::Remote { auth, .. }) => match self.fault(connector) {
+                Some(why) => ConnectorState::Problem(why),
+                None => remote::state(self.host.secrets.as_ref(), connector, &auth),
+            },
             Err(e) => ConnectorState::Problem(e.to_string()),
         }
     }
@@ -258,8 +301,8 @@ impl Proxy {
             .map(|c| (c.name.clone(), c.mode, c.marks.clone(), c.kind.clone()))
             .collect();
         for (name, mode, marks, kind) in &connectors {
-            if let Kind::Remote { auth, .. } = kind {
-                match remote::state(self.host.secrets.as_ref(), name, auth) {
+            if let Kind::Remote { .. } = kind {
+                match self.state(name) {
                     ConnectorState::Ready => {}
                     ConnectorState::NeedsSignIn => continue,
                     ConnectorState::Problem(why) => {
@@ -354,8 +397,8 @@ impl ServerHandler for ProxyClient {
             .map(|c| (c.mode, c.marks.clone(), c.kind.clone()))
             .ok_or_else(unknown)?;
         // A remote connector that cannot be used says why, and sends nothing.
-        if let Kind::Remote { auth, .. } = &kind {
-            match remote::state(proxy.host.secrets.as_ref(), connector, auth) {
+        if let Kind::Remote { .. } = &kind {
+            match proxy.state(connector) {
                 ConnectorState::Ready => {}
                 ConnectorState::NeedsSignIn => {
                     return Err(ErrorData::invalid_request(

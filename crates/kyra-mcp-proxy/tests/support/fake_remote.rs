@@ -43,6 +43,8 @@ pub struct RemoteState {
     issued: Mutex<HashSet<String>>,
     refused: Mutex<HashSet<String>>,
     refuse_all: AtomicBool,
+    /// Answer 500 to every accepted `/mcp` request.
+    broken: AtomicBool,
     /// code → (client id, PKCE challenge)
     codes: Mutex<HashMap<String, (String, String)>>,
     /// MCP sessions opened (one per `initialize`).
@@ -138,6 +140,11 @@ impl FakeRemote {
         self.state.refuse_all.store(true, Ordering::SeqCst);
     }
 
+    /// Answer 500 to every `/mcp` request that passes the check, from now on.
+    pub fn break_mcp(&self) {
+        self.state.broken.store(true, Ordering::SeqCst);
+    }
+
     pub fn sessions(&self) -> usize {
         self.state.sessions.load(Ordering::SeqCst)
     }
@@ -195,6 +202,9 @@ async fn gate(state: Arc<RemoteState>, check: Check, request: Request, next: Nex
             [(header::WWW_AUTHENTICATE, challenge)],
         )
             .into_response();
+    }
+    if state.broken.load(Ordering::SeqCst) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     if request.method() == Method::DELETE {
         state.closed.fetch_add(1, Ordering::SeqCst);
