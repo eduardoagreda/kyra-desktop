@@ -84,6 +84,14 @@ pub enum Proof {
         path: PathBuf,
         sha256: String,
     },
+    /// A program the host cannot identify reliably, such as a script run by
+    /// an interpreter (node, python, sh): `detail` is what the host knows of
+    /// it, such as "node /path/to/script.js", for the person to read, never
+    /// a secret. It is never remembered as paired: the person is asked on
+    /// every connection, which [`Approver::pairing`] can tell by this proof.
+    Unverified {
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
