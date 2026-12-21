@@ -17,6 +17,30 @@ A program embeds the crate by building a `Host`:
 - `name_limit`: the longest qualified tool name the host's client accepts.
 - `app_name`: the name shown in "Open {app_name} to approve this."
 
+## Approvals
+
+A call reaches its connector's server only through the gate:
+
+1. A program that is not paired gets an error.
+2. One of the host's `extra` tools goes to `Extra::call`.
+3. A tool that is unknown, or that the connector's mode does not offer,
+   answers "<name> is not available".
+4. A tool that reads (declared read only, or marked by the person, and never
+   declared destructive) runs.
+5. Any other tool waits for `Approver::tool`, which gets the client's name,
+   the connector, the tool, a preview of the arguments, and whether the tool
+   can be marked. The preview is pretty JSON cut at 600 characters, with every
+   value of the connector's secrets (secret variables, a header's value, OAuth
+   tokens) shown as `••••`. The answer:
+   - `Allow` runs this call only.
+   - `AllowReadOnly` marks the tool as read only in the signed settings, then
+     runs it; later calls do not ask. A tool its server declares destructive
+     is never marked, so this answer runs it once, like `Allow`.
+   - `Refuse` answers "The person did not allow <connector>__<tool>."
+   - `Unavailable` answers "Open {app_name} to approve this."
+
+Nothing is sent to a server before the person allows it.
+
 ## Remote connectors
 
 A remote connector is an MCP server reached over streamable HTTP. It signs in
