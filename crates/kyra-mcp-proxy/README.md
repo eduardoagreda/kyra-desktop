@@ -25,13 +25,16 @@ Only programs the person allowed use the proxy. A client connects with a
 - `Proof::Host` is the host itself and needs no pairing.
 - A program in the settings' `paired` list with the same proof passes,
   whatever name it gives: a program that only copies a paired one's name
-  does not.
+  does not. A signed program's proof (`Proof::Signed`) is its designated
+  requirement, naming the program as well as its team, so pairing one
+  program never pairs another of the same team; the host derives it.
 - Any other program, on its connection's first `list_tools` or
   `call_tool`, waits for `Approver::pairing`, asked once per connection:
   - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
     A pairing that cannot be saved lets that connection through and is
-    among `Proxy::problems` as `(program name, reason)`; the next connection
-    asks again, and a pairing saved then clears the problem.
+    among `Proxy::problems` as `(program name, reason)`, kept by the
+    program's proof; the next connection asks again, and a pairing saved
+    then, a refusal, or an unpairing clears the problem.
   - `Refuse`: the connection lists no tools, and its calls answer
     "<name> is not paired with {app_name}."
   - `Unavailable`: the same, answering "Open {app_name} to pair <name>."
@@ -51,18 +54,27 @@ one at a time:
   `(name, value)` secret under `connector/<name>/<secret>`: a local
   connector's secret variables, or a remote one's `header`. A connector
   that is not valid or not new, or a secret it does not use, stores
-  nothing. A connector usable without signing in has its tools listed once;
-  a listing that fails is among `Proxy::problems`.
+  nothing. Whatever an earlier connector by the same name left in the
+  secrets is deleted first: a secret given no value is not set, and an
+  OAuth connector needs signing in. A connector usable without signing in
+  has its tools listed once; a listing that fails is among
+  `Proxy::problems`, and one the connector was removed during keeps nothing.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
   (secret variables, a header, OAuth credentials), its stored tool list and
-  its problems, and stops its server once no call uses it. Once the
-  settings are saved, every step is tried, the secrets first, and the error
-  names every step that failed, never a secret's value.
+  its problems, and stops its server once no call uses it. An error means
+  the connector was not removed, or, once the removal was saved, that a
+  secret could not be deleted (named, never its value); a stored tool list
+  that could not be deleted is among `Proxy::problems`.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
 - `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
   again.
-- `Proxy::unpair(proof)` forgets a paired program: its connections, open
-  ones included, ask to pair again.
+- `Proxy::unpair(proof)` forgets a paired program, or one whose pairing
+  could not be saved: its connections, open ones included, ask to pair
+  again. Unpairing a program that is neither changes nothing.
+
+A change that cannot be saved is an error and changes nothing. Once a change
+is saved it is not an error; anything left over that could not be cleared
+is among `Proxy::problems`.
 
 ## Approvals
 
@@ -78,8 +90,7 @@ A call reaches its connector's server only through the gate:
    the connector, the tool, a preview of the arguments, and whether the tool
    can be marked. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens) shown as `••••`; a secret shorter than 4 characters is masked
-   only where it is a whole value. The answer:
+   tokens) shown as `••••` wherever it occurs, however short. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` marks the tool as read only in the signed settings, then
      runs it; later calls do not ask. A tool its server declares destructive
@@ -128,6 +139,10 @@ call answers "<name>: sign in first, in {app_name}'s connectors". A token the
 server refuses is refreshed once; refused again, the credentials are dropped
 and the connector needs a new sign-in. `Proxy::state` tells which, without
 contacting the server, and `Proxy::sign_out` forgets the credentials.
+
+Whichever way it signs in, a remote connector follows a redirect only
+within the origin it started from: a redirect to another origin fails with
+"<name>: the server redirected to another origin", and nothing is sent there.
 
 rmcp's `auth` feature does discovery, registration, the token exchange and
 refreshing. Two pieces are written in this crate (`src/remote.rs`): the

@@ -73,8 +73,17 @@ pub const SETTINGS_KEY: &str = "settings-key";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Proof {
     Host,
-    Signed { requirement: String },
-    Unsigned { path: PathBuf, sha256: String },
+    /// A signed program's designated requirement, which names the one
+    /// program (its signing identifier) as well as who signed it (its
+    /// team): a requirement naming only a team would pair every program of
+    /// that team. The host derives it; the proxy compares it whole.
+    Signed {
+        requirement: String,
+    },
+    Unsigned {
+        path: PathBuf,
+        sha256: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -14,7 +14,7 @@ use axum::extract::{Query, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Form, Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -136,7 +136,12 @@ impl FakeRemote {
             )
             .route("/register", post(register).with_state(state.clone()))
             .route("/authorize", get(authorize).with_state(state.clone()))
-            .route("/token", post(token).with_state(state.clone()));
+            .route("/token", post(token).with_state(state.clone()))
+            // The MCP endpoint's old address, redirecting within the origin.
+            .route(
+                "/moved",
+                any(|| async { (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, "/mcp")]) }),
+            );
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         FakeRemote {
             url: format!("{origin}/mcp"),

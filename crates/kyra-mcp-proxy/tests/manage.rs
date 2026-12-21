@@ -1,6 +1,9 @@
 //! Managing connectors: what only the host app does, when the person asks.
 //! Every change is saved in the signed settings.
 
+#[path = "support/faulty.rs"]
+mod faulty;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,6 +18,8 @@ use rmcp::model::{CallToolRequestParams, ErrorData};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use url::Url;
+
+use faulty::Faulty;
 
 /// Answers tool and pairing asks with the scripted decisions, in order,
 /// counting each kind.
@@ -64,11 +69,11 @@ impl Approver for Scripted {
 
 struct Fixture {
     dir: tempfile::TempDir,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<Faulty>,
     proxy: Arc<Proxy>,
 }
 
-fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Host {
+fn host(dir: &Path, secrets: &Arc<Faulty>, approver: Arc<Scripted>) -> Host {
     Host {
         secrets: secrets.clone(),
         approver,
@@ -81,11 +86,15 @@ fn host(dir: &Path, secrets: &Arc<MemorySecrets>, approver: Arc<Scripted>) -> Ho
 }
 
 fn fixture(settings: Settings, approver: Arc<Scripted>) -> Fixture {
+    fixture_with(settings, approver, ProxyOptions::default())
+}
+
+fn fixture_with(settings: Settings, approver: Arc<Scripted>, options: ProxyOptions) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(MemorySecrets::new());
+    let secrets = Arc::new(Faulty::default());
     save(dir.path(), secrets.as_ref(), &settings).unwrap();
     let host = host(dir.path(), &secrets, approver);
-    let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    let (proxy, _) = Proxy::start(host, options).unwrap();
     Fixture {
         dir,
         secrets,
@@ -474,6 +483,30 @@ async fn unpair_asks_again() {
 }
 
 #[tokio::test]
+async fn a_mode_or_unmarking_that_cannot_be_saved_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    let mut db = fake("db", dir.path());
+    db.marks.insert("query".into());
+    settings.add(db).unwrap();
+    let f = fixture(settings, Scripted::new(&[], &[]));
+    f.secrets.fail_saves(true);
+    let moded = f.proxy.set_mode("db", Mode::ReadAndSend).await;
+    let unmarked = f.proxy.unmark("db", "query").await;
+    f.secrets.fail_saves(false);
+    for error in [moded.unwrap_err(), unmarked.unwrap_err()] {
+        let error = error.to_string();
+        assert!(error.starts_with("db: "), "{error}");
+        assert!(error.contains("the store refused"), "{error}");
+    }
+    for settings in [f.proxy.settings(), f.saved()] {
+        let db = settings.get("db").unwrap();
+        assert_eq!(db.mode, Mode::ReadOnly);
+        assert!(db.marks.contains("query"));
+    }
+}
+
+#[tokio::test]
 async fn settings_is_a_copy() {
     let f = fixture(Settings::default(), Scripted::new(&[], &[]));
     let mut copy = f.proxy.settings();
@@ -481,11 +514,9 @@ async fn settings_is_a_copy() {
     assert!(f.proxy.settings().connectors.is_empty());
 }
 
-#[tokio::test]
-async fn a_removal_whose_tool_list_cannot_be_deleted_still_deletes_its_secrets() {
-    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
-    let mut db = fake("db", f.dir.path());
-    // A program that is not there: nothing is listed at add.
+/// Local connector `db` whose program is not there: nothing is listed.
+fn missing(dir: &Path) -> Connector {
+    let mut db = fake("db", dir);
     db.kind = match db.kind {
         Kind::Local { env, .. } => Kind::Local {
             command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
@@ -494,19 +525,159 @@ async fn a_removal_whose_tool_list_cannot_be_deleted_still_deletes_its_secrets()
         },
         other => other,
     };
-    f.proxy.add(db, token("tok-1")).await.unwrap();
+    db
+}
+
+#[tokio::test]
+async fn a_removal_whose_tool_list_cannot_be_deleted_is_done_and_shows_a_problem() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.proxy
+        .add(missing(f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
     // A directory where the stored list belongs cannot be deleted as a file.
     std::fs::create_dir_all(f.list_file("db").join("inside")).unwrap();
-    let error = f.proxy.remove("db").await.unwrap_err().to_string();
-    assert!(error.starts_with("db: "), "{error}");
+    // The removal is saved: it is not an error, the leftover is a problem.
+    f.proxy.remove("db").await.unwrap();
+    assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+    let problems = problems_of(&f.proxy, "db");
+    assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
-        error.contains("its stored tool list could not be deleted"),
-        "{error}"
+        problems[0].starts_with("its stored tool list could not be deleted"),
+        "{problems:?}"
     );
+    assert!(!problems[0].contains("tok-1"), "{problems:?}");
+    // Once the leftover can go, a new connector by the name clears it.
+    std::fs::remove_dir_all(f.list_file("db")).unwrap();
+    f.proxy
+        .add(missing(f.dir.path()), token("tok-2"))
+        .await
+        .unwrap();
+    assert!(!problems_of(&f.proxy, "db")
+        .iter()
+        .any(|p| p.contains("stored tool list")));
+}
+
+#[tokio::test]
+async fn a_removal_whose_secrets_cannot_be_deleted_is_saved_and_says_so() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert!(f.list_file("db").exists());
+    f.secrets.fail_deletes(true);
+    let error = f.proxy.remove("db").await.unwrap_err().to_string();
+    f.secrets.fail_deletes(false);
+    assert_eq!(
+        error,
+        "db: the secret FAKE_TOKEN could not be deleted: the store refused"
+    );
+    // Every other step was done all the same.
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+    assert!(!f.list_file("db").exists());
+}
+
+#[tokio::test]
+async fn an_add_whose_secret_cannot_be_stored_keeps_nothing() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    let mut db = fake("db", f.dir.path());
+    if let Kind::Local { env, .. } = &mut db.kind {
+        env.push(EnvVar {
+            name: "OTHER".into(),
+            value: EnvValue::Secret,
+        });
+    }
+    f.secrets.fail_puts_of("/OTHER");
+    let mut secrets = token("tok-1");
+    secrets.push(("OTHER".into(), "other-1".into()));
+    let error = f.proxy.add(db, secrets).await.unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "db: the secret OTHER could not be stored: the store refused"
+    );
+    assert_eq!(
+        f.secret("db", "FAKE_TOKEN"),
+        None,
+        "stored before, then undone"
+    );
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(f.saved().get("db").is_none());
+}
+
+#[tokio::test]
+async fn an_add_whose_settings_cannot_be_saved_keeps_nothing() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.secrets.fail_saves(true);
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    f.secrets.fail_saves(false);
+    assert!(error.starts_with("db: "), "{error}");
     assert!(!error.contains("tok-1"), "{error}");
     assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
     assert!(f.proxy.settings().get("db").is_none());
     assert!(f.saved().get("db").is_none());
+    assert!(!f.list_file("db").exists());
+}
+
+#[tokio::test]
+async fn an_add_never_inherits_what_an_earlier_connector_by_its_name_left() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    // What a removal that could not delete its secrets left behind.
+    let leftovers = [("api", "oauth"), ("api", "header"), ("db", "FAKE_TOKEN")];
+    for (connector, name) in leftovers {
+        f.secrets
+            .put(&secret_key(connector, name), "left-over")
+            .unwrap();
+    }
+    let api = Connector::new(
+        "api",
+        Kind::Remote {
+            url: Url::parse("https://example.com/mcp").unwrap(),
+            auth: RemoteAuth::OAuth { client_id: None },
+        },
+    );
+    f.proxy.add(api, vec![]).await.unwrap();
+    assert_eq!(f.proxy.state("api"), ConnectorState::NeedsSignIn);
+    // Given no value, its secret variable is not set.
+    f.proxy.add(missing(f.dir.path()), vec![]).await.unwrap();
+    for (connector, name) in leftovers {
+        assert_eq!(f.secret(connector, name), None, "{connector}/{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_removal_during_an_adds_listing_leaves_no_list_and_no_problem() {
+    let options = ProxyOptions {
+        start_timeout: Duration::from_millis(500),
+        ..ProxyOptions::default()
+    };
+    let f = fixture_with(Settings::default(), Scripted::new(&[], &[]), options);
+    let mut db = fake("db", f.dir.path());
+    // A server that never answers: the listing waits out its start.
+    if let Kind::Local { env, .. } = &mut db.kind {
+        env.push(EnvVar {
+            name: "FAKE_HANG".into(),
+            value: EnvValue::Plain("1".into()),
+        });
+    }
+    let proxy = Arc::clone(&f.proxy);
+    let adding = tokio::spawn(async move { proxy.add(db, token("tok-1")).await });
+    while pids(&f.starts()).is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    f.proxy.remove("db").await.unwrap();
+    adding.await.unwrap().unwrap();
+    assert!(f.proxy.settings().get("db").is_none());
+    assert!(!f.list_file("db").exists());
+    assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
 }
 
 /// A store that refuses connectors' secrets with a message that, against
