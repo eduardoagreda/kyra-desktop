@@ -1,0 +1,352 @@
+//! A remote MCP server for tests, on loopback: an rmcp streamable HTTP server
+//! at `/mcp` behind the chosen check, and for OAuth its protected resource
+//! metadata, authorization server metadata, dynamic registration, an
+//! authorize endpoint that redirects straight back with a code, and a token
+//! endpoint that checks PKCE and answers refresh grants with a new pair.
+
+#![allow(dead_code)]
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Query, Request, State};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+/// What `/mcp` asks of a request.
+#[derive(Clone)]
+pub enum Check {
+    None,
+    Header { name: String, value: String },
+    OAuth,
+}
+
+#[derive(Default)]
+pub struct RemoteState {
+    origin: String,
+    issued: Mutex<HashSet<String>>,
+    refused: Mutex<HashSet<String>>,
+    refuse_all: AtomicBool,
+    /// code → (client id, PKCE challenge)
+    codes: Mutex<HashMap<String, (String, String)>>,
+    /// MCP sessions opened (one per `initialize`).
+    sessions: AtomicUsize,
+    /// MCP sessions closed by the client (`DELETE /mcp`).
+    closed: AtomicUsize,
+    /// Refresh grants received, answered or refused.
+    renewals: AtomicUsize,
+    /// Client names sent to `/register`.
+    registered: Mutex<Vec<String>>,
+    /// Client ids sent to `/authorize`.
+    authorized: Mutex<Vec<String>>,
+    /// Names of the tools called, in order.
+    calls: Mutex<Vec<String>>,
+}
+
+pub struct FakeRemote {
+    /// The MCP endpoint, `http://127.0.0.1:<port>/mcp`.
+    pub url: String,
+    state: Arc<RemoteState>,
+}
+
+impl FakeRemote {
+    pub async fn start(check: Check) -> FakeRemote {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(RemoteState {
+            origin: origin.clone(),
+            ..Default::default()
+        });
+
+        let mcp_state = state.clone();
+        let service: StreamableHttpService<Fake, LocalSessionManager> = StreamableHttpService::new(
+            move || {
+                Ok(Fake {
+                    state: mcp_state.clone(),
+                })
+            },
+            Default::default(),
+            StreamableHttpServerConfig::default(),
+        );
+        let checked = state.clone();
+        let mcp = Router::new()
+            .route_service("/mcp", service)
+            .layer(middleware::from_fn(move |request: Request, next: Next| {
+                let state = checked.clone();
+                let check = check.clone();
+                async move { gate(state, check, request, next).await }
+            }));
+        let resource = json!({
+            "resource": format!("{origin}/mcp"),
+            "authorization_servers": [origin],
+        });
+        let metadata = json!({
+            "issuer": origin,
+            "authorization_endpoint": format!("{origin}/authorize"),
+            "token_endpoint": format!("{origin}/token"),
+            "registration_endpoint": format!("{origin}/register"),
+            "response_types_supported": ["code"],
+            "code_challenge_methods_supported": ["S256"],
+        });
+        let resource_too = resource.clone();
+        let router = mcp
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(move || async move { Json(resource) }),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(move || async move { Json(resource_too) }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || async move { Json(metadata) }),
+            )
+            .route("/register", post(register).with_state(state.clone()))
+            .route("/authorize", get(authorize).with_state(state.clone()))
+            .route("/token", post(token).with_state(state.clone()));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        FakeRemote {
+            url: format!("{origin}/mcp"),
+            state,
+        }
+    }
+
+    /// Answer 401 to `token` from now on.
+    pub fn refuse(&self, token: &str) {
+        self.state.refused.lock().unwrap().insert(token.to_string());
+    }
+
+    /// Answer 401 to every token from now on.
+    pub fn refuse_all(&self) {
+        self.state.refuse_all.store(true, Ordering::SeqCst);
+    }
+
+    pub fn sessions(&self) -> usize {
+        self.state.sessions.load(Ordering::SeqCst)
+    }
+
+    pub fn closed(&self) -> usize {
+        self.state.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn renewals(&self) -> usize {
+        self.state.renewals.load(Ordering::SeqCst)
+    }
+
+    pub fn registered(&self) -> Vec<String> {
+        self.state.registered.lock().unwrap().clone()
+    }
+
+    pub fn authorized(&self) -> Vec<String> {
+        self.state.authorized.lock().unwrap().clone()
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.state.calls.lock().unwrap().clone()
+    }
+
+    /// Every access and refresh token handed out so far.
+    pub fn issued(&self) -> Vec<String> {
+        self.state.issued.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+async fn gate(state: Arc<RemoteState>, check: Check, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let accepted = match &check {
+        Check::None => true,
+        Check::Header { name, value } => {
+            headers.get(name.as_str()).and_then(|v| v.to_str().ok()) == Some(value.as_str())
+        }
+        Check::OAuth => headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|token| {
+                !state.refuse_all.load(Ordering::SeqCst)
+                    && state.issued.lock().unwrap().contains(token)
+                    && !state.refused.lock().unwrap().contains(token)
+            }),
+    };
+    if !accepted {
+        let challenge = format!(
+            "Bearer error=\"invalid_token\", resource_metadata=\"{}/.well-known/oauth-protected-resource\"",
+            state.origin
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, challenge)],
+        )
+            .into_response();
+    }
+    if request.method() == Method::DELETE {
+        state.closed.fetch_add(1, Ordering::SeqCst);
+    }
+    next.run(request).await
+}
+
+async fn register(
+    State(state): State<Arc<RemoteState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let mut registered = state.registered.lock().unwrap();
+    registered.push(body["client_name"].as_str().unwrap_or_default().to_string());
+    Json(json!({
+        "client_id": format!("registered-{}", registered.len()),
+        "redirect_uris": body["redirect_uris"],
+    }))
+    .into_response()
+}
+
+async fn authorize(
+    State(state): State<Arc<RemoteState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let client_id = query.get("client_id").cloned().unwrap_or_default();
+    state.authorized.lock().unwrap().push(client_id.clone());
+    let mut codes = state.codes.lock().unwrap();
+    let code = format!("code-{}", codes.len() + 1);
+    let challenge = query.get("code_challenge").cloned().unwrap_or_default();
+    codes.insert(code.clone(), (client_id, challenge));
+    let mut back = url::Url::parse(&query["redirect_uri"]).unwrap();
+    back.query_pairs_mut()
+        .append_pair("code", &code)
+        .append_pair("state", &query["state"]);
+    Redirect::to(back.as_str()).into_response()
+}
+
+fn pair(state: &RemoteState, access: String, refresh: String) -> Response {
+    let mut issued = state.issued.lock().unwrap();
+    issued.insert(access.clone());
+    issued.insert(refresh.clone());
+    Json(json!({
+        "access_token": access,
+        "refresh_token": refresh,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    }))
+    .into_response()
+}
+
+async fn token(
+    State(state): State<Arc<RemoteState>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let refused = || {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_grant"})),
+        )
+            .into_response()
+    };
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => {
+            let Some((client_id, challenge)) = form
+                .get("code")
+                .and_then(|code| state.codes.lock().unwrap().remove(code))
+            else {
+                return refused();
+            };
+            let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+            let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+            if computed != challenge || form.get("client_id") != Some(&client_id) {
+                return refused();
+            }
+            pair(
+                &state,
+                "signed-in-access".into(),
+                "signed-in-refresh".into(),
+            )
+        }
+        Some("refresh_token") => {
+            let n = state.renewals.fetch_add(1, Ordering::SeqCst) + 1;
+            let known = form
+                .get("refresh_token")
+                .is_some_and(|t| state.issued.lock().unwrap().contains(t));
+            if !known || state.refuse_all.load(Ordering::SeqCst) {
+                return refused();
+            }
+            pair(&state, format!("access-{n}"), format!("refresh-{n}"))
+        }
+        _ => refused(),
+    }
+}
+
+#[derive(Clone)]
+struct Fake {
+    state: Arc<RemoteState>,
+}
+
+fn tool(name: &str, read_only: bool) -> Tool {
+    let schema = json!({"type": "object", "properties": {"id": {"type": "string"}}})
+        .as_object()
+        .unwrap()
+        .clone();
+    let mut annotations = ToolAnnotations::new();
+    annotations.read_only_hint = Some(read_only);
+    Tool::new(name.to_string(), format!("{name} test tool"), schema).with_annotations(annotations)
+}
+
+impl ServerHandler for Fake {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, ErrorData> {
+        self.state.sessions.fetch_add(1, Ordering::SeqCst);
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(vec![
+            tool("echo", true),
+            tool("write", false),
+        ]))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.state
+            .calls
+            .lock()
+            .unwrap()
+            .push(request.name.to_string());
+        let id = request
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("id"))
+            .and_then(|id| id.as_str())
+            .unwrap_or_default()
+            .to_string();
+        Ok(CallToolResult::success(vec![ContentBlock::text(id)]).into())
+    }
+}
