@@ -1,6 +1,7 @@
 //! Open clients are told when the tools they were offered change.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +12,8 @@ use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
 use rmcp::model::{
-    ClientRequest, ProtocolVersion, ServerNotification, SubscriptionFilter, Tool, ToolAnnotations,
+    CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ErrorData,
+    ProtocolVersion, ServerNotification, SubscriptionFilter, Tool, ToolAnnotations,
 };
 use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
 use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt};
@@ -44,6 +46,24 @@ impl Approver for LateApprover {
     }
 }
 
+/// The host's own tool `act`, which counts its calls.
+#[derive(Default)]
+struct Acts(AtomicUsize);
+
+impl Extra for Acts {
+    fn tools(&self) -> Vec<Tool> {
+        vec![Tool::new("act", "", Arc::new(serde_json::Map::new()))]
+    }
+    fn call(
+        &self,
+        _: CallToolRequestParams,
+        _: ClientIdentity,
+    ) -> BoxFuture<'static, Result<CallToolResult, ErrorData>> {
+        self.0.fetch_add(1, SeqCst);
+        Box::pin(async { Ok(CallToolResult::success(vec![])) })
+    }
+}
+
 /// A client that counts the changes it is told of.
 struct Told(mpsc::UnboundedSender<()>);
 
@@ -55,17 +75,20 @@ impl ClientHandler for Told {
 
 /// Connector `db`, read only, with `read` (declared read only) and `write`.
 fn proxy() -> (tempfile::TempDir, Arc<Proxy>) {
-    proxy_asking(Arc::new(NoApprover))
+    proxy_asking(Arc::new(NoApprover), None)
 }
 
-fn proxy_asking(approver: Arc<dyn Approver>) -> (tempfile::TempDir, Arc<Proxy>) {
+fn proxy_asking(
+    approver: Arc<dyn Approver>,
+    extra: Option<Arc<dyn Extra>>,
+) -> (tempfile::TempDir, Arc<Proxy>) {
     let dir = tempfile::tempdir().unwrap();
     let host = Host {
         secrets: Arc::new(MemorySecrets::new()),
         approver,
         browser: Arc::new(|_| Ok(())),
         dir: dir.path().to_path_buf(),
-        extra: None,
+        extra,
         name_limit: 48,
         app_name: "Test".into(),
     };
@@ -187,7 +210,7 @@ async fn a_client_that_subscribed_is_told_through_its_subscription() {
 /// `decision`; whether it is told to list them again, and what it gets.
 async fn after_giving_up(decision: Decision) -> (bool, usize) {
     let answered = Arc::new(Notify::new());
-    let (_dir, proxy) = proxy_asking(Arc::new(LateApprover(answered.clone(), decision)));
+    let (_dir, proxy) = proxy_asking(Arc::new(LateApprover(answered.clone(), decision)), None);
     let program = Proof::Signed {
         requirement: "identifier \"test\"".into(),
     };
@@ -219,4 +242,33 @@ async fn a_program_paired_after_it_gave_up_is_told_to_list_again() {
 #[tokio::test]
 async fn a_program_refused_after_it_gave_up_is_told_nothing() {
     assert_eq!(after_giving_up(Decision::Refuse).await, (false, 0));
+}
+
+#[tokio::test]
+async fn a_call_given_up_while_pairing_never_runs_once_paired() {
+    let answered = Arc::new(Notify::new());
+    let approver = LateApprover(answered.clone(), Decision::Allow);
+    let acts = Arc::new(Acts::default());
+    let (_dir, proxy) = proxy_asking(Arc::new(approver), Some(acts.clone()));
+    let program = Proof::Signed {
+        requirement: "identifier \"test\"".into(),
+    };
+    let (client, _rx) = connect_as(&proxy, ClientLifecycleMode::Initialize, program).await;
+    let act = CallToolRequestParams::new("act");
+    let given_up = client
+        .send_cancellable_request(
+            ClientRequest::CallToolRequest(CallToolRequest::new(act.clone())),
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .unwrap();
+    given_up.cancel(None).await.unwrap();
+    // Time for the cancellation to be read.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    answered.notify_one();
+
+    client.call_tool(act).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(acts.0.load(SeqCst), 1);
 }
