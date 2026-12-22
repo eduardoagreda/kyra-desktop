@@ -859,6 +859,67 @@ async fn a_read_error_that_repeats_a_secret_is_not_passed_on() {
     }
 }
 
+#[tokio::test]
+async fn an_add_over_version_1_with_a_tool_list_it_cannot_read_changes_nothing() {
+    let (f, _) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+    });
+    // A directory where the list belongs cannot be read as a file.
+    let list = f.list_file("db");
+    std::fs::create_dir_all(&list).unwrap();
+    std::fs::write(list.join("inside"), "kept").unwrap();
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-old")
+        .unwrap();
+    let path = f.dir.path().join("connectors.json");
+    let old = std::fs::read(&path).unwrap();
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("db: its stored tool list could not be read: "),
+        "{error}"
+    );
+    for held in ["tok-old", "tok-1", "kept"] {
+        assert!(!error.contains(held), "{error}");
+    }
+    assert_eq!(std::fs::read(path).unwrap(), old);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("tok-old"));
+    assert_eq!(
+        std::fs::read_to_string(list.join("inside")).unwrap(),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn a_secret_that_cannot_be_put_back_stays_missing_and_the_add_error_stands() {
+    let (f, _) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+        std::fs::create_dir(dir.join("connectors.json.v1")).unwrap();
+    });
+    for name in ["FAKE_TOKEN", "oauth"] {
+        f.secrets.put(&secret_key("db", name), "earlier").unwrap();
+    }
+    // The add stores no sign-in of its own, so only putting it back fails.
+    f.secrets.fail_puts_of("/oauth");
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("db: the settings file could not be written: "),
+        "{error}"
+    );
+    assert_eq!(f.secret("db", "oauth"), None);
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("earlier"));
+}
+
 /// A directory whose settings file holds `file`, and a proxy started on it.
 fn started_on(file: impl Fn(&Path, &Faulty)) -> (Fixture, Loaded) {
     let dir = tempfile::tempdir().unwrap();

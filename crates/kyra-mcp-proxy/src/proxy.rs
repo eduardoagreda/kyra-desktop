@@ -1684,9 +1684,15 @@ mod tests {
 
     #[tokio::test]
     async fn no_other_change_whose_conversion_fails_twice_touches_anything() {
+        use crate::atomic::test_hook::{fail_writes, failures_left};
         let (dir, secrets, proxy) = proxy_on_version_1();
         let path = dir.path().join("connectors.json");
         let list = dir.path().join("tools/files.json");
+        // A tool to mark, besides the one the file has marked already.
+        let tools = ["list", "other"].map(|n| Tool::new(n, "", Arc::new(serde_json::Map::new())));
+        Catalog::open(dir.path(), secrets.as_ref())
+            .store("files", &tools)
+            .unwrap();
         let as_it_is = || {
             (
                 std::fs::read(&path).unwrap(),
@@ -1696,29 +1702,72 @@ mod tests {
             )
         };
         let before = as_it_is();
-        let fail = || crate::atomic::test_hook::fail_writes(&path, 2);
         let paired = before.3.paired[1].clone();
-        fail();
-        assert!(proxy.remove("files").await.is_err());
-        assert_eq!(as_it_is(), before, "remove");
-        fail();
-        assert!(proxy.set_mode("files", Mode::ReadOnly).await.is_err());
-        assert_eq!(as_it_is(), before, "set_mode");
-        fail();
-        assert!(proxy.unmark("files", "list").await.is_err());
-        assert_eq!(as_it_is(), before, "unmark");
-        fail();
-        assert!(proxy.unpair(&paired.proof).await.is_err());
-        assert_eq!(as_it_is(), before, "unpair");
-        fail();
-        assert!(proxy.mark("files", "other").await.is_err());
-        assert_eq!(as_it_is(), before, "mark");
-        fail();
+        let unwritten = "the settings file could not be written: the file could not be written";
+        // One failure more than the two attempts, to count them.
+        let arm = || fail_writes(&path, 3);
+        let failed_twice = |step: &str| {
+            assert_eq!(failures_left(&path), 1, "{step}");
+            assert_eq!(as_it_is(), before, "{step}");
+        };
+
+        arm();
+        let error = proxy.remove("files").await.unwrap_err();
+        assert_eq!(error.to_string(), format!("files: {unwritten}"));
+        failed_twice("remove");
+
+        arm();
+        let error = proxy.set_mode("files", Mode::ReadOnly).await.unwrap_err();
+        assert_eq!(error.to_string(), format!("files: {unwritten}"));
+        failed_twice("set_mode");
+
+        arm();
+        let error = proxy.unmark("files", "list").await.unwrap_err();
+        assert_eq!(error.to_string(), format!("files: {unwritten}"));
+        failed_twice("unmark");
+
+        arm();
+        let error = proxy.unpair(&paired.proof).await.unwrap_err();
+        assert!(
+            matches!(&error, ProxyError::Saving(why) if why == unwritten),
+            "{error:?}"
+        );
+        failed_twice("unpair");
+
+        arm();
+        let error = proxy.mark("files", "other").await.unwrap_err();
+        assert_eq!(error, unwritten);
+        failed_twice("mark");
+
         let mut other = paired;
+        other.name = "Other".into();
         other.proof = Proof::Signed {
             requirement: "identifier \"other\"".into(),
         };
+        arm();
         proxy.pair(&other).await;
-        assert_eq!(as_it_is(), before, "pair");
+        assert_eq!(proxy.unsaved_pairings(), [other]);
+        let why = format!("the pairing of Other could not be saved: {unwritten}");
+        assert!(proxy.problems().contains(&("Other".to_string(), why)));
+        failed_twice("pair");
+    }
+
+    #[tokio::test]
+    async fn a_tool_list_that_cannot_be_put_back_stays_missing_and_the_add_error_stands() {
+        use crate::atomic::test_hook::{fail_writes, failures_left};
+        let (dir, secrets, proxy) = proxy_on_version_1();
+        let path = dir.path().join("connectors.json");
+        let list = dir.path().join("tools/new.json");
+        fail_writes(&path, 2);
+        fail_writes(&list, 1);
+        let error = add_new(&proxy).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "new: the settings file could not be written: the file could not be written"
+        );
+        assert_eq!(failures_left(&list), 0);
+        assert!(!list.exists());
+        let token = secrets.get(&secret_key("new", "TOKEN")).unwrap();
+        assert_eq!(token.as_deref(), Some("earlier"));
     }
 }
