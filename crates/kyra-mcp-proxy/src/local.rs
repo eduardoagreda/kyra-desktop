@@ -15,6 +15,7 @@ use rmcp::transport::TokioChildProcess;
 use rmcp::ServiceExt;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, Secrets};
 use crate::preview::{masked, Masker};
 use crate::proxy::ProxyOptions;
@@ -185,6 +186,7 @@ pub(crate) fn upstream(
     args: Vec<String>,
     env: Vec<EnvVar>,
     host: &Host,
+    catalog: Catalog,
     options: ProxyOptions,
     failures: StartFailures,
     retired: Arc<AtomicBool>,
@@ -199,7 +201,7 @@ pub(crate) fn upstream(
         failures,
         retired,
     };
-    Upstream::new(name, Box::new(local), host.dir.clone(), options)
+    Upstream::new(name, Box::new(local), catalog, options)
 }
 
 /// The value of a local connector's secret variable `var`, if set. The
