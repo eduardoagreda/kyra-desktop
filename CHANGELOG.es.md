@@ -3,6 +3,15 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.2.5
+
+### Un proxy MCP más seguro
+
+- El proxy MCP, la pieza interna que permitirá a tus agentes llegar a tus conectores MCP, es más difícil de engañar:
+  una llamada que apruebas después de que el programa la abandonó ya no se ejecuta, el inicio de sesión solo abre
+  direcciones web, y las listas de herramientas que guarda en disco van firmadas, así que una lista modificada a tus
+  espaldas no se usa. Kyra todavía no usa el proxy, así que no cambia nada de lo que ves.
+
 ## 0.2.4
 
 ### Base para conectar tus herramientas
