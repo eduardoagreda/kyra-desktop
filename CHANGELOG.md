@@ -3,6 +3,15 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.2.5
+
+### A safer MCP proxy
+
+- The MCP proxy, the internal piece that will let your agents reach your MCP connectors, is harder to trick: a call
+  you approve after the program gave it up no longer runs, signing in only opens web addresses, and the tool lists it
+  keeps on disk are signed, so a list changed behind your back is not used. Kyra does not use the proxy yet, so
+  nothing changes in what you see.
+
 ## 0.2.4
 
 ### Groundwork for connecting your tools
