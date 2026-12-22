@@ -352,13 +352,6 @@ impl Upstream {
         stop(running).await;
     }
 
-    /// The server's tools, which are also stored for later listings.
-    pub(crate) async fn list(&self) -> Result<Vec<Tool>, ErrorData> {
-        let tools = self.tools().await?;
-        self.store(&tools)?;
-        Ok(tools)
-    }
-
     /// The server's tools, asked for now and not stored.
     pub(crate) async fn tools(&self) -> Result<Vec<Tool>, ErrorData> {
         let inner = &self.inner;

@@ -136,7 +136,7 @@ impl From<std::io::Error> for SettingsError {
     }
 }
 
-fn is_loopback(url: &Url) -> bool {
+pub(crate) fn is_loopback(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(a)) => IpAddr::V4(a).is_loopback(),

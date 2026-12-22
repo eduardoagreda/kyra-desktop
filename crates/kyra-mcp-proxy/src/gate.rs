@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn split_takes_the_first_double_underscore() {
         assert_eq!(split("db__run__fast"), Some(("db", "run__fast")));
-        assert_eq!(split("start_sol"), None);
+        assert_eq!(split("run_fast"), None);
     }
 
     #[test]

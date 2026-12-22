@@ -648,6 +648,17 @@ pub(crate) async fn sign_in(
 
     let authorize = Url::parse(session.get_authorization_url())
         .map_err(|_| "the server's sign-in address is not valid".to_string())?;
+    // The server names this address, and the person's computer opens it.
+    let web = match authorize.scheme() {
+        "https" => true,
+        "http" => crate::settings::is_loopback(&authorize),
+        _ => false,
+    };
+    if !web {
+        return Err(
+            "the server's sign-in address is neither https nor on this computer".to_string(),
+        );
+    }
     let state = authorize
         .query_pairs()
         .find(|(k, _)| k == "state")

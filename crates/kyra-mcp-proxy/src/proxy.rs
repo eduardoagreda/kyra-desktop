@@ -282,12 +282,38 @@ impl Proxy {
     }
 
     /// Asks a connector's server for its tools, connecting if needed, and
-    /// stores the answer for later listings.
+    /// stores the answer for later listings. The answer is kept only if the
+    /// connector is still the one asked, checked while nothing can remove
+    /// it.
     pub async fn refresh_tools(&self, connector: &str) -> Result<usize, ErrorData> {
-        let upstream = self.upstream(connector).ok_or_else(|| {
-            ErrorData::invalid_params(format!("{connector}: no such connector"), None)
-        })?;
-        let tools = upstream.list().await?;
+        let gone = || ErrorData::invalid_params(format!("{connector}: no such connector"), None);
+        let upstream = self.upstream(connector).ok_or_else(gone)?;
+        let answer = upstream.tools().await;
+        let tools = {
+            let _managing = self.managing.lock().await;
+            // Removing or replacing a connector drops its connection, so
+            // the one asked is still the connector's only if it is unchanged.
+            let current = self
+                .upstreams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(connector)
+                .is_some_and(|shared| Arc::ptr_eq(&shared.upstream, &upstream));
+            if !current {
+                return Err(match self.locked().get(connector) {
+                    None => gone(),
+                    Some(_) => ErrorData::invalid_params(
+                        format!(
+                            "{connector}: the connector changed while its tools were asked for"
+                        ),
+                        None,
+                    ),
+                });
+            }
+            let tools = answer?;
+            upstream.store(&tools)?;
+            tools
+        };
         self.unlisted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1155,6 +1181,10 @@ impl ServerHandler for ProxyClient {
                     request.arguments.as_ref(),
                 )
                 .await?;
+            // Given up while the person was asked: nobody waits for it.
+            if context.ct.is_cancelled() {
+                return Err(ErrorData::internal_error("The call was cancelled.", None));
+            }
             // The person may have changed the connector while asked: the
             // call runs only if the listing still offers it.
             let Some(marks) = proxy.locked().get(connector).and_then(|c| {
