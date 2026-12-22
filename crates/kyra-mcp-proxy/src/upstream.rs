@@ -2,7 +2,6 @@
 //! first call or listing, is shared by every client, and closes after it sat
 //! unused.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -13,7 +12,7 @@ use rmcp::service::{RunningService, ServiceError};
 use rmcp::RoleClient;
 use tokio::time::Instant;
 
-use crate::catalog;
+use crate::catalog::Catalog;
 use crate::proxy::ProxyOptions;
 
 /// How long a stopping server gets to exit before it is killed.
@@ -64,7 +63,7 @@ struct Activity {
 struct Inner {
     name: String,
     connect: Box<dyn Connect>,
-    dir: PathBuf,
+    catalog: Catalog,
     options: ProxyOptions,
     /// Held while a server starts, so concurrent first calls start one.
     state: tokio::sync::Mutex<State>,
@@ -305,14 +304,14 @@ impl Upstream {
     pub(crate) fn new(
         name: &str,
         connect: Box<dyn Connect>,
-        dir: PathBuf,
+        catalog: Catalog,
         options: ProxyOptions,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 name: name.to_string(),
                 connect,
-                dir,
+                catalog,
                 options,
                 state: tokio::sync::Mutex::new(State::default()),
                 attempts: AtomicU64::new(0),
@@ -363,7 +362,9 @@ impl Upstream {
     /// Stores `tools` for later listings.
     pub(crate) fn store(&self, tools: &[Tool]) -> Result<(), ErrorData> {
         let inner = &self.inner;
-        catalog::store(&inner.dir, &inner.name, tools)
+        inner
+            .catalog
+            .store(&inner.name, tools)
             .map_err(|e| inner.error(format!("the tool list could not be stored: {e}")))
     }
 }
@@ -508,7 +509,7 @@ mod tests {
         let upstream = Upstream::new(
             "x",
             Box::new(InProcess(Arc::clone(&opened))),
-            dir.path().to_path_buf(),
+            Catalog::open(dir.path(), &crate::host::MemorySecrets::new()),
             options,
         );
         upstream.call(request(0), false).await.unwrap();

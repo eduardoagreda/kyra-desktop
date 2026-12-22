@@ -55,6 +55,17 @@ through and saves nothing, a refusal is not remembered either, and no other
 proof, an unverified one included, ever matches it. Unpairing one changes
 nothing.
 
+## Stored tool lists
+
+Listings come from the tool lists each connector last reported, kept under
+`tools/` and read through `Proxy::catalog()`. Whether a tool asks the person
+first is read from them, so each file is signed with the key that signs the
+settings, for its own connector. A list that does not verify (changed on
+disk, copied from another connector, or stored before lists were signed) is
+never used: the connector lists no tools, its calls are refused, it is among
+`Proxy::problems`, and its server is asked again once, the next time a
+client lists tools. `Proxy::refresh_tools` asks at any time.
+
 ## Managing connectors
 
 Only the host app changes the settings, when the person asks; no MCP tool

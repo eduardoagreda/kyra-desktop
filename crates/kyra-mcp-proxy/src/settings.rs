@@ -246,6 +246,21 @@ fn read_key(secrets: &dyn Secrets) -> Result<Key, SettingsError> {
     })
 }
 
+/// The key that signs what is kept on disk, made if there is none. `None`
+/// when the store fails or holds something else under the key's name.
+pub(crate) fn signing_key(secrets: &dyn Secrets) -> Option<Vec<u8>> {
+    match read_key(secrets).ok()? {
+        Key::Valid(k) => Some(k),
+        Key::Malformed => None,
+        Key::Missing => {
+            let mut k = [0u8; 32];
+            rand::fill(&mut k);
+            secrets.put(SETTINGS_KEY, &STANDARD.encode(k)).ok()?;
+            Some(k.to_vec())
+        }
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
