@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod common;
+use common::program::write_program;
 use common::repo::{command, git_in, TestRepo};
 use common::{alive, wait_for};
 
@@ -43,8 +44,7 @@ fn branch_repo() -> TestRepo {
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_program(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 

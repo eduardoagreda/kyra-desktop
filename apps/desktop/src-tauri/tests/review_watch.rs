@@ -4,7 +4,6 @@ use kyra_desktop_lib::commands::review::{repos, ReviewState};
 use kyra_desktop_lib::review::{file_view, Git, ReviewWatcher};
 use kyra_gitdir::repo_at;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -12,6 +11,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 mod common;
+use common::program::write_program;
 use common::repo::{git_in, TestRepo};
 use common::{alive, wait_for};
 
@@ -85,8 +85,7 @@ fn ignoring(patterns: &str) -> TestRepo {
 fn fake_git(dir: &Path, body: &str) -> Git {
     let bin = dir.join("git");
     let real = git().bin().display().to_string();
-    fs::write(&bin, format!("#!/bin/sh\nREAL={real}\n{body}\n")).expect("write script");
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_program(&bin, &format!("#!/bin/sh\nREAL={real}\n{body}\n"));
     Git::new(bin, Duration::from_secs(10))
 }
 
