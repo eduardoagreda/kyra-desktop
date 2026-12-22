@@ -445,15 +445,17 @@ impl Proxy {
                 "{name}: {unknown} is not one of its secrets"
             )));
         }
-        // Should the save that converts the file fail, the secrets deleted
-        // below are put back.
+        // Should the save that converts the file fail, the secrets and the
+        // tool list deleted below are put back.
         let (dir, store) = (self.host.dir.clone(), Arc::clone(&self.host.secrets));
-        let keys = [uses_keys(&name, &uses), uses_keys(&name, &remote_names())].concat();
-        let before =
-            tokio::task::spawn_blocking(move || values_to_restore(&dir, store.as_ref(), keys))
-                .await
-                .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
-                .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        let (catalog, owner) = (self.catalog.clone(), name.clone());
+        let names = [uses.as_slice(), &remote_names()].concat();
+        let before = tokio::task::spawn_blocking(move || {
+            Kept::before_conversion(&dir, store.as_ref(), &catalog, &owner, &names)
+        })
+        .await
+        .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
+        .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
         // Whatever an earlier connector by this name left behind.
         self.forget(&name)
             .await
@@ -501,13 +503,12 @@ impl Proxy {
         if let Err(why) = added {
             // Nothing of a connector that was not added is kept.
             let (store, keys) = (Arc::clone(&self.host.secrets), uses_keys(&name, &uses));
+            let (catalog, owner) = (self.catalog.clone(), name.clone());
             let _ = tokio::task::spawn_blocking(move || {
                 for key in keys {
                     let _ = store.delete(&key);
                 }
-                for (key, value) in before {
-                    let _ = store.put(&key, &value);
-                }
+                before.restore(store.as_ref(), &catalog, &owner);
             })
             .await;
             return Err(ProxyError::Connector(format!("{name}: {why}")));
@@ -1007,24 +1008,58 @@ fn remote_names() -> [String; 2] {
     ["header".to_string(), "oauth".to_string()]
 }
 
-/// The stored values under `keys`, kept only while the file is still to be
-/// converted; otherwise none.
-fn values_to_restore(
-    dir: &Path,
-    secrets: &dyn Secrets,
-    keys: Vec<String>,
-) -> Result<Vec<(String, String)>, String> {
-    if !settings::is_version_1(dir, secrets).map_err(|e| e.to_string())? {
-        return Ok(Vec::new());
+/// What is stored under a name before a change deletes it, to put back if
+/// the file cannot be converted.
+#[derive(Default)]
+struct Kept {
+    secrets: Vec<(String, String)>,
+    list: Option<Vec<u8>>,
+}
+
+impl Kept {
+    /// Reads `connector`'s secrets `names` and its stored tool list while the
+    /// file is still to be converted; otherwise keeps nothing. An error names
+    /// what could not be read and never repeats the store's text, which may
+    /// hold a value.
+    fn before_conversion(
+        dir: &Path,
+        secrets: &dyn Secrets,
+        catalog: &Catalog,
+        connector: &str,
+        names: &[String],
+    ) -> Result<Kept, String> {
+        let converting = settings::is_version_1(dir, secrets).map_err(|e| match e {
+            SettingsError::Secret(_) => {
+                "the secret that signs the settings could not be read".to_string()
+            }
+            e => e.to_string(),
+        })?;
+        let mut kept = Kept::default();
+        if !converting {
+            return Ok(kept);
+        }
+        for name in names {
+            let key = secret_key(connector, name);
+            let value = secrets
+                .get(&key)
+                .map_err(|_| format!("the secret {name} could not be read"))?;
+            kept.secrets.extend(value.map(|v| (key, v)));
+        }
+        kept.list = catalog
+            .file(connector)
+            .map_err(|e| format!("its stored tool list could not be read: {e}"))?;
+        Ok(kept)
     }
-    let mut values = Vec::new();
-    for key in keys {
-        let value = secrets
-            .get(&key)
-            .map_err(|e| format!("an earlier secret could not be read: {e}"))?;
-        values.extend(value.map(|v| (key, v)));
+
+    /// Puts back what was kept, as far as the store and the disk allow.
+    fn restore(self, secrets: &dyn Secrets, catalog: &Catalog, connector: &str) {
+        for (key, value) in self.secrets {
+            let _ = secrets.put(&key, &value);
+        }
+        if let Some(list) = self.list {
+            let _ = catalog.put_back(connector, &list);
+        }
     }
-    Ok(values)
 }
 
 /// Deletes every secret `c` may hold, trying each. The error names every
@@ -1572,6 +1607,15 @@ mod tests {
         }
         let old = include_bytes!("../tests/fixtures/settings-v1.json");
         std::fs::write(dir.path().join("connectors.json"), old).unwrap();
+        // A stored list each for a connector of the file and for `new`.
+        let catalog = Catalog::open(dir.path(), secrets.as_ref());
+        for name in ["files", "new"] {
+            let tool = Tool::new("list", "", Arc::new(serde_json::Map::new()));
+            catalog.store(name, &[tool]).unwrap();
+        }
+        secrets
+            .put(&secret_key("files", "TOKEN"), "of files")
+            .unwrap();
         let host = Host {
             secrets: Arc::clone(&secrets) as Arc<dyn Secrets>,
             approver: Arc::new(Meanwhile {
@@ -1625,13 +1669,56 @@ mod tests {
         let (dir, secrets, proxy) = proxy_on_version_1();
         let path = dir.path().join("connectors.json");
         let (old, settings) = (std::fs::read(&path).unwrap(), proxy.settings());
+        let list = dir.path().join("tools/new.json");
+        let listed = std::fs::read(&list).unwrap();
         crate::atomic::test_hook::fail_writes(&path, 2);
         assert!(add_new(&proxy).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), old);
         assert_eq!(proxy.settings(), settings);
+        assert_eq!(std::fs::read(list).ok(), Some(listed));
         for name in ["TOKEN", "header", "oauth"] {
             let value = secrets.get(&secret_key("new", name)).unwrap();
             assert_eq!(value.as_deref(), Some("earlier"), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn no_other_change_whose_conversion_fails_twice_touches_anything() {
+        let (dir, secrets, proxy) = proxy_on_version_1();
+        let path = dir.path().join("connectors.json");
+        let list = dir.path().join("tools/files.json");
+        let as_it_is = || {
+            (
+                std::fs::read(&path).unwrap(),
+                std::fs::read(&list).unwrap(),
+                secrets.get(&secret_key("files", "TOKEN")).unwrap(),
+                proxy.settings(),
+            )
+        };
+        let before = as_it_is();
+        let fail = || crate::atomic::test_hook::fail_writes(&path, 2);
+        let paired = before.3.paired[1].clone();
+        fail();
+        assert!(proxy.remove("files").await.is_err());
+        assert_eq!(as_it_is(), before, "remove");
+        fail();
+        assert!(proxy.set_mode("files", Mode::ReadOnly).await.is_err());
+        assert_eq!(as_it_is(), before, "set_mode");
+        fail();
+        assert!(proxy.unmark("files", "list").await.is_err());
+        assert_eq!(as_it_is(), before, "unmark");
+        fail();
+        assert!(proxy.unpair(&paired.proof).await.is_err());
+        assert_eq!(as_it_is(), before, "unpair");
+        fail();
+        assert!(proxy.mark("files", "other").await.is_err());
+        assert_eq!(as_it_is(), before, "mark");
+        fail();
+        let mut other = paired;
+        other.proof = Proof::Signed {
+            requirement: "identifier \"other\"".into(),
+        };
+        proxy.pair(&other).await;
+        assert_eq!(as_it_is(), before, "pair");
     }
 }
