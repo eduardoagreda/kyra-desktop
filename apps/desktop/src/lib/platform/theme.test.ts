@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { SURFACES, cssVariables, palette, repoColor, terminalFont, terminalTheme } from "./theme";
+import { SURFACES, cssVariables, palette, repoColor, terminalFont, terminalScrollbar, terminalTheme } from "./theme";
 
 const components = import.meta.glob("../../**/*.svelte", { query: "?raw", import: "default", eager: true }) as Record<
   string,
   string
 >;
+const XTERM_ALPHA = /^#[0-9a-f]{8}$/;
 const COLOR_LITERAL = /#[0-9a-fA-F]{3,8}\b|rgba?\(/;
 
 describe("theme", () => {
@@ -12,6 +13,31 @@ describe("theme", () => {
     expect(terminalTheme.background).toBe(palette.canvas);
     expect(terminalTheme.foreground).toBe(palette.text);
     expect(terminalTheme.cursor).toBe(palette.accent);
+  });
+
+  it("the_scrollbar_uses_the_palette", () => {
+    const { scrollbarSliderBackground, scrollbarSliderHoverBackground, scrollbarSliderActiveBackground } = terminalTheme;
+    const bar = [scrollbarSliderBackground, scrollbarSliderHoverBackground, scrollbarSliderActiveBackground];
+    for (const color of bar) expect(color?.slice(0, 7)).toBe(palette.muted);
+    const [rest, hover, active] = bar.map((color) => parseInt(color!.slice(7), 16));
+    expect(rest).toBeGreaterThan(0);
+    expect(hover).toBeGreaterThan(rest);
+    expect(active).toBeGreaterThan(hover);
+    expect(active).toBeLessThan(255);
+  });
+
+  it("the_scrollbar_colours_are_in_a_form_xterm_reads", () => {
+    expect(terminalTheme.scrollbarSliderBackground).toMatch(XTERM_ALPHA);
+    expect(terminalTheme.scrollbarSliderHoverBackground).toMatch(XTERM_ALPHA);
+    expect(terminalTheme.scrollbarSliderActiveBackground).toMatch(XTERM_ALPHA);
+  });
+
+  it("the_overview_ruler_draws_no_line", () => {
+    expect(terminalTheme.overviewRulerBorder).toMatch(/^#[0-9a-f]{6}00$/);
+  });
+
+  it("the scrollbar is thinner than xterm's 14px, through the option the fit add-on reads", () => {
+    expect(terminalScrollbar).toEqual({ overviewRuler: { width: 8 } });
   });
 
   it("the terminal text is smaller than xterm's 15px default, in the macOS monospace font", () => {
