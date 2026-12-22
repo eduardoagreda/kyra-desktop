@@ -2,16 +2,18 @@
 //! stored tool lists; calls go to the connector's server.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ErrorData, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerConfig, Tool,
+    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{NotificationContext, RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler};
+use tokio::sync::watch;
 
 use crate::catalog;
 use crate::gate::{can_mark, listed_name, offered, qualified, reads, split, Mode};
@@ -110,6 +112,8 @@ pub struct Proxy {
     pairing_failures: Mutex<Vec<(Proof, String, String)>>,
     /// Counts unpairings, so a connection allowed before one asks again.
     unpairs: AtomicU64,
+    /// Marked whenever the tools offered to clients may have changed.
+    tools_changed: watch::Sender<()>,
 }
 
 /// A connector's shared connection, and the flag that, once set, keeps
@@ -147,6 +151,7 @@ impl Proxy {
             leftovers: Mutex::new(HashMap::new()),
             pairing_failures: Mutex::new(Vec::new()),
             unpairs: AtomicU64::new(0),
+            tools_changed: watch::Sender::new(()),
         };
         Ok((Arc::new(proxy), loaded))
     }
@@ -165,6 +170,8 @@ impl Proxy {
             proxy: Arc::clone(self),
             who,
             pairing: tokio::sync::Mutex::new(None),
+            changes: self.tools_changed.subscribe(),
+            telling: Mutex::new(None),
         }
     }
 
@@ -174,7 +181,7 @@ impl Proxy {
     /// could not be deleted. A pairing that could not be saved is told
     /// as `(program name, reason)`.
     pub fn problems(&self) -> Vec<(String, String)> {
-        let mut problems = self.listing().problems;
+        let mut problems = self.listing_from(catalog::brief).problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
         problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
         drop(unlisted);
@@ -285,6 +292,7 @@ impl Proxy {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(connector);
+        self.tools_changed.send_replace(());
         Ok(tools.len())
     }
 
@@ -327,6 +335,8 @@ impl Proxy {
                         e.message
                     ),
                 );
+            // Signed in, the tools stored before are offered again.
+            self.tools_changed.send_replace(());
         }
         Ok(())
     }
@@ -340,6 +350,7 @@ impl Proxy {
         }
         self.settle(connector);
         self.forget_upstream(connector);
+        self.tools_changed.send_replace(());
         Ok(())
     }
 
@@ -448,6 +459,8 @@ impl Proxy {
                     name.to_string(),
                     format!("its tool list could not be read: {}", e.message),
                 );
+        } else {
+            self.tools_changed.send_replace(());
         }
     }
 
@@ -512,6 +525,7 @@ impl Proxy {
         failures.retain(|(proof, ..)| !same_program(proof, who));
         if removed || failures.len() != before {
             self.unpairs.fetch_add(1, Ordering::SeqCst);
+            self.tools_changed.send_replace(());
         }
         Ok(())
     }
@@ -630,6 +644,9 @@ impl Proxy {
                         .insert(old.name.clone(), why);
                 }
             }
+        }
+        if !offers_alike(&before, &next) {
+            self.tools_changed.send_replace(());
         }
         Ok(())
     }
@@ -793,6 +810,11 @@ impl Proxy {
     /// The host's tools unprefixed, then each connector's stored tools that
     /// its mode offers, qualified, in settings order.
     fn listing(&self) -> Listing {
+        self.listing_from(catalog::load)
+    }
+
+    /// The listing, with each connector's stored tools read by `load`.
+    fn listing_from(&self, load: fn(&Path, &str) -> Result<Vec<Tool>, String>) -> Listing {
         let mut tools = self
             .host
             .extra
@@ -818,7 +840,7 @@ impl Proxy {
                     }
                 }
             }
-            let stored = match catalog::load(&self.host.dir, name) {
+            let stored = match load(&self.host.dir, name) {
                 Ok(stored) => stored,
                 Err(why) => {
                     problems.push((name.clone(), why));
@@ -854,6 +876,19 @@ impl Proxy {
         }
         Listing { tools, problems }
     }
+}
+
+/// Whether the connectors of `a` and `b` offer the same tools, as far as the
+/// settings say: a read-only mark moves none in read-and-send mode.
+fn offers_alike(a: &Settings, b: &Settings) -> bool {
+    let offers = |c: &Connector| {
+        let marks = (c.mode == Mode::ReadOnly).then(|| c.marks.clone());
+        (c.name.clone(), c.kind.clone(), c.mode, marks)
+    };
+    a.connectors
+        .iter()
+        .map(offers)
+        .eq(b.connectors.iter().map(offers))
 }
 
 /// The names of the secrets a connector of `kind` uses.
@@ -926,6 +961,19 @@ pub struct ProxyClient {
     who: ClientIdentity,
     /// Held while the person is asked, so a connection asks once.
     pairing: tokio::sync::Mutex<Option<Pairing>>,
+    /// The changes of the tools since this connection was made.
+    changes: watch::Receiver<()>,
+    /// Tells the client of those changes while the connection is open.
+    telling: Mutex<Option<Telling>>,
+}
+
+/// A task that ends with its connection.
+struct Telling(tokio::task::JoinHandle<()>);
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl ProxyClient {
@@ -971,7 +1019,48 @@ impl ProxyClient {
 
 impl ServerHandler for ProxyClient {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
+    }
+
+    /// From here on the client is told when its tools may have changed, so a
+    /// session that stays open lists them again.
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        let mut changes = self.changes.clone();
+        let task = tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                if context.peer.notify_tool_list_changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+        *self.telling.lock().unwrap_or_else(|e| e.into_inner()) = Some(Telling(task));
+    }
+
+    /// Newer clients are told through a subscription of theirs instead.
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        Some(requested.supported_by(&self.get_info().capabilities))
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let mut changes = self.changes.clone();
+        loop {
+            tokio::select! {
+                () = context.cancelled() => return Ok(()),
+                changed = changes.changed() => {
+                    if changed.is_err() || context.sink().notify_tool_list_changed().await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
     }
 
     async fn list_tools(
