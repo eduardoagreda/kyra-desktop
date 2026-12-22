@@ -42,6 +42,12 @@ jobs:
       - run: pnpm check
       - run: pnpm test
       - run: pnpm build
+      # What publishes a version, and the text of this one: a version with none is refused before it is merged.
+      - run: |
+          bash scripts/bump-version.test.sh
+          bash scripts/release.test.sh
+          bash scripts/release.sh --notes
+        working-directory: .
 
   rust:
     name: Rust (${{ matrix.name }})
@@ -75,3 +81,22 @@ jobs:
         run: sh apps/desktop/scripts/prepare-sidecar.sh
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+
+  # A merge that changes the version publishes it, once everything above passed; any other merge finds its version
+  # published and does nothing.
+  release:
+    name: Release
+    needs: [interface, rust]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # The only job that may write, and never for a pull request: it creates the tag and the release.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
