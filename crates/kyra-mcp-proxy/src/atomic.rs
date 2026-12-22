@@ -102,6 +102,13 @@ pub(crate) mod test_hook {
             .insert(path.to_path_buf(), times);
     }
 
+    /// How many of the failures armed for `path` have not happened.
+    pub(crate) fn failures_left(path: &Path) -> u32 {
+        let failing = FAILING.lock().unwrap_or_else(|e| e.into_inner());
+        let left = failing.as_ref().and_then(|f| f.get(path));
+        left.copied().unwrap_or(0)
+    }
+
     pub(super) fn write_fails(path: &Path) -> bool {
         let mut failing = FAILING.lock().unwrap_or_else(|e| e.into_inner());
         match failing.as_mut().and_then(|f| f.get_mut(path)) {

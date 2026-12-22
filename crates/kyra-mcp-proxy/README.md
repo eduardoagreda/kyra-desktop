@@ -74,7 +74,9 @@ A file of version 1 is read and left as it is until a change is saved. That
 save keeps the old file as `connectors.json.v1` and writes version 2; the
 change saved after it deletes the copy. If the copy or the new file cannot be
 written, both are tried once more; failing again, the change is not made and
-the file, the secrets and the stored tool lists stay as they were.
+`connectors.json` is not changed. The secrets and the stored tool list that an
+`add` had deleted under the new connector's name are put back; one that cannot
+be put back stays missing, and no connector is using it.
 
 ## Stored tool lists
 
