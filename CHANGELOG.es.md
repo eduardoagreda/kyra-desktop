@@ -3,6 +3,12 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.2.7
+
+### La última letra de un renglón, entera
+
+- En la terminal, la última letra de un renglón completo ya no pierde su lado derecho.
+
 ## 0.2.6
 
 ### Una barra de desplazamiento que no estorba en la terminal

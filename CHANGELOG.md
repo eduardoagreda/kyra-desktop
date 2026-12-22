@@ -3,6 +3,12 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.2.7
+
+### The last letter of a row, whole
+
+- In the terminal, the last letter of a full row no longer loses its right side.
+
 ## 0.2.6
 
 ### A terminal scrollbar that stays out of the way
