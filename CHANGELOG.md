@@ -3,6 +3,21 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.2.6
+
+### A terminal scrollbar that stays out of the way
+
+- The terminal's scrollbar no longer hides the last letters of a full row, and the white strip that showed at the
+  right edge on a Mac set to always show scroll bars is gone. The scrollbar is now thin and in the terminal's own
+  colours, and it stays visible through a translucent window.
+- Selected text in the terminal shows in Kyra's violet.
+
+### Settings that can grow, for the MCP proxy
+
+- The MCP proxy keeps its settings in a new format that later versions can add to, signed over exactly what is stored.
+  A settings file from before is converted the first time a change is saved. Kyra does not use the proxy yet, so
+  nothing changes in what you see.
+
 ## 0.2.5
 
 ### A safer MCP proxy

@@ -3,6 +3,21 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.2.6
+
+### Una barra de desplazamiento que no estorba en la terminal
+
+- La barra de desplazamiento de la terminal ya no tapa las últimas letras de un renglón completo, y desapareció la
+  franja blanca que se veía en el borde derecho en un Mac configurado para mostrar siempre las barras. Ahora es fina,
+  usa los colores de la terminal y sigue viéndose a través de una ventana translúcida.
+- El texto seleccionado en la terminal se muestra en el violeta de Kyra.
+
+### Ajustes que pueden crecer, para el proxy MCP
+
+- El proxy MCP guarda sus ajustes en un formato nuevo al que las versiones futuras pueden agregar datos, firmado sobre
+  exactamente lo que se guarda. Un archivo de ajustes anterior se convierte la primera vez que se guarda un cambio.
+  Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
+
 ## 0.2.5
 
 ### Un proxy MCP más seguro
