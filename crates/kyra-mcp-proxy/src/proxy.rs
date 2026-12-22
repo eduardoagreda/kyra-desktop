@@ -2,6 +2,7 @@
 //! stored tool lists; calls go to the connector's server.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -444,6 +445,15 @@ impl Proxy {
                 "{name}: {unknown} is not one of its secrets"
             )));
         }
+        // Should the save that converts the file fail, the secrets deleted
+        // below are put back.
+        let (dir, store) = (self.host.dir.clone(), Arc::clone(&self.host.secrets));
+        let keys = [uses_keys(&name, &uses), uses_keys(&name, &remote_names())].concat();
+        let before =
+            tokio::task::spawn_blocking(move || values_to_restore(&dir, store.as_ref(), keys))
+                .await
+                .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
+                .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
         // Whatever an earlier connector by this name left behind.
         self.forget(&name)
             .await
@@ -494,6 +504,9 @@ impl Proxy {
             let _ = tokio::task::spawn_blocking(move || {
                 for key in keys {
                     let _ = store.delete(&key);
+                }
+                for (key, value) in before {
+                    let _ = store.put(&key, &value);
                 }
             })
             .await;
@@ -986,6 +999,32 @@ fn secret_names(kind: &Kind) -> Vec<String> {
 
 fn uses_keys(connector: &str, names: &[String]) -> Vec<String> {
     names.iter().map(|n| secret_key(connector, n)).collect()
+}
+
+/// The names of the secrets a remote connector may hold, whichever way it
+/// signs in.
+fn remote_names() -> [String; 2] {
+    ["header".to_string(), "oauth".to_string()]
+}
+
+/// The stored values under `keys`, kept only while the file is still to be
+/// converted; otherwise none.
+fn values_to_restore(
+    dir: &Path,
+    secrets: &dyn Secrets,
+    keys: Vec<String>,
+) -> Result<Vec<(String, String)>, String> {
+    if !settings::is_version_1(dir, secrets).map_err(|e| e.to_string())? {
+        return Ok(Vec::new());
+    }
+    let mut values = Vec::new();
+    for key in keys {
+        let value = secrets
+            .get(&key)
+            .map_err(|e| format!("an earlier secret could not be read: {e}"))?;
+        values.extend(value.map(|v| (key, v)));
+    }
+    Ok(values)
 }
 
 /// Deletes every secret `c` may hold, trying each. The error names every
@@ -1518,5 +1557,81 @@ mod tests {
         assert!(file.marks.contains("query"));
         let memory = proxy.settings().get("db").unwrap().clone();
         assert_eq!((memory.mode, memory.marks), (file.mode, file.marks));
+    }
+
+    /// A proxy on the version 1 file, its secrets holding what an earlier
+    /// connector named `new` left behind.
+    fn proxy_on_version_1() -> (tempfile::TempDir, Arc<MemorySecrets>, Arc<Proxy>) {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(MemorySecrets::new());
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        secrets.put(crate::host::SETTINGS_KEY, &key).unwrap();
+        for name in ["TOKEN", "header", "oauth"] {
+            secrets.put(&secret_key("new", name), "earlier").unwrap();
+        }
+        let old = include_bytes!("../tests/fixtures/settings-v1.json");
+        std::fs::write(dir.path().join("connectors.json"), old).unwrap();
+        let host = Host {
+            secrets: Arc::clone(&secrets) as Arc<dyn Secrets>,
+            approver: Arc::new(Meanwhile {
+                proxy: Arc::new(OnceLock::new()),
+                meanwhile: |_| {},
+                answer: Decision::Refuse,
+            }),
+            browser: Arc::new(|_| Ok(())),
+            dir: dir.path().to_path_buf(),
+            extra: None,
+            name_limit: 48,
+            app_name: "Test".into(),
+        };
+        let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+        (dir, secrets, proxy)
+    }
+
+    async fn add_new(proxy: &Proxy) -> Result<(), ProxyError> {
+        let connector = Connector::new(
+            "new",
+            Kind::Local {
+                command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
+                args: vec![],
+                env: vec![crate::settings::EnvVar {
+                    name: "TOKEN".into(),
+                    value: EnvValue::Secret,
+                }],
+            },
+        );
+        proxy
+            .add(connector, vec![("TOKEN".into(), "given".into())])
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_add_whose_conversion_fails_once_is_applied() {
+        let (dir, secrets, proxy) = proxy_on_version_1();
+        let path = dir.path().join("connectors.json");
+        crate::atomic::test_hook::fail_writes(&path, 1);
+        add_new(&proxy).await.unwrap();
+        let loaded = settings::load(dir.path(), secrets.as_ref()).unwrap();
+        assert!(matches!(loaded, Loaded::Read(s) if s.get("new").is_some()));
+        assert!(std::fs::read(path).unwrap().ends_with(b"}"));
+        assert!(dir.path().join("connectors.json.v1").exists());
+        let token = secrets.get(&secret_key("new", "TOKEN")).unwrap();
+        assert_eq!(token.as_deref(), Some("given"));
+    }
+
+    #[tokio::test]
+    async fn an_add_whose_conversion_fails_twice_leaves_everything_as_it_was() {
+        let (dir, secrets, proxy) = proxy_on_version_1();
+        let path = dir.path().join("connectors.json");
+        let (old, settings) = (std::fs::read(&path).unwrap(), proxy.settings());
+        crate::atomic::test_hook::fail_writes(&path, 2);
+        assert!(add_new(&proxy).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+        assert_eq!(proxy.settings(), settings);
+        for name in ["TOKEN", "header", "oauth"] {
+            let value = secrets.get(&secret_key("new", name)).unwrap();
+            assert_eq!(value.as_deref(), Some("earlier"), "{name}");
+        }
     }
 }

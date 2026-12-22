@@ -793,3 +793,142 @@ async fn a_store_error_that_repeats_a_secret_is_not_passed_on() {
     assert_eq!(error, "db: the secret FAKE_TOKEN could not be stored");
     assert!(proxy.settings().get("db").is_none());
 }
+
+/// A directory whose settings file holds `file`, and a proxy started on it.
+fn started_on(file: impl Fn(&Path, &Faulty)) -> (Fixture, Loaded) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(Faulty::default());
+    file(dir.path(), &secrets);
+    let host = host(dir.path(), &secrets, Scripted::new(&[], &[]));
+    let (proxy, loaded) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    let fixture = Fixture {
+        dir,
+        secrets,
+        proxy,
+    };
+    (fixture, loaded)
+}
+
+/// The signature of `bytes` with the key `version_1_file` stored.
+fn signed(secrets: &Faulty, bytes: &[u8]) -> String {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let key = STANDARD
+        .decode(secrets.get(SETTINGS_KEY).unwrap().unwrap())
+        .unwrap();
+    let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&key).unwrap();
+    mac.update(bytes);
+    STANDARD.encode(mac.finalize().into_bytes())
+}
+
+/// A version 1 file holding no connectors, and its key.
+fn version_1_file(dir: &Path, secrets: &Faulty) -> Vec<u8> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    secrets
+        .put(SETTINGS_KEY, &STANDARD.encode([9u8; 32]))
+        .unwrap();
+    let settings = r#"{"connectors":[],"paired":[]}"#;
+    let mac = signed(secrets, settings.as_bytes());
+    let file = format!(r#"{{"v":1,"settings":{settings},"mac":"{mac}"}}"#).into_bytes();
+    std::fs::write(dir.join("connectors.json"), &file).unwrap();
+    file
+}
+
+/// A version 2 file holding `json`, signed as the program signs.
+fn version_2_file(json: &str, secrets: &Faulty) -> Vec<u8> {
+    let mut file = signed(
+        secrets,
+        &[b"kyra-mcp-proxy settings\0", json.as_bytes()].concat(),
+    );
+    file.push('\n');
+    (file + json).into_bytes()
+}
+
+/// Starts on the signed file `file` makes, expects it set aside whole, and
+/// adds a connector.
+async fn keeps_working_after_setting_aside(file: impl Fn(&Faulty) -> Vec<u8>) {
+    let written = Mutex::new(Vec::new());
+    let (f, loaded) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+        let bytes = file(secrets);
+        std::fs::write(dir.join("connectors.json"), &bytes).unwrap();
+        *written.lock().unwrap() = bytes;
+    });
+    let Loaded::SetAside { moved_to } = loaded else {
+        panic!("expected SetAside, got {loaded:?}");
+    };
+    assert!(f.proxy.settings().connectors.is_empty());
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert!(f.saved().get("db").is_some());
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("tok-1"));
+    assert_eq!(std::fs::read(moved_to).unwrap(), *written.lock().unwrap());
+}
+
+#[tokio::test]
+async fn after_a_signed_newer_file_is_set_aside_the_proxy_adds_and_saves() {
+    keeps_working_after_setting_aside(|secrets| {
+        let json = r#"{"v":99,"settings":{"connectors":[],"paired":[]}}"#;
+        version_2_file(json, secrets)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn after_a_signed_file_with_an_unknown_field_is_set_aside_the_proxy_adds_and_saves() {
+    keeps_working_after_setting_aside(|secrets| {
+        let json = r#"{"v":2,"settings":{"connectors":[],"paired":[],"waiting":true}}"#;
+        version_2_file(json, secrets)
+    })
+    .await;
+    // Version 1 signs its settings written out again, without the field.
+    keeps_working_after_setting_aside(|secrets| {
+        let mac = signed(secrets, br#"{"connectors":[],"paired":[]}"#);
+        let settings = r#"{"connectors":[],"paired":[],"waiting":true}"#;
+        format!(r#"{{"v":1,"settings":{settings},"mac":"{mac}"}}"#).into_bytes()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_convert_the_file_changes_nothing_and_works_when_tried_again() {
+    let dir_of_copy = |dir: &Path| dir.join("connectors.json.v1");
+    let (f, loaded) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+        std::fs::create_dir(dir_of_copy(dir)).unwrap();
+    });
+    assert!(matches!(loaded, Loaded::Read(_)), "{loaded:?}");
+    let path = f.dir.path().join("connectors.json");
+    let old = std::fs::read(&path).unwrap();
+    assert!(old.starts_with(br#"{"v":1,"#));
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("db: the settings file could not be written"),
+        "{error}"
+    );
+    assert!(!error.contains("tok-1"));
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+    std::fs::remove_dir(dir_of_copy(f.dir.path())).unwrap();
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(dir_of_copy(f.dir.path())).unwrap(), old);
+    assert!(f.saved().get("db").is_some());
+    // The next change leaves no way back to what was there before.
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    assert!(!dir_of_copy(f.dir.path()).exists());
+}
