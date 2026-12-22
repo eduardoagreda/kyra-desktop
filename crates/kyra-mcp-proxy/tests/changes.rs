@@ -46,6 +46,26 @@ impl Approver for LateApprover {
     }
 }
 
+/// Allows a call when the test says so.
+struct LateAllow {
+    asked: Arc<Notify>,
+    answered: Arc<Notify>,
+}
+
+impl Approver for LateAllow {
+    fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+        let (asked, answered) = (self.asked.clone(), self.answered.clone());
+        Box::pin(async move {
+            asked.notify_one();
+            answered.notified().await;
+            Decision::Allow
+        })
+    }
+    fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+        Box::pin(async { Decision::Unavailable })
+    }
+}
+
 /// The host's own tool `act`, which counts its calls.
 #[derive(Default)]
 struct Acts(AtomicUsize);
@@ -271,4 +291,54 @@ async fn a_call_given_up_while_pairing_never_runs_once_paired() {
     client.call_tool(act).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(acts.0.load(SeqCst), 1);
+}
+
+/// `db__write` asks the person, who allows it late; the program may have
+/// given the call up by then. Whether the call went on to its connector,
+/// whose program is missing: a start that failed is among the problems.
+async fn reached_the_connector(given_up: bool) -> bool {
+    let (asked, answered) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let approver = LateAllow {
+        asked: asked.clone(),
+        answered: answered.clone(),
+    };
+    let (_dir, proxy) = proxy_asking(Arc::new(approver), None);
+    proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    let (client, _rx) = connect(&proxy).await;
+    let write = CallToolRequestParams::new("db__write");
+    let call = client
+        .send_cancellable_request(
+            ClientRequest::CallToolRequest(CallToolRequest::new(write)),
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .unwrap();
+    asked.notified().await;
+    if given_up {
+        call.cancel(None).await.unwrap();
+        // Messages are read in order: an answer to a later request means
+        // the cancellation was read first.
+        client.list_all_tools().await.unwrap();
+    }
+
+    answered.notify_one();
+
+    let tries = if given_up { 20 } else { 200 };
+    for _ in 0..tries {
+        if proxy
+            .problems()
+            .iter()
+            .any(|(connector, _)| connector == "db")
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_call_allowed_late_runs_unless_it_was_given_up() {
+    assert!(reached_the_connector(false).await);
+    assert!(!reached_the_connector(true).await);
 }
