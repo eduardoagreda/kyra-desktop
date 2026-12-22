@@ -34,13 +34,30 @@ export const palette = {
 export const repoColors = [palette.repoBlue, palette.repoPink, palette.repoTeal, palette.repoLime] as const;
 export const repoColor = (index: number) => repoColors[index % repoColors.length];
 
+/** `#17161f` at 60% → `#17161f99`: the only form with alpha that xterm reads; any other it drops. */
+export const hexWithAlpha = (hex: string, opacity: number) =>
+  `${hex}${Math.round((opacity / 100) * 255).toString(16).padStart(2, "0")}`;
+
+/** The terminal's scrollbar at `strength`, 1 being full: quiet at rest, stronger under the pointer and while dragged. */
+export const scrollbarColors = (strength: number) => ({
+  scrollbarSliderBackground: hexWithAlpha(palette.muted, 40 * strength),
+  scrollbarSliderHoverBackground: hexWithAlpha(palette.muted, 60 * strength),
+  scrollbarSliderActiveBackground: hexWithAlpha(palette.muted, 75 * strength),
+});
+
 export const terminalTheme = {
   background: palette.canvas,
   foreground: palette.text,
   cursor: palette.accent,
   cursorAccent: palette.canvas,
   selectionBackground: palette.selection,
+  ...scrollbarColors(1),
+  // Setting the scrollbar's width also makes xterm draw a ruler with a 1px white line beside it.
+  overviewRulerBorder: hexWithAlpha(palette.canvas, 0),
 };
+
+/** The scrollbar's width, in the option both xterm and its fit add-on read: they must agree on the room it takes. */
+export const terminalScrollbar = { overviewRuler: { width: 8 } };
 
 export const terminalFont = {
   fontSize: 13,
