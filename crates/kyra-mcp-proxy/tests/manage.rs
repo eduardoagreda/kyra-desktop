@@ -793,3 +793,268 @@ async fn a_store_error_that_repeats_a_secret_is_not_passed_on() {
     assert_eq!(error, "db: the secret FAKE_TOKEN could not be stored");
     assert!(proxy.settings().get("db").is_none());
 }
+
+/// A store whose reads, once told to, fail with an error that repeats a
+/// secret's value.
+#[derive(Default)]
+struct LeakyReads {
+    inner: MemorySecrets,
+    /// Reads of keys starting with this fail.
+    failing: Mutex<Option<&'static str>>,
+}
+
+impl Secrets for LeakyReads {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        let failing = *self.failing.lock().unwrap();
+        if failing.is_some_and(|start| key.starts_with(start)) {
+            return Err(SecretError("cannot read tok-old".into()));
+        }
+        self.inner.get(key)
+    }
+
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.inner.put(key, value)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn a_read_error_that_repeats_a_secret_is_not_passed_on() {
+    for (failing, told) in [
+        ("connector/", "db: the secret FAKE_TOKEN could not be read"),
+        (
+            SETTINGS_KEY,
+            "db: the secret that signs the settings could not be read",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(LeakyReads::default());
+        let old = version_1_file(dir.path(), secrets.as_ref());
+        secrets
+            .put(&secret_key("db", "FAKE_TOKEN"), "tok-old")
+            .unwrap();
+        let host = Host {
+            secrets: secrets.clone(),
+            approver: Scripted::new(&[], &[]),
+            browser: Arc::new(|_| Ok(())),
+            dir: dir.path().to_path_buf(),
+            extra: None,
+            name_limit: 48,
+            app_name: "Test".into(),
+        };
+        let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+        *secrets.failing.lock().unwrap() = Some(failing);
+        let error = proxy
+            .add(fake("db", dir.path()), token("tok-1"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, told);
+        assert!(proxy.settings().get("db").is_none());
+        let path = dir.path().join("connectors.json");
+        assert_eq!(std::fs::read(path).unwrap(), old);
+    }
+}
+
+#[tokio::test]
+async fn an_add_over_version_1_with_a_tool_list_it_cannot_read_changes_nothing() {
+    let (f, _) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+    });
+    // A directory where the list belongs cannot be read as a file.
+    let list = f.list_file("db");
+    std::fs::create_dir_all(&list).unwrap();
+    std::fs::write(list.join("inside"), "kept").unwrap();
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-old")
+        .unwrap();
+    let path = f.dir.path().join("connectors.json");
+    let old = std::fs::read(&path).unwrap();
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("db: its stored tool list could not be read: "),
+        "{error}"
+    );
+    for held in ["tok-old", "tok-1", "kept"] {
+        assert!(!error.contains(held), "{error}");
+    }
+    assert_eq!(std::fs::read(path).unwrap(), old);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("tok-old"));
+    assert_eq!(
+        std::fs::read_to_string(list.join("inside")).unwrap(),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn a_secret_that_cannot_be_put_back_stays_missing_and_the_add_error_stands() {
+    let (f, _) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+        std::fs::create_dir(dir.join("connectors.json.v1")).unwrap();
+    });
+    for name in ["FAKE_TOKEN", "oauth"] {
+        f.secrets.put(&secret_key("db", name), "earlier").unwrap();
+    }
+    // The add stores no sign-in of its own, so only putting it back fails.
+    f.secrets.fail_puts_of("/oauth");
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("db: the settings file could not be written: "),
+        "{error}"
+    );
+    assert_eq!(f.secret("db", "oauth"), None);
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("earlier"));
+}
+
+/// A directory whose settings file holds `file`, and a proxy started on it.
+fn started_on(file: impl Fn(&Path, &Faulty)) -> (Fixture, Loaded) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(Faulty::default());
+    file(dir.path(), &secrets);
+    let host = host(dir.path(), &secrets, Scripted::new(&[], &[]));
+    let (proxy, loaded) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    let fixture = Fixture {
+        dir,
+        secrets,
+        proxy,
+    };
+    (fixture, loaded)
+}
+
+/// The signature of `bytes` with the key `version_1_file` stored.
+fn signed(secrets: &dyn Secrets, bytes: &[u8]) -> String {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let key = STANDARD
+        .decode(secrets.get(SETTINGS_KEY).unwrap().unwrap())
+        .unwrap();
+    let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&key).unwrap();
+    mac.update(bytes);
+    STANDARD.encode(mac.finalize().into_bytes())
+}
+
+/// A version 1 file holding no connectors, and its key.
+fn version_1_file(dir: &Path, secrets: &dyn Secrets) -> Vec<u8> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    secrets
+        .put(SETTINGS_KEY, &STANDARD.encode([9u8; 32]))
+        .unwrap();
+    let settings = r#"{"connectors":[],"paired":[]}"#;
+    let mac = signed(secrets, settings.as_bytes());
+    let file = format!(r#"{{"v":1,"settings":{settings},"mac":"{mac}"}}"#).into_bytes();
+    std::fs::write(dir.join("connectors.json"), &file).unwrap();
+    file
+}
+
+/// A version 2 file holding `json`, signed as the program signs.
+fn version_2_file(json: &str, secrets: &Faulty) -> Vec<u8> {
+    let mut file = signed(
+        secrets,
+        &[b"kyra-mcp-proxy settings\0", json.as_bytes()].concat(),
+    );
+    file.push('\n');
+    (file + json).into_bytes()
+}
+
+/// Starts on the signed file `file` makes, expects it set aside whole, and
+/// adds a connector.
+async fn keeps_working_after_setting_aside(file: impl Fn(&Faulty) -> Vec<u8>) {
+    let written = Mutex::new(Vec::new());
+    let (f, loaded) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+        let bytes = file(secrets);
+        std::fs::write(dir.join("connectors.json"), &bytes).unwrap();
+        *written.lock().unwrap() = bytes;
+    });
+    let Loaded::SetAside { moved_to } = loaded else {
+        panic!("expected SetAside, got {loaded:?}");
+    };
+    assert!(f.proxy.settings().connectors.is_empty());
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert!(f.saved().get("db").is_some());
+    assert_eq!(f.secret("db", "FAKE_TOKEN").as_deref(), Some("tok-1"));
+    assert_eq!(std::fs::read(moved_to).unwrap(), *written.lock().unwrap());
+}
+
+#[tokio::test]
+async fn after_a_signed_newer_file_is_set_aside_the_proxy_adds_and_saves() {
+    keeps_working_after_setting_aside(|secrets| {
+        let json = r#"{"v":99,"settings":{"connectors":[],"paired":[]}}"#;
+        version_2_file(json, secrets)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn after_a_signed_file_with_an_unknown_field_is_set_aside_the_proxy_adds_and_saves() {
+    keeps_working_after_setting_aside(|secrets| {
+        let json = r#"{"v":2,"settings":{"connectors":[],"paired":[],"waiting":true}}"#;
+        version_2_file(json, secrets)
+    })
+    .await;
+    // Version 1 signs its settings written out again, without the field.
+    keeps_working_after_setting_aside(|secrets| {
+        let mac = signed(secrets, br#"{"connectors":[],"paired":[]}"#);
+        let settings = r#"{"connectors":[],"paired":[],"waiting":true}"#;
+        format!(r#"{{"v":1,"settings":{settings},"mac":"{mac}"}}"#).into_bytes()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_convert_the_file_changes_nothing_and_works_when_tried_again() {
+    let dir_of_copy = |dir: &Path| dir.join("connectors.json.v1");
+    let (f, loaded) = started_on(|dir, secrets| {
+        version_1_file(dir, secrets);
+        std::fs::create_dir(dir_of_copy(dir)).unwrap();
+    });
+    assert!(matches!(loaded, Loaded::Read(_)), "{loaded:?}");
+    let path = f.dir.path().join("connectors.json");
+    let old = std::fs::read(&path).unwrap();
+    assert!(old.starts_with(br#"{"v":1,"#));
+    let error = f
+        .proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("db: the settings file could not be written"),
+        "{error}"
+    );
+    assert!(!error.contains("tok-1"));
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    assert!(f.proxy.settings().get("db").is_none());
+    assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+    std::fs::remove_dir(dir_of_copy(f.dir.path())).unwrap();
+    f.proxy
+        .add(fake("db", f.dir.path()), token("tok-1"))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(dir_of_copy(f.dir.path())).unwrap(), old);
+    assert!(f.saved().get("db").is_some());
+    // The next change leaves no way back to what was there before.
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    assert!(!dir_of_copy(f.dir.path()).exists());
+}

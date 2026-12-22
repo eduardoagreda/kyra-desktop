@@ -134,10 +134,25 @@ impl Catalog {
         let mut bytes = STANDARD.encode(mac.finalize().into_bytes()).into_bytes();
         bytes.push(b'\n');
         bytes.extend_from_slice(json);
+        self.put_back(connector, &bytes)
+    }
+
+    /// The stored file of `connector` as it is, or `None` when there is none.
+    pub(crate) fn file(&self, connector: &str) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.path_of(connector)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes `bytes`, a whole signed file, as the stored file of
+    /// `connector`.
+    pub(crate) fn put_back(&self, connector: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path_of(connector);
         let parent = path.parent().expect("a tools path has a parent");
         std::fs::create_dir_all(parent)?;
-        crate::atomic::write_private(&path, &bytes)
+        crate::atomic::write_private(&path, bytes)
     }
 
     /// Deletes the stored tools of `connector`; none stored is no error.
