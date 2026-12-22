@@ -7,7 +7,7 @@ mod faulty;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use kyra_mcp_proxy::gate::Mode;
@@ -355,28 +355,46 @@ async fn removing_a_remote_connector_deletes_its_header_and_its_sign_in() {
     assert!(problems_of(&f.proxy, "api").is_empty());
 }
 
-#[tokio::test]
-async fn a_connector_removed_while_its_tools_are_asked_for_leaves_no_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut slow = fake("db", dir.path());
-    if let Kind::Local { env, .. } = &mut slow.kind {
+/// Connector `db`, whose server answers a `tools/list` only once
+/// `<gate>.go` exists, and the gate.
+fn listing_held(dir: &Path) -> (Fixture, PathBuf) {
+    let gate = dir.join("list");
+    let mut held = fake("db", dir);
+    if let Kind::Local { env, .. } = &mut held.kind {
         env.push(EnvVar {
-            name: "FAKE_LIST_DELAY_MS".into(),
-            value: EnvValue::Plain("600".into()),
+            name: "FAKE_LIST_GATE".into(),
+            value: EnvValue::Plain(gate.display().to_string()),
         });
     }
     let mut settings = Settings::default();
-    settings.add(slow).unwrap();
+    settings.add(held).unwrap();
     let f = fixture(settings, Scripted::new(&[], &[]));
     f.secrets
         .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
         .unwrap();
+    (f, gate)
+}
+
+/// Waits until the server behind `gate` was asked for its tools.
+async fn begun(gate: &Path) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !gate.with_extension("begun").exists() {
+        assert!(Instant::now() < end, "the server was never asked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_connector_removed_while_its_tools_are_asked_for_leaves_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (f, gate) = listing_held(dir.path());
     let proxy = Arc::clone(&f.proxy);
     let refreshing = tokio::spawn(async move { proxy.refresh_tools("db").await });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    begun(&gate).await;
 
     f.proxy.remove("db").await.unwrap();
 
+    std::fs::write(gate.with_extension("go"), b"").unwrap();
     let error = refreshing.await.unwrap().unwrap_err();
     assert_eq!(error.message, "db: no such connector");
     assert!(!f.list_file("db").exists());
@@ -385,22 +403,10 @@ async fn a_connector_removed_while_its_tools_are_asked_for_leaves_no_list() {
 #[tokio::test]
 async fn a_connector_replaced_while_its_tools_are_asked_for_keeps_no_list_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
-    let mut slow = fake("db", dir.path());
-    if let Kind::Local { env, .. } = &mut slow.kind {
-        env.push(EnvVar {
-            name: "FAKE_LIST_DELAY_MS".into(),
-            value: EnvValue::Plain("600".into()),
-        });
-    }
-    let mut settings = Settings::default();
-    settings.add(slow).unwrap();
-    let f = fixture(settings, Scripted::new(&[], &[]));
-    f.secrets
-        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
-        .unwrap();
+    let (f, gate) = listing_held(dir.path());
     let proxy = Arc::clone(&f.proxy);
     let refreshing = tokio::spawn(async move { proxy.refresh_tools("db").await });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    begun(&gate).await;
 
     f.proxy.remove("db").await.unwrap();
     let other = Connector::new(
@@ -413,6 +419,7 @@ async fn a_connector_replaced_while_its_tools_are_asked_for_keeps_no_list_and_sa
     );
     f.proxy.add(other, vec![]).await.unwrap();
 
+    std::fs::write(gate.with_extension("go"), b"").unwrap();
     let error = refreshing.await.unwrap().unwrap_err();
     assert_eq!(
         error.message,
