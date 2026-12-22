@@ -63,6 +63,8 @@ pub struct RemoteState {
     authorized: Mutex<Vec<String>>,
     /// Names of the tools called, in order.
     calls: Mutex<Vec<String>>,
+    /// The authorization endpoint the metadata names, when not its own.
+    authorize_at: Mutex<Option<String>>,
 }
 
 pub struct FakeRemote {
@@ -131,6 +133,10 @@ impl FakeRemote {
                 "/.well-known/oauth-authorization-server",
                 get(move || async move {
                     stall(&s3).await;
+                    let mut metadata = metadata;
+                    if let Some(at) = s3.authorize_at.lock().unwrap().clone() {
+                        metadata["authorization_endpoint"] = at.into();
+                    }
                     Json(metadata)
                 }),
             )
@@ -147,6 +153,11 @@ impl FakeRemote {
             url: format!("{origin}/mcp"),
             state,
         }
+    }
+
+    /// Name `url` as the authorization endpoint from now on.
+    pub fn authorize_at(&self, url: &str) {
+        *self.state.authorize_at.lock().unwrap() = Some(url.to_string());
     }
 
     /// Answer 401 to `token` from now on.

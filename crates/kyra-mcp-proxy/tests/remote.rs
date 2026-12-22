@@ -617,6 +617,25 @@ async fn the_browser_is_told_signed_in_only_after_the_token_exchange() {
 }
 
 #[tokio::test]
+async fn a_sign_in_address_that_is_not_a_secure_web_address_is_never_opened() {
+    for address in [
+        "file:///Applications/Calculator.app",
+        "http://example.com/authorize",
+    ] {
+        // Told apart from an address that cannot be read at all.
+        let remote = FakeRemote::start(Check::OAuth).await;
+        let f = oauth(&remote, None);
+        remote.authorize_at(address);
+        let error = f.proxy.sign_in("notion").await.unwrap_err().to_string();
+        assert!(
+            error.contains("sign-in address is neither https nor on this computer"),
+            "{error}"
+        );
+        assert!(f.opened.lock().unwrap().is_empty(), "{address}");
+    }
+}
+
+#[tokio::test]
 async fn a_server_that_never_answers_the_sign_in_fails_within_the_start_timeout() {
     let remote = FakeRemote::start(Check::OAuth).await;
     let f = oauth(&remote, None);

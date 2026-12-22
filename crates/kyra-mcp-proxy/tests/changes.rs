@@ -46,6 +46,22 @@ impl Approver for LateApprover {
     }
 }
 
+/// Allows a call when the test says so.
+struct LateAllow(Arc<Notify>);
+
+impl Approver for LateAllow {
+    fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+        let answered = self.0.clone();
+        Box::pin(async move {
+            answered.notified().await;
+            Decision::Allow
+        })
+    }
+    fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+        Box::pin(async { Decision::Unavailable })
+    }
+}
+
 /// The host's own tool `act`, which counts its calls.
 #[derive(Default)]
 struct Acts(AtomicUsize);
@@ -271,4 +287,48 @@ async fn a_call_given_up_while_pairing_never_runs_once_paired() {
     client.call_tool(act).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(acts.0.load(SeqCst), 1);
+}
+
+/// `db__write` asks the person, who allows it late; the program may have
+/// given the call up by then. Whether the call went on to its connector,
+/// whose program is missing: a start that failed is among the problems.
+async fn reached_the_connector(given_up: bool) -> bool {
+    let answered = Arc::new(Notify::new());
+    let (_dir, proxy) = proxy_asking(Arc::new(LateAllow(answered.clone())), None);
+    proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    let (client, _rx) = connect(&proxy).await;
+    let write = CallToolRequestParams::new("db__write");
+    let call = client
+        .send_cancellable_request(
+            ClientRequest::CallToolRequest(CallToolRequest::new(write)),
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .unwrap();
+    // Time for the person to be asked.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if given_up {
+        call.cancel(None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    answered.notify_one();
+
+    for _ in 0..20 {
+        if proxy
+            .problems()
+            .iter()
+            .any(|(connector, _)| connector == "db")
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_call_allowed_late_runs_unless_it_was_given_up() {
+    assert!(reached_the_connector(false).await);
+    assert!(!reached_the_connector(true).await);
 }

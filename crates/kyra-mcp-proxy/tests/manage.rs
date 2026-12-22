@@ -356,6 +356,72 @@ async fn removing_a_remote_connector_deletes_its_header_and_its_sign_in() {
 }
 
 #[tokio::test]
+async fn a_connector_removed_while_its_tools_are_asked_for_leaves_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut slow = fake("db", dir.path());
+    if let Kind::Local { env, .. } = &mut slow.kind {
+        env.push(EnvVar {
+            name: "FAKE_LIST_DELAY_MS".into(),
+            value: EnvValue::Plain("600".into()),
+        });
+    }
+    let mut settings = Settings::default();
+    settings.add(slow).unwrap();
+    let f = fixture(settings, Scripted::new(&[], &[]));
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    let proxy = Arc::clone(&f.proxy);
+    let refreshing = tokio::spawn(async move { proxy.refresh_tools("db").await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    f.proxy.remove("db").await.unwrap();
+
+    let error = refreshing.await.unwrap().unwrap_err();
+    assert_eq!(error.message, "db: no such connector");
+    assert!(!f.list_file("db").exists());
+}
+
+#[tokio::test]
+async fn a_connector_replaced_while_its_tools_are_asked_for_keeps_no_list_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut slow = fake("db", dir.path());
+    if let Kind::Local { env, .. } = &mut slow.kind {
+        env.push(EnvVar {
+            name: "FAKE_LIST_DELAY_MS".into(),
+            value: EnvValue::Plain("600".into()),
+        });
+    }
+    let mut settings = Settings::default();
+    settings.add(slow).unwrap();
+    let f = fixture(settings, Scripted::new(&[], &[]));
+    f.secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    let proxy = Arc::clone(&f.proxy);
+    let refreshing = tokio::spawn(async move { proxy.refresh_tools("db").await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    f.proxy.remove("db").await.unwrap();
+    let other = Connector::new(
+        "db",
+        Kind::Local {
+            command: PathBuf::from("/nonexistent/kyra-mcp-proxy-test"),
+            args: vec![],
+            env: vec![],
+        },
+    );
+    f.proxy.add(other, vec![]).await.unwrap();
+
+    let error = refreshing.await.unwrap().unwrap_err();
+    assert_eq!(
+        error.message,
+        "db: the connector changed while its tools were asked for"
+    );
+    assert!(!f.list_file("db").exists());
+}
+
+#[tokio::test]
 async fn a_removed_connector_leaves_no_problem_and_a_new_one_by_its_name_starts_clean() {
     let f = fixture(Settings::default(), Scripted::new(&[], &[]));
     let broken = Connector::new(
