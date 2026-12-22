@@ -2,7 +2,8 @@
 //! `whoami`. Environment: `FAKE_TOKEN` is echoed by `whoami`; `FAKE_NOISE=1`
 //! prints a line that is not JSON before speaking (`only`: prints it and
 //! exits without speaking at all); `FAKE_HANG=1` never answers
-//! `initialize`; `FAKE_LIST_DELAY_MS` makes `tools/list` take that long;
+//! `initialize`; `FAKE_LIST_GATE` names a path: a `tools/list` creates `<path>.begun` and
+//! answers once `<path>.go` exists;
 //! `FAKE_STARTS` names a file that gets one line per start (`start <pid>`);
 //! `FAKE_DELAY_MS` makes every tool call take that long, and a `delay_ms`
 //! argument makes that one call take that long. Each call that begins adds
@@ -43,9 +44,11 @@ impl ServerHandler for Fake {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let delay = std::env::var("FAKE_LIST_DELAY_MS").ok();
-        if let Some(ms) = delay.and_then(|ms| ms.parse().ok()) {
-            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        if let Ok(gate) = std::env::var("FAKE_LIST_GATE") {
+            let _ = std::fs::write(format!("{gate}.begun"), b"");
+            while !std::path::Path::new(&format!("{gate}.go")).exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
         Ok(ListToolsResult::with_all_items(vec![
             tool("read", Some(ToolAnnotations::new().read_only(true))),

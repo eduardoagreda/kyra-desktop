@@ -288,22 +288,32 @@ impl Proxy {
     pub async fn refresh_tools(&self, connector: &str) -> Result<usize, ErrorData> {
         let gone = || ErrorData::invalid_params(format!("{connector}: no such connector"), None);
         let upstream = self.upstream(connector).ok_or_else(gone)?;
-        let kind = self.locked().get(connector).map(|c| c.kind.clone());
-        let tools = upstream.tools().await?;
-        {
+        let answer = upstream.tools().await;
+        let tools = {
             let _managing = self.managing.lock().await;
-            let now = self.locked().get(connector).map(|c| c.kind.clone());
-            if kind.is_none() || now.is_none() {
-                return Err(gone());
+            // Removing or replacing a connector drops its connection, so
+            // the one asked is still the connector's only if it is unchanged.
+            let current = self
+                .upstreams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(connector)
+                .is_some_and(|shared| Arc::ptr_eq(&shared.upstream, &upstream));
+            if !current {
+                return Err(match self.locked().get(connector) {
+                    None => gone(),
+                    Some(_) => ErrorData::invalid_params(
+                        format!(
+                            "{connector}: the connector changed while its tools were asked for"
+                        ),
+                        None,
+                    ),
+                });
             }
-            if now != kind {
-                return Err(ErrorData::invalid_params(
-                    format!("{connector}: the connector changed while its tools were asked for"),
-                    None,
-                ));
-            }
+            let tools = answer?;
             upstream.store(&tools)?;
-        }
+            tools
+        };
         self.unlisted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
