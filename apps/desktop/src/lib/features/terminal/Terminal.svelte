@@ -3,8 +3,8 @@
   import { Terminal } from "@xterm/xterm";
   import "@xterm/xterm/css/xterm.css";
   import { onMount } from "svelte";
-  import { terminalBackground } from "../../platform/glass";
-  import { terminalFont, terminalTheme } from "../../platform/theme";
+  import { terminalThemeAt } from "../../platform/glass";
+  import { terminalFont, terminalScrollbar } from "../../platform/theme";
   import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
   import { composeAtEnd } from "./composition";
   import { fitWhenVisible } from "./fit";
@@ -28,8 +28,8 @@
   } = $props();
   let live: Terminal | null = null;
   $effect(() => {
-    const background = terminalBackground(opacity);
-    if (live) live.options.theme = { ...terminalTheme, background };
+    const theme = terminalThemeAt(opacity);
+    if (live) live.options.theme = theme;
   });
 
   let host: HTMLDivElement;
@@ -44,9 +44,10 @@
   onMount(() => {
     const term = new Terminal({
       scrollback: 10000,
-      theme: { ...terminalTheme, background: terminalBackground(opacity) },
+      theme: terminalThemeAt(opacity),
       allowTransparency: opacity < 100,
       ...terminalFont,
+      ...terminalScrollbar,
       ...WIDTH_OPTIONS,
     });
     live = term;
@@ -131,16 +132,19 @@
     min-height: 0;
     /* A shorter terminal leaves xterm's input where the cursor was, and typing would scroll the page down to it. */
     overflow: clip;
+    /* Here and not on .screen: the fit add-on counts any padding of xterm's parent as room for columns and rows. */
+    padding: 4px;
+    box-sizing: border-box;
     background: var(--k-canvas);
   }
-  /* xterm paints its scroll area black whatever the theme; through glass the surface above must show instead. */
+  /* xterm paints its scroll area black whatever the theme; through glass the surface above must show instead.
+     It scrolls with its own slider: left to scroll, this old viewport draws a second, native bar beside it. */
   .screen :global(.xterm .xterm-viewport) {
     background-color: transparent;
+    overflow-y: hidden;
   }
   .screen {
     height: 100%;
-    padding: 4px;
-    box-sizing: border-box;
   }
   /* Bottom-left: toasts own the window's bottom-right corner. */
   .banner {
