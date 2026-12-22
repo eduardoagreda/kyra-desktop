@@ -10,7 +10,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Each push to main has a group of its own: in a shared one, a push cancels the one waiting before it, and with it
+  # the version that one was to publish.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -82,8 +84,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
 
-  # A merge that changes the version publishes it, once everything above passed; any other merge finds its version
-  # published and does nothing.
+  # A merge that changes the version publishes it, once everything above passed; any other publishes nothing.
   release:
     name: Release
     needs: [interface, rust]
@@ -97,6 +98,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The commit main was at before, and the tags.
+          fetch-depth: 0
       - run: bash scripts/release.sh
         env:
+          BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
