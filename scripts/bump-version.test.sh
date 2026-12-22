@@ -13,8 +13,8 @@ check() { # name, condition...
 fresh() {
   local dir; dir="$(mktemp -d)"
   for file in apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json apps/desktop/src-tauri/Cargo.toml \
-    crates/kyra-gitdir/Cargo.toml crates/kyra-protocol/Cargo.toml crates/kyra-sessiond/Cargo.toml \
-    packaging/arch/PKGBUILD README.md CHANGELOG.md; do
+    crates/kyra-gitdir/Cargo.toml crates/kyra-mcp-proxy/Cargo.toml crates/kyra-protocol/Cargo.toml \
+    crates/kyra-sessiond/Cargo.toml packaging/arch/PKGBUILD README.md CHANGELOG.md; do
     mkdir -p "$dir/$(dirname "$file")"
     cp "$repo/$file" "$dir/$file"
   done
@@ -23,10 +23,10 @@ fresh() {
   echo "$dir"
 }
 version_in() { sed -n 's/^  "version": "\(.*\)",$/\1/p' "$1/apps/desktop/package.json"; }
-# The version each of the nine places holds, one per line; the README's examples are not among them.
+# The version each of the ten places holds, one per line; the README's examples are not among them.
 places() {
   sed -n 's/^  "version": "\(.*\)",$/\1/p' "$1/apps/desktop/package.json" "$1/apps/desktop/src-tauri/tauri.conf.json"
-  for toml in apps/desktop/src-tauri crates/kyra-gitdir crates/kyra-protocol crates/kyra-sessiond; do
+  for toml in apps/desktop/src-tauri crates/kyra-gitdir crates/kyra-mcp-proxy crates/kyra-protocol crates/kyra-sessiond; do
     sed -n '1,/^version = /s/^version = "\(.*\)"$/\1/p' "$1/$toml/Cargo.toml"
   done
   sed -n 's/^pkgver=//p; s/.*printf .\([0-9.]*\)\.r.*/\1/p' "$1/packaging/arch/PKGBUILD"
@@ -74,14 +74,14 @@ rm -rf "$dir"
 dir="$(fresh)"
 with_section "$dir" "$next_patch"
 check "a new last number with its section is written" bump "$dir" "$next_patch"
-check "in all nine places" test "$(count "$dir" "$next_patch")" = "9"
+check "in all ten places" test "$(count "$dir" "$next_patch")" = "10"
 check "with the old one left nowhere" test "$(count "$dir" "$current")" = "0"
 rm -rf "$dir"
 
 dir="$(fresh)"
 with_section "$dir" "$next_minor"
 check "a new middle number with its section is written" bump "$dir" "$next_minor"
-check "in all nine places, too" test "$(count "$dir" "$next_minor")" = "9"
+check "in all ten places, too" test "$(count "$dir" "$next_minor")" = "10"
 check "and the PKGBUILD's pkgver() follows it" grep -q "printf '$next_minor.r" "$dir/packaging/arch/PKGBUILD"
 rm -rf "$dir"
 
