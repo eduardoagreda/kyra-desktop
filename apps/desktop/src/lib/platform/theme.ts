@@ -50,7 +50,8 @@ export const terminalTheme = {
   foreground: palette.text,
   cursor: palette.accent,
   cursorAccent: palette.canvas,
-  selectionBackground: palette.selection,
+  // `palette.selection`, in the form xterm reads.
+  selectionBackground: hexWithAlpha(palette.accent, 35),
   ...scrollbarColors(1),
   // Setting the scrollbar's width also makes xterm draw a ruler with a 1px white line beside it.
   overviewRulerBorder: hexWithAlpha(palette.canvas, 0),
