@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use fake_remote::{Check, FakeRemote};
 use futures::future::BoxFuture;
-use kyra_mcp_proxy::catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{ConnectorState, Proxy, ProxyOptions};
@@ -295,7 +294,7 @@ async fn not_signed_in_lists_nothing_and_a_call_says_sign_in_first() {
     let f = oauth(&remote, None);
     // Tools stored earlier are not offered while signed out.
     let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
-    catalog::store(f.dir.path(), "notion", &[echo]).unwrap();
+    f.proxy.catalog().store("notion", &[echo]).unwrap();
 
     let client = connect(&f.proxy).await;
     assert!(names(&client).await.is_empty());
@@ -788,7 +787,7 @@ async fn a_header_with_no_value_is_a_problem_and_contacts_no_server() {
         ConnectorState::Problem(not_set.into())
     );
     let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
-    catalog::store(f.dir.path(), "api", &[echo]).unwrap();
+    f.proxy.catalog().store("api", &[echo]).unwrap();
     let client = connect(&f.proxy).await;
     assert_eq!(
         call(&client, "api__echo").await.unwrap_err(),

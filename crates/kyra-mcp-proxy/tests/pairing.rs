@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
@@ -104,7 +104,9 @@ fn fixture(approver: Arc<Scripted>) -> Fixture {
     save(dir.path(), secrets.as_ref(), &settings).unwrap();
     let read = Tool::new("read", "", Arc::new(serde_json::Map::new()))
         .with_annotations(ToolAnnotations::new().read_only(true));
-    catalog::store(dir.path(), "db", &[read]).unwrap();
+    Catalog::open(dir.path(), secrets.as_ref())
+        .store("db", &[read])
+        .unwrap();
     let (proxy, _) = Proxy::start(
         host(dir.path(), &secrets, approver),
         ProxyOptions::default(),

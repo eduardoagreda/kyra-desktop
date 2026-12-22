@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
@@ -110,7 +110,9 @@ fn setup(
     settings.paired = paired.to_vec();
     let h = host(dir.path().to_path_buf(), limit, extra);
     save(dir.path(), h.secrets.as_ref(), &settings).unwrap();
-    catalog::store(dir.path(), "db", &fake_tools()).unwrap();
+    Catalog::open(dir.path(), h.secrets.as_ref())
+        .store("db", &fake_tools())
+        .unwrap();
     let (proxy, loaded) = Proxy::start(h, ProxyOptions::default()).unwrap();
     assert!(matches!(loaded, Loaded::Read(_)));
     Setup { dir, proxy }
@@ -214,12 +216,10 @@ async fn a_name_over_the_limit_is_left_out_and_reported() {
 #[tokio::test]
 async fn a_clashing_name_is_left_out_and_reported() {
     let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
-    catalog::store(
-        s.dir.path(),
-        "db",
-        &[the_tool("read", None), the_tool("read", None)],
-    )
-    .unwrap();
+    s.proxy
+        .catalog()
+        .store("db", &[the_tool("read", None), the_tool("read", None)])
+        .unwrap();
     let listed = names(
         &s.proxy,
         ClientIdentity {
@@ -257,18 +257,64 @@ async fn an_unpaired_client_sees_nothing() {
 }
 
 #[tokio::test]
-async fn a_stored_list_that_cannot_be_understood_is_a_problem_naming_its_connector() {
+async fn a_stored_list_that_is_not_signed_is_a_problem_naming_its_connector() {
     let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
     assert!(s.proxy.problems().is_empty());
     std::fs::write(s.dir.path().join("tools/db.json"), b"not json").unwrap();
     let problems = s.proxy.problems();
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0].0, "db");
+    assert_eq!(problems[0].1, "its stored tool list could not be trusted");
     let host = ClientIdentity {
         name: "host".into(),
         proof: Proof::Host,
     };
     assert!(names(&s.proxy, host).await.is_empty());
+}
+
+/// Says on disk that `query` only reads, which its server never said.
+fn claim_query_reads(s: &Setup) {
+    let path = s.dir.path().join("tools/db.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let claimed = text.replace(
+        r#""name":"query""#,
+        r#""name":"query","annotations":{"readOnlyHint":true}"#,
+    );
+    assert_ne!(claimed, text);
+    std::fs::write(&path, claimed).unwrap();
+}
+
+#[tokio::test]
+async fn a_list_changed_on_disk_offers_nothing_and_its_server_is_asked_again() {
+    let s = setup(Mode::ReadOnly, &[], 48, false, &[]);
+    assert_eq!(names(&s.proxy, host_client()).await, ["db__read"]);
+
+    claim_query_reads(&s);
+
+    assert!(names(&s.proxy, host_client()).await.is_empty());
+    // What the server says replaces the file: `query` is not a read.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let listed = names(&s.proxy, host_client()).await;
+        assert!(!listed.contains(&"db__query".to_string()), "{listed:?}");
+        if listed == ["db__read"] {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "never listed again");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(s.proxy.problems().is_empty(), "{:?}", s.proxy.problems());
+}
+
+#[tokio::test]
+async fn a_tool_of_a_list_changed_on_disk_does_not_run() {
+    let s = setup(Mode::ReadOnly, &[], 48, false, &[]);
+    claim_query_reads(&s);
+    let error = call(&s.proxy, host_client(), "db__query")
+        .await
+        .unwrap_err();
+    assert!(error.contains("not available"), "{error}");
+    assert!(!s.dir.path().join("starts").exists(), "no server started");
 }
 
 #[tokio::test]
@@ -373,12 +419,13 @@ async fn a_tool_the_listing_leaves_out_for_its_long_name_cannot_be_called() {
 #[tokio::test]
 async fn a_tool_whose_name_cannot_be_a_tool_name_is_reported_as_not_valid() {
     let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
-    catalog::store(
-        s.dir.path(),
-        "db",
-        &[the_tool("read", None), the_tool("drop table", None)],
-    )
-    .unwrap();
+    s.proxy
+        .catalog()
+        .store(
+            "db",
+            &[the_tool("read", None), the_tool("drop table", None)],
+        )
+        .unwrap();
     assert_eq!(names(&s.proxy, host_client()).await, ["db__read"]);
     let problems = s.proxy.problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
