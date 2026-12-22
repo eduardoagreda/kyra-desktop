@@ -794,6 +794,71 @@ async fn a_store_error_that_repeats_a_secret_is_not_passed_on() {
     assert!(proxy.settings().get("db").is_none());
 }
 
+/// A store whose reads, once told to, fail with an error that repeats a
+/// secret's value.
+#[derive(Default)]
+struct LeakyReads {
+    inner: MemorySecrets,
+    /// Reads of keys starting with this fail.
+    failing: Mutex<Option<&'static str>>,
+}
+
+impl Secrets for LeakyReads {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        let failing = *self.failing.lock().unwrap();
+        if failing.is_some_and(|start| key.starts_with(start)) {
+            return Err(SecretError("cannot read tok-old".into()));
+        }
+        self.inner.get(key)
+    }
+
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.inner.put(key, value)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn a_read_error_that_repeats_a_secret_is_not_passed_on() {
+    for (failing, told) in [
+        ("connector/", "db: the secret FAKE_TOKEN could not be read"),
+        (
+            SETTINGS_KEY,
+            "db: the secret that signs the settings could not be read",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(LeakyReads::default());
+        let old = version_1_file(dir.path(), secrets.as_ref());
+        secrets
+            .put(&secret_key("db", "FAKE_TOKEN"), "tok-old")
+            .unwrap();
+        let host = Host {
+            secrets: secrets.clone(),
+            approver: Scripted::new(&[], &[]),
+            browser: Arc::new(|_| Ok(())),
+            dir: dir.path().to_path_buf(),
+            extra: None,
+            name_limit: 48,
+            app_name: "Test".into(),
+        };
+        let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+        *secrets.failing.lock().unwrap() = Some(failing);
+        let error = proxy
+            .add(fake("db", dir.path()), token("tok-1"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, told);
+        assert!(proxy.settings().get("db").is_none());
+        let path = dir.path().join("connectors.json");
+        assert_eq!(std::fs::read(path).unwrap(), old);
+    }
+}
+
 /// A directory whose settings file holds `file`, and a proxy started on it.
 fn started_on(file: impl Fn(&Path, &Faulty)) -> (Fixture, Loaded) {
     let dir = tempfile::tempdir().unwrap();
@@ -810,7 +875,7 @@ fn started_on(file: impl Fn(&Path, &Faulty)) -> (Fixture, Loaded) {
 }
 
 /// The signature of `bytes` with the key `version_1_file` stored.
-fn signed(secrets: &Faulty, bytes: &[u8]) -> String {
+fn signed(secrets: &dyn Secrets, bytes: &[u8]) -> String {
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
     use hmac::{Hmac, KeyInit, Mac};
@@ -824,7 +889,7 @@ fn signed(secrets: &Faulty, bytes: &[u8]) -> String {
 }
 
 /// A version 1 file holding no connectors, and its key.
-fn version_1_file(dir: &Path, secrets: &Faulty) -> Vec<u8> {
+fn version_1_file(dir: &Path, secrets: &dyn Secrets) -> Vec<u8> {
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
 
