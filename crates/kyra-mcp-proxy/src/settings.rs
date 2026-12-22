@@ -421,6 +421,14 @@ pub fn load(dir: &Path, secrets: &dyn Secrets) -> Result<Loaded, SettingsError> 
     }
 }
 
+/// Whether the file is a version 1 one, which the next save converts.
+pub(crate) fn is_version_1(dir: &Path, secrets: &dyn Secrets) -> Result<bool, SettingsError> {
+    let Some(bytes) = read_file(&dir.join(FILE_NAME))? else {
+        return Ok(false);
+    };
+    Ok(matches!(read_key(secrets)?, Key::Valid(key) if v1::read(&key, &bytes).is_some()))
+}
+
 /// Saves the settings. A file that [`load`] would set aside, such as one a
 /// newer program wrote since, is set aside first. Over a version 1 file, a
 /// copy of it is kept as `connectors.json.v1`, and a conversion that fails

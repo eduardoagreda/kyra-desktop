@@ -55,6 +55,27 @@ through and saves nothing, a refusal is not remembered either, and no other
 proof, an unverified one included, ever matches it. Unpairing one changes
 nothing.
 
+## Settings
+
+The connectors, their modes and marks, and the paired programs are kept in
+`connectors.json`, readable by its owner only, with no secret value in it. Its
+first line is a signature, made with a key kept in `Secrets`, over the exact
+bytes that follow: a JSON object holding the version `v` and the `settings`.
+
+A file that is not used is renamed to `connectors.json.set-aside-<time>` and
+the proxy starts with no connectors, which can be added again. That is a file
+that does not verify, one a newer version wrote, or one with a field this
+version does not know. A save looks at the file again, and sets such a file
+aside before writing. Two set-aside copies are kept: the one just made and,
+of the others, the latest stamped no later than now (or, when all are stamped
+ahead, the latest).
+
+A file of version 1 is read and left as it is until a change is saved. That
+save keeps the old file as `connectors.json.v1` and writes version 2; the
+change saved after it deletes the copy. If the copy or the new file cannot be
+written, both are tried once more; failing again, the change is not made and
+the file and the secrets stay as they were.
+
 ## Stored tool lists
 
 Listings come from the tool lists each connector last reported, kept under
