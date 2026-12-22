@@ -1066,9 +1066,14 @@ impl ServerHandler for ProxyClient {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let tools = if self.admit().await.is_ok() {
+            // Allowed after the client stopped waiting for this answer: it is
+            // told to list again.
+            if context.ct.is_cancelled() {
+                self.proxy.tools_changed.send_replace(());
+            }
             self.proxy.listing().tools
         } else {
             Vec::new()
@@ -1079,12 +1084,16 @@ impl ServerHandler for ProxyClient {
     async fn call_tool(
         &self,
         mut request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let proxy = &self.proxy;
         self.admit()
             .await
             .map_err(|why| ErrorData::invalid_request(why, None))?;
+        // Cancelled while the person was asked to pair: nobody waits for it.
+        if context.ct.is_cancelled() {
+            return Err(ErrorData::internal_error("The call was cancelled.", None));
+        }
         let name = request.name.to_string();
         // The host's own tools are listed unprefixed, ahead of the
         // connectors', so the same name reaches them here. They carry their

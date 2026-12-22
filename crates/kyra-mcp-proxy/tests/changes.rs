@@ -10,10 +10,12 @@ use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
-use rmcp::model::{ProtocolVersion, ServerNotification, SubscriptionFilter, Tool, ToolAnnotations};
-use rmcp::service::{NotificationContext, RunningService};
+use rmcp::model::{
+    ClientRequest, ProtocolVersion, ServerNotification, SubscriptionFilter, Tool, ToolAnnotations,
+};
+use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
 use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 struct NoApprover;
 
@@ -23,6 +25,22 @@ impl Approver for NoApprover {
     }
     fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
         Box::pin(async { Decision::Unavailable })
+    }
+}
+
+/// Answers a pairing when the test says so.
+struct LateApprover(Arc<Notify>, Decision);
+
+impl Approver for LateApprover {
+    fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+        Box::pin(async { Decision::Unavailable })
+    }
+    fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+        let (answered, decision) = (self.0.clone(), self.1);
+        Box::pin(async move {
+            answered.notified().await;
+            decision
+        })
     }
 }
 
@@ -37,10 +55,14 @@ impl ClientHandler for Told {
 
 /// Connector `db`, read only, with `read` (declared read only) and `write`.
 fn proxy() -> (tempfile::TempDir, Arc<Proxy>) {
+    proxy_asking(Arc::new(NoApprover))
+}
+
+fn proxy_asking(approver: Arc<dyn Approver>) -> (tempfile::TempDir, Arc<Proxy>) {
     let dir = tempfile::tempdir().unwrap();
     let host = Host {
         secrets: Arc::new(MemorySecrets::new()),
-        approver: Arc::new(NoApprover),
+        approver,
         browser: Arc::new(|_| Ok(())),
         dir: dir.path().to_path_buf(),
         extra: None,
@@ -72,12 +94,13 @@ async fn connect(
     RunningService<RoleClient, Told>,
     mpsc::UnboundedReceiver<()>,
 ) {
-    connect_as(proxy, ClientLifecycleMode::Initialize).await
+    connect_as(proxy, ClientLifecycleMode::Initialize, Proof::Host).await
 }
 
 async fn connect_as(
     proxy: &Arc<Proxy>,
     lifecycle: ClientLifecycleMode,
+    proof: Proof,
 ) -> (
     RunningService<RoleClient, Told>,
     mpsc::UnboundedReceiver<()>,
@@ -85,7 +108,7 @@ async fn connect_as(
     let (server_io, client_io) = tokio::io::duplex(65536);
     let handler = proxy.client(ClientIdentity {
         name: "host".into(),
-        proof: Proof::Host,
+        proof,
     });
     tokio::spawn(async move {
         if let Ok(service) = handler.serve(server_io).await {
@@ -145,7 +168,7 @@ async fn a_client_that_subscribed_is_told_through_its_subscription() {
     let newest = ClientLifecycleMode::Discover {
         preferred_versions: vec![ProtocolVersion::V_2026_07_28],
     };
-    let (client, _rx) = connect_as(&proxy, newest).await;
+    let (client, _rx) = connect_as(&proxy, newest, Proof::Host).await;
     let wanted = SubscriptionFilter::builder().tools_list_changed().build();
     let Ok(mut subscription) = client.listen(wanted).await else {
         panic!("the subscription was not accepted");
@@ -158,4 +181,42 @@ async fn a_client_that_subscribed_is_told_through_its_subscription() {
         next,
         Ok(Ok(Some(ServerNotification::ToolListChangedNotification(_))))
     ));
+}
+
+/// A new program lists its tools and gives up before the person answers
+/// `decision`; whether it is told to list them again, and what it gets.
+async fn after_giving_up(decision: Decision) -> (bool, usize) {
+    let answered = Arc::new(Notify::new());
+    let (_dir, proxy) = proxy_asking(Arc::new(LateApprover(answered.clone(), decision)));
+    let program = Proof::Signed {
+        requirement: "identifier \"test\"".into(),
+    };
+    let (client, mut rx) = connect_as(&proxy, ClientLifecycleMode::Initialize, program).await;
+    let listing = client
+        .send_cancellable_request(
+            ClientRequest::ListToolsRequest(Default::default()),
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .unwrap();
+    listing.cancel(None).await.unwrap();
+    // Time for the cancellation to be read.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    answered.notify_one();
+
+    let told = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .is_ok_and(|told| told.is_some());
+    (told, client.list_all_tools().await.unwrap().len())
+}
+
+#[tokio::test]
+async fn a_program_paired_after_it_gave_up_is_told_to_list_again() {
+    assert_eq!(after_giving_up(Decision::Allow).await, (true, 1));
+}
+
+#[tokio::test]
+async fn a_program_refused_after_it_gave_up_is_told_nothing() {
+    assert_eq!(after_giving_up(Decision::Refuse).await, (false, 0));
 }
