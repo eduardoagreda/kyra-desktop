@@ -1,5 +1,9 @@
 //! The connectors a person set up, in one file signed with a key that lives
 //! with the secrets. A file that does not verify is never used.
+//!
+//! The file is the signature on its first line and, after it, the JSON whose
+//! exact bytes it covers, so a later field or version never changes what an
+//! older file's signature means. Version 1 is still read; see `v1`.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -10,14 +14,22 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::Sha256;
 use url::{Host, Url};
 
 use crate::gate::{is_connector_name, Mode};
 use crate::host::{ClientIdentity, SecretError, Secrets, SETTINGS_KEY};
 
+mod v1;
+
 const FILE_NAME: &str = "connectors.json";
-const VERSION: u32 = 1;
+/// The file as it was before it was converted, kept until the next save.
+const V1_COPY: &str = "connectors.json.v1";
+const VERSION: u32 = 2;
+/// Signed ahead of the file's JSON, so nothing else the key signs can pass
+/// for the settings. It stays the same in every later version.
+const CONTEXT: &[u8] = b"kyra-mcp-proxy settings\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoteAuth {
@@ -88,7 +100,11 @@ pub struct Settings {
 pub enum Loaded {
     Fresh(Settings),
     Read(Settings),
-    SetAside { moved_to: PathBuf },
+    /// The file could not be used: it did not verify, or a newer program
+    /// wrote it.
+    SetAside {
+        moved_to: PathBuf,
+    },
 }
 
 #[derive(Debug)]
@@ -212,22 +228,71 @@ impl Settings {
 struct FileOut<'a> {
     v: u32,
     settings: &'a Settings,
-    mac: String,
 }
 
-#[derive(Deserialize)]
-struct FileIn {
-    v: u32,
-    settings: Settings,
-    mac: String,
+fn keyed(key: &[u8]) -> Result<Hmac<Sha256>, SettingsError> {
+    <Hmac<Sha256> as KeyInit>::new_from_slice(key).map_err(|e| SettingsError::Encode(e.to_string()))
 }
 
-fn mac_of(key: &[u8], settings: &Settings) -> Result<Hmac<Sha256>, SettingsError> {
-    let bytes = serde_json::to_vec(settings).map_err(|e| SettingsError::Encode(e.to_string()))?;
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
-        .map_err(|e| SettingsError::Encode(e.to_string()))?;
-    mac.update(&bytes);
+/// The signature of the JSON of a file.
+fn mac_of(key: &[u8], json: &[u8]) -> Result<Hmac<Sha256>, SettingsError> {
+    let mut mac = keyed(key)?;
+    mac.update(CONTEXT);
+    mac.update(json);
     Ok(mac)
+}
+
+/// The JSON of `bytes`, if its first line is the signature of the rest.
+fn verified<'a>(key: &[u8], bytes: &'a [u8]) -> Option<&'a [u8]> {
+    let end = bytes.iter().position(|&b| b == b'\n')?;
+    let (line, json) = (&bytes[..end], &bytes[end + 1..]);
+    let claimed = STANDARD.decode(line).ok()?;
+    mac_of(key, json).ok()?.verify_slice(&claimed).ok()?;
+    Some(json)
+}
+
+/// Whether every field of `read` is one of `known`, however deep.
+fn holds_only(read: &Value, known: &Value) -> bool {
+    match (read, known) {
+        (Value::Object(read), Value::Object(known)) => read
+            .iter()
+            .all(|(name, v)| known.get(name).is_some_and(|k| holds_only(v, k))),
+        (Value::Array(read), Value::Array(known)) => {
+            read.len() == known.len() && read.iter().zip(known).all(|(r, k)| holds_only(r, k))
+        }
+        _ => true,
+    }
+}
+
+/// The settings of a verified file of this version with no field unknown to
+/// it.
+fn version_2(json: &[u8]) -> Option<Settings> {
+    #[derive(Deserialize)]
+    struct File {
+        settings: Settings,
+    }
+    let file: File = serde_json::from_slice(json).ok()?;
+    let known = serde_json::to_value(FileOut {
+        v: VERSION,
+        settings: &file.settings,
+    });
+    holds_only(&serde_json::from_slice(json).ok()?, &known.ok()?).then_some(file.settings)
+}
+
+/// The settings `bytes` hold, whatever version this program knows they are
+/// in; `None` for a file that is not used.
+fn current(key: &[u8], bytes: &[u8]) -> Option<Settings> {
+    #[derive(Deserialize)]
+    struct Head {
+        v: u32,
+    }
+    let Some(json) = verified(key, bytes) else {
+        return v1::read(key, bytes);
+    };
+    match serde_json::from_slice::<Head>(json).ok()?.v {
+        VERSION => version_2(json),
+        _ => None,
+    }
 }
 
 enum Key {
@@ -268,10 +333,41 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Moves the file to a name no earlier set-aside copy has.
+/// The set-aside copies beside the file, oldest first, each with the time
+/// and number in its name.
+fn set_aside_copies(path: &Path) -> Vec<(u64, u32, PathBuf)> {
+    let prefix = format!("{FILE_NAME}.set-aside-");
+    let dir = path.parent().unwrap_or(path);
+    let mut copies: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let rest = name.strip_prefix(&prefix)?;
+            let (stamp, n) = rest.split_once('-').unwrap_or((rest, "0"));
+            Some((stamp.parse().ok()?, n.parse().ok()?, entry.path()))
+        })
+        .collect();
+    copies.sort();
+    copies
+}
+
+/// Moves the file to a name after every earlier set-aside copy of this
+/// moment. Two copies are kept: the one just made and, of the others, the
+/// latest stamped no later than now, so a clock that once ran ahead cannot
+/// push out the real previous one; when all are stamped ahead, the latest.
 fn set_aside(path: &Path) -> Result<Loaded, SettingsError> {
+    let earlier = set_aside_copies(path);
     let stamp = now_secs();
-    let mut n = 0u32;
+    // Past the highest number, not the first free one: a deleted copy's name
+    // taken again would make the new copy look like the oldest.
+    let mut n = earlier
+        .iter()
+        .filter(|(s, ..)| *s == stamp)
+        .map(|(_, n, _)| n.saturating_add(1))
+        .max()
+        .unwrap_or(0);
     let moved_to = loop {
         let name = if n == 0 {
             format!("{FILE_NAME}.set-aside-{stamp}")
@@ -285,46 +381,50 @@ fn set_aside(path: &Path) -> Result<Loaded, SettingsError> {
         n += 1;
     };
     std::fs::rename(path, &moved_to)?;
+    let previous = earlier
+        .iter()
+        .rposition(|(s, ..)| *s <= stamp)
+        .or_else(|| earlier.len().checked_sub(1));
+    // One that cannot be deleted now is tried again next time.
+    for (i, (.., old)) in earlier.iter().enumerate() {
+        if Some(i) != previous {
+            let _ = std::fs::remove_file(old);
+        }
+    }
     Ok(Loaded::SetAside { moved_to })
 }
 
+/// The bytes of the file, or `None` when there is none.
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Reads the settings, writing nothing: a version 1 file is converted by the
+/// first [`save`].
 pub fn load(dir: &Path, secrets: &dyn Secrets) -> Result<Loaded, SettingsError> {
     let path = dir.join(FILE_NAME);
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Loaded::Fresh(Settings::default()))
-        }
-        Err(e) => return Err(e.into()),
+    let Some(bytes) = read_file(&path)? else {
+        return Ok(Loaded::Fresh(Settings::default()));
     };
     // A store that fails says nothing about the file: report it, move nothing.
     let key = match read_key(secrets)? {
         Key::Valid(k) => k,
         Key::Missing | Key::Malformed => return set_aside(&path),
     };
-    let Ok(file) = serde_json::from_slice::<FileIn>(&bytes) else {
-        return set_aside(&path);
-    };
-    if file.v != VERSION {
-        return set_aside(&path);
+    match current(&key, &bytes) {
+        Some(settings) if settings.validate().is_ok() => Ok(Loaded::Read(settings)),
+        _ => set_aside(&path),
     }
-    let Ok(claimed) = STANDARD.decode(&file.mac) else {
-        return set_aside(&path);
-    };
-    // Settings serialize the same way every time, so re-encoding what was
-    // read gives the bytes that were signed.
-    if mac_of(&key, &file.settings)?
-        .verify_slice(&claimed)
-        .is_err()
-    {
-        return set_aside(&path);
-    }
-    if file.settings.validate().is_err() {
-        return set_aside(&path);
-    }
-    Ok(Loaded::Read(file.settings))
 }
 
+/// Saves the settings. A file that [`load`] would set aside, such as one a
+/// newer program wrote since, is set aside first. Over a version 1 file, a
+/// copy of it is kept as `connectors.json.v1`, and a conversion that fails
+/// is tried once more; the save after that one deletes the copy.
 pub fn save(dir: &Path, secrets: &dyn Secrets, settings: &Settings) -> Result<(), SettingsError> {
     settings.validate()?;
     let key = match read_key(secrets)? {
@@ -337,15 +437,40 @@ pub fn save(dir: &Path, secrets: &dyn Secrets, settings: &Settings) -> Result<()
             k.to_vec()
         }
     };
-    let mac = STANDARD.encode(mac_of(&key, settings)?.finalize().into_bytes());
-    let out = serde_json::to_vec(&FileOut {
+    let json = serde_json::to_vec(&FileOut {
         v: VERSION,
         settings,
-        mac,
     })
     .map_err(|e| SettingsError::Encode(e.to_string()))?;
+    let mut out = STANDARD
+        .encode(mac_of(&key, &json)?.finalize().into_bytes())
+        .into_bytes();
+    out.push(b'\n');
+    out.extend_from_slice(&json);
 
-    Ok(crate::atomic::write_private(&dir.join(FILE_NAME), &out)?)
+    let (path, copy) = (dir.join(FILE_NAME), dir.join(V1_COPY));
+    let mut old = None;
+    if let Some(bytes) = read_file(&path)? {
+        if current(&key, &bytes).is_some_and(|s| s.validate().is_ok()) {
+            old = v1::read(&key, &bytes).is_some().then_some(bytes);
+        } else {
+            set_aside(&path)?;
+        }
+    }
+    if let Some(old) = old {
+        // No copy, no conversion: the file stays as it was.
+        let convert = || {
+            crate::atomic::write_private(&copy, &old)?;
+            crate::atomic::write_private(&path, &out)
+        };
+        convert().or_else(|_| convert())?;
+    } else {
+        crate::atomic::write_private(&path, &out)?;
+        // The settings are saved: a copy that cannot be deleted now is
+        // deleted by a later save, not reported as a change that failed.
+        let _ = std::fs::remove_file(&copy);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -380,13 +505,13 @@ mod tests {
         let mut key = [0u8; 32];
         rand::fill(&mut key);
         secrets.put(SETTINGS_KEY, &STANDARD.encode(key)).unwrap();
-        let mac = STANDARD.encode(mac_of(&key, settings).unwrap().finalize().into_bytes());
-        let out = serde_json::to_vec(&FileOut {
+        let mut out = serde_json::to_vec(&FileOut {
             v: VERSION,
             settings,
-            mac,
         })
         .unwrap();
+        let mac = STANDARD.encode(mac_of(&key, &out).unwrap().finalize().into_bytes());
+        out.splice(..0, format!("{mac}\n").into_bytes());
         std::fs::write(dir.join(FILE_NAME), out).unwrap();
     }
 
@@ -452,5 +577,56 @@ mod tests {
             load(dir.path(), &secrets).unwrap(),
             Loaded::Read(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod conversion_tests {
+    use super::*;
+    use crate::atomic::test_hook::fail_writes;
+
+    const OLD: &[u8] = include_bytes!("../tests/fixtures/settings-v1.json");
+
+    /// A version 1 file, its key and the settings it holds.
+    fn version_1() -> (tempfile::TempDir, crate::host::MemorySecrets, Settings) {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = crate::host::MemorySecrets::new();
+        secrets
+            .put(SETTINGS_KEY, &STANDARD.encode([7u8; 32]))
+            .unwrap();
+        std::fs::write(dir.path().join(FILE_NAME), OLD).unwrap();
+        let Loaded::Read(settings) = load(dir.path(), &secrets).unwrap() else {
+            panic!("the version 1 file is read");
+        };
+        (dir, secrets, settings)
+    }
+
+    #[test]
+    fn a_conversion_that_fails_once_is_tried_again() {
+        for failing in [V1_COPY, FILE_NAME] {
+            let (dir, secrets, settings) = version_1();
+            fail_writes(&dir.path().join(failing), 1);
+            save(dir.path(), &secrets, &settings).unwrap();
+            assert!(matches!(
+                load(dir.path(), &secrets).unwrap(),
+                Loaded::Read(r) if r == settings
+            ));
+            assert_eq!(std::fs::read(dir.path().join(V1_COPY)).unwrap(), OLD);
+        }
+    }
+
+    #[test]
+    fn a_conversion_that_fails_twice_is_an_error_and_loses_nothing() {
+        for failing in [V1_COPY, FILE_NAME] {
+            let (dir, secrets, settings) = version_1();
+            fail_writes(&dir.path().join(failing), 2);
+            assert!(matches!(
+                save(dir.path(), &secrets, &settings),
+                Err(SettingsError::Io(_))
+            ));
+            assert_eq!(std::fs::read(dir.path().join(FILE_NAME)).unwrap(), OLD);
+            save(dir.path(), &secrets, &settings).unwrap();
+            assert_eq!(std::fs::read(dir.path().join(V1_COPY)).unwrap(), OLD);
+        }
     }
 }

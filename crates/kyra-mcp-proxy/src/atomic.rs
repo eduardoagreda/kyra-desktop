@@ -8,6 +8,10 @@ use std::path::Path;
 /// (never following an existing file or symlink), readable by its owner
 /// only, and removed if anything fails.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if test_hook::write_fails(path) {
+        return Err(io::Error::other("the file could not be written"));
+    }
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("a file path needs a file name"))?
@@ -82,7 +86,32 @@ fn suffix() -> String {
 #[cfg(test)]
 pub(crate) mod test_hook {
     use std::cell::RefCell;
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// Shared by every thread: a proxy saves on a thread of its own. Tests
+    /// do not meet here, each writing under its own directory.
+    static FAILING: Mutex<Option<HashMap<PathBuf, u32>>> = Mutex::new(None);
+
+    /// The next `times` writes of `path` fail.
+    pub(crate) fn fail_writes(path: &Path, times: u32) {
+        let mut failing = FAILING.lock().unwrap_or_else(|e| e.into_inner());
+        failing
+            .get_or_insert_default()
+            .insert(path.to_path_buf(), times);
+    }
+
+    pub(super) fn write_fails(path: &Path) -> bool {
+        let mut failing = FAILING.lock().unwrap_or_else(|e| e.into_inner());
+        match failing.as_mut().and_then(|f| f.get_mut(path)) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
 
     thread_local! {
         static FORCED: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
