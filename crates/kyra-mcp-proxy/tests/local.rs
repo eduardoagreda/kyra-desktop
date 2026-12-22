@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
-use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{ConnectorState, Proxy, ProxyOptions};
@@ -99,7 +99,9 @@ fn fixture(specs: Vec<Spec>, secrets: Arc<MemorySecrets>, options: ProxyOptions)
         );
         connector.mode = Mode::ReadAndSend;
         settings.add(connector).unwrap();
-        catalog::store(dir.path(), s.name, &fake_tools()).unwrap();
+        Catalog::open(dir.path(), secrets.as_ref())
+            .store(s.name, &fake_tools())
+            .unwrap();
     }
     let host = Host {
         secrets: secrets.clone(),
@@ -499,9 +501,12 @@ async fn a_call_that_takes_too_long_fails_after_the_call_timeout() {
 #[tokio::test]
 async fn refreshing_asks_the_server_and_stores_its_tools() {
     let f = simple(ProxyOptions::default());
-    catalog::store(f.dir.path(), "db", &[]).unwrap();
+    f.proxy.catalog().store("db", &[]).unwrap();
     assert_eq!(f.proxy.refresh_tools("db").await.unwrap(), 4);
-    let stored: Vec<String> = catalog::stored(f.dir.path(), "db")
+    let stored: Vec<String> = f
+        .proxy
+        .catalog()
+        .stored("db")
         .iter()
         .map(|t| t.name.to_string())
         .collect();

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
@@ -126,7 +126,9 @@ fn proxy_asking(
     save(dir.path(), host.secrets.as_ref(), &settings).unwrap();
     let tool = |name: &'static str| Tool::new(name, "", Arc::new(serde_json::Map::new()));
     let read = tool("read").with_annotations(ToolAnnotations::new().read_only(true));
-    catalog::store(dir.path(), "db", &[read, tool("write")]).unwrap();
+    Catalog::open(dir.path(), host.secrets.as_ref())
+        .store("db", &[read, tool("write")])
+        .unwrap();
     let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
     (dir, proxy)
 }

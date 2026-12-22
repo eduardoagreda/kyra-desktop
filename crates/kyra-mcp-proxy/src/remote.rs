@@ -27,6 +27,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use url::Url;
 
+use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, SecretError, Secrets};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::RemoteAuth;
@@ -322,11 +323,13 @@ struct Remote {
 
 /// The shared connection to a remote connector's server. Once `retired`
 /// is set, it no longer records in `faults`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn upstream(
     name: &str,
     url: Url,
     auth: RemoteAuth,
     host: &Host,
+    catalog: Catalog,
     options: ProxyOptions,
     faults: Faults,
     retired: Arc<AtomicBool>,
@@ -341,7 +344,7 @@ pub(crate) fn upstream(
         faults,
         retired,
     };
-    Upstream::new(name, Box::new(remote), host.dir.clone(), options)
+    Upstream::new(name, Box::new(remote), catalog, options)
 }
 
 impl Remote {

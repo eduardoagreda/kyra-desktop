@@ -2,7 +2,6 @@
 //! stored tool lists; calls go to the connector's server.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,7 +14,7 @@ use rmcp::service::{NotificationContext, RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler};
 use tokio::sync::watch;
 
-use crate::catalog;
+use crate::catalog::{self, Catalog};
 use crate::gate::{can_mark, listed_name, offered, qualified, reads, split, Mode};
 use crate::host::{secret_key, ClientIdentity, Decision, Host, Proof, Secrets, ToolApproval};
 use crate::local;
@@ -94,6 +93,10 @@ pub struct Proxy {
     /// Held by adding and removing connectors, across their secrets' work
     /// as well as the change of the settings.
     managing: tokio::sync::Mutex<()>,
+    /// The stored tool lists.
+    catalog: Catalog,
+    /// Connectors whose stored list did not verify and was asked for again.
+    relisted: Mutex<BTreeSet<String>>,
     /// One per connector, made on first use and shared by every client.
     upstreams: Mutex<HashMap<String, Shared>>,
     /// Remote connectors that cannot be used until signed in or out again.
@@ -126,6 +129,8 @@ struct Shared {
 struct Listing {
     tools: Vec<Tool>,
     problems: Vec<(String, String)>,
+    /// Connectors whose stored list did not verify.
+    untrusted: Vec<String>,
 }
 
 impl Proxy {
@@ -137,9 +142,12 @@ impl Proxy {
             Loaded::Fresh(s) | Loaded::Read(s) => s.clone(),
             Loaded::SetAside { .. } => Settings::default(),
         };
+        let catalog = Catalog::open(&host.dir, host.secrets.as_ref());
         let proxy = Proxy {
             host,
             options,
+            catalog,
+            relisted: Mutex::new(BTreeSet::new()),
             settings: Mutex::new(settings),
             saving: tokio::sync::Mutex::new(()),
             managing: tokio::sync::Mutex::new(()),
@@ -154,6 +162,11 @@ impl Proxy {
             tools_changed: watch::Sender::new(()),
         };
         Ok((Arc::new(proxy), loaded))
+    }
+
+    /// The stored tool lists, as the listing reads them.
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
     }
 
     /// A copy of the settings in use.
@@ -181,7 +194,7 @@ impl Proxy {
     /// could not be deleted. A pairing that could not be saved is told
     /// as `(program name, reason)`.
     pub fn problems(&self) -> Vec<(String, String)> {
-        let mut problems = self.listing_from(catalog::brief).problems;
+        let mut problems = self.listing_from(Catalog::brief).problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
         problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
         drop(unlisted);
@@ -258,6 +271,7 @@ impl Proxy {
                 args,
                 env,
                 &self.host,
+                self.catalog.clone(),
                 self.options,
                 Arc::clone(&self.start_failures),
                 Arc::clone(&retired),
@@ -267,6 +281,7 @@ impl Proxy {
                 url,
                 auth,
                 &self.host,
+                self.catalog.clone(),
                 self.options,
                 Arc::clone(&self.faults),
                 Arc::clone(&retired),
@@ -320,6 +335,33 @@ impl Proxy {
             .remove(connector);
         self.tools_changed.send_replace(());
         Ok(tools.len())
+    }
+
+    /// Asks `connector`'s server for its tools again, once while the proxy
+    /// runs, because its stored list did not verify. A listing that fails
+    /// is among [`Proxy::problems`].
+    fn relist(proxy: &Arc<Proxy>, connector: String) {
+        let first = proxy
+            .relisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(connector.clone());
+        if !first {
+            return;
+        }
+        let proxy = Arc::clone(proxy);
+        tokio::spawn(async move {
+            if let Err(e) = proxy.refresh_tools(&connector).await {
+                proxy
+                    .unlisted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(
+                        connector,
+                        format!("its tool list could not be read: {}", e.message),
+                    );
+            }
+        });
     }
 
     /// Signs a remote OAuth connector in, opening the person's browser, then
@@ -692,7 +734,8 @@ impl Proxy {
         if let Some(upstream) = upstream {
             upstream.close().await;
         }
-        catalog::remove(&self.host.dir, connector)
+        self.catalog
+            .remove(connector)
             .map_err(|e| format!("its stored tool list could not be deleted: {e}"))
     }
 
@@ -836,11 +879,11 @@ impl Proxy {
     /// The host's tools unprefixed, then each connector's stored tools that
     /// its mode offers, qualified, in settings order.
     fn listing(&self) -> Listing {
-        self.listing_from(catalog::load)
+        self.listing_from(Catalog::load)
     }
 
     /// The listing, with each connector's stored tools read by `load`.
-    fn listing_from(&self, load: fn(&Path, &str) -> Result<Vec<Tool>, String>) -> Listing {
+    fn listing_from(&self, load: fn(&Catalog, &str) -> Result<Vec<Tool>, String>) -> Listing {
         let mut tools = self
             .host
             .extra
@@ -848,6 +891,7 @@ impl Proxy {
             .map_or_else(Vec::new, |e| e.tools());
         let mut taken: BTreeSet<String> = tools.iter().map(|t| t.name.to_string()).collect();
         let mut problems = Vec::new();
+        let mut untrusted = Vec::new();
         // Copy what is needed out of the lock: the files are read without it.
         let connectors: Vec<_> = self
             .locked()
@@ -866,9 +910,12 @@ impl Proxy {
                     }
                 }
             }
-            let stored = match load(&self.host.dir, name) {
+            let stored = match load(&self.catalog, name) {
                 Ok(stored) => stored,
                 Err(why) => {
+                    if why == catalog::NOT_TRUSTED {
+                        untrusted.push(name.clone());
+                    }
                     problems.push((name.clone(), why));
                     continue;
                 }
@@ -900,7 +947,11 @@ impl Proxy {
                 tools.push(tool);
             }
         }
-        Listing { tools, problems }
+        Listing {
+            tools,
+            problems,
+            untrusted,
+        }
     }
 }
 
@@ -1100,7 +1151,11 @@ impl ServerHandler for ProxyClient {
             if context.ct.is_cancelled() {
                 self.proxy.tools_changed.send_replace(());
             }
-            self.proxy.listing().tools
+            let listing = self.proxy.listing();
+            for connector in listing.untrusted {
+                Proxy::relist(&self.proxy, connector);
+            }
+            listing.tools
         } else {
             Vec::new()
         };
@@ -1156,7 +1211,9 @@ impl ServerHandler for ProxyClient {
                 }
             }
         }
-        let stored = catalog::stored(&proxy.host.dir, connector)
+        let stored = proxy
+            .catalog
+            .stored(connector)
             .into_iter()
             .find(|t| t.name == tool);
         // Only what the listing offers right now may run; the server is not
@@ -1270,7 +1327,9 @@ mod tests {
         settings.add(connector).unwrap();
         settings::save(dir.path(), host.secrets.as_ref(), &settings).unwrap();
         let query = Tool::new("query", "", Arc::new(serde_json::Map::new()));
-        catalog::store(dir.path(), "db", &[query]).unwrap();
+        Catalog::open(dir.path(), host.secrets.as_ref())
+            .store("db", &[query])
+            .unwrap();
         let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
         slot.set(Arc::clone(&proxy)).ok();
         (dir, proxy)
@@ -1348,6 +1407,11 @@ mod tests {
             });
         }
         settings::save(dir.path(), secrets.as_ref(), &settings).unwrap();
+        // Signed again: the list was signed with the first store's key.
+        let query = Tool::new("query", "", Arc::new(serde_json::Map::new()));
+        Catalog::open(dir.path(), secrets.as_ref())
+            .store("db", &[query])
+            .unwrap();
         let host = Host {
             secrets: Arc::clone(&secrets) as Arc<dyn Secrets>,
             approver: Arc::new(Meanwhile {

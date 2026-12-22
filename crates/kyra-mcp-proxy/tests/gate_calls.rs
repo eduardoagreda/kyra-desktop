@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use kyra_mcp_proxy::catalog;
+use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
@@ -122,7 +122,9 @@ fn fixture_with(mode: Mode, approver: Scripted, secrets: Arc<dyn Secrets>) -> Fi
     let mut settings = Settings::default();
     settings.add(connector).unwrap();
     save(dir.path(), secrets.as_ref(), &settings).unwrap();
-    catalog::store(dir.path(), "db", &fake_tools()).unwrap();
+    Catalog::open(dir.path(), secrets.as_ref())
+        .store("db", &fake_tools())
+        .unwrap();
     let approver = Arc::new(approver);
     let (proxy, loaded) = Proxy::start(
         host(dir.path(), &secrets, &approver),
