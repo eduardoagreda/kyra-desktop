@@ -40,6 +40,12 @@ describe("theme", () => {
     expect(terminalScrollbar).toEqual({ overviewRuler: { width: 8 } });
   });
 
+  it("the_selection_is_in_a_form_xterm_reads: the accent at the strength the rest of the app selects with", () => {
+    expect(terminalTheme.selectionBackground).toMatch(XTERM_ALPHA);
+    expect(terminalTheme.selectionBackground).toBe(`${palette.accent}59`);
+    expect(palette.selection).toBe("rgb(135 103 237 / 35%)");
+  });
+
   it("the terminal text is smaller than xterm's 15px default, in the macOS monospace font", () => {
     expect(terminalFont.fontSize).toBe(13);
     expect(terminalFont.fontFamily.split(",")[0]).toBe('"SF Mono"');
