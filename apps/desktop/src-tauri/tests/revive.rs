@@ -8,6 +8,7 @@ use std::thread;
 
 mod common;
 use common::fake_daemon::FakeDaemon;
+use common::program::{copy_program, write_program};
 use common::{alive, sessiond_bin, wait_for, Cleanup};
 
 /// A client on a fresh daemon, counting how many times it starts a new one.
@@ -77,7 +78,7 @@ fn a_daemon_that_cannot_be_started_again_is_reported_as_unreachable() {
     let mut cleanup = Cleanup::new();
     let dir = tempfile::tempdir().expect("bin dir");
     let bin = dir.path().join("kyra-sessiond");
-    std::fs::copy(sessiond_bin(), &bin).expect("copy the daemon");
+    copy_program(&sessiond_bin(), &bin);
     let (client, revived) = counted(&mut cleanup, &bin);
     kill_daemon(client.spawned_pid().expect("pid"));
     std::fs::remove_file(&bin).expect("remove the daemon");
@@ -141,15 +142,12 @@ fn client_on_a_fake(
     dir: &std::path::Path,
     then: &str,
 ) -> (DaemonClient, Arc<AtomicUsize>) {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("fake-sessiond");
     let marker = dir.join("started");
-    std::fs::write(
+    write_program(
         &bin,
-        format!("#!/bin/sh\ntouch '{}'\n{then}\n", marker.display()),
-    )
-    .expect("write the script");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        &format!("#!/bin/sh\ntouch '{}'\n{then}\n", marker.display()),
+    );
     let revived = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&revived);
     let client = DaemonClient::connect_or_spawn(&fake.home, &bin)
