@@ -9,6 +9,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 mod common;
+use common::program::write_program;
 use common::repo::{command, git_in, TestRepo};
 
 fn git() -> Git {
@@ -1155,8 +1156,7 @@ fn git_is_not_read_past_what_a_big_file_can_show() {
         "#!/bin/sh\ncase \"$*\" in *' -U'*) '{real}' \"$@\" | tee -a '{}';; *) exec '{real}' \"$@\";; esac\n",
         log.display()
     );
-    fs::write(&bin, body).expect("write");
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_program(&bin, &body);
     let copying = Git::new(bin, std::time::Duration::from_secs(30));
     for (name, kind) in [("gone.txt", LineKind::Del), ("chmod.txt", LineKind::Same)] {
         fs::write(&log, "").expect("write");
@@ -1413,8 +1413,7 @@ fn a_line_the_read_limit_cuts_is_never_shown_as_if_it_were_whole() {
         tmp.path().join("patch").display(),
         git().bin().display()
     );
-    fs::write(&fake, body).expect("write");
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_program(&fake, &body);
     let fake = Git::new(fake, std::time::Duration::from_secs(10));
     let view = file_view(&fake, repo.path(), &base_of(&repo), "list.json", None).expect("view");
     let FileView::Text { lines, partial } = view else {
@@ -1685,8 +1684,7 @@ fn a_lost_file_that_vanishes_while_it_is_read_shows_the_base_as_removed() {
         "#!/bin/sh\n[ -n \"$GIT_INDEX_FILE\" ] && rm -f f.txt\nexec '{}' \"$@\"\n",
         git().bin().display()
     );
-    fs::write(&bin, body).expect("write");
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_program(&bin, &body);
     let vanishing = Git::new(bin, std::time::Duration::from_secs(10));
     let view = file_view(&vanishing, repo.path(), "HEAD", "f.txt", None).expect("file_view");
     assert_eq!(lines(&view), ["del 1 - a"]);
