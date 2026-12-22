@@ -2,7 +2,8 @@
 //! `whoami`. Environment: `FAKE_TOKEN` is echoed by `whoami`; `FAKE_NOISE=1`
 //! prints a line that is not JSON before speaking (`only`: prints it and
 //! exits without speaking at all); `FAKE_HANG=1` never answers
-//! `initialize`; `FAKE_STARTS` names a file that gets one line per start (`start <pid>`);
+//! `initialize`; `FAKE_LIST_DELAY_MS` makes `tools/list` take that long;
+//! `FAKE_STARTS` names a file that gets one line per start (`start <pid>`);
 //! `FAKE_DELAY_MS` makes every tool call take that long, and a `delay_ms`
 //! argument makes that one call take that long. Each call that begins adds
 //! `call <pid>` to the `FAKE_STARTS` file. A `wait_for` argument naming a
@@ -42,6 +43,10 @@ impl ServerHandler for Fake {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let delay = std::env::var("FAKE_LIST_DELAY_MS").ok();
+        if let Some(ms) = delay.and_then(|ms| ms.parse().ok()) {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         Ok(ListToolsResult::with_all_items(vec![
             tool("read", Some(ToolAnnotations::new().read_only(true))),
             tool("query", None),

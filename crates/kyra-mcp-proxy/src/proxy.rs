@@ -282,12 +282,28 @@ impl Proxy {
     }
 
     /// Asks a connector's server for its tools, connecting if needed, and
-    /// stores the answer for later listings.
+    /// stores the answer for later listings. The answer is kept only if the
+    /// connector is still the one asked, checked while nothing can remove
+    /// it.
     pub async fn refresh_tools(&self, connector: &str) -> Result<usize, ErrorData> {
-        let upstream = self.upstream(connector).ok_or_else(|| {
-            ErrorData::invalid_params(format!("{connector}: no such connector"), None)
-        })?;
-        let tools = upstream.list().await?;
+        let gone = || ErrorData::invalid_params(format!("{connector}: no such connector"), None);
+        let upstream = self.upstream(connector).ok_or_else(gone)?;
+        let kind = self.locked().get(connector).map(|c| c.kind.clone());
+        let tools = upstream.tools().await?;
+        {
+            let _managing = self.managing.lock().await;
+            let now = self.locked().get(connector).map(|c| c.kind.clone());
+            if kind.is_none() || now.is_none() {
+                return Err(gone());
+            }
+            if now != kind {
+                return Err(ErrorData::invalid_params(
+                    format!("{connector}: the connector changed while its tools were asked for"),
+                    None,
+                ));
+            }
+            upstream.store(&tools)?;
+        }
         self.unlisted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1155,6 +1171,10 @@ impl ServerHandler for ProxyClient {
                     request.arguments.as_ref(),
                 )
                 .await?;
+            // Given up while the person was asked: nobody waits for it.
+            if context.ct.is_cancelled() {
+                return Err(ErrorData::internal_error("The call was cancelled.", None));
+            }
             // The person may have changed the connector while asked: the
             // call runs only if the listing still offers it.
             let Some(marks) = proxy.locked().get(connector).and_then(|c| {
