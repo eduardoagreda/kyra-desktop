@@ -15,6 +15,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Una dirección con usuario o contraseña se rechaza: usa una cabecera. También las variables `DYLD_INSERT_LIBRARIES`,
   `LD_PRELOAD` y `LD_AUDIT`, que meten otro código dentro de un programa. Un conector ya guardado con alguna de estas
   se conserva, no se usa y se muestra como problema.
+- Una lista guardada de las herramientas de un servidor en la que no se puede confiar sigue sin usarse, pero ya no se
+  muestra como problema de inmediato: antes se puede volver a preguntar al servidor, y solo se muestra un fallo.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7

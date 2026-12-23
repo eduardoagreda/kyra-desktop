@@ -14,6 +14,8 @@ since the version you last opened, once. A change of the last number alone shows
 - An address with a user name or password is refused: use a header. So are the variables `DYLD_INSERT_LIBRARIES`,
   `LD_PRELOAD` and `LD_AUDIT`, which put other code into a program. A connector already saved with one of these is kept,
   not used, and shown as a problem.
+- A saved list of a server's tools that cannot be trusted is still not used, but it is no longer shown as a problem
+  right away: the server can be asked again first, and only a failure is shown.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7
