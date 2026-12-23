@@ -25,6 +25,9 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Un secreto que un servidor repite en la descripción de sus herramientas ahora también llega al agente como `••••`, y
   ya no se escribe en disco con la lista de herramientas. Una herramienta cuyo nombre contiene un secreto se deja fuera
   y se muestra como problema.
+- Un conector traído desde otro lugar ahora puede esperar por ti: nada de él se ejecuta, se conecta ni llega a un agente
+  hasta que veas lo que ejecutaría y digas que sí, y el sí no vale si el conector cambió mientras tanto.
+- Un conector agregado al proxy empieza siempre como de solo lectura, venga como venga.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7
