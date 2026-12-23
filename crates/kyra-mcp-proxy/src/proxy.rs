@@ -1920,13 +1920,20 @@ impl ProxyClient {
                 .await
                 .map_err(|_| unread(withheld))?,
         );
-        // A server's error is masked as its results are.
-        let masker = Masker::for_results(&secrets);
-        let result = answer.map_err(|e| masker.error(e))?;
-        let result = masker.result(result).map_err(|_| {
+        // A server's error is masked as its results are. A large answer takes
+        // long to walk, so it is walked off the async threads.
+        let unmasked = {
             let why = format!("{connector}: its answer could not be masked{withheld}");
             ErrorData::internal_error(why, None)
-        })?;
+        };
+        let unwalked = unmasked.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let masker = Masker::for_results(&secrets);
+            let result = answer.map_err(|e| masker.error(e))?;
+            masker.result(result).map_err(|_| unmasked)
+        })
+        .await
+        .map_err(|_| unwalked)??;
         Ok(result.into())
     }
 }

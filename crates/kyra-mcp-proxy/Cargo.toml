@@ -17,6 +17,7 @@ rand.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 async-trait.workspace = true
+aho-corasick.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
