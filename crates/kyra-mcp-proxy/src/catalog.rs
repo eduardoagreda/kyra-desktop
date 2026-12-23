@@ -8,6 +8,7 @@
 //! were masked, is masked by the proxy before a client is given anything of
 //! it.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,9 +18,10 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+use crate::gate;
 use crate::host::Secrets;
 
 /// Why a stored list that does not verify is not used.
@@ -41,6 +43,28 @@ struct Brief {
     /// Required, as in a whole tool, and skipped.
     #[serde(rename = "inputSchema")]
     _input_schema: IgnoredAny,
+    fingerprint: Option<String>,
+}
+
+/// A tool as it is stored: with its fingerprint beside it, which an earlier
+/// version reads past.
+#[derive(Serialize)]
+struct Entry<'a> {
+    #[serde(flatten)]
+    tool: &'a Tool,
+    fingerprint: String,
+}
+
+/// The JSON of a stored list of `tools`.
+fn entries(tools: &[Tool]) -> io::Result<Vec<u8>> {
+    let entries: Vec<_> = tools
+        .iter()
+        .map(|tool| Entry {
+            tool,
+            fingerprint: gate::fingerprint(tool),
+        })
+        .collect();
+    serde_json::to_vec(&entries).map_err(io::Error::other)
 }
 
 /// The stored tool lists under one directory, and the key that signs them.
@@ -113,6 +137,18 @@ impl Catalog {
             .collect())
     }
 
+    /// The fingerprint each stored tool of `connector` carries, by its name,
+    /// read as [`Catalog::brief`] reads: compare them with the accepted ones
+    /// of its [`Connector`](crate::settings::Connector) to tell which tools
+    /// changed. One stored before fingerprints has none.
+    pub fn fingerprints(&self, connector: &str) -> Result<BTreeMap<String, String>, String> {
+        let tools: Vec<Brief> = self.parse(connector)?;
+        Ok(tools
+            .into_iter()
+            .filter_map(|brief| Some((brief.name, brief.fingerprint?)))
+            .collect())
+    }
+
     fn parse<T: DeserializeOwned>(&self, connector: &str) -> Result<Vec<T>, String> {
         let bytes = match std::fs::read(self.path_of(connector)) {
             Ok(bytes) => bytes,
@@ -148,8 +184,7 @@ impl Catalog {
     /// Replaces the stored tools of `connector`, taken as not masked. The
     /// file is readable by its owner only.
     pub fn store(&self, connector: &str, tools: &[Tool]) -> io::Result<()> {
-        let json = serde_json::to_vec(tools).map_err(io::Error::other)?;
-        self.write(connector, &json)
+        self.write(connector, &entries(tools)?)
     }
 
     fn write(&self, connector: &str, json: &[u8]) -> io::Result<()> {
@@ -176,8 +211,7 @@ impl Catalog {
     }
 
     fn masked_file(&self, connector: &str, tools: &[Tool]) -> io::Result<Vec<u8>> {
-        let json = serde_json::to_vec(tools).map_err(io::Error::other)?;
-        self.signed(MASKED_CONTEXT, MASKED, connector, &json)
+        self.signed(MASKED_CONTEXT, MASKED, connector, &entries(tools)?)
     }
 
     /// Replaces the stored tools of `connector` with `tools`, whose secrets
@@ -318,6 +352,21 @@ mod tests {
         assert_eq!(brief[0].annotations, read.annotations);
         assert_eq!(brief[1].annotations, None);
         assert!(brief.iter().all(|t| t.input_schema.is_empty()));
+    }
+
+    #[test]
+    fn a_stored_list_carries_each_fingerprint_where_the_light_reading_sees_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = catalog(dir.path());
+        let read = Tool::new("a", "long text", Arc::new(serde_json::Map::new()));
+        catalog.store("db", std::slice::from_ref(&read)).unwrap();
+        let carried = BTreeMap::from([("a".to_string(), crate::gate::fingerprint(&read))]);
+        assert_eq!(catalog.fingerprints("db").unwrap(), carried);
+        catalog
+            .store_masked("db", std::slice::from_ref(&read))
+            .unwrap();
+        assert_eq!(catalog.fingerprints("db").unwrap(), carried);
+        assert_eq!(catalog.load("db").unwrap(), [read]);
     }
 
     #[test]

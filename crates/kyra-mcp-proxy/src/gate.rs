@@ -2,8 +2,12 @@
 
 use std::collections::BTreeSet;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use rmcp::model::Tool;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// Whether a connector may show its tools to a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +41,43 @@ pub fn qualified(connector: &str, tool: &str, limit: usize) -> Option<String> {
 /// Splits a qualified name at its first `__`.
 pub fn split(qualified: &str) -> Option<(&str, &str)> {
     qualified.split_once("__")
+}
+
+/// Stands for what a person was shown of `tool`: its description, input
+/// schema and annotations, whatever the order of their keys. Of a stored tool,
+/// whose secrets are masked, so a secret's value is no part of it.
+pub fn fingerprint(tool: &Tool) -> String {
+    let parts = serde_json::json!([tool.description, tool.input_schema, tool.annotations]);
+    let mut text = String::new();
+    canonical(&parts, &mut text);
+    STANDARD.encode(Sha256::digest(text.as_bytes()))
+}
+
+/// `value` written as JSON with the keys of every object in order.
+fn canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(object) => {
+            let mut keys: Vec<_> = object.keys().collect();
+            keys.sort();
+            out.push('{');
+            for key in keys {
+                out.push_str(&Value::from(key.as_str()).to_string());
+                out.push(':');
+                canonical(&object[key], out);
+                out.push(',');
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for item in items {
+                canonical(item, out);
+                out.push(',');
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
 }
 
 pub fn declared_read_only(tool: &Tool) -> bool {
@@ -200,6 +241,38 @@ mod tests {
         assert_eq!(listed_name("db", &query, Mode::ReadOnly, &m, 48), None);
         assert_eq!(listed_name("db", &read, Mode::ReadOnly, &m, 7), None);
         assert_eq!(listed_name("DB", &read, Mode::ReadAndSend, &m, 48), None);
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_same_whatever_the_order_of_the_keys() {
+        let of = |schema: &str| {
+            let schema = serde_json::from_str(schema).unwrap();
+            fingerprint(&Tool::new("query", "asks", Arc::new(schema)))
+        };
+        let one = of(r#"{"type":"object","properties":{"a":{"type":"string","title":"A"}}}"#);
+        let other = of(r#"{"properties":{"a":{"title":"A","type":"string"}},"type":"object"}"#);
+        assert_eq!(one, other);
+        assert!(!one.is_empty());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_each_part_a_person_is_shown() {
+        let base = Tool::new("query", "asks", Arc::new(serde_json::Map::new()));
+        let mut described = base.clone();
+        described.description = Some("writes".into());
+        let mut schema = serde_json::Map::new();
+        schema.insert("type".into(), "object".into());
+        let mut shaped = base.clone();
+        shaped.input_schema = Arc::new(schema);
+        let annotated = base
+            .clone()
+            .with_annotations(ToolAnnotations::new().read_only(true));
+        for changed in [described, shaped, annotated] {
+            assert_ne!(fingerprint(&changed), fingerprint(&base), "{changed:?}");
+        }
+        let mut titled = base.clone();
+        titled.title = Some("Query".into());
+        assert_eq!(fingerprint(&titled), fingerprint(&base));
     }
 
     #[test]
