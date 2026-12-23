@@ -128,6 +128,7 @@ impl From<Connector> for settings::Connector {
             marks: old.marks,
             query_secret: false,
             unconfirmed: false,
+            accepted: None,
         }
     }
 }

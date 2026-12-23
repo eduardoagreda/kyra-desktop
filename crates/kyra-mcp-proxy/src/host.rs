@@ -160,6 +160,17 @@ pub struct ToolApproval {
     pub can_mark: bool,
 }
 
+/// What the person decided about a tool, against the tool as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Never accepted as read only.
+    NotAccepted,
+    /// Accepted as read only, and still the tool that was accepted.
+    Accepted,
+    /// Accepted as read only, and not that tool any more.
+    Changed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Allow,
