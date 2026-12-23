@@ -94,6 +94,11 @@ impl Catalog {
         self.dir.join("tools").join(format!("{connector}.json"))
     }
 
+    /// Where the accepted versions of `connector`'s tools are kept.
+    fn kept_path(&self, connector: &str) -> PathBuf {
+        self.dir.join("accepted").join(format!("{connector}.json"))
+    }
+
     /// The signature of `connector`'s list `json`: a list signed for one
     /// connector does not verify as another's.
     fn mac(&self, context: &[u8], connector: &str, json: &[u8]) -> Option<Hmac<Sha256>> {
@@ -263,20 +268,64 @@ impl Catalog {
     }
 
     fn replace(&self, connector: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.path_of(connector);
-        let parent = path.parent().expect("a tools path has a parent");
-        std::fs::create_dir_all(parent)?;
-        crate::atomic::write_private(&path, bytes)
+        replace(&self.path_of(connector), bytes)
     }
 
-    /// Deletes the stored tools of `connector`; none stored is no error.
+    /// Keeps each of `tools`, masked, as a version the person accepted of
+    /// `connector`'s, beside those `accepted` still names; the others are
+    /// dropped. Read only to show what changed, never at rest.
+    pub(crate) fn keep(
+        &self,
+        connector: &str,
+        accepted: Option<&BTreeMap<String, String>>,
+        tools: &[&Tool],
+    ) -> io::Result<()> {
+        if tools.is_empty() {
+            return Ok(());
+        }
+        let _writing = self.writing();
+        let mut versions = self.versions(connector);
+        versions.retain(|was, _| accepted.is_some_and(|a| a.values().any(|v| v == was)));
+        for tool in tools {
+            versions.insert(gate::fingerprint(tool), gate::version(tool));
+        }
+        let json = serde_json::to_vec(&versions).map_err(io::Error::other)?;
+        replace(&self.kept_path(connector), &json)
+    }
+
+    /// The kept version of `connector`'s tool that `fingerprint` stands for.
+    /// It needs no signature: one changed on disk stands for another.
+    pub(crate) fn kept(&self, connector: &str, fingerprint: &str) -> Option<Tool> {
+        let version = self.versions(connector).remove(fingerprint)?;
+        (gate::fingerprint(&version) == fingerprint).then_some(version)
+    }
+
+    /// Every kept version of `connector`'s tools, by fingerprint.
+    fn versions(&self, connector: &str) -> BTreeMap<String, Tool> {
+        std::fs::read(self.kept_path(connector))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Deletes the stored tools of `connector` and the kept versions; none
+    /// stored is no error.
     pub fn remove(&self, connector: &str) -> io::Result<()> {
         let _writing = self.writing();
-        match std::fs::remove_file(self.path_of(connector)) {
+        let remove = |path: PathBuf| match std::fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
-        }
+        };
+        let kept = remove(self.kept_path(connector));
+        remove(self.path_of(connector)).and(kept)
     }
+}
+
+/// Writes `bytes` as the file at `path`, readable by its owner only.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().expect("a catalog path has a parent");
+    std::fs::create_dir_all(parent)?;
+    crate::atomic::write_private(path, bytes)
 }
 
 #[cfg(test)]
