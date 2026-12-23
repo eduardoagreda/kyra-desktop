@@ -265,6 +265,14 @@ impl Proxy {
             .remove(connector);
     }
 
+    /// Why `connector`, though stored, is not to be used.
+    fn refusal(&self, connector: &str) -> Option<String> {
+        self.locked()
+            .get(connector)
+            .and_then(settings::refused)
+            .map(settings::Refusal::why)
+    }
+
     fn locked(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -277,7 +285,11 @@ impl Proxy {
         }
         let Connector {
             kind, query_secret, ..
-        } = self.locked().get(name)?.clone();
+        } = self
+            .locked()
+            .get(name)
+            .filter(|c| settings::refused(c).is_none())?
+            .clone();
         let retired = Arc::new(AtomicBool::new(false));
         let upstream = match kind {
             Kind::Local { command, args, env } => local::upstream(
@@ -318,6 +330,12 @@ impl Proxy {
     /// it.
     pub async fn refresh_tools(&self, connector: &str) -> Result<usize, ErrorData> {
         let gone = || ErrorData::invalid_params(format!("{connector}: no such connector"), None);
+        if let Some(why) = self.refusal(connector) {
+            return Err(ErrorData::invalid_request(
+                format!("{connector}: {why}"),
+                None,
+            ));
+        }
         let upstream = self.upstream(connector).ok_or_else(gone)?;
         let answer = upstream.tools().await;
         let tools = {
@@ -385,6 +403,9 @@ impl Proxy {
     /// not undo the sign-in: it is reported among [`Proxy::problems`]. Only
     /// the host app calls this, when the person asks.
     pub async fn sign_in(&self, connector: &str) -> Result<(), ProxyError> {
+        if let Some(why) = self.refusal(connector) {
+            return Err(ProxyError::Connector(format!("{connector}: {why}")));
+        }
         let found = self.connector(connector)?;
         let (url, client_id) = match found.kind {
             Kind::Remote {
@@ -453,7 +474,9 @@ impl Proxy {
     /// its name left in the secrets is deleted first, so a secret given no
     /// value is not set and an OAuth connector needs signing in.
     ///
-    /// The query of an address is taken out of it
+    /// A remote address with a user name or password, and a variable that
+    /// puts other code into a program (`DYLD_INSERT_LIBRARIES`, `LD_PRELOAD`,
+    /// `LD_AUDIT`), are refused. The query of an address is taken out of it
     /// and stored as the secret `query`. Its tools are then listed once,
     /// if it can be used without signing in; a listing that fails does not
     /// undo the add and is among [`Proxy::problems`].
@@ -466,6 +489,9 @@ impl Proxy {
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
         self.locked().clone().add(connector.clone())?;
+        if let Some(refusal) = settings::refused(&connector) {
+            return Err(SettingsError::from(refusal).into());
+        }
         if let Some(query) = settings::take_query(&mut connector) {
             secrets.retain(|(secret, _)| secret != "query");
             secrets.push(("query".to_string(), query));
@@ -668,6 +694,9 @@ impl Proxy {
 
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
+        if let Some(why) = self.refusal(connector) {
+            return ConnectorState::Problem(why);
+        }
         let found = match self.connector(connector) {
             Ok(found) => found,
             Err(e) => return ConnectorState::Problem(e.to_string()),
@@ -962,6 +991,10 @@ impl Proxy {
             .map(|c| (c.name.clone(), c.mode, c.marks.clone(), c.kind.clone()))
             .collect();
         for (name, mode, marks, kind) in &connectors {
+            if let Some(why) = self.refusal(name) {
+                problems.push((name.clone(), why));
+                continue;
+            }
             if let Kind::Remote { .. } = kind {
                 match self.state(name) {
                     ConnectorState::Ready => {}
@@ -1352,6 +1385,13 @@ impl ServerHandler for ProxyClient {
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let found = proxy.connector(connector).map_err(|_| not_available())?;
         let (mode, marks) = (found.mode, found.marks.clone());
+        // A connector the rules refuse says which, and nothing of it runs.
+        if let Some(why) = proxy.refusal(connector) {
+            return Err(ErrorData::invalid_request(
+                format!("{connector}: {why}"),
+                None,
+            ));
+        }
         // A remote connector that cannot be used says why, and sends nothing.
         if let Kind::Remote { .. } = &found.kind {
             match proxy.state(connector) {

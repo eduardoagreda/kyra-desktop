@@ -116,6 +116,9 @@ one at a time:
   OAuth connector needs signing in. A connector usable without signing in
   has its tools listed once; a listing that fails is among
   `Proxy::problems`, and one the connector was removed during keeps nothing.
+  Two things are refused: an address with a user name or password ("use a
+  header"), and the variables that put other code into a program,
+  `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and `LD_AUDIT`.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
   (secret variables, a header, OAuth credentials, an address's query), its stored tool list and
   its problems, and stops its server once no call uses it. An error means
@@ -132,6 +135,12 @@ one at a time:
 A change that cannot be saved is an error and changes nothing. Once a change
 is saved it is not an error; anything left over that could not be cleared
 is among `Proxy::problems`.
+
+A connector stored before those two refusals existed, and that one of them
+covers, is kept in the file but not used: it lists no tools, starts and
+contacts nothing, its calls answer the rule it breaks, and `Proxy::state` and
+`Proxy::problems` name that rule. Removing it, or adding it again without what
+is refused, settles it. The other connectors are not affected.
 
 ## Approvals
 
@@ -171,6 +180,20 @@ lines of the server's error output (the connector's secret values shown as
 `••••`), is among `Proxy::problems` and in `Proxy::state` until a start
 works.
 
+A server gets `PATH`, `HOME`, `USER` and `LANG` from the host, then every
+variable its connector names. Only `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and
+`LD_AUDIT` are refused; others, such as `PATH`, `NODE_OPTIONS`, `PYTHONPATH`
+or the other `DYLD_*` and `LD_*`, also change what a program loads, and
+`settings::changes_what_is_loaded(name)` says so, for a host to point out
+before the person agrees. This removes the quiet case only: a command such as
+`env` or `sh` can set anything, so the person's look at the whole command is
+the protection.
+
+A secret variable is part of the running server's environment: while it runs,
+other programs of the same person can read it, and whatever the server starts
+inherits it. A server stops after sitting unused (5 minutes by default). A host
+should say this where it shows a secret variable.
+
 ## Remote connectors
 
 A remote connector is an MCP server reached over streamable HTTP. It signs in
@@ -206,6 +229,8 @@ query and its parameters' values masked. A part of the path that is a key is
 not recognised and stays in the settings in plain text. Signing in with OAuth
 uses the whole address, so the query reaches the server's sign-in as part of
 the resource it names.
+
+An address with a user name or password is refused; use a header.
 
 Whichever way it signs in, a remote connector follows a redirect only
 within the origin it started from: a redirect to another origin fails with
