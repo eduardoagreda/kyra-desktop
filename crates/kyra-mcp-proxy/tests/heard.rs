@@ -11,7 +11,7 @@ use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, Tool, ToolAnnotations};
 use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use tokio::sync::mpsc;
@@ -23,6 +23,8 @@ mod accept;
 mod fake_remote;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake");
+const NOT_LISTED: &str = "its server said its tools changed, or was started again, and they could \
+                          not be listed, so its accepted tools ask until they are";
 /// Long enough that no test sees it end.
 const NEVER: Duration = Duration::from_secs(3600);
 
@@ -161,9 +163,18 @@ fn fake(dir: &std::path::Path) -> Connector {
 /// A proxy with no connector yet.
 fn start(idle: Duration, every: Duration) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
+    start_in(dir, Arc::new(MemorySecrets::new()), idle, every)
+}
+
+fn start_in(
+    dir: tempfile::TempDir,
+    secrets: Arc<MemorySecrets>,
+    idle: Duration,
+    every: Duration,
+) -> Fixture {
     let asked = Arc::new(Allow::default());
     let host = Host {
-        secrets: Arc::new(MemorySecrets::new()),
+        secrets,
         approver: asked.clone(),
         browser: Arc::new(|_| Ok(())),
         dir: dir.path().to_path_buf(),
@@ -307,10 +318,70 @@ async fn a_failed_refresh_changes_nothing() {
     let mut agent = connect(&f.proxy).await;
     f.about("fail");
     agent.call("db__read", say(1)).await;
-    until("asked for", || f.lists() == 2).await;
+    until("asked for twice", || f.lists() == 3).await;
     assert!(!agent.told_within(Duration::from_millis(300)).await);
     assert_eq!(f.stored(), "first");
+}
+
+#[tokio::test]
+async fn a_failed_refresh_is_tried_once_more() {
+    let f = added(IDLE, Duration::from_millis(500)).await;
+    let agent = connect(&f.proxy).await;
+    f.about("fail");
+    agent.call("db__read", say(1)).await;
+    until("asked for", || f.lists() == 2).await;
+    f.about("second");
+    until("tried again", || f.stored() == "second").await;
+    until("no problem left", || f.proxy.problems().is_empty()).await;
+}
+
+#[tokio::test]
+async fn while_a_refresh_has_not_succeeded_its_accepted_tools_ask() {
+    let f = added(IDLE, Duration::from_millis(50)).await;
+    accept::accept(&f.proxy, "db", "query").await;
+    let agent = connect(&f.proxy).await;
+    f.about("fail");
+    agent.call("db__query", say(1)).await;
+    assert_eq!(f.asked.0.load(SeqCst), 0);
+    until("tried twice", || f.lists() == 3).await;
+    // No loop: nothing more may come; this only gives it the time to.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.lists(), 3);
+    until("told among the problems", || {
+        f.proxy.problems() == [("db".to_string(), NOT_LISTED.to_string())]
+    })
+    .await;
+    agent.call("db__query", say(0)).await;
+    assert_eq!(f.asked.0.load(SeqCst), 1);
+    // A listing that succeeds settles it.
+    f.about("first");
+    f.proxy.refresh_tools("db").await.unwrap();
     assert_eq!(f.proxy.problems(), []);
+    agent.call("db__query", say(0)).await;
+    assert_eq!(f.asked.0.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_pending_connectors_first_heard_list_is_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    let mut db = fake(dir.path());
+    db.marks.insert("query".into());
+    let mut settings = Settings::default();
+    settings.add(db).unwrap();
+    save(dir.path(), secrets.as_ref(), &settings).unwrap();
+    let f = start_in(dir, secrets, IDLE, NEVER);
+    // The host stores a list: its marked tool is offered, and asks.
+    let tool = |name: &'static str| Tool::new(name, "", Arc::new(serde_json::Map::new()));
+    let read = tool("read").with_annotations(ToolAnnotations::new().read_only(true));
+    f.proxy
+        .catalog()
+        .store("db", &[read, tool("query")])
+        .unwrap();
+    let mut agent = connect(&f.proxy).await;
+    agent.call("db__query", say(0)).await;
+    assert!(agent.told_within(Duration::from_secs(5)).await);
+    assert!(!agent.told_within(Duration::from_millis(500)).await);
 }
 
 #[tokio::test]

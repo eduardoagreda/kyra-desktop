@@ -229,6 +229,8 @@ pub struct Proxy {
     faults: remote::Faults,
     /// Connectors whose tools could not be listed, and why.
     unlisted: Mutex<HashMap<String, String>>,
+    /// Connectors whose tools were to be listed again and have not been.
+    unrefreshed: Mutex<BTreeSet<String>>,
     /// Local connectors whose last start failed, and why.
     start_failures: local::StartFailures,
     /// Connectors whose last read-only mark could not be saved, and why.
@@ -255,6 +257,15 @@ pub struct Proxy {
 
 /// How often at most a connector's server has its tools listed again.
 const RELIST_EVERY: Duration = Duration::from_secs(60);
+
+/// Told while a listing a connector's server brought on has not succeeded.
+const NOT_RELISTED: &str =
+    "its server said its tools changed, or was started again, and they could \
+                            not be listed, so its accepted tools ask until they are";
+
+/// The secret that says a connector had no list to take its baseline from, on
+/// a day the settings could not be saved.
+const UNRECORDED: &str = "pending baseline";
 
 /// Why a connector's tools are held back while its secrets cannot be read:
 /// there is nothing to mask them with.
@@ -317,6 +328,7 @@ impl Proxy {
             upstreams: Mutex::new(HashMap::new()),
             faults: remote::Faults::default(),
             unlisted: Mutex::new(HashMap::new()),
+            unrefreshed: Mutex::new(BTreeSet::new()),
             start_failures: local::StartFailures::default(),
             mark_failures: Mutex::new(HashMap::new()),
             leftovers: Mutex::new(
@@ -380,6 +392,8 @@ impl Proxy {
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
         problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
         drop(unlisted);
+        let stale = self.unrefreshed().iter().cloned().collect::<Vec<_>>();
+        problems.extend(stale.into_iter().map(|c| (c, NOT_RELISTED.to_string())));
         problems.extend(self.start_failures());
         for records in [&self.mark_failures, &self.leftovers] {
             let records = records.lock().unwrap_or_else(|e| e.into_inner());
@@ -426,6 +440,19 @@ impl Proxy {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(connector);
+    }
+
+    fn unrefreshed(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.unrefreshed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Forgets what was held against `connector`'s list: one was just stored.
+    fn listed_now(&self, connector: &str) {
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        self.unrefreshed().remove(connector);
     }
 
     /// Why `connector`, though stored, is not to be used.
@@ -518,11 +545,25 @@ impl Proxy {
         let (proxy, upstream) = (self.me.clone(), Arc::downgrade(upstream));
         let connector = connector.to_string();
         tokio::spawn(async move {
-            while said.changed().await.is_ok() {
+            let mut retry = false;
+            loop {
+                if !retry && said.changed().await.is_err() {
+                    return;
+                }
+                // A retry that something new was said before is not the last.
+                let last = retry && !said.has_changed().unwrap_or(false);
+                said.borrow_and_update();
                 let (Some(proxy), Some(upstream)) = (proxy.upgrade(), upstream.upgrade()) else {
                     return;
                 };
-                proxy.list_again(&connector, &upstream).await;
+                // Listed by other means meanwhile: nothing left to try.
+                if last && !proxy.unrefreshed().contains(&connector) {
+                    retry = false;
+                    continue;
+                }
+                let listed = proxy.list_again(&connector, &upstream).await;
+                // One more try after a failed one, and no more.
+                retry = !listed && !last;
                 let every = *proxy.relist_every.lock().unwrap_or_else(|e| e.into_inner());
                 drop((proxy, upstream));
                 tokio::time::sleep(every).await;
@@ -531,41 +572,48 @@ impl Proxy {
     }
 
     /// Lists a connector's tools because its server brought it on, asking
-    /// only a server that is running. A listing that fails changes nothing,
-    /// and clients are told only if what they are offered changed.
-    async fn list_again(self: &Arc<Self>, connector: &str, upstream: &Arc<Upstream>) {
+    /// only a server that is running. A listing that fails changes nothing
+    /// that is stored and is held against the connector; clients are told
+    /// only if what they are offered of it changed. Whether nothing is left
+    /// to do.
+    async fn list_again(&self, connector: &str, upstream: &Arc<Upstream>) -> bool {
         if self.waits(connector) || self.refusal(connector).is_some() {
-            return;
+            return true;
         }
         let Ok(found) = self.connector(connector) else {
-            return;
+            return true;
         };
-        let Ok(tools) = self.masked_tools(&found, upstream, false).await else {
-            return;
-        };
-        let _managing = self.managing.lock().await;
+        let listed = self.masked_tools(&found, upstream, false).await;
+        let managing = self.managing.lock().await;
         if !self.still_connected(connector, upstream) {
-            return;
+            return true;
         }
-        let before = self.offered_now().await;
-        if self.settle_baseline(connector, &tools).await.is_err() || upstream.store(&tools).is_err()
-        {
-            return;
+        let before = self.of(connector);
+        let stored = match listed {
+            Ok(tools) => {
+                self.settle_baseline(connector, &tools).await.is_ok()
+                    && upstream.store(&tools).is_ok()
+            }
+            Err(_) => false,
+        };
+        if stored {
+            self.listed_now(connector);
+        } else {
+            self.unrefreshed().insert(connector.to_string());
         }
-        self.unlisted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(connector);
-        if self.offered_now().await != before {
+        let after = self.of(connector);
+        drop(managing);
+        let limit = self.host.name_limit;
+        if before != after && offered_of(before, limit) != offered_of(after, limit) {
             self.tools_changed.send_replace(());
         }
+        stored
     }
 
-    /// The tools a client would be listed now.
-    async fn offered_now(self: &Arc<Self>) -> Option<Vec<Tool>> {
-        let proxy = Arc::clone(self);
-        let listed = tokio::task::spawn_blocking(move || proxy.listing().tools);
-        listed.await.ok()
+    /// `connector` as the settings and its stored list have it now.
+    fn of(&self, connector: &str) -> (Option<Connector>, Vec<Tool>) {
+        let settings = self.locked().get(connector).cloned();
+        (settings, self.catalog.load(connector).unwrap_or_default())
     }
 
     /// Whether `upstream` is still the connection of `connector`: removing or
@@ -615,19 +663,21 @@ impl Proxy {
                 });
             }
             let tools = answer?;
-            self.settle_baseline(connector, &tools)
-                .await
-                .map_err(|why| {
+            let stored = match self.settle_baseline(connector, &tools).await {
+                Ok(()) => upstream.store(&tools),
+                Err(why) => {
                     let why = format!("{connector}: the tool list was not stored: {why}");
-                    ErrorData::internal_error(why, None)
-                })?;
-            upstream.store(&tools)?;
+                    Err(ErrorData::internal_error(why, None))
+                }
+            };
+            // A record made for this list may have moved what is offered.
+            if stored.is_err() {
+                self.tools_changed.send_replace(());
+            }
+            stored?;
             tools
         };
-        self.unlisted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(connector);
+        self.listed_now(connector);
         self.tools_changed.send_replace(());
         Ok(tools.len())
     }
@@ -1054,8 +1104,11 @@ impl Proxy {
                     format!("its tool list could not be read: {}", e.message),
                 );
         } else {
-            self.tools_changed.send_replace(());
+            self.listed_now(name);
         }
+        // A record made for this list may have moved what is offered, stored
+        // or not.
+        self.tools_changed.send_replace(());
     }
 
     /// Removes a connector with every secret it may hold (secret variables,
@@ -1347,10 +1400,22 @@ impl Proxy {
         &self,
         edit: impl FnOnce(&mut Settings) -> Result<bool, String>,
     ) -> Result<(), String> {
+        if self.change_quietly(edit).await? {
+            self.tools_changed.send_replace(());
+        }
+        Ok(())
+    }
+
+    /// [`Proxy::change`] that tells no client: whether what they are offered
+    /// may have moved, for the caller to tell.
+    async fn change_quietly(
+        &self,
+        edit: impl FnOnce(&mut Settings) -> Result<bool, String>,
+    ) -> Result<bool, String> {
         let _saving = self.saving.lock().await;
         let mut next = self.locked().clone();
         if !edit(&mut next)? {
-            return Ok(());
+            return Ok(false);
         }
         let saved = next.clone();
         let (dir, secrets) = (self.host.dir.clone(), Arc::clone(&self.host.secrets));
@@ -1370,10 +1435,7 @@ impl Proxy {
                 }
             }
         }
-        if !offers_alike(&before, &next) {
-            self.tools_changed.send_replace(());
-        }
-        Ok(())
+        Ok(!offers_alike(&before, &next))
     }
 
     /// Forgets everything kept about `connector` besides its settings and
@@ -1384,6 +1446,7 @@ impl Proxy {
         self.end_life(connector);
         let upstream = self.forget_upstream(connector);
         self.settle(connector);
+        self.unrefreshed().remove(connector);
         for records in [&*self.start_failures, &self.mark_failures, &self.leftovers] {
             records
                 .lock()
@@ -1429,7 +1492,8 @@ impl Proxy {
         if !found.pending && !self.unsaved.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.change(|settings| {
+        // Quietly: whoever stores the list tells the clients, once.
+        self.change_quietly(|settings| {
             if let Some(c) = settings.get_mut(connector).filter(|c| c.pending) {
                 let asking = baseline(c, coming, |_| String::new());
                 let accepted = c.accepted.get_or_insert_with(BTreeMap::new);
@@ -1441,6 +1505,7 @@ impl Proxy {
             Ok(true)
         })
         .await
+        .map(|_| ())
     }
 
     /// Marks a tool the person allowed as read only. A mark that cannot be
@@ -1898,8 +1963,12 @@ fn take_baselines(host: &Host, catalog: &Catalog, settings: &mut Settings) -> bo
             continue;
         }
         // One that waits never ran: nothing of it was ever accepted.
+        let marker = secret_key(&c.name, UNRECORDED);
         let stored = if c.unconfirmed {
             Some(BTreeMap::new())
+        } else if !matches!(secrets.get(&marker), Ok(None)) {
+            // It had no list on a day that could not be recorded.
+            None
         } else {
             stored_baseline(catalog, secrets, c)
         };
@@ -1913,7 +1982,30 @@ fn take_baselines(host: &Host, catalog: &Catalog, settings: &mut Settings) -> bo
         (pending || matches!(settings::is_version_1(&host.dir, secrets), Ok(false)))
             && settings::save(&host.dir, secrets, settings).is_ok()
     };
-    taken && !saved()
+    let unsaved = taken && !saved();
+    if unsaved {
+        for c in settings.connectors.iter().filter(|c| c.pending) {
+            // Kept where a data folder that cannot be written does not reach.
+            let _ = secrets.put(&secret_key(&c.name, UNRECORDED), "1");
+        }
+    }
+    unsaved
+}
+
+/// The tools of a connector, from its settings and stored list, that a client
+/// would be offered.
+fn offered_of((connector, tools): (Option<Connector>, Vec<Tool>), limit: usize) -> Vec<Tool> {
+    let Some(c) = connector.filter(|c| !c.unconfirmed) else {
+        return Vec::new();
+    };
+    tools
+        .into_iter()
+        .filter(|t| !t.name.contains(MASK))
+        .filter(|t| {
+            let accepted = c.accepted.as_ref();
+            listed_name(&c.name, t, c.mode, &c.marks, accepted, limit).is_some()
+        })
+        .collect()
 }
 
 /// Whether the connectors of `a` and `b` offer the same tools, as far as the
@@ -2029,6 +2121,8 @@ impl Kept {
 /// Deletes every secret `c` may hold, trying each. The error names every
 /// secret that could not be deleted, never a value.
 fn delete_secrets(secrets: &dyn Secrets, c: &Connector) -> Result<(), String> {
+    // No secret: one left behind says nothing once a baseline is recorded.
+    let _ = secrets.delete(&secret_key(&c.name, UNRECORDED));
     let failures: Vec<String> = match &c.kind {
         Kind::Local { .. } => secret_names(c)
             .into_iter()
@@ -2293,7 +2387,9 @@ impl ProxyClient {
         // A tool that reads runs; any other waits for the person, before
         // any server is contacted.
         let shown = fingerprint(&stored);
-        let mut retry = reads(&stored, &shown, found.accepted.as_ref());
+        // Not while its server's tools are to be listed and have not been.
+        let stale = proxy.unrefreshed().contains(connector);
+        let mut retry = !stale && reads(&stored, &shown, found.accepted.as_ref());
         if !retry {
             let marked = proxy
                 .approve(
