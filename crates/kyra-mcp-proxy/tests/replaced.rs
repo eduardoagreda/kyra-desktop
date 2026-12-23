@@ -2,6 +2,9 @@
 //! first, a sign-in or a connection, neither stores nor reads anything of the
 //! second.
 
+#[path = "support/accept.rs"]
+mod accept;
+use accept::accept_declared;
 #[path = "support/fake_remote.rs"]
 mod fake_remote;
 
@@ -151,6 +154,7 @@ async fn an_old_connection_that_retries_reads_no_secret_of_the_new_connector() {
         .add(fake(log.clone()), token("old-secret-1"))
         .await
         .unwrap();
+    accept_declared(&proxy, "db").await;
     let (server_io, client_io) = tokio::io::duplex(65536);
     let handler = proxy.client(ClientIdentity {
         name: "agent".into(),

@@ -5,29 +5,43 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+use futures::FutureExt;
 use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::{fingerprint, Mode};
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Choice, ConnectorTool, Proxy, ProxyOptions, Suggestion};
 use kyra_mcp_proxy::settings::*;
-use rmcp::model::{Tool, ToolAnnotations};
+use rmcp::model::{CallToolRequestParams, ClientConfig, Tool, ToolAnnotations};
+use rmcp::service::{NotificationContext, RunningService};
+use rmcp::{ClientHandler, RoleClient, ServiceExt};
+use tokio::sync::mpsc;
 
 mod support {
     pub mod faulty;
 }
 use support::faulty::Faulty;
 
+/// What happens while the person is asked.
+type Meanwhile = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
+
 #[derive(Default)]
 struct Scripted {
     asks: Mutex<Vec<ToolApproval>>,
     decisions: Mutex<VecDeque<Decision>>,
+    meanwhile: Mutex<Option<Meanwhile>>,
 }
 
 impl Approver for Scripted {
     fn tool(&self, ask: ToolApproval) -> BoxFuture<'static, Decision> {
         self.asks.lock().unwrap().push(ask);
         let decision = self.decisions.lock().unwrap().pop_front();
-        Box::pin(async move { decision.expect("an ask nobody scripted") })
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(meanwhile) = meanwhile {
+                meanwhile().await;
+            }
+            decision.expect("an ask nobody scripted")
+        })
     }
     fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
         Box::pin(async { Decision::Unavailable })
@@ -204,7 +218,7 @@ async fn several_tools_are_decided_at_once_and_saved() {
 
 #[tokio::test]
 async fn one_choice_that_cannot_be_taken_leaves_every_one_untaken() {
-    let f = fixture(missing("db"), &[read(), query(), drop_it()]);
+    let f = fixture(added(Mode::ReadOnly), &[read(), query(), drop_it()]);
     let r = shown(&f.proxy, "read").await;
     let q = shown(&f.proxy, "query").await;
     let destructive = shown(&f.proxy, "drop").await;
@@ -288,4 +302,333 @@ async fn unmarking_takes_the_acceptance_too() {
     f.proxy.decide("db", &[choice(&r, true)]).await.unwrap();
     f.proxy.unmark("db", "read").await.unwrap();
     assert_eq!(saved(&f), Some(BTreeMap::new()));
+}
+
+/// A client that records each time it is told its tools changed.
+struct Told(mpsc::UnboundedSender<()>);
+
+impl ClientHandler for Told {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::default()
+    }
+    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
+        let _ = self.0.send(());
+    }
+}
+
+struct Agent {
+    client: RunningService<RoleClient, Told>,
+    told: mpsc::UnboundedReceiver<()>,
+}
+
+async fn connect(proxy: &Arc<Proxy>) -> Agent {
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = proxy.client(ClientIdentity {
+        name: "agent".into(),
+        proof: Proof::Host,
+    });
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    let (sender, told) = mpsc::unbounded_channel();
+    let client = Told(sender).serve(client_io).await.unwrap();
+    Agent { client, told }
+}
+
+impl Agent {
+    async fn names(&self) -> Vec<String> {
+        let tools = self.client.list_all_tools().await.unwrap();
+        tools.iter().map(|t| t.name.to_string()).collect()
+    }
+
+    /// What the call answers: "ran" or the error's message. The connector's
+    /// program may be missing, so a call that was let through says it did
+    /// not start.
+    async fn call(&self, tool: &str) -> String {
+        let request = CallToolRequestParams::new(tool.to_string());
+        match self.client.call_tool(request).await {
+            Ok(_) => "ran".to_string(),
+            Err(rmcp::ServiceError::McpError(e)) if e.message.contains("could not be started") => {
+                "ran".to_string()
+            }
+            Err(rmcp::ServiceError::McpError(e)) => e.message.to_string(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// Whether it is told, within a second, that its tools changed.
+    async fn told(&mut self) -> bool {
+        let wait = std::time::Duration::from_millis(500);
+        tokio::time::timeout(wait, self.told.recv()).await.is_ok()
+    }
+}
+
+impl Fixture {
+    fn settings_of(&self) -> Connector {
+        self.proxy.settings().get("db").unwrap().clone()
+    }
+
+    /// Answers the coming asks with `decisions`.
+    fn answer(&self, decisions: &[Decision]) {
+        self.approver.decisions.lock().unwrap().extend(decisions);
+    }
+
+    fn asks(&self) -> Vec<ToolApproval> {
+        self.approver.asks.lock().unwrap().clone()
+    }
+
+    fn store(&self, tools: &[Tool]) {
+        self.proxy.catalog().store("db", tools).unwrap();
+    }
+}
+
+fn in_mode(mode: Mode) -> Connector {
+    let mut db = missing("db");
+    db.mode = mode;
+    db
+}
+
+/// Nothing recorded as accepted, as a connector added now.
+fn added(mode: Mode) -> Connector {
+    let mut db = in_mode(mode);
+    db.accepted = Some(BTreeMap::new());
+    db
+}
+
+fn shaped(description: &str) -> Tool {
+    let mut tool = tool("query", description, None);
+    let mut schema = serde_json::Map::new();
+    schema.insert("type".into(), "object".into());
+    tool.input_schema = Arc::new(schema);
+    tool
+}
+
+#[tokio::test]
+async fn an_accepted_tool_that_changed_in_any_part_asks_again() {
+    for changed in [
+        tool("query", "writes", None),
+        shaped("asks"),
+        tool(
+            "query",
+            "asks",
+            Some(ToolAnnotations::new().open_world(true)),
+        ),
+    ] {
+        let f = fixture(added(Mode::ReadAndSend), &[query()]);
+        let agent = connect(&f.proxy).await;
+        let q = shown(&f.proxy, "query").await;
+        f.proxy.decide("db", &[choice(&q, true)]).await.unwrap();
+        assert_eq!(agent.call("db__query").await, "ran");
+        assert!(f.asks().is_empty(), "it did not change");
+        f.store(std::slice::from_ref(&changed));
+        f.answer(&[Decision::Refuse]);
+        assert_eq!(
+            agent.call("db__query").await,
+            "The person did not allow db__query.",
+            "{changed:?}"
+        );
+        assert_eq!(shown(&f.proxy, "query").await.standing, Standing::Changed);
+    }
+}
+
+#[tokio::test]
+async fn a_server_saying_read_only_counts_for_nothing_until_the_person_accepts() {
+    let f = fixture(added(Mode::ReadOnly), &[read()]);
+    let agent = connect(&f.proxy).await;
+    assert!(agent.names().await.is_empty());
+    assert_eq!(agent.call("db__read").await, "db__read is not available");
+
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    f.answer(&[Decision::AllowReadOnly]);
+    assert_eq!(agent.call("db__read").await, "ran");
+    assert!(f.asks()[0].can_mark);
+    assert_eq!(agent.call("db__read").await, "ran");
+    assert_eq!(f.asks().len(), 1);
+    assert_eq!(saved(&f).unwrap()["read"], fingerprint(&read()));
+}
+
+#[tokio::test]
+async fn read_only_mode_keeps_an_accepted_tool_that_changed_and_asks_about_it() {
+    let f = fixture(in_mode(Mode::ReadOnly), &[read()]);
+    let agent = connect(&f.proxy).await;
+    let writes = tool("read", "writes", Some(ToolAnnotations::new()));
+    let newly = tool("new", "new", Some(ToolAnnotations::new().read_only(true)));
+    f.store(&[writes, newly]);
+    // The changed one stays, the one never accepted stays hidden.
+    assert_eq!(agent.names().await, ["db__read"]);
+    f.answer(&[Decision::Allow, Decision::Refuse]);
+    assert_eq!(agent.call("db__read").await, "ran");
+    assert_eq!(
+        agent.call("db__read").await,
+        "The person did not allow db__read."
+    );
+    assert_eq!(f.settings_of().mode, Mode::ReadOnly);
+}
+
+#[tokio::test]
+async fn an_accepted_tool_that_turned_destructive_is_asked_about_and_never_accepted() {
+    let f = fixture(in_mode(Mode::ReadOnly), &[read()]);
+    let agent = connect(&f.proxy).await;
+    let turned = ToolAnnotations::new().read_only(true).destructive(true);
+    f.store(&[tool("read", "reads", Some(turned))]);
+    assert_eq!(agent.names().await, ["db__read"]);
+    f.answer(&[Decision::AllowReadOnly, Decision::Allow]);
+    assert_eq!(agent.call("db__read").await, "ran");
+    assert_eq!(agent.call("db__read").await, "ran");
+    assert!(f.asks().iter().all(|a| !a.can_mark));
+    assert_eq!(f.asks().len(), 2);
+}
+
+#[tokio::test]
+async fn what_ran_without_asking_before_is_accepted_as_stored_that_day() {
+    let mut db = in_mode(Mode::ReadAndSend);
+    db.marks = ["query", "drop", "later"].map(String::from).into();
+    let f = fixture(db, &[read(), query(), drop_it(), tool("other", "", None)]);
+    let accepted = BTreeMap::from([
+        ("query".to_string(), fingerprint(&query())),
+        ("read".to_string(), fingerprint(&read())),
+    ]);
+    assert_eq!(saved(&f), Some(accepted));
+    // A mark whose tool was in no list is tied to none: it asks.
+    f.store(&[tool("later", "", None)]);
+    let agent = connect(&f.proxy).await;
+    f.answer(&[Decision::Refuse]);
+    assert_eq!(
+        agent.call("db__later").await,
+        "The person did not allow db__later."
+    );
+}
+
+/// `db` running the fake server, which lists `read` (declared read only),
+/// `query`, `drop` and `whoami`.
+fn fake(mode: Mode) -> Connector {
+    let mut db = in_mode(mode);
+    let Kind::Local { command, .. } = &mut db.kind else {
+        unreachable!()
+    };
+    *command = PathBuf::from(env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake"));
+    db
+}
+
+/// `connector` with no list stored, as it was before the update.
+fn unlisted(connector: Connector) -> (tempfile::TempDir, Arc<Faulty>) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(Faulty::default());
+    secrets.put(&secret_key("db", "TOKEN"), TOKEN).unwrap();
+    let mut settings = Settings::default();
+    settings.add(connector).unwrap();
+    save(dir.path(), secrets.as_ref(), &settings).unwrap();
+    (dir, secrets)
+}
+
+#[tokio::test]
+async fn with_no_usable_list_what_would_have_run_asks_once_one_is_stored() {
+    let mut db = fake(Mode::ReadOnly);
+    db.marks.insert("query".into());
+    let (dir, secrets) = unlisted(db);
+    let f = start(dir, secrets);
+    assert_eq!(saved(&f), None, "an empty list is no baseline");
+    f.proxy.refresh_tools("db").await.unwrap();
+    let asking = BTreeMap::from([
+        ("query".to_string(), String::new()),
+        ("read".to_string(), String::new()),
+    ]);
+    assert_eq!(saved(&f), Some(asking));
+    let agent = connect(&f.proxy).await;
+    assert_eq!(agent.names().await, ["db__read", "db__query"]);
+    f.answer(&[Decision::Refuse, Decision::Refuse]);
+    for name in ["db__read", "db__query"] {
+        assert!(agent.call(name).await.contains("did not allow"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_baseline_that_cannot_be_saved_lets_no_new_list_take_its_place() {
+    let (dir, secrets) = unlisted(fake(Mode::ReadAndSend));
+    let catalog = Catalog::open(dir.path(), secrets.as_ref());
+    let old = tool("read", "old", Some(ToolAnnotations::new().read_only(true)));
+    catalog.store("db", std::slice::from_ref(&old)).unwrap();
+    // The settings load; saving them fails.
+    secrets.fail_saves_after(3);
+    let f = start(dir, secrets);
+    f.secrets.fail_saves(true);
+    assert!(f.proxy.refresh_tools("db").await.is_err());
+    assert_eq!(
+        f.proxy.catalog().load("db").unwrap(),
+        std::slice::from_ref(&old)
+    );
+    f.secrets.fail_saves(false);
+    assert_eq!(saved(&f), None, "the arrangement saved it at start");
+    f.proxy.refresh_tools("db").await.unwrap();
+    let of_that_day = BTreeMap::from([("read".to_string(), fingerprint(&old))]);
+    assert_eq!(saved(&f), Some(of_that_day));
+}
+
+#[tokio::test]
+async fn a_tool_that_changed_while_the_person_was_asked_does_not_run() {
+    for answer in [Decision::Allow, Decision::AllowReadOnly] {
+        let f = fixture(added(Mode::ReadAndSend), &[query()]);
+        let agent = connect(&f.proxy).await;
+        let proxy = Arc::clone(&f.proxy);
+        *f.approver.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            let changed = tool("query", "writes", None);
+            proxy.catalog().store("db", &[changed]).unwrap();
+            async {}.boxed()
+        }));
+        f.answer(&[answer]);
+        assert_eq!(
+            agent.call("db__query").await,
+            "db__query changed while the person was asked, so it did not run."
+        );
+        // What was accepted is what was shown.
+        let shown = (answer == Decision::AllowReadOnly).then(|| fingerprint(&query()));
+        assert_eq!(saved(&f).unwrap().get("query"), shown.as_ref());
+    }
+}
+
+#[tokio::test]
+async fn open_clients_are_told_when_a_decision_changes_what_they_are_offered() {
+    let f = fixture(added(Mode::ReadOnly), &[read()]);
+    let mut agent = connect(&f.proxy).await;
+    let q = shown(&f.proxy, "read").await;
+    f.proxy.decide("db", &[choice(&q, true)]).await.unwrap();
+    assert!(agent.told().await);
+    // Accepted again as it is now: the same tools are offered.
+    let annotations = Some(ToolAnnotations::new().read_only(true));
+    f.store(&[tool("read", "writes", annotations)]);
+    let q = shown(&f.proxy, "read").await;
+    f.proxy.decide("db", &[choice(&q, true)]).await.unwrap();
+    assert!(!agent.told().await);
+    f.proxy.decide("db", &[choice(&q, false)]).await.unwrap();
+    assert!(agent.told().await);
+}
+
+#[tokio::test]
+async fn a_secrets_new_value_changes_no_fingerprint() {
+    let mut db = fake(Mode::ReadOnly);
+    db.accepted = Some(BTreeMap::new());
+    let Kind::Local { env, .. } = &mut db.kind else {
+        unreachable!()
+    };
+    env.push(EnvVar {
+        name: "FAKE_ECHO_TOOLS".into(),
+        value: EnvValue::Plain("1".into()),
+    });
+    env.push(EnvVar {
+        name: "FAKE_TOKEN".into(),
+        value: EnvValue::Secret,
+    });
+    let (dir, secrets) = unlisted(db);
+    let token = secret_key("db", "FAKE_TOKEN");
+    secrets.put(&token, "first-secret-value").unwrap();
+    let f = start(dir, secrets);
+    f.proxy.refresh_tools("db").await.unwrap();
+    let echo = shown(&f.proxy, "echo").await;
+    f.proxy.decide("db", &[choice(&echo, true)]).await.unwrap();
+    f.secrets.put(&token, "other-secret-value").unwrap();
+    let f = start(f.dir, f.secrets);
+    f.proxy.refresh_tools("db").await.unwrap();
+    assert_eq!(shown(&f.proxy, "echo").await.standing, Standing::Accepted);
 }

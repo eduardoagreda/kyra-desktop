@@ -1,6 +1,6 @@
 //! Which tools a client may see, and how tool names are built.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -92,15 +92,31 @@ pub fn declared_destructive(tool: &Tool) -> bool {
         .is_some_and(|a| a.destructive_hint == Some(true))
 }
 
-/// Declared read only or marked by the person, and never declared
-/// destructive: destructive wins over every other claim.
-pub fn reads(tool: &Tool, marks: &BTreeSet<String>) -> bool {
-    !declared_destructive(tool) && (declared_read_only(tool) || marks.contains(tool.name.as_ref()))
+/// The person accepted `tool` as `fingerprint` says it is now, and it is not
+/// declared destructive: destructive wins over every other claim. What its
+/// server says of it never counts by itself.
+pub fn reads(tool: &Tool, fingerprint: &str, accepted: Option<&BTreeMap<String, String>>) -> bool {
+    !declared_destructive(tool)
+        && accepted
+            .and_then(|a| a.get(tool.name.as_ref()))
+            .is_some_and(|was| was == fingerprint)
 }
 
-pub fn offered(tool: &Tool, mode: Mode, marks: &BTreeSet<String>) -> bool {
+/// In read-only mode, a tool the person once accepted, whether or not it is
+/// still what was accepted: one that is not stays offered and asks. A mark
+/// with no accepted tool behind it counts for one that is not destructive.
+pub fn offered(
+    tool: &Tool,
+    mode: Mode,
+    marks: &BTreeSet<String>,
+    accepted: Option<&BTreeMap<String, String>>,
+) -> bool {
+    let name = tool.name.as_ref();
     match mode {
-        Mode::ReadOnly => reads(tool, marks),
+        Mode::ReadOnly => {
+            accepted.is_some_and(|a| a.contains_key(name))
+                || marks.contains(name) && !declared_destructive(tool)
+        }
         Mode::ReadAndSend => true,
     }
 }
@@ -113,18 +129,19 @@ pub fn listed_name(
     tool: &Tool,
     mode: Mode,
     marks: &BTreeSet<String>,
+    accepted: Option<&BTreeMap<String, String>>,
     limit: usize,
 ) -> Option<String> {
-    if !offered(tool, mode, marks) {
+    if !offered(tool, mode, marks, accepted) {
         return None;
     }
     qualified(connector, &tool.name, limit)
 }
 
-/// A tool can be marked as a read only when its server did not already say
-/// it reads or that it is destructive.
+/// A person can accept any tool as read only but one its server declares
+/// destructive.
 pub fn can_mark(tool: &Tool) -> bool {
-    !declared_read_only(tool) && !declared_destructive(tool)
+    !declared_destructive(tool)
 }
 
 #[cfg(test)]
@@ -143,6 +160,12 @@ mod tests {
 
     fn marks(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// `tools` accepted as they are.
+    fn accepted(tools: &[&Tool]) -> BTreeMap<String, String> {
+        let entry = |t: &&Tool| (t.name.to_string(), fingerprint(t));
+        tools.iter().map(entry).collect()
     }
 
     #[test]
@@ -176,16 +199,23 @@ mod tests {
     }
 
     #[test]
-    fn read_only_mode_offers_declared_and_marked_reads_only() {
+    fn read_only_mode_offers_accepted_and_marked_tools_only() {
         let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
         let query = tool("query", None);
         let drop = tool("drop", Some(ToolAnnotations::new().destructive(true)));
         let m = marks(&["query", "drop"]);
-        assert!(offered(&read, Mode::ReadOnly, &m));
-        assert!(offered(&query, Mode::ReadOnly, &m));
-        assert!(!offered(&drop, Mode::ReadOnly, &m));
+        let a = accepted(&[&query]);
+        assert!(!offered(&read, Mode::ReadOnly, &m, Some(&a)));
+        assert!(offered(
+            &read,
+            Mode::ReadOnly,
+            &m,
+            Some(&accepted(&[&read]))
+        ));
+        assert!(offered(&query, Mode::ReadOnly, &m, Some(&a)));
+        assert!(!offered(&drop, Mode::ReadOnly, &m, Some(&a)));
         for t in [&read, &query, &drop] {
-            assert!(offered(t, Mode::ReadAndSend, &m));
+            assert!(offered(t, Mode::ReadAndSend, &m, None));
         }
     }
 
@@ -196,18 +226,19 @@ mod tests {
             Some(ToolAnnotations::new().read_only(true).destructive(true)),
         );
         let m = marks(&["both"]);
-        assert!(!reads(&both, &m));
-        assert!(!offered(&both, Mode::ReadOnly, &m));
-        assert!(!offered(&both, Mode::ReadOnly, &marks(&[])));
-        assert!(offered(&both, Mode::ReadAndSend, &m));
+        let a = accepted(&[&both]);
+        assert!(!reads(&both, &fingerprint(&both), Some(&a)));
+        assert!(!offered(&both, Mode::ReadOnly, &m, None));
+        assert!(!offered(&both, Mode::ReadOnly, &marks(&[]), None));
+        assert!(offered(&both, Mode::ReadAndSend, &m, None));
         assert!(!can_mark(&both));
     }
 
     #[test]
-    fn an_unannotated_unmarked_tool_is_hidden_in_read_only_mode() {
-        let plain = tool("plain", None);
-        assert!(!reads(&plain, &marks(&[])));
-        assert!(!offered(&plain, Mode::ReadOnly, &marks(&[])));
+    fn a_tool_never_accepted_is_hidden_in_read_only_mode() {
+        let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
+        assert!(!reads(&read, &fingerprint(&read), None));
+        assert!(!offered(&read, Mode::ReadOnly, &marks(&[]), None));
     }
 
     #[test]
@@ -220,12 +251,12 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_can_be_marked_only_when_its_server_said_nothing_of_it() {
+    fn a_tool_can_be_marked_unless_it_is_destructive() {
         let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
         let query = tool("query", None);
         let drop = tool("drop", Some(ToolAnnotations::new().destructive(true)));
         assert!(can_mark(&query));
-        assert!(!can_mark(&read));
+        assert!(can_mark(&read));
         assert!(!can_mark(&drop));
     }
 
@@ -233,14 +264,16 @@ mod tests {
     fn a_listed_name_needs_the_mode_to_offer_it_and_a_valid_short_name() {
         let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
         let query = tool("query", None);
-        let m = marks(&[]);
+        let (m, a) = (marks(&[]), accepted(&[&read]));
+        let name =
+            |connector, tool, mode, limit| listed_name(connector, tool, mode, &m, Some(&a), limit);
         assert_eq!(
-            listed_name("db", &read, Mode::ReadOnly, &m, 48).as_deref(),
+            name("db", &read, Mode::ReadOnly, 48).as_deref(),
             Some("db__read")
         );
-        assert_eq!(listed_name("db", &query, Mode::ReadOnly, &m, 48), None);
-        assert_eq!(listed_name("db", &read, Mode::ReadOnly, &m, 7), None);
-        assert_eq!(listed_name("DB", &read, Mode::ReadAndSend, &m, 48), None);
+        assert_eq!(name("db", &query, Mode::ReadOnly, 48), None);
+        assert_eq!(name("db", &read, Mode::ReadOnly, 7), None);
+        assert_eq!(name("DB", &read, Mode::ReadAndSend, 48), None);
     }
 
     #[test]

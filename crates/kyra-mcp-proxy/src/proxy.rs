@@ -242,6 +242,9 @@ pub struct Proxy {
     pairing_failures: Mutex<Vec<(Proof, String, String)>>,
     /// Counts unpairings, so a connection allowed before one asks again.
     unpairs: AtomicU64,
+    /// A baseline is in use that the file does not hold yet: no list takes
+    /// the place of the one it came from until it is saved.
+    unsaved: AtomicBool,
     /// Marked whenever the tools offered to clients may have changed.
     tools_changed: watch::Sender<()>,
 }
@@ -284,7 +287,7 @@ impl Proxy {
         host.secrets = secrets;
         let loaded = settings::load(&host.dir, host.secrets.as_ref())?;
         let (mut loaded, mut unmoved) = (loaded, Vec::new());
-        let settings = match &mut loaded {
+        let mut settings = match &mut loaded {
             Loaded::Fresh(s) => s.clone(),
             Loaded::Read(s) => {
                 unmoved = move_queries(&host, s);
@@ -293,6 +296,7 @@ impl Proxy {
             Loaded::SetAside { .. } => Settings::default(),
         };
         let catalog = Catalog::open(&host.dir, host.secrets.as_ref());
+        let unsaved = take_baselines(&host, &catalog, &mut settings);
         let proxy = Proxy {
             host,
             store_said,
@@ -319,6 +323,7 @@ impl Proxy {
             ),
             pairing_failures: Mutex::new(Vec::new()),
             unpairs: AtomicU64::new(0),
+            unsaved: AtomicBool::new(unsaved),
             tools_changed: watch::Sender::new(()),
         };
         Ok((Arc::new(proxy), loaded))
@@ -531,6 +536,12 @@ impl Proxy {
                 });
             }
             let tools = answer?;
+            self.settle_baseline(connector, &tools)
+                .await
+                .map_err(|why| {
+                    let why = format!("{connector}: the tool list was not stored: {why}");
+                    ErrorData::internal_error(why, None)
+                })?;
             upstream.store(&tools)?;
             tools
         };
@@ -1015,6 +1026,9 @@ impl Proxy {
     pub async fn decide(&self, connector: &str, choices: &[Choice]) -> Result<(), ProxyError> {
         let _managing = self.managing.lock().await;
         let (_, tools) = self.decidable(connector).await?;
+        self.settle_baseline(connector, &tools)
+            .await
+            .map_err(|why| ProxyError::Connector(format!("{connector}: {why}")))?;
         let refused = |why: String| ProxyError::Connector(format!("{connector}: {why}"));
         let mut taken = Vec::new();
         for choice in choices {
@@ -1234,6 +1248,7 @@ impl Proxy {
             .await
             .map_err(|_| "the save stopped".to_string())?
             .map_err(|e| e.to_string())?;
+        self.unsaved.store(false, Ordering::SeqCst);
         let before = std::mem::replace(&mut *self.locked(), next.clone());
         for old in &before.connectors {
             if next.get(&old.name).map(|c| &c.kind) != Some(&old.kind) {
@@ -1273,19 +1288,60 @@ impl Proxy {
             .map_err(|e| format!("its stored tool list could not be deleted: {e}"))
     }
 
-    /// Marks `tool` of `connector` as read only and saves the settings.
-    async fn mark(&self, connector: &str, tool: &str) -> Result<(), String> {
+    /// Records, and saves, that the person accepted `tool` of `connector` as
+    /// read only as it was shown, `fingerprint` standing for that.
+    async fn mark(&self, connector: &str, tool: &Tool, fingerprint: &str) -> Result<(), String> {
+        let _managing = self.managing.lock().await;
+        self.settle_baseline(connector, std::slice::from_ref(tool))
+            .await?;
+        let declared = declared_read_only(tool);
         self.change(|settings| match settings.get_mut(connector) {
-            Some(c) => Ok(c.marks.insert(tool.to_string())),
+            Some(c) => {
+                accept(c, &tool.name, fingerprint, declared);
+                Ok(true)
+            }
             None => Err(format!("{connector} is no longer a connector")),
+        })
+        .await
+    }
+
+    /// Records `connector`'s baseline, if it has none, before `coming` takes
+    /// the place of the list it is taken from, and saves one not saved yet.
+    /// With no usable list, what of `coming` would have run without asking is
+    /// accepted as no tool in particular, so it asks. The caller holds
+    /// `managing`.
+    async fn settle_baseline(&self, connector: &str, coming: &[Tool]) -> Result<(), String> {
+        let Ok(found) = self.connector(connector) else {
+            return Ok(());
+        };
+        let taken = match found.accepted {
+            Some(_) if !self.unsaved.load(Ordering::SeqCst) => return Ok(()),
+            Some(_) => None,
+            None => {
+                let (catalog, secrets) = (self.catalog.clone(), Arc::clone(&self.host.secrets));
+                let of = found.clone();
+                let stored = tokio::task::spawn_blocking(move || {
+                    stored_baseline(&catalog, secrets.as_ref(), &of)
+                })
+                .await
+                .map_err(|_| "reading the stored list stopped".to_string())?;
+                Some(stored.unwrap_or_else(|| baseline(&found, coming, |_| String::new())))
+            }
+        };
+        self.change(|settings| {
+            if let Some(c) = settings.get_mut(connector) {
+                c.accepted = taken.or_else(|| c.accepted.take());
+            }
+            Ok(true)
         })
         .await
     }
 
     /// Marks a tool the person allowed as read only. A mark that cannot be
     /// saved is shown to the app and only means the next call asks again.
-    async fn mark_allowed(&self, connector: &str, tool: &str) -> bool {
-        let marked = self.mark(connector, tool).await;
+    async fn mark_allowed(&self, connector: &str, shown: &Tool, fingerprint: &str) -> bool {
+        let tool = shown.name.as_ref();
+        let marked = self.mark(connector, shown, fingerprint).await;
         let still_there = self.locked().get(connector).is_some();
         let mut failures = self.mark_failures.lock().unwrap_or_else(|e| e.into_inner());
         match marked {
@@ -1313,8 +1369,12 @@ impl Proxy {
         name: &str,
         found: &Connector,
         stored: &Tool,
+        shown: &str,
         arguments: Option<&rmcp::model::JsonObject>,
     ) -> Result<bool, ErrorData> {
+        // Taken before asking: what is answered for a connector that was
+        // removed meanwhile is no decision about the next one by its name.
+        let life = self.life(found.name.as_str());
         let connector = found.name.as_str();
         let secrets = self
             .secret_values(found)
@@ -1331,8 +1391,8 @@ impl Proxy {
         };
         match self.host.approver.tool(ask).await {
             Decision::Allow => Ok(false),
-            Decision::AllowReadOnly if markable => {
-                Ok(self.mark_allowed(connector, &stored.name).await)
+            Decision::AllowReadOnly if markable && !life.over() => {
+                Ok(self.mark_allowed(connector, stored, shown).await)
             }
             Decision::AllowReadOnly => Ok(false),
             Decision::Refuse => Err(ErrorData::invalid_request(
@@ -1439,8 +1499,10 @@ impl Proxy {
                 kind,
                 mode,
                 marks,
+                accepted,
                 ..
             } = connector;
+            let accepted = accepted.as_ref();
             // Nothing of it is read or said until the person confirmed it.
             if connector.unconfirmed {
                 continue;
@@ -1479,10 +1541,10 @@ impl Proxy {
                     problems.push((name.clone(), why.to_string()));
                     continue;
                 }
-                let Some(full) = listed_name(name, &tool, *mode, marks, self.host.name_limit)
-                else {
+                let limit = self.host.name_limit;
+                let Some(full) = listed_name(name, &tool, *mode, marks, accepted, limit) else {
                     // A tool the mode does not offer is left out quietly.
-                    if offered(&tool, *mode, marks) {
+                    if offered(&tool, *mode, marks, accepted) {
                         let why = if qualified(name, &original, usize::MAX).is_some() {
                             "its name is too long"
                         } else {
@@ -1666,12 +1728,81 @@ fn move_queries(host: &Host, settings: &mut Settings) -> Vec<String> {
     unmoved
 }
 
+/// What of `tools` ran without asking before there was a record of what was
+/// accepted: the first of each name that is declared read only or marked, and
+/// not destructive, under what `stands` says of it.
+fn baseline(
+    connector: &Connector,
+    tools: &[Tool],
+    stands: impl Fn(&Tool) -> String,
+) -> BTreeMap<String, String> {
+    let mut names = BTreeSet::new();
+    tools
+        .iter()
+        .filter(|t| names.insert(t.name.clone()))
+        .filter(|t| {
+            let marked = connector.marks.contains(t.name.as_ref());
+            !declared_destructive(t) && (declared_read_only(t) || marked)
+        })
+        .map(|t| (t.name.to_string(), stands(t)))
+        .collect()
+}
+
+/// The [`baseline`] of `connector` from its stored list, which is stored back
+/// with each tool's fingerprint. `None` without a list that can be used: an
+/// empty one is never guessed from that.
+fn stored_baseline(
+    catalog: &Catalog,
+    secrets: &dyn Secrets,
+    connector: &Connector,
+) -> Option<BTreeMap<String, String>> {
+    let was = catalog.file(&connector.name).ok().flatten()?;
+    let tools = masked_stored(catalog, secrets, connector, Catalog::load, true).ok()?;
+    // One that cannot be stored is compared by its whole tools all the same.
+    let _ = catalog.mask_over(&connector.name, &was, &tools);
+    Some(baseline(connector, &tools, fingerprint))
+}
+
+/// Gives every connector from before its baseline, as its list is stored now,
+/// and saves them. A version 1 file is left for the first change to convert.
+/// Whether a baseline is in use that the file does not hold.
+fn take_baselines(host: &Host, catalog: &Catalog, settings: &mut Settings) -> bool {
+    let secrets = host.secrets.as_ref();
+    let mut taken = false;
+    for c in settings.connectors.iter_mut() {
+        if c.accepted.is_some() {
+            continue;
+        }
+        // One that waits never ran: nothing of it was ever accepted.
+        c.accepted = if c.unconfirmed {
+            Some(BTreeMap::new())
+        } else {
+            stored_baseline(catalog, secrets, c)
+        };
+        taken |= c.accepted.is_some();
+    }
+    let saved = || {
+        matches!(settings::is_version_1(&host.dir, secrets), Ok(false))
+            && settings::save(&host.dir, secrets, settings).is_ok()
+    };
+    taken && !saved()
+}
+
 /// Whether the connectors of `a` and `b` offer the same tools, as far as the
 /// settings say: a read-only mark moves none in read-and-send mode.
 fn offers_alike(a: &Settings, b: &Settings) -> bool {
     let offers = |c: &Connector| {
-        let marks = (c.mode == Mode::ReadOnly).then(|| c.marks.clone());
-        (c.name.clone(), c.kind.clone(), c.mode, marks, c.unconfirmed)
+        let chosen = (c.mode == Mode::ReadOnly).then(|| {
+            let accepted = c.accepted.iter().flat_map(|a| a.keys());
+            c.marks.iter().chain(accepted).collect::<BTreeSet<_>>()
+        });
+        (
+            c.name.clone(),
+            c.kind.clone(),
+            c.mode,
+            chosen.map(|names| names.into_iter().cloned().collect::<Vec<_>>()),
+            c.unconfirmed,
+        )
     };
     a.connectors
         .iter()
@@ -1981,7 +2112,7 @@ impl ProxyClient {
         let not_available = || ErrorData::invalid_params(format!("{name} is not available"), None);
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let found = proxy.connector(connector).map_err(|_| not_available())?;
-        let (mode, marks) = (found.mode, found.marks.clone());
+        let mode = found.mode;
         if found.unconfirmed {
             return Err(not_available());
         }
@@ -2025,14 +2156,16 @@ impl ProxyClient {
         // Only what the listing offers right now may run; the server is not
         // contacted otherwise.
         let limit = proxy.host.name_limit;
-        let Some(stored) = stored
-            .filter(|t| listed_name(connector, t, mode, &marks, limit).as_deref() == Some(&name))
-        else {
+        let Some(stored) = stored.filter(|t| {
+            let accepted = found.accepted.as_ref();
+            listed_name(connector, t, mode, &found.marks, accepted, limit).as_deref() == Some(&name)
+        }) else {
             return Err(not_available());
         };
         // A tool that reads runs; any other waits for the person, before
         // any server is contacted.
-        let mut retry = reads(&stored, &marks);
+        let shown = fingerprint(&stored);
+        let mut retry = reads(&stored, &shown, found.accepted.as_ref());
         if !retry {
             let marked = proxy
                 .approve(
@@ -2040,6 +2173,7 @@ impl ProxyClient {
                     &name,
                     &found,
                     &stored,
+                    &shown,
                     request.arguments.as_ref(),
                 )
                 .await?;
@@ -2049,16 +2183,22 @@ impl ProxyClient {
             }
             // The person may have changed the connector while asked: the
             // call runs only if the listing still offers it.
-            let Some(marks) = proxy.locked().get(connector).and_then(|c| {
-                if c.unconfirmed {
-                    return None;
-                }
-                let offered = listed_name(connector, &stored, c.mode, &c.marks, limit);
-                (offered.as_deref() == Some(&name)).then(|| c.marks.clone())
+            let Some(now) = proxy.locked().get(connector).cloned().filter(|c| {
+                let accepted = c.accepted.as_ref();
+                let offered = listed_name(connector, &stored, c.mode, &c.marks, accepted, limit);
+                !c.unconfirmed && offered.as_deref() == Some(&name)
             }) else {
                 return Err(not_available());
             };
-            retry = marked || reads(&stored, &marks);
+            // A list may have been stored meanwhile: only what the person was
+            // shown runs.
+            let listed = proxy.read_tools(&now).await.unwrap_or_default();
+            let again = listed.iter().find(|t| t.name == tool);
+            if again.map(fingerprint) != Some(shown.clone()) {
+                let why = format!("{name} changed while the person was asked, so it did not run.");
+                return Err(ErrorData::invalid_request(why, None));
+            }
+            retry = marked || reads(&stored, &shown, now.accepted.as_ref());
         }
         let found = proxy.connector(connector).map_err(|_| not_available())?;
         // What the server answers is masked, so its secrets are read before
@@ -2314,10 +2454,11 @@ mod tests {
     #[tokio::test]
     async fn marking_a_tool_of_a_connector_that_is_gone_is_an_error() {
         let (_dir, proxy) = proxy_with(|_| {}, Decision::Allow);
-        assert!(proxy.mark("db", "query").await.is_ok());
+        let query = Tool::new("query", "", Arc::new(serde_json::Map::new()));
+        assert!(proxy.mark("db", &query, "shown").await.is_ok());
         let removed = proxy.change(|settings| Ok(settings.remove("db").is_some()));
         removed.await.unwrap();
-        let error = proxy.mark("db", "query").await.unwrap_err();
+        let error = proxy.mark("db", &query, "shown").await.unwrap_err();
         assert!(error.contains("no longer"), "{error}");
     }
 
@@ -2325,8 +2466,9 @@ mod tests {
     async fn a_mode_set_while_a_mark_is_saved_and_the_mark_both_reach_the_file() {
         for _ in 0..20 {
             let (dir, proxy) = proxy_with(|_| {}, Decision::Allow);
+            let query = Tool::new("query", "", Arc::new(serde_json::Map::new()));
             let (marked, moded) = tokio::join!(
-                proxy.mark("db", "query"),
+                proxy.mark("db", &query, "shown"),
                 proxy.set_mode("db", Mode::ReadOnly)
             );
             marked.unwrap();
@@ -2350,7 +2492,8 @@ mod tests {
             settings.get_mut("db").unwrap().mode = Mode::ReadOnly;
             Ok(true)
         });
-        let (marked, moded) = tokio::join!(proxy.mark("db", "query"), mode);
+        let query = Tool::new("query", "", Arc::new(serde_json::Map::new()));
+        let (marked, moded) = tokio::join!(proxy.mark("db", &query, "shown"), mode);
         marked.unwrap();
         moded.unwrap();
         let loaded = settings::load(dir.path(), proxy.host.secrets.as_ref()).unwrap();
@@ -2505,7 +2648,7 @@ mod tests {
         failed_twice("unpair");
 
         arm();
-        let error = proxy.mark("files", "other").await.unwrap_err();
+        let error = proxy.mark("files", &tools[1], "shown").await.unwrap_err();
         assert_eq!(error, unwritten);
         failed_twice("mark");
 
