@@ -284,3 +284,128 @@ async fn a_list_is_not_stored_while_the_secrets_cannot_be_read() {
     );
     assert_eq!(f.file("db"), before);
 }
+
+/// What `db`'s server answers a client, as JSON text: the whole `result`, or
+/// the whole `error`, it was asked to say.
+async fn answered(secret: &str, arguments: serde_json::Value) -> String {
+    let f = fixture(&[("db", secret)], |_, _| {});
+    f.proxy.refresh_tools("db").await.unwrap();
+    let arguments = arguments.as_object().unwrap().clone();
+    let request = rmcp::model::CallToolRequestParams::new("db__read").with_arguments(arguments);
+    match connect(&f.proxy).await.call_tool(request).await {
+        Ok(result) => serde_json::to_string(&result).unwrap(),
+        Err(rmcp::ServiceError::McpError(e)) => serde_json::to_string(&e).unwrap(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A result and an error that each say `said` wherever they can.
+fn saying(said: &str) -> [serde_json::Value; 2] {
+    [
+        serde_json::json!({ "result": {
+            "content": [{ "type": "text", "text": said, "_meta": { "k": said } }],
+            "structuredContent": { "a": [said] },
+            "_meta": { "m": said },
+        }}),
+        serde_json::json!({ "error": { "code": -32000, "message": said, "data": [said] } }),
+    ]
+}
+
+/// Asserts that no part of `secret`'s `needle` reaches a client that is told
+/// `said`.
+async fn assert_masked(secret: &str, said: &str, needle: &str) {
+    for arguments in saying(said) {
+        let told = answered(secret, arguments).await;
+        // As a client reads it, not as the wire escapes it.
+        let read: serde_json::Value = serde_json::from_str(&told).unwrap();
+        let mut texts = Vec::new();
+        strings(&read, &mut texts);
+        assert!(told.contains("••••"), "{told}");
+        assert!(
+            texts.iter().all(|t| !t.contains(needle)),
+            "{needle}: {told}"
+        );
+    }
+}
+
+fn strings<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::String(s) => out.push(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+        serde_json::Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn a_secret_said_back_without_its_surrounding_blanks_is_masked() {
+    for secret in ["rawkey-ZZZ999888777 ", "rawkey-ZZZ999888777\n"] {
+        assert_masked(secret, "key rawkey-ZZZ999888777.", "rawkey-ZZZ").await;
+    }
+    // Seven characters once trimmed: the minimum is measured on those.
+    let [result, _] = saying("key seven77.");
+    assert!(answered("seven77\n", result).await.contains("seven77"));
+}
+
+#[tokio::test]
+async fn a_secret_said_back_escaped_as_json_is_masked() {
+    let secret = "pa\"ss\\w/\u{e9}<d\u{1f511}99";
+    let serde = serde_json::to_string(secret).unwrap();
+    let slashed = serde.replace('/', "\\/");
+    let python = "\"pa\\\"ss\\\\w/\\u00e9<d\\ud83d\\udd1199\"";
+    let upper = "\"pa\\\"ss\\\\w/\\u00E9<d\\uD83D\\uDD1199\"";
+    let go = serde.replace('<', "\\u003c");
+    for written in [&serde, &slashed, python, upper, &go] {
+        let inner = &written[1..written.len() - 1];
+        assert_masked(secret, &format!("{{\"key\": {written}}}"), inner).await;
+    }
+}
+
+#[tokio::test]
+async fn a_multi_line_secret_is_masked_escaped_and_line_by_line() {
+    let line = "MIIBVgIBADANBgkqhkiG9w0BAQ";
+    let pem = format!("-----BEGIN KEY-----\n{line}\nabc\n-----END KEY-----\n");
+    let written = serde_json::to_string(pem.trim()).unwrap();
+    assert_masked(&pem, &format!("{{\"key\": {written}}}"), line).await;
+    assert_masked(&pem, &format!("bad line: {line}"), line).await;
+    // Its short lines and its markers are ordinary text.
+    let [result, _] = saying("abc -----BEGIN KEY----- abc");
+    assert!(!answered(&pem, result).await.contains("••••"));
+}
+
+#[tokio::test]
+async fn a_stored_list_with_a_secret_escaped_as_json_is_masked() {
+    let secret = "pa\"ss\\word99";
+    let f = fixture(&[("db", secret)], |dir, secrets| {
+        let written = serde_json::to_string(secret).unwrap();
+        let tool = serde_json::from_value(serde_json::json!({
+            "name": "echo",
+            "description": format!("example {{\"p\": {written}}}"),
+            "inputSchema": { "type": "object" },
+            "annotations": { "readOnlyHint": true },
+        }))
+        .unwrap();
+        Catalog::open(dir, secrets).store("db", &[tool]).unwrap();
+    });
+    let tools = listed(&f.proxy).await;
+    assert_eq!(
+        tools[0].description.as_deref(),
+        Some("example {\"p\": \"••••\"}")
+    );
+}
+
+#[tokio::test]
+async fn only_real_base64_in_a_data_address_is_left_unmasked() {
+    let text = |said: String| serde_json::json!({ "result": { "content": [{ "type": "text", "text": said }] } });
+    for said in [
+        format!("data: config ;base64, token {TOKEN}"),
+        format!("data:text/plain;base64,{TOKEN}"),
+        format!("data:{TOKEN};base64,aGVsbG8="),
+    ] {
+        let told = answered(TOKEN, text(said)).await;
+        assert!(!told.contains(TOKEN), "{told}");
+    }
+    // A secret that happens to be written in base64's letters stays there.
+    let told = answered("c2VjcmV0c2Vj", text("data:x/y;base64,c2VjcmV0c2Vj".into())).await;
+    assert!(told.contains("c2VjcmV0c2Vj"), "{told}");
+}
