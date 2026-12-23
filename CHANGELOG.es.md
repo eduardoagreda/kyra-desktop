@@ -5,11 +5,14 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 
 ## Unreleased
 
-### Claves en las direcciones, en el proxy MCP
+### Direcciones y variables, en el proxy MCP
 
 - Una clave escrita después del `?` de la dirección de un servidor se guarda ahora con los demás secretos, no en el
   archivo de ajustes, y un error ya no repite la dirección. Las direcciones ya guardadas se convierten la próxima vez
   que arranca el proxy.
+- Una dirección con usuario o contraseña se rechaza: usa una cabecera. También las variables `DYLD_INSERT_LIBRARIES`,
+  `LD_PRELOAD` y `LD_AUDIT`, que meten otro código dentro de un programa. Un conector ya guardado con alguna de estas
+  se conserva, no se usa y se muestra como problema.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7

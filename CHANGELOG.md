@@ -5,10 +5,13 @@ since the version you last opened, once. A change of the last number alone shows
 
 ## Unreleased
 
-### Keys in addresses, in the MCP proxy
+### Addresses and variables, in the MCP proxy
 
 - A key written after the `?` of a server's address is now kept with the other secrets, not in the settings file, and an
   error no longer repeats the address. Addresses already saved are converted the next time the proxy starts.
+- An address with a user name or password is refused: use a header. So are the variables `DYLD_INSERT_LIBRARIES`,
+  `LD_PRELOAD` and `LD_AUDIT`, which put other code into a program. A connector already saved with one of these is kept,
+  not used, and shown as a problem.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7

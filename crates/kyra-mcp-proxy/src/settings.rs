@@ -195,6 +195,92 @@ pub(crate) fn is_loopback(url: &Url) -> bool {
     }
 }
 
+/// Variables that put other code into a program.
+const INJECTING: [&str; 3] = ["DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "LD_AUDIT"];
+
+/// Besides every `DYLD_*` and `LD_*`, what a shell or an interpreter reads to
+/// decide what it loads.
+const LOADING: [&str; 16] = [
+    "PATH",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "RUBYOPT",
+    "RUBYLIB",
+    "PERL5OPT",
+    "PERL5LIB",
+    "CLASSPATH",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "BASH_ENV",
+    "ENV",
+];
+
+/// The variable `name` sets: what comes before a `=`, which the program
+/// would read as the start of the value.
+fn variable_of(name: &str) -> &str {
+    name.split_once('=').map_or(name, |(variable, _)| variable)
+}
+
+/// Whether setting `variable` changes what code a program loads, for a host
+/// to point out before the person agrees to run it.
+pub fn changes_what_is_loaded(variable: &str) -> bool {
+    let variable = variable_of(variable);
+    variable.starts_with("DYLD_") || variable.starts_with("LD_") || LOADING.contains(&variable)
+}
+
+/// Why `c` is not to be added, or used if it already was, naming the rule and
+/// never what broke it.
+///
+/// Not part of [`validate`]: a file holding such a connector is still read,
+/// with everything else in it.
+pub(crate) fn refused(c: &Connector) -> Option<Refusal> {
+    match &c.kind {
+        Kind::Remote { url, .. } => {
+            (!url.username().is_empty() || url.password().is_some()).then(|| {
+                Refusal::Url(
+                    "the address must not hold a user name or password: use a header".into(),
+                )
+            })
+        }
+        Kind::Local { env, .. } => env
+            .iter()
+            .map(|v| variable_of(&v.name))
+            .find(|name| INJECTING.contains(name))
+            .map(|name| {
+                Refusal::Variable(format!(
+                    "the variable {name} is not allowed: it puts other code into the program"
+                ))
+            }),
+    }
+}
+
+/// A rule a connector breaks, and why.
+pub(crate) enum Refusal {
+    Url(String),
+    Variable(String),
+}
+
+impl Refusal {
+    pub(crate) fn why(self) -> String {
+        match self {
+            Self::Url(why) | Self::Variable(why) => why,
+        }
+    }
+}
+
+impl From<Refusal> for SettingsError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Url(why) => Self::InvalidUrl(why),
+            Refusal::Variable(why) => Self::InvalidCommand(why),
+        }
+    }
+}
+
 /// The query of `url`, if it holds anything.
 pub(crate) fn query_of(url: &Url) -> Option<&str> {
     url.query().filter(|q| !q.is_empty())
