@@ -699,3 +699,29 @@ async fn removing_a_connector_takes_what_was_kept_of_it() {
     f.proxy.remove("db").await.unwrap();
     assert!(!kept.exists());
 }
+
+#[tokio::test]
+async fn a_late_answer_decides_nothing_for_the_connector_that_took_its_place() {
+    let f = fixture(added(Mode::ReadAndSend), &[query()]);
+    let agent = connect(&f.proxy).await;
+    let proxy = Arc::clone(&f.proxy);
+    *f.approver.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        async move {
+            proxy.remove("db").await.unwrap();
+            proxy.add(missing("db"), vec![]).await.unwrap();
+        }
+        .boxed()
+    }));
+    f.answer(&[Decision::AllowReadOnly]);
+    assert_eq!(agent.call("db__query").await, "db__query is not available");
+    assert_eq!(saved(&f), Some(BTreeMap::new()));
+    assert!(f.settings_of().marks.is_empty());
+}
+
+#[tokio::test]
+async fn deciding_nothing_takes_no_empty_list_for_a_baseline() {
+    let (dir, secrets) = unlisted(fake(Mode::ReadOnly));
+    let f = start(dir, secrets);
+    f.proxy.decide("db", &[]).await.unwrap();
+    assert_eq!(saved(&f), None);
+}
