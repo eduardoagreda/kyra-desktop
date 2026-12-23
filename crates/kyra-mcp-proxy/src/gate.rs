@@ -53,6 +53,15 @@ pub fn fingerprint(tool: &Tool) -> String {
     STANDARD.encode(Sha256::digest(text.as_bytes()))
 }
 
+/// The parts of `tool` a person is shown, under its name: what a
+/// [`fingerprint`] stands for and nothing else.
+pub(crate) fn version(tool: &Tool) -> Tool {
+    let mut version = Tool::new(tool.name.clone(), "", tool.input_schema.clone());
+    version.description = tool.description.clone();
+    version.annotations = tool.annotations.clone();
+    version
+}
+
 /// `value` written as JSON with the keys of every object in order.
 fn canonical(value: &Value, out: &mut String) {
     match value {

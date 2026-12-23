@@ -429,7 +429,10 @@ async fn an_accepted_tool_that_changed_in_any_part_asks_again() {
             "The person did not allow db__query.",
             "{changed:?}"
         );
-        assert_eq!(shown(&f.proxy, "query").await.standing, Standing::Changed);
+        assert!(matches!(
+            shown(&f.proxy, "query").await.standing,
+            Standing::Changed(_)
+        ));
     }
 }
 
@@ -631,4 +634,68 @@ async fn a_secrets_new_value_changes_no_fingerprint() {
     let f = start(f.dir, f.secrets);
     f.proxy.refresh_tools("db").await.unwrap();
     assert_eq!(shown(&f.proxy, "echo").await.standing, Standing::Accepted);
+}
+
+/// Each part of `change` as `(before, after)` descriptions.
+fn said(standing: &Standing) -> (String, String) {
+    let Standing::Changed(Some(change)) = standing else {
+        panic!("a change with both versions: {standing:?}");
+    };
+    let of = |t: &Tool| t.description.as_deref().unwrap_or_default().to_string();
+    (of(&change.before), of(&change.after))
+}
+
+#[tokio::test]
+async fn the_question_about_a_changed_tool_shows_it_before_and_after() {
+    let f = fixture(added(Mode::ReadAndSend), &[shaped("asks")]);
+    let agent = connect(&f.proxy).await;
+    f.answer(&[Decision::AllowReadOnly]);
+    assert_eq!(agent.call("db__query").await, "ran");
+    assert_eq!(f.asks()[0].standing, Standing::NotAccepted);
+
+    let annotations = Some(ToolAnnotations::new().open_world(true));
+    f.store(&[tool("query", "writes", annotations.clone())]);
+    let listed = shown(&f.proxy, "query").await.standing;
+    f.answer(&[Decision::AllowReadOnly]);
+    assert_eq!(agent.call("db__query").await, "ran");
+    let asked = f.asks()[1].standing.clone();
+    assert_eq!(asked, listed);
+    assert_eq!(said(&asked), ("asks".into(), "writes".into()));
+    let Standing::Changed(Some(change)) = asked else {
+        unreachable!()
+    };
+    assert_eq!(change.before.input_schema["type"], "object");
+    assert!(change.after.input_schema.is_empty());
+    assert_eq!(change.before.annotations, None);
+    assert_eq!(change.after.annotations, annotations);
+    // Confirmed in that one step.
+    assert_eq!(agent.call("db__query").await, "ran");
+    assert_eq!(f.asks().len(), 2);
+}
+
+#[tokio::test]
+async fn what_was_accepted_the_day_of_the_update_is_kept_masked() {
+    let old = tool("read", &format!("old {TOKEN}"), {
+        Some(ToolAnnotations::new().read_only(true))
+    });
+    let f = fixture(in_mode(Mode::ReadOnly), &[old]);
+    let annotations = Some(ToolAnnotations::new().read_only(true));
+    f.store(&[tool("read", &format!("new {TOKEN}"), annotations)]);
+    let agent = connect(&f.proxy).await;
+    f.answer(&[Decision::Refuse]);
+    agent.call("db__read").await;
+    let standing = f.asks()[0].standing.clone();
+    assert_eq!(said(&standing), ("old ••••".into(), "new ••••".into()));
+    // No secret is in anything kept.
+    let kept = std::fs::read_to_string(f.dir.path().join("accepted/db.json")).unwrap();
+    assert!(!kept.contains(TOKEN), "{kept}");
+}
+
+#[tokio::test]
+async fn removing_a_connector_takes_what_was_kept_of_it() {
+    let f = fixture(in_mode(Mode::ReadOnly), &[read()]);
+    let kept = f.dir.path().join("accepted/db.json");
+    assert!(kept.exists());
+    f.proxy.remove("db").await.unwrap();
+    assert!(!kept.exists());
 }

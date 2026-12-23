@@ -174,7 +174,10 @@ once or one by one. `tools(name)` gives each stored tool as a `ConnectorTool`:
   says of it and never a decision;
 - `standing`: what the person decided, against the tool as it is now:
   `NotAccepted`, `Accepted`, or `Changed` when what was accepted is not this
-  tool any more;
+  tool any more. `Changed` holds a `ToolChange`, the tool `before` (as it was
+  accepted) and `after` (as it is stored), each with its name, description,
+  input schema and annotations; none when the accepted version is not at hand,
+  as for a mark that had no stored list to be tied to;
 - `fingerprint`, which stands for its description, input schema and
   annotations, whatever the order of their keys. A secret's value is no part
   of it.
@@ -188,7 +191,9 @@ a destructive tool. A connector that waits for the person has no tools to
 show: ask after `confirm`, once they are listed.
 
 The decisions are kept in the signed settings, each tool's name with the
-accepted fingerprint. `add`, `add_waiting` and `confirm` never carry one in
+accepted fingerprint. The accepted version of each is kept under `accepted/`,
+masked like any listing, and read only to show a change; one altered on disk
+does not match its fingerprint and is not shown. `add`, `add_waiting` and `confirm` never carry one in
 from outside, and `remove` takes them away.
 `Catalog::fingerprints(name)` reads the stored fingerprints as lightly as
 `brief`, so a host at rest can compare them with `Connector::accepted`.
@@ -236,8 +241,10 @@ A call reaches its connector's server only through the gate:
    it read only is a suggestion and never enough (see What runs without
    asking).
 5. Any other tool waits for `Approver::tool`, which gets the client's name,
-   the connector, the tool, a preview of the arguments, and whether the tool
-   can be marked. The preview is pretty JSON cut at 600 characters, with every
+   the connector, the tool, a preview of the arguments, whether the tool can
+   be marked, and its `standing`. For one that changed since it was accepted
+   the host shows the `before` and `after` of `Standing::Changed`, where the
+   person can confirm in one step (`AllowReadOnly`) that it still only reads. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
    tokens, an address's query) shown as `••••` wherever it occurs, however
    short; one parameter's value of the query is masked on its own only when it

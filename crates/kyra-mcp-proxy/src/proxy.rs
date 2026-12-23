@@ -18,11 +18,11 @@ use tokio::sync::watch;
 use crate::catalog::{self, Catalog};
 use crate::gate::{
     can_mark, declared_destructive, declared_read_only, fingerprint, listed_name, offered,
-    qualified, reads, split, Mode,
+    qualified, reads, split, version, Mode,
 };
 use crate::host::{
     secret_key, ClientIdentity, Decision, Host, Proof, Remembered, Said, Secrets, Standing,
-    ToolApproval,
+    ToolApproval, ToolChange,
 };
 use crate::local;
 use crate::preview::{preview, Masker, MASK, PREVIEW_CHARS};
@@ -1011,7 +1011,7 @@ impl Proxy {
                 let fingerprint = fingerprint(&tool);
                 ConnectorTool {
                     suggestion: Suggestion::of(&tool),
-                    standing: standing(&found, &tool, &fingerprint),
+                    standing: standing(&self.catalog, &found, &tool, &fingerprint),
                     fingerprint,
                     tool,
                 }
@@ -1025,7 +1025,7 @@ impl Proxy {
     /// them all.
     pub async fn decide(&self, connector: &str, choices: &[Choice]) -> Result<(), ProxyError> {
         let _managing = self.managing.lock().await;
-        let (_, tools) = self.decidable(connector).await?;
+        let (found, tools) = self.decidable(connector).await?;
         self.settle_baseline(connector, &tools)
             .await
             .map_err(|why| ProxyError::Connector(format!("{connector}: {why}")))?;
@@ -1044,12 +1044,20 @@ impl Proxy {
                 let why = format!("{name} is destructive, so it is never read only");
                 return Err(refused(why));
             }
-            taken.push((choice, declared_read_only(tool)));
+            taken.push((choice, tool));
         }
+        let kept: Vec<_> = taken
+            .iter()
+            .filter_map(|(choice, tool)| choice.reads.then_some(*tool))
+            .collect();
+        self.catalog
+            .keep(connector, found.accepted.as_ref(), &kept)
+            .map_err(|e| refused(format!("what was accepted could not be kept: {e}")))?;
         self.change_connector(connector, |c| {
             let before = (c.marks.clone(), c.accepted.clone());
-            for (choice, declared) in taken {
+            for (choice, tool) in taken {
                 if choice.reads {
+                    let declared = declared_read_only(tool);
                     accept(c, &choice.tool, &choice.fingerprint, declared);
                 } else {
                     take_off(c, &choice.tool);
@@ -1295,6 +1303,10 @@ impl Proxy {
         self.settle_baseline(connector, std::slice::from_ref(tool))
             .await?;
         let declared = declared_read_only(tool);
+        let accepted = self.connector(connector).ok().and_then(|c| c.accepted);
+        self.catalog
+            .keep(connector, accepted.as_ref(), &[tool])
+            .map_err(|e| format!("what was accepted could not be kept: {e}"))?;
         self.change(|settings| match settings.get_mut(connector) {
             Some(c) => {
                 accept(c, &tool.name, fingerprint, declared);
@@ -1388,6 +1400,7 @@ impl Proxy {
             tool: stored.name.to_string(),
             preview: preview(arguments.unwrap_or(&empty), &secrets, PREVIEW_CHARS),
             can_mark: markable,
+            standing: standing(&self.catalog, found, stored, shown),
         };
         match self.host.approver.tool(ask).await {
             Decision::Allow => Ok(false),
@@ -1602,14 +1615,22 @@ fn masked_stored(
 }
 
 /// What the person decided about `tool`, which `fingerprint` stands for.
-fn standing(connector: &Connector, tool: &Tool, fingerprint: &str) -> Standing {
+fn standing(catalog: &Catalog, connector: &Connector, tool: &Tool, fingerprint: &str) -> Standing {
     let name = tool.name.as_ref();
     let accepted = connector.accepted.as_ref().and_then(|a| a.get(name));
     let destructive = declared_destructive(tool);
     match accepted {
         Some(was) if was == fingerprint && !destructive => Standing::Accepted,
-        Some(_) => Standing::Changed,
-        None if connector.marks.contains(name) && !destructive => Standing::Changed,
+        Some(was) => {
+            let change = catalog.kept(&connector.name, was).map(|before| {
+                Box::new(ToolChange {
+                    before,
+                    after: version(tool),
+                })
+            });
+            Standing::Changed(change)
+        }
+        None if connector.marks.contains(name) && !destructive => Standing::Changed(None),
         None => Standing::NotAccepted,
     }
 }
@@ -1760,7 +1781,14 @@ fn stored_baseline(
     let tools = masked_stored(catalog, secrets, connector, Catalog::load, true).ok()?;
     // One that cannot be stored is compared by its whole tools all the same.
     let _ = catalog.mask_over(&connector.name, &was, &tools);
-    Some(baseline(connector, &tools, fingerprint))
+    let accepted = baseline(connector, &tools, fingerprint);
+    let kept: Vec<_> = tools
+        .iter()
+        .filter(|t| accepted.get(t.name.as_ref()) == Some(&fingerprint(t)))
+        .collect();
+    // Without it the question about a change shows no earlier version.
+    let _ = catalog.keep(&connector.name, None, &kept);
+    Some(accepted)
 }
 
 /// Gives every connector from before its baseline, as its list is stored now,
