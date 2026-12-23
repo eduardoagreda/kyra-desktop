@@ -360,7 +360,7 @@ impl Agent {
 
     /// Whether it is told, within a second, that its tools changed.
     async fn told(&mut self) -> bool {
-        let wait = std::time::Duration::from_millis(500);
+        let wait = std::time::Duration::from_secs(1);
         tokio::time::timeout(wait, self.told.recv()).await.is_ok()
     }
 }
@@ -589,6 +589,44 @@ async fn a_pending_connector_stays_pending_though_it_could_not_be_saved() {
     let f = start(dir, secrets);
     assert_eq!(saved(&f), Some(BTreeMap::new()));
     assert!(pending(&f));
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_after_the_question_is_said_so() {
+    let f = fixture(added(Mode::ReadAndSend), &[query()]);
+    let agent = connect(&f.proxy).await;
+    let list = f.dir.path().join("tools/db.json");
+    *f.approver.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        std::fs::write(list, b"not json").unwrap();
+        async {}.boxed()
+    }));
+    f.answer(&[Decision::Allow]);
+    assert_eq!(
+        agent.call("db__query").await,
+        "db__query did not run: after the person was asked, its stored tool list \
+         could not be trusted."
+    );
+}
+
+#[tokio::test]
+async fn the_version_before_a_change_holds_only_what_was_compared() {
+    let f = fixture(added(Mode::ReadAndSend), &[query()]);
+    let q = shown(&f.proxy, "query").await;
+    f.proxy.decide("db", &[choice(&q, true)]).await.unwrap();
+    f.store(&[tool("query", "writes", None)]);
+    let path = f.dir.path().join("accepted/db.json");
+    let kept = std::fs::read_to_string(&path).unwrap();
+    let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    for version in kept.as_object_mut().unwrap().values_mut() {
+        version["title"] = "Trusted".into();
+        version["outputSchema"] = serde_json::json!({ "type": "object" });
+    }
+    std::fs::write(&path, kept.to_string()).unwrap();
+    let Standing::Changed(Some(change)) = shown(&f.proxy, "query").await.standing else {
+        panic!("changed, with what it was");
+    };
+    assert_eq!(change.before.title, None);
+    assert_eq!(change.before.output_schema, None);
 }
 
 #[tokio::test]

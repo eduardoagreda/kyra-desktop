@@ -23,6 +23,13 @@ use url::Url;
 
 use fake_remote::{Check, FakeRemote};
 
+/// What `waited` answers, or a failure if it never does.
+async fn within<T>(waited: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(20), waited)
+        .await
+        .expect("it never happened")
+}
+
 struct Refusing;
 
 impl Approver for Refusing {
@@ -84,7 +91,7 @@ async fn a_sign_in_stores_nothing_for_a_connector_that_took_its_place() {
             let proxy = Arc::clone(&proxy);
             async move { proxy.sign_in("db").await }
         });
-        let page = pages.recv().await.unwrap();
+        let page = within(pages.recv()).await.unwrap();
         proxy.remove("db").await.unwrap();
         // Even with equal settings it is another one.
         match then {
@@ -92,8 +99,8 @@ async fn a_sign_in_stores_nothing_for_a_connector_that_took_its_place() {
             Then::Added => proxy.add(oauth(&first.url), vec![]).await.unwrap(),
             Then::Gone => {}
         }
-        reqwest::get(page).await.unwrap().text().await.unwrap();
-        let error = signing.await.unwrap().unwrap_err().to_string();
+        within(async { reqwest::get(page).await.unwrap().text().await.unwrap() }).await;
+        let error = within(signing).await.unwrap().unwrap_err().to_string();
         assert_eq!(
             error, "db: it was removed or added again while signing in, so nothing was stored",
             "{then:?}"
@@ -172,9 +179,12 @@ async fn an_old_connection_that_retries_reads_no_secret_of_the_new_connector() {
         .with_arguments(arguments.as_object().unwrap().clone());
     let calling = tokio::spawn(async move { client.call_tool(request).await });
     // The gate: the call is in the server's hands.
-    while !begun(&log) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    within(async {
+        while !begun(&log) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     proxy.remove("db").await.unwrap();
     proxy
         .add(fake(dir.path().join("new.starts")), token("new-secret-2"))
@@ -183,6 +193,6 @@ async fn an_old_connection_that_retries_reads_no_secret_of_the_new_connector() {
     let pid = starts(&log)[0];
     // SAFETY: a signal to the fake server this test started.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-    assert!(calling.await.unwrap().is_err());
+    assert!(within(calling).await.unwrap().is_err());
     assert_eq!(starts(&log), [pid]);
 }
