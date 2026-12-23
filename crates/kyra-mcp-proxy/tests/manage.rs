@@ -3,7 +3,10 @@
 
 #[path = "support/accept.rs"]
 mod accept;
+#[path = "support/fake_remote.rs"]
+mod fake_remote;
 use accept::{accept, accept_declared};
+use fake_remote::{Check, FakeRemote};
 #[path = "support/faulty.rs"]
 mod faulty;
 
@@ -1244,7 +1247,16 @@ async fn debug_output_never_holds_a_password_or_a_query() {
 
 /// A connector added before queries were secrets, as the file holds it.
 fn old_with_a_query(dir: &Path, secrets: &Faulty, version: u32) -> Vec<u8> {
-    let kind = r#"{"Remote":{"url":"https://example.com/mcp?token=s3cret","auth":"None"}}"#;
+    old_at(
+        dir,
+        secrets,
+        version,
+        "https://example.com/mcp?token=s3cret",
+    )
+}
+
+fn old_at(dir: &Path, secrets: &Faulty, version: u32, url: &str) -> Vec<u8> {
+    let kind = format!(r#"{{"Remote":{{"url":"{url}","auth":"None"}}}}"#);
     let settings = format!(
         r#"{{"connectors":[{{"name":"api","kind":{kind},"mode":"read-only","marks":[]}}],"paired":[]}}"#
     );
@@ -1314,28 +1326,34 @@ async fn an_existing_address_with_a_query_is_converted() {
 #[tokio::test]
 async fn a_query_that_cannot_be_stored_leaves_the_connector_as_it_was() {
     for version in [1, 2] {
+        let server = FakeRemote::start(Check::None).await;
+        let url = format!("{}?token=s3cret", server.url);
         let (f, _) = started_on(|dir, secrets| {
-            old_with_a_query(dir, secrets, version);
+            old_at(dir, secrets, version, &url);
             secrets.fail_puts_of("/query");
         });
         // Only the missing baseline is recorded, so the file is written.
         let saved = f.saved();
         assert!(saved.get("api").unwrap().pending);
-        assert_eq!(
-            url_of(&saved, "api"),
-            "https://example.com/mcp?token=s3cret"
-        );
+        assert_eq!(url_of(&saved, "api"), url);
         let settings = f.proxy.settings();
         assert!(!settings.get("api").unwrap().query_secret);
-        assert_eq!(
-            url_of(&settings, "api"),
-            "https://example.com/mcp?token=s3cret"
-        );
+        assert_eq!(url_of(&settings, "api"), url);
         assert_eq!(
             problems_of(&f.proxy, "api"),
             ["the query of its address could not be moved to the secret store"]
         );
         assert_eq!(f.proxy.state("api"), ConnectorState::Ready);
+        // No copy of the file is left, which would hold the query again.
+        assert!(
+            !f.dir.path().join("connectors.json.v1").exists(),
+            "{version}"
+        );
+        // Unconverted, it still reaches its server with the query.
+        f.proxy.refresh_tools("api").await.unwrap();
+        let sent = server.queries();
+        assert!(!sent.is_empty(), "{version}");
+        assert!(sent.iter().all(|q| q.as_deref() == Some("token=s3cret")));
     }
 }
 
@@ -1365,7 +1383,7 @@ async fn removing_a_connector_deletes_its_query_secret() {
         .put(&secret_key("api", "query"), "left-over")
         .unwrap();
     f.proxy
-        .add(at("api", "https://example.com/mcp"), vec![])
+        .add(at("api", "http://127.0.0.1:9/mcp"), vec![])
         .await
         .unwrap();
     assert_eq!(f.secret("api", "query"), None, "not inherited");

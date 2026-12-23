@@ -23,8 +23,12 @@ mod accept;
 mod fake_remote;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake");
-const NOT_LISTED: &str = "its server said its tools changed, or was started again, and they could \
-                          not be listed, so its accepted tools ask until they are";
+fn held(what: &str) -> String {
+    format!(
+        "its server said its tools changed, or was started again, and {what}, \
+         so its accepted tools ask until a listing succeeds"
+    )
+}
 /// Long enough that no test sees it end.
 const NEVER: Duration = Duration::from_secs(3600);
 
@@ -296,7 +300,9 @@ async fn a_refresh_does_not_keep_an_idle_server_running() {
 
 #[tokio::test]
 async fn a_refresh_does_not_start_a_stopped_server() {
-    let every = Duration::from_millis(1000);
+    // Far longer than the idle time, so the server is gone by the time the
+    // interval ends however slow the machine is.
+    let every = Duration::from_secs(3);
     let f = added(Duration::from_millis(300), every).await;
     let agent = connect(&f.proxy).await;
     agent.call("db__read", say(1)).await;
@@ -305,8 +311,11 @@ async fn a_refresh_does_not_start_a_stopped_server() {
     agent.call("db__read", say(1)).await;
     let pid = f.pid();
     until("the idle server is stopped", || !alive(pid)).await;
-    // Nothing may come; this only lets the interval end.
-    tokio::time::sleep(every + Duration::from_millis(300)).await;
+    // The kept listing is tried at the end of the interval and finds none.
+    until("the kept listing was tried", || {
+        !f.proxy.problems().is_empty()
+    })
+    .await;
     let starts = f.lines("starts");
     let started = starts.iter().filter(|l| l.starts_with("start")).count();
     assert_eq!((started, f.lists()), (1, 2));
@@ -348,7 +357,7 @@ async fn while_a_refresh_has_not_succeeded_its_accepted_tools_ask() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(f.lists(), 3);
     until("told among the problems", || {
-        f.proxy.problems() == [("db".to_string(), NOT_LISTED.to_string())]
+        f.proxy.problems() == [("db".to_string(), held("they could not be listed"))]
     })
     .await;
     agent.call("db__query", say(0)).await;
@@ -361,8 +370,9 @@ async fn while_a_refresh_has_not_succeeded_its_accepted_tools_ask() {
     assert_eq!(f.asked.0.load(SeqCst), 1);
 }
 
-#[tokio::test]
-async fn a_pending_connectors_first_heard_list_is_told_once() {
+/// A connector with no list on the day of the record, its server not running,
+/// whose list the host stored: only the marked `query` is offered.
+async fn pending() -> (Fixture, Agent) {
     let dir = tempfile::tempdir().unwrap();
     let secrets = Arc::new(MemorySecrets::new());
     let mut db = fake(dir.path());
@@ -371,17 +381,68 @@ async fn a_pending_connectors_first_heard_list_is_told_once() {
     settings.add(db).unwrap();
     save(dir.path(), secrets.as_ref(), &settings).unwrap();
     let f = start_in(dir, secrets, IDLE, NEVER);
-    // The host stores a list: its marked tool is offered, and asks.
     let tool = |name: &'static str| Tool::new(name, "", Arc::new(serde_json::Map::new()));
     let read = tool("read").with_annotations(ToolAnnotations::new().read_only(true));
     f.proxy
         .catalog()
         .store("db", &[read, tool("query")])
         .unwrap();
-    let mut agent = connect(&f.proxy).await;
+    let agent = connect(&f.proxy).await;
+    (f, agent)
+}
+
+#[tokio::test]
+async fn a_pending_connectors_first_heard_list_is_told_once() {
+    let (_f, mut agent) = pending().await;
     agent.call("db__query", say(0)).await;
     assert!(agent.told_within(Duration::from_secs(5)).await);
     assert!(!agent.told_within(Duration::from_millis(500)).await);
+}
+
+#[tokio::test]
+async fn a_list_that_stops_verifying_again_is_checked_again() {
+    let f = added(IDLE, NEVER).await;
+    let list = f.file("tools/db.json");
+    for checks in [2, 3] {
+        std::fs::write(&list, b"not json").unwrap();
+        f.proxy.check_unverified_lists().await.unwrap();
+        assert_eq!((f.lists(), f.stored().as_str()), (checks, "first"));
+    }
+}
+
+#[cfg(unix)]
+fn writable(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_heard_list_that_cannot_be_stored_is_said_so() {
+    let f = added(IDLE, NEVER).await;
+    let agent = connect(&f.proxy).await;
+    writable(&f.file("tools"), 0o500);
+    agent.call("db__read", say(1)).await;
+    until("told", || !f.proxy.problems().is_empty()).await;
+    writable(&f.file("tools"), 0o700);
+    let why = held("the list could not be stored");
+    assert_eq!(f.proxy.problems(), [("db".to_string(), why)]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_heard_list_whose_record_cannot_be_saved_is_said_so() {
+    let (f, agent) = pending().await;
+    // The server writes to these: they are there before the folder is closed.
+    for file in ["starts", "lists"] {
+        std::fs::write(f.file(file), "").unwrap();
+    }
+    writable(f.dir.path(), 0o500);
+    agent.call("db__query", say(0)).await;
+    until("told", || !f.proxy.problems().is_empty()).await;
+    writable(f.dir.path(), 0o700);
+    let why = held("what had to be recorded about them could not be saved");
+    assert_eq!(f.proxy.problems(), [("db".to_string(), why)]);
 }
 
 #[tokio::test]

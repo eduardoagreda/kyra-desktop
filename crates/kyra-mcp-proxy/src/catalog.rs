@@ -302,7 +302,8 @@ impl Catalog {
     /// another. Tools that differ only in name share one, so the name is the
     /// one asked for.
     pub(crate) fn kept(&self, connector: &str, name: &str, fingerprint: &str) -> Option<Tool> {
-        let mut version = self.versions(connector).remove(fingerprint)?;
+        // Only what the fingerprint covers is shown: nothing else was checked.
+        let mut version = gate::version(&self.versions(connector).remove(fingerprint)?);
         version.name = name.to_string().into();
         (gate::fingerprint(&version) == fingerprint).then_some(version)
     }

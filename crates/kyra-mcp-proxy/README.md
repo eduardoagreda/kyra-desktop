@@ -109,7 +109,8 @@ settings, for its own connector. A list that does not verify (changed on
 disk, copied from another connector, or stored before lists were signed) is
 never used: the connector lists no tools and its calls are refused. Its server
 is asked again once, when the host calls `Proxy::check_unverified_lists` or
-the next time a client lists tools. It is told among `Proxy::problems` only if
+the next time a client lists tools, and again if a list stored after that does
+not verify either. It is told among `Proxy::problems` only if
 that fails, with the reason, until a later listing succeeds.
 `Proxy::refresh_tools` asks at any time.
 
@@ -184,8 +185,8 @@ is among `Proxy::problems`.
 A connector stored before those two refusals existed, and that one of them
 covers, is kept in the file but not used: it lists no tools, starts and
 contacts nothing, its calls answer the rule it breaks, and `Proxy::state` and
-`Proxy::problems` name that rule. Removing it, or adding it again without what
-is refused, settles it. The other connectors are not affected.
+`Proxy::problems` name that rule. Removing it settles it, and it can then be
+added again without what is refused. The other connectors are not affected.
 
 ## Deciding about tools
 
