@@ -18,7 +18,8 @@ since the version you last opened, once. A change of the last number alone shows
   right away: the server can be asked again first, and only a failure is shown.
 - Secrets of 8 characters or more that a server repeats in a tool's result or error are now shown to the agent as
   `••••`, the token of a `Bearer` or `Basic` header too. A shorter one, or one the server disguises (encoded, split),
-  can still pass.
+  can still pass. It is also caught without the blanks around it, escaped as JSON writes it, and, for a key of several
+  lines, line by line.
 - In approvals, a short value after the `?` of an address is no longer masked on its own, so ordinary text is not
   covered up; the whole of what follows the `?` still is.
 - A secret a server repeats in the description of its tools is now shown to the agent as `••••` too, and is no longer

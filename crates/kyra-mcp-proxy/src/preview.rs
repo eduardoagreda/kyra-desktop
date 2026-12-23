@@ -17,6 +17,93 @@ pub const PREVIEW_CHARS: usize = 600;
 /// one would mask ordinary text.
 pub(crate) const MIN_CHARS: usize = 8;
 
+/// The fewest characters of one line of a multi-line secret that is masked on
+/// its own: a key's lines are long, a shorter line is ordinary text.
+const MIN_LINE_CHARS: usize = 16;
+
+/// What of `secret` a server may say back alone: all of it, without the blanks
+/// around it, and each long line of one that has several, since a server may
+/// quote a line or end the lines otherwise. The `-----BEGIN` and `-----END`
+/// lines of a key say nothing of it.
+fn said_alone(secret: &str) -> Vec<&str> {
+    let trimmed = secret.trim();
+    let mut said = vec![secret, trimmed];
+    if trimmed.contains('\n') {
+        said.extend(
+            trimmed
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.chars().count() >= MIN_LINE_CHARS && !l.starts_with("-----")),
+        );
+    }
+    said
+}
+
+/// `text` as a JSON string writes it, without its quotes, in the ways common
+/// serializers do: `/` as it is or as `\/`, characters beyond ASCII as they
+/// are or as `\u` escapes in either case, and `<`, `>` and `&` as they are or
+/// escaped, as Go does.
+fn as_json(text: &str) -> Vec<String> {
+    let written = serde_json::to_string(text).unwrap_or_default();
+    let plain = written
+        .get(1..written.len().saturating_sub(1))
+        .unwrap_or("");
+    let mut forms = vec![plain.to_string()];
+    let ways: [fn(&str) -> String; 2] = [
+        |form| form.replace('/', "\\/"),
+        |form| {
+            form.replace('<', "\\u003c")
+                .replace('>', "\\u003e")
+                .replace('&', "\\u0026")
+        },
+    ];
+    for way in ways {
+        let more: Vec<_> = forms.iter().map(|f| way(f)).collect();
+        forms.extend(more);
+    }
+    let escaped: Vec<_> = forms
+        .iter()
+        .flat_map(|form| {
+            [
+                beyond_ascii(form, |unit| format!("\\u{unit:04x}")),
+                beyond_ascii(form, |unit| format!("\\u{unit:04X}")),
+            ]
+        })
+        .collect();
+    forms.extend(escaped);
+    forms
+}
+
+/// `text` with each character beyond ASCII written by `escape`, one UTF-16
+/// unit at a time.
+fn beyond_ascii(text: &str, escape: impl Fn(u16) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.extend(c.encode_utf16(&mut [0; 2]).iter().map(|&unit| escape(unit)));
+        }
+    }
+    out
+}
+
+/// Where the base64 of a `data:` address starts, if all after its `;base64,`
+/// really is base64: what comes before is text like any other.
+fn base64_start(text: &str) -> Option<usize> {
+    let (head, data) = text.strip_prefix("data:")?.split_once(',')?;
+    if !head.ends_with(";base64") || head.contains(char::is_whitespace) {
+        return None;
+    }
+    let body = data.trim_end_matches('=');
+    let base64 = data.len() % 4 == 0
+        && data.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+    base64.then(|| text.len() - data.len())
+}
+
 /// Replaces secrets with [`MASK`]: the approval preview, a tool's result and
 /// a server's errors all mask through it. Every secret it is given is masked
 /// wherever it occurs, however short: a short one may mask more than it
@@ -29,15 +116,31 @@ pub(crate) struct Masker {
 
 impl Masker {
     pub(crate) fn new(secrets: &[String]) -> Self {
-        let secrets = secrets.iter().filter(|s| !s.is_empty()).cloned().collect();
-        Self { secrets }
+        Self::of(secrets, 1)
     }
 
     /// For a tool's result: the secrets of [`MIN_CHARS`] or more.
     pub(crate) fn for_results(secrets: &[String]) -> Self {
-        let mut masker = Self::new(secrets);
-        masker.secrets.retain(|s| s.chars().count() >= MIN_CHARS);
-        masker
+        Self::of(secrets, MIN_CHARS)
+    }
+
+    /// Masks every form of each secret, of those of `min` characters or more.
+    /// The minimum is measured on what is said, before any escaping.
+    fn of(secrets: &[String], min: usize) -> Self {
+        let mut forms: Vec<String> = secrets
+            .iter()
+            .flat_map(|secret| said_alone(secret))
+            .filter(|said| !said.is_empty() && said.chars().count() >= min)
+            .flat_map(|said| {
+                let mut forms = as_json(said);
+                forms.push(said.to_string());
+                forms
+            })
+            .collect();
+        // Most secrets are written one way only, and searched for once.
+        forms.sort_unstable();
+        forms.dedup();
+        Self { secrets: forms }
     }
 
     /// `error` with every secret masked, in its message and in its data.
@@ -88,8 +191,13 @@ impl Masker {
     /// fixed words and its base64. Returns whether anything changed.
     fn protocol(&self, value: &mut Value) -> bool {
         match value {
-            Value::String(s) if !(s.starts_with("data:") && s.contains(";base64,")) => {
-                let hits = self.hits(s);
+            Value::String(s) => {
+                let mut hits = self.hits(s);
+                if !hits.is_empty() {
+                    if let Some(data) = base64_start(s) {
+                        hits.retain(|hit| hit.start < data);
+                    }
+                }
                 if !hits.is_empty() {
                     *s = masked(s, &hits);
                 }

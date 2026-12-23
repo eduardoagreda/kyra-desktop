@@ -235,12 +235,28 @@ What the secret store's own errors say is shown to the host app
 (`Proxy::state`, `Proxy::problems`) and never to a calling client, which sees
 `••••` in its place.
 
+Each secret is looked for as it is stored and as a server may write it:
+
+- without the blanks and line ends around it (the 8 characters are counted on
+  that);
+- escaped inside a JSON string, as when a server puts JSON in a text: with `/`
+  as it is or as `\/`, characters beyond ASCII as they are or as `\uXXXX` in
+  small or capital digits, and `<`, `>`, `&` as they are or as `\u003c` and the
+  like;
+- for a secret of several lines, such as a key: also each of its lines of 16
+  characters or more on its own, since a server may quote one line or end the
+  lines otherwise. The `-----BEGIN` and `-----END` lines are left.
+
+In a `data:…;base64,` address only what really is base64 is left unsearched.
+
 What this does not stop:
 
 - A secret shorter than 8 characters can pass.
-- A server that disguises a secret is not stopped: encoded in any way (base64
-  included, so images, audio, blob resources and `data:…;base64,` addresses
-  are passed on as they are), split into pieces, or repeated only in part.
+- A server that disguises a secret is not stopped: encoded in any other way
+  (base64 included, so images, audio, blob resources and base64 `data:`
+  addresses are passed on as they are; percent-encoding; JSON inside a JSON
+  string, escaped twice; `\uXXXX` for quotes or other ASCII), split into
+  pieces, or repeated only in part.
 
 ## Secrets in tool listings
 
