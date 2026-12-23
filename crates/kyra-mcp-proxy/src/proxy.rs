@@ -1,7 +1,7 @@
 //! The proxy: one endpoint for every connector. Listings come from the
 //! stored tool lists; calls go to the connector's server.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,9 +16,13 @@ use rmcp::{RoleServer, ServerHandler};
 use tokio::sync::watch;
 
 use crate::catalog::{self, Catalog};
-use crate::gate::{can_mark, listed_name, offered, qualified, reads, split, Mode};
+use crate::gate::{
+    can_mark, declared_destructive, declared_read_only, fingerprint, listed_name, offered,
+    qualified, reads, split, Mode,
+};
 use crate::host::{
-    secret_key, ClientIdentity, Decision, Host, Proof, Remembered, Said, Secrets, ToolApproval,
+    secret_key, ClientIdentity, Decision, Host, Proof, Remembered, Said, Secrets, Standing,
+    ToolApproval,
 };
 use crate::local;
 use crate::preview::{preview, Masker, MASK, PREVIEW_CHARS};
@@ -136,6 +140,48 @@ pub struct ReviewedVar {
     pub value: EnvValue,
     /// As [`settings::changes_what_is_loaded`] says.
     pub changes_what_is_loaded: bool,
+}
+
+/// One of a connector's tools, for a person to decide about. See
+/// [`Proxy::tools`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectorTool {
+    /// As stored: its secrets masked.
+    pub tool: Tool,
+    pub suggestion: Suggestion,
+    pub standing: Standing,
+    /// Stands for the tool as shown here: [`Choice`] gives it back.
+    pub fingerprint: String,
+}
+
+/// What a tool's server says of it. Never a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suggestion {
+    Reads,
+    Writes,
+    Destructive,
+}
+
+impl Suggestion {
+    fn of(tool: &Tool) -> Self {
+        if declared_destructive(tool) {
+            Self::Destructive
+        } else if declared_read_only(tool) {
+            Self::Reads
+        } else {
+            Self::Writes
+        }
+    }
+}
+
+/// The person's decision about one tool, for [`Proxy::decide`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub tool: String,
+    /// The one of the [`ConnectorTool`] that was shown.
+    pub fingerprint: String,
+    /// Whether it is accepted as read only.
+    pub reads: bool,
 }
 
 /// Whether a connector can be used now.
@@ -700,6 +746,7 @@ impl Proxy {
         let (mut connector, mut secrets) = (connector, secrets);
         connector.mode = Mode::ReadOnly;
         connector.marks.clear();
+        connector.accepted = Some(BTreeMap::new());
         connector.unconfirmed = waiting;
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
@@ -813,33 +860,6 @@ impl Proxy {
         mask_tools(&secrets, &tools).map_err(|_| error("its tool list could not be masked"))
     }
 
-    /// The stored tools of `connector` as a client may be given them. A list
-    /// not yet masked is masked with the secrets, read here, and stored back
-    /// when `keep` says so; a secret that cannot be read is an error.
-    fn stored_tools(
-        &self,
-        connector: &Connector,
-        load: fn(&Catalog, &str) -> Result<Vec<Tool>, String>,
-        keep: bool,
-    ) -> Result<Vec<Tool>, String> {
-        let name = &connector.name;
-        if !self.catalog.unmasked(name) {
-            return load(&self.catalog, name);
-        }
-        // The file as it was, so a newer one is never written over.
-        let was = self.catalog.file(name).ok().flatten();
-        let tools = self.catalog.load(name)?;
-        let secrets = values_to_mask(self.host.secrets.as_ref(), connector)
-            .map_err(|_| NOT_MASKED.to_string())?;
-        let masked = mask_tools(&secrets, &tools)
-            .map_err(|_| "its tool list could not be masked".to_string())?;
-        if let Some(was) = was.filter(|_| keep) {
-            // One that cannot be stored is masked again the next time.
-            let _ = self.catalog.mask_over(name, &was, &masked);
-        }
-        Ok(masked)
-    }
-
     /// What the person is to be shown of a connector before saying yes to it,
     /// with the fingerprint [`Proxy::confirm`] takes. Nothing is run or sent.
     pub async fn review(&self, name: &str) -> Result<Review, ProxyError> {
@@ -867,8 +887,13 @@ impl Proxy {
         if self.reviewed(&connector).await?.fingerprint != fingerprint {
             return Err(refused("it changed since it was shown; review it again"));
         }
-        self.change_connector(name, |c| std::mem::replace(&mut c.unconfirmed, false))
-            .await?;
+        self.change_connector(name, |c| {
+            // Nothing was decided about a connector that never ran.
+            c.marks.clear();
+            c.accepted = Some(BTreeMap::new());
+            std::mem::replace(&mut c.unconfirmed, false)
+        })
+        .await?;
         drop(managing);
         if self.state(name) == ConnectorState::Ready {
             self.list_once(name).await;
@@ -961,7 +986,96 @@ impl Proxy {
 
     /// Takes the person's read-only mark off a tool: its calls ask again.
     pub async fn unmark(&self, name: &str, tool: &str) -> Result<(), ProxyError> {
-        self.change_connector(name, |c| c.marks.remove(tool)).await
+        self.change_connector(name, |c| take_off(c, tool)).await
+    }
+
+    /// Every stored tool of `connector`, for the person to decide about.
+    /// Nothing is sent to its server.
+    pub async fn tools(&self, connector: &str) -> Result<Vec<ConnectorTool>, ProxyError> {
+        let _managing = self.managing.lock().await;
+        let (found, tools) = self.decidable(connector).await?;
+        Ok(tools
+            .into_iter()
+            .map(|tool| {
+                let fingerprint = fingerprint(&tool);
+                ConnectorTool {
+                    suggestion: Suggestion::of(&tool),
+                    standing: standing(&found, &tool, &fingerprint),
+                    fingerprint,
+                    tool,
+                }
+            })
+            .collect())
+    }
+
+    /// Takes the person's decisions about several of `connector`'s tools, all
+    /// or none of them. Each names the tool as [`Proxy::tools`] showed it: one
+    /// that changed since, or a destructive one accepted as read only, refuses
+    /// them all.
+    pub async fn decide(&self, connector: &str, choices: &[Choice]) -> Result<(), ProxyError> {
+        let _managing = self.managing.lock().await;
+        let (_, tools) = self.decidable(connector).await?;
+        let refused = |why: String| ProxyError::Connector(format!("{connector}: {why}"));
+        let mut taken = Vec::new();
+        for choice in choices {
+            let name = &choice.tool;
+            let tool = tools
+                .iter()
+                .find(|t| t.name == name.as_str())
+                .ok_or_else(|| refused(format!("it has no tool named {name}")))?;
+            if fingerprint(tool) != choice.fingerprint {
+                return Err(refused(format!("{name} changed since it was shown")));
+            }
+            if choice.reads && declared_destructive(tool) {
+                let why = format!("{name} is destructive, so it is never read only");
+                return Err(refused(why));
+            }
+            taken.push((choice, declared_read_only(tool)));
+        }
+        self.change_connector(connector, |c| {
+            let before = (c.marks.clone(), c.accepted.clone());
+            for (choice, declared) in taken {
+                if choice.reads {
+                    accept(c, &choice.tool, &choice.fingerprint, declared);
+                } else {
+                    take_off(c, &choice.tool);
+                }
+            }
+            before != (c.marks.clone(), c.accepted.clone())
+        })
+        .await
+    }
+
+    /// `connector` and its stored tools as a person may be shown them: each
+    /// name once, none that holds a secret.
+    async fn decidable(&self, connector: &str) -> Result<(Connector, Vec<Tool>), ProxyError> {
+        let refused = |why: String| ProxyError::Connector(format!("{connector}: {why}"));
+        let found = self.connector(connector)?;
+        if found.unconfirmed {
+            return Err(refused(WAITING.to_string()));
+        }
+        if let Some(why) = self.refusal(connector) {
+            return Err(refused(why));
+        }
+        let mut tools = self.read_tools(&found).await.map_err(refused)?;
+        let mut names = BTreeSet::new();
+        tools.retain(|t| !t.name.contains(MASK) && names.insert(t.name.clone()));
+        Ok((found, tools))
+    }
+
+    /// The stored tools of `connector`, masked. A list not yet masked reads
+    /// the secrets, off the async threads.
+    async fn read_tools(&self, connector: &Connector) -> Result<Vec<Tool>, String> {
+        if !self.catalog.unmasked(&connector.name) {
+            return self.catalog.load(&connector.name);
+        }
+        let (catalog, secrets) = (self.catalog.clone(), Arc::clone(&self.host.secrets));
+        let of = connector.clone();
+        tokio::task::spawn_blocking(move || {
+            masked_stored(&catalog, secrets.as_ref(), &of, Catalog::load, true)
+        })
+        .await
+        .unwrap_or_else(|_| Err(NOT_MASKED.to_string()))
     }
 
     /// Forgets the program paired by `who`, and any pairing of the same
@@ -1345,7 +1459,8 @@ impl Proxy {
                     }
                 }
             }
-            let stored = match self.stored_tools(connector, load, keep) {
+            let secrets = self.host.secrets.as_ref();
+            let stored = match masked_stored(&self.catalog, secrets, connector, load, keep) {
                 Ok(stored) => stored,
                 Err(why) => {
                     // Said only once its server was asked and failed.
@@ -1395,6 +1510,63 @@ impl Proxy {
             untrusted,
         }
     }
+}
+
+/// The stored tools of `connector` as a client may be given them. A list not
+/// yet masked is masked with the secrets, read here, and stored back when
+/// `keep` says so; a secret that cannot be read is an error.
+fn masked_stored(
+    catalog: &Catalog,
+    secrets: &dyn Secrets,
+    connector: &Connector,
+    load: fn(&Catalog, &str) -> Result<Vec<Tool>, String>,
+    keep: bool,
+) -> Result<Vec<Tool>, String> {
+    let name = &connector.name;
+    if !catalog.unmasked(name) {
+        return load(catalog, name);
+    }
+    // The file as it was, so a newer one is never written over.
+    let was = catalog.file(name).ok().flatten();
+    let tools = catalog.load(name)?;
+    let secrets = values_to_mask(secrets, connector).map_err(|_| NOT_MASKED.to_string())?;
+    let masked = mask_tools(&secrets, &tools)
+        .map_err(|_| "its tool list could not be masked".to_string())?;
+    if let Some(was) = was.filter(|_| keep) {
+        // One that cannot be stored is masked again the next time.
+        let _ = catalog.mask_over(name, &was, &masked);
+    }
+    Ok(masked)
+}
+
+/// What the person decided about `tool`, which `fingerprint` stands for.
+fn standing(connector: &Connector, tool: &Tool, fingerprint: &str) -> Standing {
+    let name = tool.name.as_ref();
+    let accepted = connector.accepted.as_ref().and_then(|a| a.get(name));
+    let destructive = declared_destructive(tool);
+    match accepted {
+        Some(was) if was == fingerprint && !destructive => Standing::Accepted,
+        Some(_) => Standing::Changed,
+        None if connector.marks.contains(name) && !destructive => Standing::Changed,
+        None => Standing::NotAccepted,
+    }
+}
+
+/// Records that the person accepted `tool` as read only, as `fingerprint`
+/// says it was shown. One its server did not call read only is also marked.
+fn accept(connector: &mut Connector, tool: &str, fingerprint: &str, declared: bool) {
+    let accepted = connector.accepted.get_or_insert_with(BTreeMap::new);
+    accepted.insert(tool.to_string(), fingerprint.to_string());
+    if !declared {
+        connector.marks.insert(tool.to_string());
+    }
+}
+
+/// Takes off `tool` whatever the person decided in its favour.
+fn take_off(connector: &mut Connector, tool: &str) -> bool {
+    let marked = connector.marks.remove(tool);
+    let accepted = connector.accepted.as_mut();
+    accepted.is_some_and(|a| a.remove(tool).is_some()) || marked
 }
 
 /// The values of `connector`'s secrets, for masking an approval's preview.
@@ -1840,14 +2012,7 @@ impl ProxyClient {
             }
         }
         // A list not yet masked is masked first, which reads the secrets.
-        let stored = if proxy.catalog.unmasked(connector) {
-            let (reader, of) = (Arc::clone(proxy), found.clone());
-            tokio::task::spawn_blocking(move || reader.stored_tools(&of, Catalog::load, true))
-                .await
-                .unwrap_or_else(|_| Err(NOT_MASKED.to_string()))
-        } else {
-            proxy.catalog.load(connector)
-        };
+        let stored = proxy.read_tools(&found).await;
         if stored.as_ref().is_err_and(|why| why == NOT_MASKED) {
             let why =
                 format!("{connector}: its secrets could not be read, so the call was not made");

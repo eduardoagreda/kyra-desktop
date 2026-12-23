@@ -5,7 +5,7 @@
 //! exact bytes it covers, so a later field or version never changes what an
 //! older file's signature means. Version 1 is still read; see `v1`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -113,6 +113,12 @@ pub struct Connector {
     /// and not yet confirmed: nothing of it runs. Written only when set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unconfirmed: bool,
+    /// The tools accepted as read only, each name with the
+    /// [`fingerprint`](crate::gate::fingerprint) that was accepted. `None`:
+    /// nothing was recorded yet, as in a file from before. Written only when
+    /// set, so a file without one is as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<BTreeMap<String, String>>,
 }
 
 impl Connector {
@@ -125,6 +131,7 @@ impl Connector {
             marks: BTreeSet::new(),
             query_secret: false,
             unconfirmed: false,
+            accepted: None,
         }
     }
 }

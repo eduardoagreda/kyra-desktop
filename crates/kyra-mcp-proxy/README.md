@@ -74,6 +74,10 @@ A remote address's query is a secret (see Remote connectors), and a connector
 that had one is marked `query_secret`; only its file holds that field, so an
 older version sets such a file aside as a newer one.
 
+The accepted tools are in a connector's `accepted`. Only its file holds that
+field, so an older version sets a file that has one aside as a newer one, and
+starts with no connectors.
+
 A connector that waits for the person (see Connectors that wait) is marked
 `unconfirmed`. Only its file holds that field, so a file with none is as before
 and an older version reads it. An older version sets a file with a waiting
@@ -140,6 +144,8 @@ one at a time:
   begun for the first ends with an error and stores nothing, and a connection
   of the first that retries or renews its sign-in neither reads nor writes the
   secrets of the second.
+- `Proxy::tools(name)` and `Proxy::decide(name, choices)`: see Deciding about
+  tools.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
 - `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
   again.
@@ -156,6 +162,35 @@ covers, is kept in the file but not used: it lists no tools, starts and
 contacts nothing, its calls answer the rule it breaks, and `Proxy::state` and
 `Proxy::problems` name that rule. Removing it, or adding it again without what
 is refused, settles it. The other connectors are not affected.
+
+## Deciding about tools
+
+A person can decide about a connector's tools before any is called, all at
+once or one by one. `tools(name)` gives each stored tool as a `ConnectorTool`:
+
+- `tool`, with the connector's secrets masked;
+- `suggestion`: `Reads`, `Writes` or `Destructive`, which is what its server
+  says of it and never a decision;
+- `standing`: what the person decided, against the tool as it is now:
+  `NotAccepted`, `Accepted`, or `Changed` when what was accepted is not this
+  tool any more;
+- `fingerprint`, which stands for its description, input schema and
+  annotations, whatever the order of their keys. A secret's value is no part
+  of it.
+
+`decide(name, choices)` takes several decisions, each a `Choice` of a tool, the
+`fingerprint` that was shown and whether it is accepted as read only. All are
+taken or none: a tool that changed since it was shown, one the connector does
+not have, a destructive one accepted as read only, or a save that fails leaves
+every decision as it was. "Select all" is the host's to build; it cannot reach
+a destructive tool. A connector that waits for the person has no tools to
+show: ask after `confirm`, once they are listed.
+
+The decisions are kept in the signed settings, each tool's name with the
+accepted fingerprint. `add`, `add_waiting` and `confirm` never carry one in
+from outside, and `remove` takes them away.
+`Catalog::fingerprints(name)` reads the stored fingerprints as lightly as
+`brief`, so a host at rest can compare them with `Connector::accepted`.
 
 ## Connectors that wait
 
