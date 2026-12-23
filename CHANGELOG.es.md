@@ -3,6 +3,15 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## Unreleased
+
+### Claves en las direcciones, en el proxy MCP
+
+- Una clave escrita después del `?` de la dirección de un servidor se guarda ahora con los demás secretos, no en el
+  archivo de ajustes, y un error ya no repite la dirección. Las direcciones ya guardadas se convierten la próxima vez
+  que arranca el proxy.
+- Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
+
 ## 0.2.7
 
 ### La última letra de un renglón, entera

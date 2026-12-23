@@ -796,3 +796,191 @@ async fn a_header_with_no_value_is_a_problem_and_contacts_no_server() {
     assert_eq!(remote.sessions(), 0);
     assert!(remote.calls().is_empty());
 }
+
+/// An address on this computer with a key in its query, and nothing
+/// listening there.
+async fn closed_port() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    format!("http://{}/mcp", listener.local_addr().unwrap())
+}
+
+/// A server that reads the start of a request and drops the connection.
+async fn dropping_server() -> String {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 64]).await;
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn an_error_never_repeats_what_the_address_held_with_a_closed_port() {
+    an_error_never_repeats_what_the_address_held(closed_port().await).await;
+}
+
+#[tokio::test]
+async fn an_error_never_repeats_what_the_address_held_with_a_dropped_connection() {
+    an_error_never_repeats_what_the_address_held(dropping_server().await).await;
+}
+
+async fn an_error_never_repeats_what_the_address_held(url: String) {
+    let f = fixture(
+        "api",
+        &format!("{url}?token=s3cret"),
+        RemoteAuth::None,
+        Arc::new(MemorySecrets::new()),
+        Duration::from_secs(300),
+    );
+    let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
+    f.proxy.catalog().store("api", &[echo]).unwrap();
+    let listed = f.proxy.refresh_tools("api").await.unwrap_err().message;
+    let called = call(&connect(&f.proxy).await, "api__echo")
+        .await
+        .unwrap_err();
+    for error in [listed.to_string(), called] {
+        assert!(!error.contains("s3cret"), "{error}");
+        assert!(!error.contains("token="), "{error}");
+        assert!(
+            error.starts_with("api: the server did not speak MCP"),
+            "{error}"
+        );
+    }
+}
+
+/// A query as a server's key would be written in an address.
+const QUERY: &str = "v=2&token=s3cret%20key";
+
+/// A proxy with no connectors and the fake remote added as `api`, its key in
+/// the address's query.
+async fn added_with_a_query(remote: &FakeRemote) -> Fixture {
+    let f = fixture(
+        "other",
+        "https://example.com/mcp",
+        RemoteAuth::OAuth { client_id: None },
+        Arc::new(MemorySecrets::new()),
+        Duration::from_secs(300),
+    );
+    let api = Connector::new(
+        "api",
+        Kind::Remote {
+            url: Url::parse(&format!("{}?{QUERY}", remote.url)).unwrap(),
+            auth: RemoteAuth::None,
+        },
+    );
+    f.proxy.add(api, vec![]).await.unwrap();
+    f.proxy.set_mode("api", Mode::ReadAndSend).await.unwrap();
+    f
+}
+
+#[tokio::test]
+async fn a_query_string_is_kept_as_a_secret_and_put_back_only_when_connecting() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    let stored = f.secrets.get(&secret_key("api", "query")).unwrap();
+    assert_eq!(stored.as_deref(), Some(QUERY));
+    let settings = f.proxy.settings();
+    let api = settings.get("api").unwrap();
+    assert!(api.query_secret);
+    let Kind::Remote { url, .. } = &api.kind else {
+        panic!("a remote connector");
+    };
+    assert_eq!(url.as_str(), remote.url);
+    for (path, bytes) in every_file(f.dir.path()) {
+        assert!(!holds(&bytes, "s3cret"), "{path}");
+    }
+    let client = connect(&f.proxy).await;
+    assert_eq!(call(&client, "api__echo").await.unwrap(), "hi");
+    let queries = remote.queries();
+    assert!(!queries.is_empty());
+    assert!(
+        queries.iter().all(|q| q.as_deref() == Some(QUERY)),
+        "{queries:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_query_secret_is_masked_in_what_the_person_is_shown() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    let client = connect(&f.proxy).await;
+    let args = serde_json::json!({
+        "id": QUERY,
+        "written": "key s3cret%20key",
+        "read": "key s3cret key",
+    });
+    call_with(&client, "api__write", args).await.unwrap();
+    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
+    assert!(!preview.contains("s3cret"), "{preview}");
+    assert!(preview.contains(r#""id": "••••""#), "{preview}");
+}
+
+#[tokio::test]
+async fn a_server_error_that_repeats_the_query_is_masked() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    let client = connect(&f.proxy).await;
+    let error = client
+        .call_tool(
+            CallToolRequestParams::new("api__echo").with_arguments(
+                serde_json::json!({"id": format!("fail:{QUERY}")})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap_err();
+    let error = format!("{error:?}");
+    assert!(error.contains("api: no such thing"), "{error}");
+    assert!(!error.contains("s3cret"), "{error}");
+}
+
+#[tokio::test]
+async fn a_connector_whose_query_secret_is_missing_is_a_problem_and_is_not_connected_to() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    f.secrets.delete(&secret_key("api", "query")).unwrap();
+    // The session opened at add is dropped, so the next one is new.
+    f.proxy.sign_out("api").unwrap();
+    let before = remote.sessions();
+    let why = "the query of its address is not set";
+    assert_eq!(f.proxy.state("api"), ConnectorState::Problem(why.into()));
+    let client = connect(&f.proxy).await;
+    assert!(!names(&client).await.iter().any(|n| n.starts_with("api__")));
+    assert_eq!(
+        call(&client, "api__echo").await.unwrap_err(),
+        format!("api: {why}")
+    );
+    // A connection asked for all the same is not made either.
+    let error = f.proxy.refresh_tools("api").await.unwrap_err().message;
+    assert_eq!(error, format!("api: {why}"));
+    assert_eq!(remote.sessions(), before);
+    assert!(remote.calls().is_empty());
+}
+
+#[tokio::test]
+async fn signing_in_to_an_address_with_a_query_still_works() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = added_with_a_query(&remote).await;
+    let api = Connector::new(
+        "signed",
+        Kind::Remote {
+            url: Url::parse(&format!("{}?{QUERY}", remote.url)).unwrap(),
+            auth: RemoteAuth::OAuth { client_id: None },
+        },
+    );
+    f.proxy.add(api, vec![]).await.unwrap();
+    f.proxy.sign_in("signed").await.unwrap();
+    let client = connect(&f.proxy).await;
+    assert_eq!(call(&client, "signed__echo").await.unwrap(), "hi");
+    assert_eq!(
+        remote.queries().last().unwrap().as_deref(),
+        Some(QUERY),
+        "the query is put back when connecting"
+    );
+}
