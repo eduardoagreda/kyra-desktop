@@ -42,6 +42,8 @@ since the version you last opened, once. A change of the last number alone shows
   A server that is stopped is not started for it. If the listing fails, its accepted tools ask until one succeeds.
 - Every failure the proxy tells of now also has a kind, so a program that uses it can say it in its own words without
   reading the text.
+- A program can bring over a connector you already had after the proxy has started, and it is treated as one found at
+  the start: what its server calls read only is offered again, and asks before it runs.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7

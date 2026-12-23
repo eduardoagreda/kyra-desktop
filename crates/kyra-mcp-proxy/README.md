@@ -158,6 +158,8 @@ one at a time:
   `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and `LD_AUDIT`. The connector is
   always stored read only with no marks and nothing accepted, whatever it was
   handed in with.
+- `Proxy::add_from_before(connector, secrets)` adds one the person already
+  had elsewhere: see What runs without asking. Its error is `Kinded`.
 - `Proxy::add_waiting(connector, secrets)`, `Proxy::review(name)` and
   `Proxy::confirm(name, fingerprint)`: see Connectors that wait.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
@@ -364,6 +366,13 @@ changed in any of them asks again, and nothing expires with time.
 - A record that cannot be saved is not lost: it is taken again at the next
   start, and the proxy stores no new list over the one it came from until it
   is.
+
+A host that brings connectors over from an older installation of its own, and
+could not put them in the settings before the proxy started, adds them with
+`Proxy::add_from_before`. Each is stored as one found at start with no list:
+its mode and marks kept, nothing accepted, and pending. `Proxy::add` is for
+what is new to the person, and leaves nothing of it offered in read-only mode
+until accepted.
 
 ## Secrets in results
 
