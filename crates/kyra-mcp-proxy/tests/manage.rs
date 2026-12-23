@@ -1200,6 +1200,12 @@ async fn an_existing_connector_the_new_rules_refuse_is_kept_and_not_used() {
         f.proxy.sign_in("signs").await.unwrap_err().to_string(),
         format!("signs: {held}")
     );
+    // Not even to check a stored list that does not verify.
+    for name in ["loads", "keyed", "signs"] {
+        let list = f.dir.path().join(format!("tools/{name}.json"));
+        std::fs::write(list, b"not json").unwrap();
+    }
+    f.proxy.check_unverified_lists().await.unwrap();
     assert!(!f.starts().exists(), "nothing started");
     assert_eq!(*connections.lock().unwrap(), 0, "nothing was contacted");
     assert!(!format!("{:?}", f.proxy.problems()).contains("hunter2"));

@@ -95,9 +95,11 @@ Listings come from the tool lists each connector last reported, kept under
 first is read from them, so each file is signed with the key that signs the
 settings, for its own connector. A list that does not verify (changed on
 disk, copied from another connector, or stored before lists were signed) is
-never used: the connector lists no tools, its calls are refused, it is among
-`Proxy::problems`, and its server is asked again once, the next time a
-client lists tools. `Proxy::refresh_tools` asks at any time.
+never used: the connector lists no tools and its calls are refused. Its server
+is asked again once, when the host calls `Proxy::check_unverified_lists` or
+the next time a client lists tools. It is told among `Proxy::problems` only if
+that fails, with the reason, until a later listing succeeds.
+`Proxy::refresh_tools` asks at any time.
 
 ## Managing connectors
 

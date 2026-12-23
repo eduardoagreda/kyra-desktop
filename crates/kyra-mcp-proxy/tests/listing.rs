@@ -256,20 +256,62 @@ async fn an_unpaired_client_sees_nothing() {
     assert_eq!(names(&s.proxy, program("paired-one")).await.len(), 4);
 }
 
-#[tokio::test]
-async fn a_stored_list_that_is_not_signed_is_a_problem_naming_its_connector() {
-    let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
-    assert!(s.proxy.problems().is_empty());
+/// Leaves a stored list for `db` that does not verify.
+fn spoil(s: &Setup) {
     std::fs::write(s.dir.path().join("tools/db.json"), b"not json").unwrap();
-    let problems = s.proxy.problems();
-    assert_eq!(problems.len(), 1);
-    assert_eq!(problems[0].0, "db");
-    assert_eq!(problems[0].1, "its stored tool list could not be trusted");
-    let host = ClientIdentity {
-        name: "host".into(),
-        proof: Proof::Host,
-    };
-    assert!(names(&s.proxy, host).await.is_empty());
+}
+
+/// How many times the fake server was started.
+fn starts(s: &Setup) -> usize {
+    std::fs::read_to_string(s.dir.path().join("starts")).map_or(0, |t| t.lines().count())
+}
+
+#[tokio::test]
+async fn a_list_that_does_not_verify_is_neither_used_nor_told_before_it_is_checked() {
+    let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
+    spoil(&s);
+    assert_eq!(s.proxy.problems(), []);
+    assert_eq!(
+        call(&s.proxy, host_client(), "db__query")
+            .await
+            .unwrap_err(),
+        "db__query is not available"
+    );
+    assert_eq!(s.proxy.problems(), []);
+    assert_eq!(starts(&s), 0);
+}
+
+#[tokio::test]
+async fn a_check_the_host_starts_that_works_shows_nothing() {
+    let s = setup(Mode::ReadOnly, &[], 48, false, &[]);
+    claim_query_reads(&s);
+    s.proxy.check_unverified_lists().await.unwrap();
+    assert_eq!(starts(&s), 1);
+    assert_eq!(s.proxy.problems(), []);
+    assert_eq!(names(&s.proxy, host_client()).await, ["db__read"]);
+}
+
+#[tokio::test]
+async fn a_list_that_verifies_is_not_checked() {
+    let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
+    s.proxy.check_unverified_lists().await.unwrap();
+    assert_eq!(starts(&s), 0);
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_is_told_at_once_and_not_checked() {
+    let s = setup(Mode::ReadAndSend, &[], 48, false, &[]);
+    let path = s.dir.path().join("tools/db.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let told = [(
+        "db".to_string(),
+        "its stored tool list could not be read".to_string(),
+    )];
+    assert_eq!(s.proxy.problems(), told);
+    s.proxy.check_unverified_lists().await.unwrap();
+    assert_eq!(starts(&s), 0);
+    assert_eq!(s.proxy.problems(), told);
 }
 
 /// Says on disk that `query` only reads, which its server never said.
