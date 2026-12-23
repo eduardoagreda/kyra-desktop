@@ -119,10 +119,17 @@ starts its server, which said nothing while it was stopped. At most one such
 listing a minute is made for a connector, and what is said meanwhile is listed
 at the end of that minute. It asks only a server that is running: it never
 starts one, nor keeps an idle one from stopping. A listing that fails changes
-nothing, one that changes nothing a client is offered tells no client, and a
+nothing stored and is tried once more a minute later. Until a listing of that
+connector succeeds, it is among `Proxy::problems` and its accepted tools ask
+before they run; a restart of the proxy forgets this. A listing that changes
+nothing a client is offered tells no client, and a
 waiting connector is never listed. The list is masked and compared like any
 other, so an accepted tool that changed asks from then on; the call that
 started the server is judged by the list stored before it.
+
+One limit: what a server changes within the minute after a listing is seen at
+the end of that minute, so for up to that long an accepted tool can still run
+as the server now has it. The same holds while a listing is being asked for.
 
 ## Managing connectors
 
@@ -304,6 +311,8 @@ changed in any of them asks again, and nothing expires with time.
   alone, and `Proxy::decide` accepts what it names. A mark whose tool is in no
   list asks as well. An older version sets a settings file with these fields
   aside.
+  If that first save fails, the connector is pending all the same, and
+  `Secrets` keeps `connector/<name>/pending baseline` so a restart knows it.
 - A record that cannot be saved is not lost: it is taken again at the next
   start, and the proxy stores no new list over the one it came from until it
   is.

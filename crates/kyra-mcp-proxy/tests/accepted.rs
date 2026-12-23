@@ -571,6 +571,26 @@ async fn a_baseline_that_cannot_be_saved_lets_no_new_list_take_its_place() {
     assert_eq!(saved(&f), Some(of_that_day));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pending_connector_stays_pending_though_it_could_not_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, secrets) = unlisted(fake(Mode::ReadAndSend));
+    let writable = |mode| {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    writable(0o500);
+    let approver = Arc::new(Scripted::default());
+    let host = host(dir.path(), &secrets, &approver);
+    let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+    writable(0o700);
+    proxy.catalog().store("db", &[read()]).unwrap();
+    drop(proxy);
+    let f = start(dir, secrets);
+    assert_eq!(saved(&f), Some(BTreeMap::new()));
+    assert!(pending(&f));
+}
+
 #[tokio::test]
 async fn a_tool_that_changed_while_the_person_was_asked_does_not_run() {
     for answer in [Decision::Allow, Decision::AllowReadOnly] {
