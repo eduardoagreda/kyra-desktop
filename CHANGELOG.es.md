@@ -22,6 +22,9 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   disfrace (codificado, partido), todavía puede pasar.
 - En las aprobaciones, un valor corto después del `?` de una dirección ya no se oculta por sí solo, para no tapar texto
   común; todo lo que sigue al `?`, completo, se sigue ocultando.
+- Un secreto que un servidor repite en la descripción de sus herramientas ahora también llega al agente como `••••`, y
+  ya no se escribe en disco con la lista de herramientas. Una herramienta cuyo nombre contiene un secreto se deja fuera
+  y se muestra como problema.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7

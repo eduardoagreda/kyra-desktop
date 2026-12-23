@@ -2,10 +2,15 @@
 //! never has to start a server. Each file is signed with the key that signs
 //! the settings: whether a tool asks the person first is read from here, so
 //! a list that does not verify is never used.
+//!
+//! A list is signed in one of two ways. One whose secrets are masked has
+//! `2:` before its signature. Any other, such as one stored before lists
+//! were masked, is masked by the proxy before a client is given anything of
+//! it.
 
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -23,6 +28,10 @@ pub const NOT_TRUSTED: &str = "its stored tool list could not be trusted";
 /// Signed ahead of the connector's name and its list, so nothing else the
 /// key signs can pass for a tool list.
 const CONTEXT: &[u8] = b"kyra-mcp-proxy tools 1\0";
+/// The same for a list whose secrets are masked.
+const MASKED_CONTEXT: &[u8] = b"kyra-mcp-proxy tools 2\0";
+/// Before the signature of a masked list; no base64 signature starts so.
+const MASKED: &[u8] = b"2:";
 
 /// What a tool is known by, read past the rest of it.
 #[derive(Deserialize)]
@@ -41,6 +50,9 @@ pub struct Catalog {
     /// `None` when the key could not be read or made: nothing verifies and
     /// nothing is stored.
     key: Option<Arc<[u8]>>,
+    /// Held across a change of a list's file, so masking a stored list never
+    /// writes over a newer one.
+    writing: Arc<Mutex<()>>,
 }
 
 impl Catalog {
@@ -50,6 +62,7 @@ impl Catalog {
         Catalog {
             dir: dir.to_path_buf(),
             key: crate::settings::signing_key(secrets).map(Arc::from),
+            writing: Arc::default(),
         }
     }
 
@@ -59,9 +72,9 @@ impl Catalog {
 
     /// The signature of `connector`'s list `json`: a list signed for one
     /// connector does not verify as another's.
-    fn mac(&self, connector: &str, json: &[u8]) -> Option<Hmac<Sha256>> {
+    fn mac(&self, context: &[u8], connector: &str, json: &[u8]) -> Option<Hmac<Sha256>> {
         let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.key.as_deref()?).ok()?;
-        mac.update(CONTEXT);
+        mac.update(context);
         mac.update(connector.as_bytes());
         mac.update(b"\0");
         mac.update(json);
@@ -105,8 +118,12 @@ impl Catalog {
             .position(|&b| b == b'\n')
             .ok_or_else(untrusted)?;
         let (line, json) = (&bytes[..end], &bytes[end + 1..]);
+        let (context, line) = match line.strip_prefix(MASKED) {
+            Some(line) => (MASKED_CONTEXT, line),
+            None => (CONTEXT, line),
+        };
         let claimed = STANDARD.decode(line).map_err(|_| untrusted())?;
-        self.mac(connector, json)
+        self.mac(context, connector, json)
             .ok_or_else(untrusted)?
             .verify_slice(&claimed)
             .map_err(|_| untrusted())?;
@@ -120,21 +137,71 @@ impl Catalog {
         self.load(connector).unwrap_or_default()
     }
 
-    /// Replaces the stored tools of `connector`. The file is readable by
-    /// its owner only.
+    /// Replaces the stored tools of `connector`, taken as not masked. The
+    /// file is readable by its owner only.
     pub fn store(&self, connector: &str, tools: &[Tool]) -> io::Result<()> {
         let json = serde_json::to_vec(tools).map_err(io::Error::other)?;
         self.write(connector, &json)
     }
 
     fn write(&self, connector: &str, json: &[u8]) -> io::Result<()> {
+        let bytes = self.signed(CONTEXT, &[], connector, json)?;
+        self.put_back(connector, &bytes)
+    }
+
+    /// The bytes of the file that holds `json`, `mark` before its signature.
+    fn signed(
+        &self,
+        context: &[u8],
+        mark: &[u8],
+        connector: &str,
+        json: &[u8],
+    ) -> io::Result<Vec<u8>> {
         let mac = self
-            .mac(connector, json)
+            .mac(context, connector, json)
             .ok_or_else(|| io::Error::other("the key that signs it is not available"))?;
-        let mut bytes = STANDARD.encode(mac.finalize().into_bytes()).into_bytes();
+        let mut bytes = mark.to_vec();
+        bytes.extend(STANDARD.encode(mac.finalize().into_bytes()).into_bytes());
         bytes.push(b'\n');
         bytes.extend_from_slice(json);
+        Ok(bytes)
+    }
+
+    fn masked_file(&self, connector: &str, tools: &[Tool]) -> io::Result<Vec<u8>> {
+        let json = serde_json::to_vec(tools).map_err(io::Error::other)?;
+        self.signed(MASKED_CONTEXT, MASKED, connector, &json)
+    }
+
+    /// Replaces the stored tools of `connector` with `tools`, whose secrets
+    /// are masked.
+    pub(crate) fn store_masked(&self, connector: &str, tools: &[Tool]) -> io::Result<()> {
+        let bytes = self.masked_file(connector, tools)?;
         self.put_back(connector, &bytes)
+    }
+
+    /// Stores `tools` as [`Catalog::store_masked`] does, only while the file
+    /// is still `was`, so what was stored or removed meanwhile stays.
+    pub(crate) fn mask_over(&self, connector: &str, was: &[u8], tools: &[Tool]) -> io::Result<()> {
+        let bytes = self.masked_file(connector, tools)?;
+        let _writing = self.writing();
+        match self.file(connector)? {
+            Some(now) if now == was => self.replace(connector, &bytes),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `connector` has a stored list that is not marked as masked.
+    /// Only its first bytes are read.
+    pub(crate) fn unmasked(&self, connector: &str) -> bool {
+        let mut head = [0; MASKED.len()];
+        match std::fs::File::open(self.path_of(connector)) {
+            Ok(mut file) => file.read_exact(&mut head).is_err() || head != MASKED,
+            Err(_) => false,
+        }
+    }
+
+    fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The stored file of `connector` as it is, or `None` when there is none.
@@ -149,6 +216,11 @@ impl Catalog {
     /// Writes `bytes`, a whole signed file, as the stored file of
     /// `connector`.
     pub(crate) fn put_back(&self, connector: &str, bytes: &[u8]) -> io::Result<()> {
+        let _writing = self.writing();
+        self.replace(connector, bytes)
+    }
+
+    fn replace(&self, connector: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path_of(connector);
         let parent = path.parent().expect("a tools path has a parent");
         std::fs::create_dir_all(parent)?;
@@ -157,6 +229,7 @@ impl Catalog {
 
     /// Deletes the stored tools of `connector`; none stored is no error.
     pub fn remove(&self, connector: &str) -> io::Result<()> {
+        let _writing = self.writing();
         match std::fs::remove_file(self.path_of(connector)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -251,6 +324,31 @@ mod tests {
                 "{broken}"
             );
         }
+    }
+
+    #[test]
+    fn masking_a_list_never_writes_over_a_newer_one_or_brings_one_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = catalog(dir.path());
+        catalog.store("db", &[tool("old")]).unwrap();
+        let was = catalog.file("db").unwrap().unwrap();
+        catalog.store_masked("db", &[tool("new")]).unwrap();
+        catalog.mask_over("db", &was, &[tool("old")]).unwrap();
+        assert_eq!(catalog.load("db").unwrap()[0].name, "new");
+        catalog.remove("db").unwrap();
+        catalog.mask_over("db", &was, &[tool("old")]).unwrap();
+        assert!(catalog.file("db").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_masked_mark_put_on_an_unmasked_list_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = catalog(dir.path());
+        catalog.store("db", &[tool("a")]).unwrap();
+        let mut bytes = b"2:".to_vec();
+        bytes.extend(catalog.file("db").unwrap().unwrap());
+        std::fs::write(file(dir.path(), "db"), bytes).unwrap();
+        assert_eq!(catalog.load("db").unwrap_err(), NOT_TRUSTED);
     }
 
     #[test]
