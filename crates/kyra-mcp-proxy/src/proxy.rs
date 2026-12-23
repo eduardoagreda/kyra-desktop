@@ -17,7 +17,9 @@ use tokio::sync::watch;
 
 use crate::catalog::{self, Catalog};
 use crate::gate::{can_mark, listed_name, offered, qualified, reads, split, Mode};
-use crate::host::{secret_key, ClientIdentity, Decision, Host, Proof, Secrets, ToolApproval};
+use crate::host::{
+    secret_key, ClientIdentity, Decision, Host, Proof, Remembered, Said, Secrets, ToolApproval,
+};
 use crate::local;
 use crate::preview::{preview, Masker, PREVIEW_CHARS};
 use crate::remote;
@@ -85,6 +87,8 @@ impl From<SettingsError> for ProxyError {
 
 pub struct Proxy {
     host: Host,
+    /// What the secret store's errors said, which no client is told.
+    store_said: Said,
     options: ProxyOptions,
     settings: Mutex<Settings>,
     /// Held across a save of the settings, so saves happen one at a time
@@ -143,6 +147,9 @@ impl Proxy {
     /// secrets, is converted here; one that cannot be is left as it was and
     /// is among [`Proxy::problems`].
     pub fn start(host: Host, options: ProxyOptions) -> Result<(Arc<Proxy>, Loaded), ProxyError> {
+        let mut host = host;
+        let (secrets, store_said) = Remembered::wrap(host.secrets);
+        host.secrets = secrets;
         let loaded = settings::load(&host.dir, host.secrets.as_ref())?;
         let (mut loaded, mut unmoved) = (loaded, Vec::new());
         let settings = match &mut loaded {
@@ -156,6 +163,7 @@ impl Proxy {
         let catalog = Catalog::open(&host.dir, host.secrets.as_ref());
         let proxy = Proxy {
             host,
+            store_said,
             options,
             catalog,
             relisted: Mutex::new(BTreeSet::new()),
@@ -782,8 +790,32 @@ impl Proxy {
         Some(shared.upstream)
     }
 
+    /// `error` as a calling client may be told it: without what the secret
+    /// store's errors said, which may repeat a secret.
+    fn without_store_words(&self, error: ErrorData) -> ErrorData {
+        let said = self.store_said.lock().unwrap_or_else(|e| e.into_inner());
+        Masker::new(&said).error(error)
+    }
+
+    /// The values of `connector`'s secrets to mask in what its server
+    /// answers: [`Proxy::secret_values`], and what of a header's value is
+    /// secret on its own.
+    async fn answer_secrets(&self, connector: &Connector) -> Result<Vec<String>, String> {
+        let mut values = self.secret_values(connector).await?;
+        if let Kind::Remote {
+            auth: RemoteAuth::Header { .. },
+            ..
+        } = &connector.kind
+        {
+            // The header's value is the first of them, when it is set.
+            let credentials = values.first().map(|v| remote::header_credentials(v));
+            values.extend(credentials.unwrap_or_default());
+        }
+        Ok(values)
+    }
+
     /// The values of `connector`'s secrets, for masking an approval's
-    /// preview and a tool's result, read on a blocking thread: a store such as a keychain may
+    /// preview and a tool's answer, read on a blocking thread: a store such as a keychain may
     /// take its time. The error names what failed, never a value.
     async fn secret_values(&self, connector: &Connector) -> Result<Vec<String>, String> {
         let (secrets, connector) = (Arc::clone(&self.host.secrets), connector.clone());
@@ -1401,7 +1433,7 @@ impl ServerHandler for ProxyClient {
 
     async fn call_tool(
         &self,
-        mut request: CallToolRequestParams,
+        request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let proxy = &self.proxy;
@@ -1421,6 +1453,21 @@ impl ServerHandler for ProxyClient {
                 return Ok(extra.call(request, self.who.clone()).await?.into());
             }
         }
+        self.call_connector(request, context)
+            .await
+            .map_err(|e| proxy.without_store_words(e))
+    }
+}
+
+impl ProxyClient {
+    /// Runs one call of a connector's tool.
+    async fn call_connector(
+        &self,
+        mut request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let proxy = &self.proxy;
+        let name = request.name.to_string();
         let not_available = || ErrorData::invalid_params(format!("{name} is not available"), None);
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let found = proxy.connector(connector).map_err(|_| not_available())?;
@@ -1493,27 +1540,32 @@ impl ServerHandler for ProxyClient {
         let found = proxy.connector(connector).map_err(|_| not_available())?;
         // What the server answers is masked, so its secrets are read before
         // anything runs, and again after: a token refreshed meanwhile is
-        // masked as the old and as the new one. The store's own error may
-        // repeat a secret, so it is not passed on.
+        // masked as the old and as the new one.
         let unread = |then: &str| {
             let why = format!("{connector}: its secrets could not be read{then}");
             ErrorData::internal_error(why, None)
         };
         let mut secrets = proxy
-            .secret_values(&found)
+            .answer_secrets(&found)
             .await
             .map_err(|_| unread(", so the call was not made"))?;
         let upstream = proxy.upstream(connector).ok_or_else(not_available)?;
         request.name = tool.to_string().into();
-        let result = upstream.call(request, retry).await?;
-        let withheld = ": the call ran, but its answer is withheld";
+        let answer = upstream.call(request, retry).await;
+        let withheld = match answer {
+            Ok(_) => ": the call ran, but its answer is withheld",
+            Err(_) => ": the call failed, and why is withheld",
+        };
         secrets.extend(
             proxy
-                .secret_values(&found)
+                .answer_secrets(&found)
                 .await
                 .map_err(|_| unread(withheld))?,
         );
-        let result = Masker::for_results(&secrets).result(result).map_err(|_| {
+        // A server's error is masked as its results are.
+        let masker = Masker::for_results(&secrets);
+        let result = answer.map_err(|e| masker.error(e))?;
+        let result = masker.result(result).map_err(|_| {
             let why = format!("{connector}: its answer could not be masked{withheld}");
             ErrorData::internal_error(why, None)
         })?;

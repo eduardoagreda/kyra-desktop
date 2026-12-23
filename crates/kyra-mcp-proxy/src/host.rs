@@ -61,6 +61,56 @@ impl Secrets for MemorySecrets {
     }
 }
 
+/// How many of the store's latest error texts are remembered.
+const WORDS_KEPT: usize = 32;
+
+/// The host's store, remembering what its errors said. A store's error may
+/// repeat a secret: the app may be shown it, a calling client never.
+pub(crate) struct Remembered {
+    inner: Arc<dyn Secrets>,
+    said: Said,
+}
+
+/// The texts of a store's latest errors, the newest last.
+pub(crate) type Said = Arc<Mutex<Vec<String>>>;
+
+impl Remembered {
+    pub(crate) fn wrap(inner: Arc<dyn Secrets>) -> (Arc<dyn Secrets>, Said) {
+        let said = Said::default();
+        let store = Remembered {
+            inner,
+            said: Arc::clone(&said),
+        };
+        (Arc::new(store), said)
+    }
+
+    fn remember<T>(&self, result: Result<T, SecretError>) -> Result<T, SecretError> {
+        if let Err(e) = &result {
+            let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+            said.retain(|words| words != &e.0);
+            said.push(e.0.clone());
+            if said.len() > WORDS_KEPT {
+                said.remove(0);
+            }
+        }
+        result
+    }
+}
+
+impl Secrets for Remembered {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        self.remember(self.inner.get(key))
+    }
+
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.remember(self.inner.put(key, value))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.remember(self.inner.delete(key))
+    }
+}
+
 /// The key under which a connector's secret `name` is stored.
 pub fn secret_key(connector: &str, name: &str) -> String {
     format!("connector/{connector}/{name}")

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use rmcp::model::{CallToolResult, JsonObject};
+use rmcp::model::{CallToolResult, ErrorData, JsonObject};
 use serde_json::Value;
 
 /// What a secret's value is replaced with.
@@ -38,6 +38,13 @@ impl Masker {
         let mut masker = Self::new(secrets);
         masker.secrets.retain(|s| s.chars().count() >= MIN_CHARS);
         masker
+    }
+
+    /// `error` with every secret masked, in its message and in its data.
+    pub(crate) fn error(&self, mut error: ErrorData) -> ErrorData {
+        error.message = self.text(&error.message).into();
+        error.data = error.data.map(|data| self.value(&data));
+        error
     }
 
     /// `result` with every secret masked; the very same one when it holds
