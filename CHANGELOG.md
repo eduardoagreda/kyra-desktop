@@ -46,6 +46,11 @@ since the version you last opened, once. A change of the last number alone shows
   the start: what its server calls read only is offered again, and asks before it runs.
 - A program that uses the proxy can hold back the start of local servers for a moment, so that none of them gets hold
   of a connection that program is still setting up.
+- A server that rejects a key or a sign-in is now told as refused credentials, not as a server that cannot be reached or
+  that stopped. A secret store that fails during a sign-in is told as such.
+- A connector from before that was still waiting for your yes keeps waiting.
+- The proxy's documentation now says what one of its libraries writes to logs, which can include secrets, and that a
+  program using the proxy must drop those logs.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7
