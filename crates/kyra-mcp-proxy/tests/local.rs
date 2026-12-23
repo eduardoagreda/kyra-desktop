@@ -804,3 +804,29 @@ async fn a_secret_variable_of_8_characters_or_more_is_masked_in_a_result() {
     let _ = client.cancel().await;
     f.finish(&["db"]).await;
 }
+
+#[tokio::test]
+async fn a_local_servers_error_that_repeats_a_secret_variable_is_masked() {
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-secret-1")
+        .unwrap();
+    let mut db = spec("db", &[]);
+    db.env.push(("FAKE_TOKEN", EnvValue::Secret));
+    let f = fixture(vec![db], secrets, options(5000, 5000, 5000));
+    let client = connect(&f.proxy).await;
+    let args = serde_json::json!({"error": {
+        "code": -32602,
+        "message": "bad token tok-secret-1",
+        "data": {"tok-secret-1": ["tok-secret-1"]},
+    }});
+    let request =
+        CallToolRequestParams::new("db__read").with_arguments(args.as_object().unwrap().clone());
+    let Err(rmcp::ServiceError::McpError(error)) = client.call_tool(request).await else {
+        panic!("a JSON-RPC error");
+    };
+    assert_eq!(error.message, "db: bad token ••••");
+    assert_eq!(error.data, Some(serde_json::json!({"••••": ["••••"]})));
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}

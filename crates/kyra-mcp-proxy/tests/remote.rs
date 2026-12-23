@@ -412,9 +412,16 @@ async fn refused_credentials_that_cannot_be_removed_are_a_problem() {
     let client = connect(&f.proxy).await;
     remote.refuse_all();
     let error = call(&client, "notion__echo").await.unwrap_err();
-    assert!(error.contains("the keychain is locked"), "{error}");
+    assert_eq!(
+        error,
+        "notion: the refused credentials could not be removed: ••••"
+    );
+    // The app is told the store's own words.
     match f.proxy.state("notion") {
-        ConnectorState::Problem(why) => assert!(why.contains("could not be removed"), "{why}"),
+        ConnectorState::Problem(why) => assert_eq!(
+            why,
+            "the refused credentials could not be removed: the keychain is locked"
+        ),
         other => panic!("expected a problem, got {other:?}"),
     }
     // A listing does not offer its tools while the problem stands.
@@ -1483,4 +1490,141 @@ async fn a_secret_store_that_cannot_be_read_lets_nothing_through() {
             assert_eq!(calls(), 1);
         }
     }
+}
+
+/// A call's JSON-RPC error: its message and its data.
+async fn error_of(
+    client: &Client,
+    tool: &str,
+    args: serde_json::Value,
+) -> (String, serde_json::Value) {
+    let args = args.as_object().unwrap().clone();
+    let request = CallToolRequestParams::new(tool.to_string()).with_arguments(args);
+    match client.call_tool(request).await.unwrap_err() {
+        rmcp::ServiceError::McpError(e) => (e.message.to_string(), e.data.unwrap_or_default()),
+        other => panic!("{other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_server_error_that_repeats_a_secret_is_masked_in_its_message_and_data() {
+    let (_remote, f) = with_header("hdr-secret-1").await;
+    let client = connect(&f.proxy).await;
+    let said = serde_json::json!({"id": "fail:hdr-secret-1"});
+    let (message, data) = error_of(&client, "api__echo", said).await;
+    assert_eq!(message, "api: no such thing: ••••");
+    assert_eq!(data, serde_json::json!({"asked": "••••"}));
+}
+
+#[tokio::test]
+async fn error_data_that_repeats_the_query_is_masked_not_dropped() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    let client = connect(&f.proxy).await;
+    let said = serde_json::json!({"id": format!("fail:{QUERY}")});
+    let (_, data) = error_of(&client, "api__echo", said).await;
+    assert_eq!(data, serde_json::json!({"asked": "••••"}));
+}
+
+#[tokio::test]
+async fn a_refusal_to_start_that_repeats_the_header_value_is_masked() {
+    use axum::response::IntoResponse;
+    let url = answering(|body| {
+        let request: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        axum::Json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": {"code": -32000, "message": "the key hdr-secret-1 is not allowed"},
+        }))
+        .into_response()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .put(&secret_key("api", "header"), "hdr-secret-1")
+        .unwrap();
+    let auth = RemoteAuth::Header {
+        name: "X-Key".into(),
+    };
+    let f = fixture("api", &url, auth, secrets, Duration::from_secs(300));
+    let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
+    f.proxy.catalog().store("api", &[echo]).unwrap();
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "api__echo").await.unwrap_err(),
+        "api: the server refused to start a session: the key •••• is not allowed"
+    );
+}
+
+#[tokio::test]
+async fn the_credential_after_a_header_scheme_is_masked_on_its_own() {
+    // "alice:passw0rd-long" in base64.
+    let basic = "YWxpY2U6cGFzc3cwcmQtbG9uZw==";
+    for (value, said, masked) in [
+        ("Bearer tok-credential-1", "tok-credential-1", "••••"),
+        ("Token abc", "abc", "abc"),
+        (
+            &*format!("Basic {basic}"),
+            &*format!("{basic} | alice:passw0rd-long | passw0rd-long | alice"),
+            "•••• | •••• | •••• | alice",
+        ),
+    ] {
+        let (_remote, f) = with_header(value).await;
+        let client = connect(&f.proxy).await;
+        let got = call_with(&client, "api__echo", serde_json::json!({ "id": said }))
+            .await
+            .unwrap();
+        assert_eq!(got, masked, "{value}");
+        let args = serde_json::json!({"id": format!("fail:{said}")});
+        let (message, _) = error_of(&client, "api__echo", args).await;
+        assert_eq!(message, format!("api: no such thing: {masked}"), "{value}");
+    }
+}
+
+#[tokio::test]
+async fn the_secret_stores_own_words_reach_the_app_and_never_a_client() {
+    let secrets = Arc::new(FailsWhen {
+        inner: MemorySecrets::new(),
+        failing: Mutex::new(Box::new(|| false)),
+    });
+    secrets
+        .put(&secret_key("api", "header"), "hdr-secret-1")
+        .unwrap();
+    let auth = RemoteAuth::Header {
+        name: "X-Key".into(),
+    };
+    let url = "https://example.com/mcp";
+    let f = fixture("api", url, auth, secrets.clone(), Duration::from_secs(300));
+    let db = Connector::new(
+        "db",
+        Kind::Local {
+            command: env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake").into(),
+            args: vec![],
+            env: vec![EnvVar {
+                name: "FAKE_TOKEN".into(),
+                value: EnvValue::Secret,
+            }],
+        },
+    );
+    let token = vec![("FAKE_TOKEN".to_string(), "tok-secret-1".to_string())];
+    f.proxy.add(db, token).await.unwrap();
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
+    f.proxy.catalog().store("api", &[echo]).unwrap();
+    let client = connect(&f.proxy).await;
+    *secrets.failing.lock().unwrap() = Box::new(|| true);
+    // Told by the connector's state, and by the approval of a call.
+    assert_eq!(
+        call(&client, "api__echo").await.unwrap_err(),
+        "api: the secret store failed: ••••"
+    );
+    assert_eq!(
+        call(&client, "db__query").await.unwrap_err(),
+        "db: the secret FAKE_TOKEN cannot be read: ••••"
+    );
+    assert_eq!(
+        f.proxy.state("api"),
+        ConnectorState::Problem("the secret store failed: cannot read hdr-secret-1".into())
+    );
 }

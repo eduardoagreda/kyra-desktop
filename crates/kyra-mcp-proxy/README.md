@@ -179,27 +179,29 @@ Before a connector's result reaches the client, every secret of that connector
 that has 8 characters or more is replaced by `••••`: a secret variable, a
 header's value, an OAuth access or refresh token (the one before and the one
 after a refresh made during the call), the whole query of its address and each
-of its parameters' values, as written and as a server reads it. This covers
-results that are errors too, and every text in them: text content, embedded
-text resources, the name, title, description and address of a resource link,
-structured content and `_meta`, keys included. A result with nothing to mask is
-passed on unchanged. The host's own `extra` tools are not a connector and are
-not touched.
+of its parameters' values, as written and as a server reads it. In a header
+value of a scheme and a credential (`Bearer <token>`), the credential is masked
+on its own too, and for `Basic` so are the `user:password` it encodes and the
+password. A JSON-RPC error the server answers, a refusal to start a session
+included, is masked the same way, message and data, and the whole query is
+masked there whatever its length. Results that are errors are covered too, and
+every text in them: text content, embedded text resources, the name, title,
+description and address of a resource link, structured content and `_meta`,
+keys included. A result with nothing to mask is passed on unchanged. The host's
+own `extra` tools are not a connector and are not touched.
 
 If the secrets cannot be read before the call, it is not made. If they cannot
-be read after it, the tool has run but its result is withheld, and the error
-says so.
+be read after it, the result or the error is withheld, and the error says so.
+What the secret store's own errors say is shown to the host app
+(`Proxy::state`, `Proxy::problems`) and never to a calling client, which sees
+`••••` in its place.
 
 What this does not stop:
 
 - A secret shorter than 8 characters can pass.
 - A server that disguises a secret is not stopped: encoded in any way (base64
   included, so images, audio, blob resources and `data:…;base64,` addresses
-  are passed on as they are),
-  split into pieces, or repeated only in part (the token of a header value
-  stored as `Bearer <token>`, say).
-- A JSON-RPC error in place of a result is not a result: of it, only the
-  address's query is masked.
+  are passed on as they are), split into pieces, or repeated only in part.
 
 ## Local connectors
 
@@ -254,8 +256,8 @@ contacting the server, and `Proxy::sign_out` forgets the credentials.
 
 The query of an address is kept as the secret `connector/<name>/query`, not in
 the stored address, and put back when connecting and signing in. Without it the
-connector is a problem and nothing connects. A server's own error has the
-query and each of its parameters' values of 8 characters or more masked. A part of the path that is a key is
+connector is a problem and nothing connects. A server's own error is masked as
+its results are (see Secrets in results). A part of the path that is a key is
 not recognised and stays in the settings in plain text. Signing in with OAuth
 uses the whole address, so the query reaches the server's sign-in as part of
 the resource it names.

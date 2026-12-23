@@ -10,7 +10,8 @@
 //! `call <pid>` to the `FAKE_STARTS` file. A `wait_for` argument naming a
 //! file makes that call wait until the file exists. `FAKE_STDERR` is printed to
 //! stderr at start (`\n` separates lines; `$FAKE_TOKEN` is replaced by its value).
-//! A `result` argument is the whole result a call answers.
+//! A `result` argument is the whole result a call answers, an `error`
+//! argument its JSON-RPC error.
 //! `FAKE_FAIL_ONCE` names a file: a start that finds no such file creates it
 //! and exits without speaking; later starts run normally.
 
@@ -103,6 +104,11 @@ impl ServerHandler for Fake {
             let result: CallToolResult = serde_json::from_value(result.clone())
                 .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
             return Ok(result.into());
+        }
+        // An `error` argument is answered as the call's JSON-RPC error.
+        if let Some(error) = request.arguments.as_ref().and_then(|a| a.get("error")) {
+            return Err(serde_json::from_value(error.clone())
+                .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?);
         }
         let text = if request.name == "whoami" {
             std::env::var("FAKE_TOKEN").unwrap_or_default()

@@ -16,8 +16,9 @@ since the version you last opened, once. A change of the last number alone shows
   not used, and shown as a problem.
 - A saved list of a server's tools that cannot be trusted is still not used, but it is no longer shown as a problem
   right away: the server can be asked again first, and only a failure is shown.
-- Secrets of 8 characters or more that a server repeats in a tool's result are now shown to the agent as `••••`. A
-  shorter one, or one the server disguises (encoded, split), can still pass.
+- Secrets of 8 characters or more that a server repeats in a tool's result or error are now shown to the agent as
+  `••••`, the token of a `Bearer` or `Basic` header too. A shorter one, or one the server disguises (encoded, split),
+  can still pass.
 - In approvals, a short value after the `?` of an address is no longer masked on its own, so ordinary text is not
   covered up; the whole of what follows the `?` still is.
 - Kyra does not use the proxy yet, so nothing changes in what you see.

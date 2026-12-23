@@ -17,8 +17,9 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   se conserva, no se usa y se muestra como problema.
 - Una lista guardada de las herramientas de un servidor en la que no se puede confiar sigue sin usarse, pero ya no se
   muestra como problema de inmediato: antes se puede volver a preguntar al servidor, y solo se muestra un fallo.
-- Los secretos de 8 caracteres o más que un servidor repite en el resultado de una herramienta ahora llegan al agente
-  como `••••`. Uno más corto, o uno que el servidor disfrace (codificado, partido), todavía puede pasar.
+- Los secretos de 8 caracteres o más que un servidor repite en el resultado o el error de una herramienta ahora llegan
+  al agente como `••••`, también el token de una cabecera `Bearer` o `Basic`. Uno más corto, o uno que el servidor
+  disfrace (codificado, partido), todavía puede pasar.
 - En las aprobaciones, un valor corto después del `?` de una dirección ya no se oculta por sí solo, para no tapar texto
   común; todo lo que sigue al `?`, completo, se sigue ocultando.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
