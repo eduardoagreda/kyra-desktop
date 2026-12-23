@@ -26,7 +26,7 @@ use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
 };
-use crate::upstream::Upstream;
+use crate::upstream::{Life, Upstream};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProxyOptions {
@@ -173,6 +173,8 @@ pub struct Proxy {
     managing: tokio::sync::Mutex<()>,
     /// The stored tool lists.
     catalog: Catalog,
+    /// One per connector, ended when it is removed or replaced.
+    lives: Mutex<HashMap<String, Life>>,
     /// Connectors whose stored list did not verify and was asked for again.
     relisted: Mutex<BTreeSet<String>>,
     /// One per connector, made on first use and shared by every client.
@@ -251,6 +253,7 @@ impl Proxy {
             options,
             catalog,
             relisted: Mutex::new(BTreeSet::new()),
+            lives: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             saving: tokio::sync::Mutex::new(()),
             managing: tokio::sync::Mutex::new(()),
@@ -375,12 +378,27 @@ impl Proxy {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The [`Life`] of connector `name` as it is now.
+    fn life(&self, name: &str) -> Life {
+        let mut lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
+        lives.entry(name.to_string()).or_default().clone()
+    }
+
+    fn end_life(&self, name: &str) {
+        let mut lives = self.lives.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(life) = lives.remove(name) {
+            life.end();
+        }
+    }
+
     /// The shared connection to connector `name`'s server.
     fn upstream(&self, name: &str) -> Option<Arc<Upstream>> {
         let mut upstreams = self.upstreams.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(shared) = upstreams.get(name) {
             return Some(Arc::clone(&shared.upstream));
         }
+        // Taken before the settings are read: see `Life`.
+        let life = self.life(name);
         let Connector {
             kind, query_secret, ..
         } = self
@@ -400,6 +418,7 @@ impl Proxy {
                 self.options,
                 Arc::clone(&self.start_failures),
                 Arc::clone(&retired),
+                life,
             ),
             Kind::Remote { url, auth } => remote::upstream(
                 name,
@@ -411,6 +430,7 @@ impl Proxy {
                 self.options,
                 Arc::clone(&self.faults),
                 Arc::clone(&retired),
+                life,
             ),
         };
         let upstream = Arc::new(upstream);
@@ -552,6 +572,13 @@ impl Proxy {
         if let Some(why) = self.refusal(connector) {
             return Err(ProxyError::Connector(format!("{connector}: {why}")));
         }
+        // Taken before the settings are read: see `Life`.
+        let life = self.life(connector);
+        let replaced = || {
+            ProxyError::Connector(format!(
+                "{connector}: it was removed or added again while signing in, so nothing was stored"
+            ))
+        };
         let found = self.connector(connector)?;
         let (url, client_id) = match found.kind {
             Kind::Remote {
@@ -571,19 +598,31 @@ impl Proxy {
         .await
         .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
         .map_err(|why| ProxyError::Connector(format!("{connector}: {why}")))?;
-        remote::sign_in(
+        // The query just read may be another connector's by now.
+        if life.over() {
+            return Err(replaced());
+        }
+        let signed = remote::sign_in(
             connector,
             &url,
             client_id.as_deref(),
             &self.host,
             self.options.start_timeout,
+            life.clone(),
         )
-        .await
-        .map_err(|why| ProxyError::Connector(format!("{connector}: the sign-in failed: {why}")))?;
+        .await;
+        // Nothing was stored once it is over, or the removal deleted it.
+        if life.over() {
+            return Err(replaced());
+        }
+        signed.map_err(|why| {
+            ProxyError::Connector(format!("{connector}: the sign-in failed: {why}"))
+        })?;
         self.settle(connector);
         // A connection opened before held no credentials.
         self.forget_upstream(connector);
-        if let Err(e) = self.refresh_tools(connector).await {
+        let listed = self.refresh_tools(connector).await;
+        if let Some(e) = listed.err().filter(|_| !life.over()) {
             self.unlisted
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -725,7 +764,6 @@ impl Proxy {
         })
         .await
         .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
-        let kind = connector.kind.clone();
         let added = match stored {
             Ok(()) => {
                 self.change(|s| s.add(connector).map(|()| true).map_err(|e| e.to_string()))
@@ -748,7 +786,7 @@ impl Proxy {
         }
         drop(managing);
         if self.state(&name) == ConnectorState::Ready {
-            self.list_once(&name, &kind).await;
+            self.list_once(&name).await;
         }
         Ok(())
     }
@@ -833,7 +871,7 @@ impl Proxy {
             .await?;
         drop(managing);
         if self.state(name) == ConnectorState::Ready {
-            self.list_once(name, &connector.kind).await;
+            self.list_once(name).await;
         }
         Ok(())
     }
@@ -864,15 +902,18 @@ impl Proxy {
     /// that fails is among [`Proxy::problems`]. What it found is kept only
     /// if the connector is still the one added, checked while nothing can
     /// remove it.
-    async fn list_once(&self, name: &str, kind: &Kind) {
+    async fn list_once(&self, name: &str) {
+        let life = self.life(name);
         let (Some(upstream), Ok(found)) = (self.upstream(name), self.connector(name)) else {
             return;
         };
+        // Not one that was added again to wait meanwhile.
+        if found.unconfirmed {
+            return;
+        }
         let tools = self.masked_tools(&found, &upstream).await;
         let _managing = self.managing.lock().await;
-        // Not one that was added again to wait meanwhile.
-        let still = self.locked().get(name).filter(|c| !c.unconfirmed).cloned();
-        if still.map(|c| c.kind).as_ref() != Some(kind) {
+        if life.over() {
             return;
         }
         if let Err(e) = tools.and_then(|tools| upstream.store(&tools)) {
@@ -1100,6 +1141,8 @@ impl Proxy {
     /// secrets: its problems, its stored tool list, and its connection, whose
     /// server stops once no call uses it and records nothing more.
     async fn forget(&self, connector: &str) -> Result<(), String> {
+        // First, before anything of another connector by this name is stored.
+        self.end_life(connector);
         let upstream = self.forget_upstream(connector);
         self.settle(connector);
         for records in [&*self.start_failures, &self.mark_failures, &self.leftovers] {

@@ -24,6 +24,8 @@ since the version you last opened, once. A change of the last number alone shows
   covered up; the whole of what follows the `?` still is.
 - A secret a server repeats in the description of its tools is now shown to the agent as `••••` too, and is no longer
   written to disk with the list of tools. A tool whose name holds a secret is left out and shown as a problem.
+- Removing a connector while it signed in could leave that sign-in to the next connector of the same name. It now ends
+  with an error and nothing is stored.
 - A connector brought in from somewhere else can now wait for you: nothing of it runs, connects or reaches an agent
   until you have been shown what it would run and said yes, and a yes does not count if it changed meanwhile.
 - A connector added to the proxy always starts as read only, whatever it came with.

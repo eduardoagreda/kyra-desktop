@@ -136,6 +136,10 @@ one at a time:
   the connector was not removed, or, once the removal was saved, that a
   secret could not be deleted (named, never its value); a stored tool list
   that could not be deleted is among `Proxy::problems`.
+- A connector removed, or added again by its name, is another one. A sign-in
+  begun for the first ends with an error and stores nothing, and a connection
+  of the first that retries or renews its sign-in neither reads nor writes the
+  secrets of the second.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
 - `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
   again.
