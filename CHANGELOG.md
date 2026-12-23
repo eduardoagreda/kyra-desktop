@@ -29,6 +29,13 @@ since the version you last opened, once. A change of the last number alone shows
 - A connector brought in from somewhere else can now wait for you: nothing of it runs, connects or reaches an agent
   until you have been shown what it would run and said yes, and a yes does not count if it changed meanwhile.
 - A connector added to the proxy always starts as read only, whatever it came with.
+- A tool stops running without asking when its server changes its description, what it takes or how it describes
+  itself, and the question can show what it was and what it is now.
+- What a server calls read only is now only a suggestion: a newly added connector runs nothing on its own until you
+  have accepted its tools, one by one or several at once. What already ran without asking goes on doing so, until it
+  changes.
+- An earlier version of the proxy does not read the settings once they record what you accepted: it sets them aside and
+  starts with no connectors.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7

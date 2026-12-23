@@ -1025,10 +1025,7 @@ impl Proxy {
     /// them all.
     pub async fn decide(&self, connector: &str, choices: &[Choice]) -> Result<(), ProxyError> {
         let _managing = self.managing.lock().await;
-        let (found, tools) = self.decidable(connector).await?;
-        self.settle_baseline(connector, &tools)
-            .await
-            .map_err(|why| ProxyError::Connector(format!("{connector}: {why}")))?;
+        let (_, tools) = self.decidable(connector).await?;
         let refused = |why: String| ProxyError::Connector(format!("{connector}: {why}"));
         let mut taken = Vec::new();
         for choice in choices {
@@ -1046,6 +1043,13 @@ impl Proxy {
             }
             taken.push((choice, tool));
         }
+        if taken.is_empty() {
+            return Ok(());
+        }
+        self.settle_baseline(connector, &tools)
+            .await
+            .map_err(refused)?;
+        let found = self.connector(connector)?;
         let kept: Vec<_> = taken
             .iter()
             .filter_map(|(choice, tool)| choice.reads.then_some(*tool))
