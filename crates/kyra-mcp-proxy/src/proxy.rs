@@ -896,14 +896,18 @@ impl Proxy {
         if life.over() {
             return Err(replaced());
         }
-        if let Err(why) = signed {
-            // The reason may hold what the server sent the browser back with.
-            // With the secrets unreadable, the query sent is still at hand.
-            let mut secrets = self.answer_secrets(&found).await.unwrap_or_default();
-            secrets.extend(url.query().into_iter().flat_map(remote::query_values));
-            let why = Masker::for_results(&secrets).text(&why);
+        if let Err(Kinded { error: why, kind }) = signed {
+            // The reason may hold what the server sent the browser back with:
+            // with the secrets unreadable there is nothing to mask it with.
+            let why = match self.answer_secrets(&found).await {
+                Ok(mut secrets) => {
+                    secrets.extend(url.query().into_iter().flat_map(remote::query_values));
+                    Masker::for_results(&secrets).text(&why)
+                }
+                Err(_) => "its secrets could not be read, so why is withheld".to_string(),
+            };
             let why = format!("the sign-in failed: {why}");
-            return Err(refused(&why, ProblemKind::SignInFailed));
+            return Err(refused(&why, kind));
         }
         self.settle(connector);
         // A connection opened before held no credentials.
@@ -1002,7 +1006,10 @@ impl Proxy {
     /// so the tools of the first list the proxy stores that are declared read
     /// only or marked are offered and ask. None runs without asking. It is
     /// refused for the same reasons as by [`Proxy::add`], and its tools are
-    /// listed once. Only for what the person had: anything else goes to
+    /// listed once. One given as `unconfirmed` waits as it did: nothing of it
+    /// runs or is listed until [`Proxy::confirm`].
+    ///
+    /// Only for what the person had: anything else goes to
     /// [`Proxy::add`] or [`Proxy::add_waiting`].
     pub async fn add_from_before(
         &self,
@@ -1019,13 +1026,20 @@ impl Proxy {
         arrival: Arrival,
     ) -> Result<(), Kinded<ProxyError>> {
         let (mut connector, mut secrets) = (connector, secrets);
+        // One from before that the person had not confirmed yet still waits,
+        // as it would had it been in the settings at the start.
+        let waits = match arrival {
+            Arrival::New => false,
+            Arrival::Waiting => true,
+            Arrival::FromBefore => connector.unconfirmed,
+        };
         if arrival != Arrival::FromBefore {
             connector.mode = Mode::ReadOnly;
             connector.marks.clear();
         }
         connector.accepted = Some(BTreeMap::new());
-        connector.pending = arrival == Arrival::FromBefore;
-        connector.unconfirmed = arrival == Arrival::Waiting;
+        connector.pending = arrival == Arrival::FromBefore && !waits;
+        connector.unconfirmed = waits;
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
         let unfit = |e: SettingsError, kind| Kinded::new(ProxyError::Settings(e), kind);

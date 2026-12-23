@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Query, Request, State};
@@ -46,6 +46,9 @@ pub struct RemoteState {
     refuse_all: AtomicBool,
     /// Answer 500 to every accepted `/mcp` request.
     broken: AtomicBool,
+    /// Unless 0: the status of every accepted `/mcp` request, its body
+    /// repeating the headers sent.
+    status: AtomicU16,
     /// Never answer the OAuth metadata requests.
     stalled: AtomicBool,
     /// Refuse every authorization code at the token endpoint.
@@ -191,6 +194,12 @@ impl FakeRemote {
         self.state.broken.store(false, Ordering::SeqCst);
     }
 
+    /// Answer every `/mcp` request that passes the check with `status`, from
+    /// now on; 0 answers them again.
+    pub fn answer_with(&self, status: u16) {
+        self.state.status.store(status, Ordering::SeqCst);
+    }
+
     /// Never answer the OAuth metadata requests, from now on.
     pub fn stall_discovery(&self) {
         self.state.stalled.store(true, Ordering::SeqCst);
@@ -268,6 +277,11 @@ async fn gate(state: Arc<RemoteState>, check: Check, request: Request, next: Nex
             [(header::WWW_AUTHENTICATE, challenge)],
         )
             .into_response();
+    }
+    let status = state.status.load(Ordering::SeqCst);
+    if status != 0 {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, format!("sent {:?}", request.headers())).into_response();
     }
     if state.broken.load(Ordering::SeqCst) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();

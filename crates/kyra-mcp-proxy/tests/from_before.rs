@@ -8,7 +8,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
-use kyra_mcp_proxy::proxy::{ProblemKind, Proxy, ProxyOptions};
+use kyra_mcp_proxy::proxy::{ConnectorState, ProblemKind, Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
@@ -155,4 +155,32 @@ async fn one_from_before_is_refused_as_any_other() {
     proxy.add(old(dir.path()), vec![]).await.unwrap();
     let failed = proxy.add_from_before(old(dir.path()), vec![]).await;
     assert_eq!(failed.unwrap_err().kind, ProblemKind::Invalid);
+}
+
+#[tokio::test]
+async fn one_that_was_still_waiting_keeps_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let proxy = late(dir.path());
+    let mut connector = old(dir.path());
+    if let Kind::Local { env, .. } = &mut connector.kind {
+        env.push(EnvVar {
+            name: "FAKE_STARTS".into(),
+            value: EnvValue::Plain(dir.path().join("starts").display().to_string()),
+        });
+    }
+    connector.unconfirmed = true;
+    proxy.add_from_before(connector, vec![]).await.unwrap();
+    assert!(!dir.path().join("starts").exists());
+    assert_eq!(proxy.state("db"), ConnectorState::Waiting);
+    let stored = proxy.settings().connectors[0].clone();
+    assert!(stored.unconfirmed && !stored.pending);
+    assert_eq!(seen(&proxy).await.1, Vec::<String>::new());
+    assert!(!dir.path().join("starts").exists());
+
+    let shown = proxy.review("db").await.unwrap();
+    proxy.confirm("db", &shown.fingerprint).await.unwrap();
+    assert!(dir.path().join("starts").exists());
+    assert_eq!(proxy.state("db"), ConnectorState::Ready);
+    let stored = proxy.settings().connectors[0].clone();
+    assert!(!stored.unconfirmed && !stored.pending && stored.marks.is_empty());
 }

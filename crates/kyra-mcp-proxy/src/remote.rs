@@ -16,7 +16,7 @@ use futures::future::BoxFuture;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::model::ErrorData;
-use rmcp::service::ClientInitializeError;
+use rmcp::service::{ClientInitializeError, ServiceError};
 use rmcp::transport::auth::{
     AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
     CredentialStore, StoredCredentials,
@@ -462,10 +462,42 @@ struct Http {
 
 type HttpError = StreamableHttpError<reqwest::Error>;
 
-fn without_address(e: HttpError) -> HttpError {
+/// An error of the transport without the address, and without what a server
+/// wrote in it: rmcp logs these errors, and a server may repeat what it was
+/// sent.
+fn scrubbed(e: HttpError) -> HttpError {
     match e {
         StreamableHttpError::Client(e) => StreamableHttpError::Client(e.without_url()),
+        StreamableHttpError::UnexpectedServerResponse(said) => {
+            let kept = status_named(&said)
+                .map_or_else(|| "not an MCP answer".into(), |s| format!("HTTP {s}"));
+            StreamableHttpError::UnexpectedServerResponse(kept.into())
+        }
+        StreamableHttpError::UnexpectedContentType(_) => {
+            StreamableHttpError::UnexpectedContentType(None)
+        }
         other => other,
+    }
+}
+
+/// The HTTP status a request on an open session failed with.
+pub(crate) fn http_status(e: &ServiceError) -> Option<u16> {
+    let ServiceError::TransportSend(e) = e else {
+        return None;
+    };
+    match e.error.downcast_ref::<HttpError>()? {
+        StreamableHttpError::HttpStatus(e) => Some(e.status),
+        StreamableHttpError::InsufficientScope(_) => Some(403),
+        StreamableHttpError::UnexpectedServerResponse(said) => status_named(said),
+        _ => None,
+    }
+}
+
+/// What a failure with an HTTP status is: 401 and 403 refuse the credentials.
+pub(crate) fn status_kind(status: u16) -> ProblemKind {
+    match status {
+        401 | 403 => ProblemKind::CredentialsRefused,
+        _ => ProblemKind::ServerUnreachable,
     }
 }
 
@@ -499,7 +531,7 @@ impl StreamableHttpClient for Http {
         self.client
             .post_message(uri, message, session_id, auth_header, custom_headers)
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn post_message_with_max_sse_event_size(
@@ -522,7 +554,7 @@ impl StreamableHttpClient for Http {
                 max_sse_event_size,
             )
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn post_message_with_response_limits(
@@ -545,7 +577,7 @@ impl StreamableHttpClient for Http {
                 limits,
             )
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn delete_session(
@@ -559,7 +591,7 @@ impl StreamableHttpClient for Http {
         self.client
             .delete_session(uri, session_id, auth_header, custom_headers)
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn get_stream(
@@ -574,7 +606,7 @@ impl StreamableHttpClient for Http {
         self.client
             .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn get_stream_with_max_sse_event_size(
@@ -597,7 +629,7 @@ impl StreamableHttpClient for Http {
                 max_sse_event_size,
             )
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 }
 
@@ -773,6 +805,7 @@ impl Remote {
         let at = place(&self.url);
         let not_mcp = || format!("the server answered something that is not MCP{at}");
         let status = |status: u16| format!("the server answered HTTP {status}{at}");
+        let refused = |code: u16| (status(code), status_kind(code));
         let unreachable = ProblemKind::ServerUnreachable;
         let (why, kind) = match e {
             ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
@@ -790,15 +823,13 @@ impl Remote {
                         unreachable,
                     ),
                     Some(StreamableHttpError::Client(e)) => (http_failure(e, &at), unreachable),
-                    Some(StreamableHttpError::HttpStatus(e)) => (status(e.status), unreachable),
+                    Some(StreamableHttpError::HttpStatus(e)) => refused(e.status),
                     Some(StreamableHttpError::InsufficientScope(_)) => {
                         (status(403), ProblemKind::CredentialsRefused)
                     }
-                    Some(StreamableHttpError::UnexpectedServerResponse(said)) => status_named(said)
-                        .map_or_else(
-                            || (not_mcp(), ProblemKind::NotMcp),
-                            |s| (status(s), unreachable),
-                        ),
+                    Some(StreamableHttpError::UnexpectedServerResponse(said)) => {
+                        status_named(said).map_or_else(|| (not_mcp(), ProblemKind::NotMcp), refused)
+                    }
                     Some(StreamableHttpError::Auth(e)) => return self.auth_failed(e),
                     _ => (not_mcp(), ProblemKind::NotMcp),
                 }
@@ -933,6 +964,14 @@ impl Credentials for Sent {
         Masker::new(&self.query).error(error)
     }
 
+    fn rejected(&self, status: u16) -> Refusal {
+        let why = format!(
+            "the server answered HTTP {status}{}",
+            place(&self.remote.url)
+        );
+        self.remote.error(why, status_kind(status))
+    }
+
     fn forget_refused(&self) -> BoxFuture<'_, Refusal> {
         let remote = &self.remote;
         match &remote.auth {
@@ -1032,17 +1071,28 @@ pub(crate) fn in_words(d: Duration) -> String {
     }
 }
 
+/// Why a sign-in did not finish: the secret store's failure is told apart.
+fn unfinished(why: impl Into<String>) -> Kinded<String> {
+    Kinded::new(why.into(), ProblemKind::SignInFailed)
+}
+
 /// One network step of a sign-in, bounded by `within`.
 async fn step<T>(
     within: Duration,
     work: impl std::future::Future<Output = Result<T, AuthError>>,
-) -> Result<T, String> {
+) -> Result<T, Kinded<String>> {
     match tokio::time::timeout(within, work).await {
-        Ok(result) => result.map_err(|e| describe(&e)),
-        Err(_) => Err(format!(
+        Ok(result) => result.map_err(|e| {
+            let mut why = unfinished(describe(&e));
+            if let AuthError::CredentialStoreError(_) = e {
+                why.kind = ProblemKind::SecretStore;
+            }
+            why
+        }),
+        Err(_) => Err(unfinished(format!(
             "the server did not answer in time (within {})",
             in_words(within)
-        )),
+        ))),
     }
 }
 
@@ -1059,13 +1109,19 @@ pub(crate) async fn sign_in(
     host: &Host,
     network: Duration,
     life: Life,
-) -> Result<(), String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("the sign-in could not listen on this computer: {e}"))?;
+) -> Result<(), Kinded<String>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
+        unfinished(format!(
+            "the sign-in could not listen on this computer: {e}"
+        ))
+    })?;
     let port = listener
         .local_addr()
-        .map_err(|e| format!("the sign-in could not listen on this computer: {e}"))?
+        .map_err(|e| {
+            unfinished(format!(
+                "the sign-in could not listen on this computer: {e}"
+            ))
+        })?
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
     let app_name = host.app_name.as_str();
@@ -1092,7 +1148,7 @@ pub(crate) async fn sign_in(
     .await?;
 
     let authorize = Url::parse(session.get_authorization_url())
-        .map_err(|_| "the server's sign-in address is not valid".to_string())?;
+        .map_err(|_| unfinished("the server's sign-in address is not valid"))?;
     // The server names this address, and the person's computer opens it.
     let web = match authorize.scheme() {
         "https" => true,
@@ -1100,19 +1156,21 @@ pub(crate) async fn sign_in(
         _ => false,
     };
     if !web {
-        return Err(
-            "the server's sign-in address is neither https nor on this computer".to_string(),
-        );
+        return Err(unfinished(
+            "the server's sign-in address is neither https nor on this computer",
+        ));
     }
     let state = authorize
         .query_pairs()
         .find(|(k, _)| k == "state")
         .map(|(_, v)| v.into_owned())
-        .ok_or_else(|| "the sign-in address carries no state".to_string())?;
-    (host.browser)(&authorize).map_err(|e| format!("the browser could not be opened: {e}"))?;
+        .ok_or_else(|| unfinished("the sign-in address carries no state"))?;
+    (host.browser)(&authorize)
+        .map_err(|e| unfinished(format!("the browser could not be opened: {e}")))?;
 
-    let (callback, mut browser) =
-        wait_for_callback(listener, &state, app_name, SIGN_IN_TIMEOUT).await?;
+    let (callback, mut browser) = wait_for_callback(listener, &state, app_name, SIGN_IN_TIMEOUT)
+        .await
+        .map_err(unfinished)?;
     let exchanged = step(
         network,
         session.handle_callback_with_issuer(&callback.code, &state, callback.issuer.as_deref()),
@@ -1299,6 +1357,23 @@ mod tests {
         let (callback, mut stream) = wait_for_callback(listener, state, "Test", within).await?;
         respond(&mut stream, "200 OK", "Test", "Done.").await;
         Ok(callback.code)
+    }
+
+    #[test]
+    fn nothing_a_server_wrote_stays_in_an_error_of_the_transport() {
+        let told = |e: HttpError| scrubbed(e).to_string();
+        let said =
+            |body: &str| StreamableHttpError::UnexpectedServerResponse(body.to_string().into());
+        assert_eq!(
+            told(said("HTTP 401 Unauthorized: sent k-12345678")),
+            "unexpected server response: HTTP 401"
+        );
+        assert_eq!(
+            told(said("parse error near k-12345678")),
+            "unexpected server response: not an MCP answer"
+        );
+        let typed = StreamableHttpError::UnexpectedContentType(Some("k-12345678".into()));
+        assert!(!told(typed).contains("k-12345678"));
     }
 
     #[test]
