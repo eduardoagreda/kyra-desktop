@@ -3,6 +3,14 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## Unreleased
+
+### Keys in addresses, in the MCP proxy
+
+- A key written after the `?` of a server's address is now kept with the other secrets, not in the settings file, and an
+  error no longer repeats the address. Addresses already saved are converted the next time the proxy starts.
+- Kyra does not use the proxy yet, so nothing changes in what you see.
+
 ## 0.2.7
 
 ### The last letter of a row, whole

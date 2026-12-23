@@ -29,6 +29,11 @@ pub(crate) trait Credentials: Send + Sync {
     /// The server refused these credentials: drops them if they are still
     /// the stored ones, and says what the call answers.
     fn forget_refused(&self) -> BoxFuture<'_, ErrorData>;
+
+    /// A server's own error, without what of these credentials it repeats.
+    fn masked(&self, error: ErrorData) -> ErrorData {
+        error
+    }
 }
 
 /// One open session with a connector's server.
@@ -121,7 +126,10 @@ async fn failure(name: &str, e: ServiceError, credentials: Option<&dyn Credentia
         Some(credentials) if e.is_authorization_required() => {
             Failure::Refused(credentials.forget_refused().await)
         }
-        _ => classify(name, e),
+        _ => match (classify(name, e), credentials) {
+            (Failure::Other(error), Some(credentials)) => Failure::Other(credentials.masked(error)),
+            (failure, _) => failure,
+        },
     }
 }
 

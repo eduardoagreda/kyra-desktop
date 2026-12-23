@@ -1,7 +1,7 @@
 //! A secret store that fails when a test says so, the way a keychain can:
 //! no file permissions involved, so it fails for every user, root included.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use kyra_mcp_proxy::host::{MemorySecrets, SecretError, Secrets, SETTINGS_KEY};
@@ -11,6 +11,8 @@ pub struct Faulty {
     inner: MemorySecrets,
     /// Reading the key that signs the settings fails: no save succeeds.
     saves: AtomicBool,
+    /// Reads of that key left before they start failing; 0 is no limit.
+    saves_left: AtomicUsize,
     /// Storing a key that ends with this fails.
     puts_of: Mutex<Option<String>>,
     deletes: AtomicBool,
@@ -20,6 +22,13 @@ impl Faulty {
     /// Makes every save of the settings fail, or work again.
     pub fn fail_saves(&self, fail: bool) {
         self.saves.store(fail, Ordering::SeqCst);
+    }
+
+    /// Lets the key that signs the settings be read `n` more times, so
+    /// what loads them works and the save after it fails.
+    #[allow(dead_code)]
+    pub fn fail_saves_after(&self, n: usize) {
+        self.saves_left.store(n + 1, Ordering::SeqCst);
     }
 
     /// Makes storing keys that end with `suffix` fail.
@@ -43,6 +52,13 @@ impl Secrets for Faulty {
     fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
         if key == SETTINGS_KEY && self.saves.load(Ordering::SeqCst) {
             return Err(refused());
+        }
+        if key == SETTINGS_KEY {
+            match self.saves_left.load(Ordering::SeqCst) {
+                0 => {}
+                1 => return Err(refused()),
+                n => self.saves_left.store(n - 1, Ordering::SeqCst),
+            }
         }
         self.inner.get(key)
     }

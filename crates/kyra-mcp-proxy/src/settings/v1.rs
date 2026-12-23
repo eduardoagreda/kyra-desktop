@@ -126,6 +126,7 @@ impl From<Connector> for settings::Connector {
                 Mode::ReadAndSend => gate::Mode::ReadAndSend,
             },
             marks: old.marks,
+            query_secret: false,
         }
     }
 }

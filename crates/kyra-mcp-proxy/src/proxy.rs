@@ -109,7 +109,8 @@ pub struct Proxy {
     /// Connectors whose last read-only mark could not be saved, and why.
     mark_failures: Mutex<HashMap<String, String>>,
     /// Connectors whose leftovers could not be cleared once their removal
-    /// or change was saved, and why.
+    /// or change was saved, or whose query could not be moved to the secrets
+    /// at start, and why.
     leftovers: Mutex<HashMap<String, String>>,
     /// Programs whose last pairing could not be saved: their proof, the
     /// name they gave, and why.
@@ -137,10 +138,19 @@ struct Listing {
 impl Proxy {
     /// Loads the settings and returns what loading found alongside the proxy.
     /// A file that was set aside leaves the proxy with no connectors.
+    ///
+    /// A stored address that still has a query, from before queries were
+    /// secrets, is converted here; one that cannot be is left as it was and
+    /// is among [`Proxy::problems`].
     pub fn start(host: Host, options: ProxyOptions) -> Result<(Arc<Proxy>, Loaded), ProxyError> {
         let loaded = settings::load(&host.dir, host.secrets.as_ref())?;
-        let settings = match &loaded {
-            Loaded::Fresh(s) | Loaded::Read(s) => s.clone(),
+        let (mut loaded, mut unmoved) = (loaded, Vec::new());
+        let settings = match &mut loaded {
+            Loaded::Fresh(s) => s.clone(),
+            Loaded::Read(s) => {
+                unmoved = move_queries(&host, s);
+                s.clone()
+            }
             Loaded::SetAside { .. } => Settings::default(),
         };
         let catalog = Catalog::open(&host.dir, host.secrets.as_ref());
@@ -157,7 +167,15 @@ impl Proxy {
             unlisted: Mutex::new(HashMap::new()),
             start_failures: local::StartFailures::default(),
             mark_failures: Mutex::new(HashMap::new()),
-            leftovers: Mutex::new(HashMap::new()),
+            leftovers: Mutex::new(
+                unmoved
+                    .into_iter()
+                    .map(|name| {
+                        let why = "the query of its address could not be moved to the secret store";
+                        (name, why.to_string())
+                    })
+                    .collect(),
+            ),
             pairing_failures: Mutex::new(Vec::new()),
             unpairs: AtomicU64::new(0),
             tools_changed: watch::Sender::new(()),
@@ -257,13 +275,9 @@ impl Proxy {
         if let Some(shared) = upstreams.get(name) {
             return Some(Arc::clone(&shared.upstream));
         }
-        let kind = self
-            .locked()
-            .connectors
-            .iter()
-            .find(|c| c.name == name)?
-            .kind
-            .clone();
+        let Connector {
+            kind, query_secret, ..
+        } = self.locked().get(name)?.clone();
         let retired = Arc::new(AtomicBool::new(false));
         let upstream = match kind {
             Kind::Local { command, args, env } => local::upstream(
@@ -281,6 +295,7 @@ impl Proxy {
                 name,
                 url,
                 auth,
+                query_secret,
                 &self.host,
                 self.catalog.clone(),
                 self.options,
@@ -370,7 +385,8 @@ impl Proxy {
     /// not undo the sign-in: it is reported among [`Proxy::problems`]. Only
     /// the host app calls this, when the person asks.
     pub async fn sign_in(&self, connector: &str) -> Result<(), ProxyError> {
-        let (url, client_id) = match self.kind(connector)? {
+        let found = self.connector(connector)?;
+        let (url, client_id) = match found.kind {
             Kind::Remote {
                 url,
                 auth: RemoteAuth::OAuth { client_id },
@@ -381,6 +397,13 @@ impl Proxy {
                 )))
             }
         };
+        let (secrets, name) = (Arc::clone(&self.host.secrets), connector.to_string());
+        let url = tokio::task::spawn_blocking(move || {
+            remote::full_address(secrets.as_ref(), &name, &url, found.query_secret)
+        })
+        .await
+        .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
+        .map_err(|why| ProxyError::Connector(format!("{connector}: {why}")))?;
         remote::sign_in(
             connector,
             &url,
@@ -428,7 +451,10 @@ impl Proxy {
     /// one's `header`. Nothing is stored unless the connector is valid and
     /// new and every secret is one it uses. Whatever an earlier connector by
     /// its name left in the secrets is deleted first, so a secret given no
-    /// value is not set and an OAuth connector needs signing in. Its tools are then listed once,
+    /// value is not set and an OAuth connector needs signing in.
+    ///
+    /// The query of an address is taken out of it
+    /// and stored as the secret `query`. Its tools are then listed once,
     /// if it can be used without signing in; a listing that fails does not
     /// undo the add and is among [`Proxy::problems`].
     pub async fn add(
@@ -436,10 +462,15 @@ impl Proxy {
         connector: Connector,
         secrets: Vec<(String, String)>,
     ) -> Result<(), ProxyError> {
+        let (mut connector, mut secrets) = (connector, secrets);
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
-        let uses = secret_names(&connector.kind);
         self.locked().clone().add(connector.clone())?;
+        if let Some(query) = settings::take_query(&mut connector) {
+            secrets.retain(|(secret, _)| secret != "query");
+            secrets.push(("query".to_string(), query));
+        }
+        let uses = secret_names(&connector);
         if let Some((unknown, _)) = secrets.iter().find(|(s, _)| !uses.contains(s)) {
             return Err(ProxyError::Connector(format!(
                 "{name}: {unknown} is not one of its secrets"
@@ -637,8 +668,12 @@ impl Proxy {
 
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
-        match self.kind(connector) {
-            Ok(Kind::Local { .. }) => {
+        let found = match self.connector(connector) {
+            Ok(found) => found,
+            Err(e) => return ConnectorState::Problem(e.to_string()),
+        };
+        match found.kind {
+            Kind::Local { .. } => {
                 let failures = self
                     .start_failures
                     .lock()
@@ -648,18 +683,26 @@ impl Proxy {
                     None => ConnectorState::Ready,
                 }
             }
-            Ok(Kind::Remote { auth, .. }) => match self.fault(connector) {
+            Kind::Remote { auth, .. } => match self.fault(connector) {
                 Some(why) => ConnectorState::Problem(why),
-                None => remote::state(self.host.secrets.as_ref(), connector, &auth),
+                None => remote::state(
+                    self.host.secrets.as_ref(),
+                    connector,
+                    &auth,
+                    found.query_secret,
+                ),
             },
-            Err(e) => ConnectorState::Problem(e.to_string()),
         }
     }
 
     fn kind(&self, connector: &str) -> Result<Kind, ProxyError> {
+        self.connector(connector).map(|c| c.kind)
+    }
+
+    fn connector(&self, connector: &str) -> Result<Connector, ProxyError> {
         self.locked()
             .get(connector)
-            .map(|c| c.kind.clone())
+            .cloned()
             .ok_or_else(|| ProxyError::NoSuchConnector(connector.to_string()))
     }
 
@@ -675,17 +718,22 @@ impl Proxy {
     /// The values of `connector`'s secrets, for masking an approval's
     /// preview, read on a blocking thread: a store such as a keychain may
     /// take its time. The error names what failed, never a value.
-    async fn secret_values(&self, connector: &str, kind: &Kind) -> Result<Vec<String>, String> {
-        let (secrets, connector, kind) = (
-            Arc::clone(&self.host.secrets),
-            connector.to_string(),
-            kind.clone(),
-        );
+    async fn secret_values(&self, connector: &Connector) -> Result<Vec<String>, String> {
+        let (secrets, connector) = (Arc::clone(&self.host.secrets), connector.clone());
         tokio::task::spawn_blocking(move || {
             let secrets = secrets.as_ref();
-            match &kind {
-                Kind::Local { env, .. } => local::secret_values(&connector, env, secrets),
-                Kind::Remote { auth, .. } => remote::secret_values(secrets, &connector, auth)
+            match &connector.kind {
+                Kind::Local { env, .. } => local::secret_values(&connector.name, env, secrets),
+                Kind::Remote { url, auth } => remote::secret_values(secrets, &connector.name, auth)
+                    .and_then(|mut values| {
+                        values.extend(remote::query_secret_values(
+                            secrets,
+                            &connector.name,
+                            url,
+                            connector.query_secret,
+                        )?);
+                        Ok(values)
+                    })
                     .map_err(|e| format!("the secret store failed: {e}")),
             }
         })
@@ -791,13 +839,13 @@ impl Proxy {
         &self,
         who: &ClientIdentity,
         name: &str,
-        connector: &str,
+        found: &Connector,
         stored: &Tool,
-        kind: &Kind,
         arguments: Option<&rmcp::model::JsonObject>,
     ) -> Result<bool, ErrorData> {
+        let connector = found.name.as_str();
         let secrets = self
-            .secret_values(connector, kind)
+            .secret_values(found)
             .await
             .map_err(|why| ErrorData::internal_error(format!("{connector}: {why}"), None))?;
         let empty = rmcp::model::JsonObject::new();
@@ -969,6 +1017,40 @@ impl Proxy {
     }
 }
 
+/// Moves the query of each address that holds one to the secrets: the secret
+/// first, the settings second, so a failure of either leaves the connector as
+/// it was and loses nothing. Answers the connectors left that way.
+fn move_queries(host: &Host, settings: &mut Settings) -> Vec<String> {
+    let secrets = host.secrets.as_ref();
+    let mut next = settings.clone();
+    let (mut moved, mut unmoved) = (Vec::new(), Vec::new());
+    for (c, was) in next.connectors.iter_mut().zip(&settings.connectors) {
+        let Some(query) = settings::take_query(c) else {
+            continue;
+        };
+        match secrets.put(&secret_key(&c.name, "query"), &query) {
+            Ok(()) => moved.push(c.name.clone()),
+            Err(_) => {
+                *c = was.clone();
+                unmoved.push(c.name.clone());
+            }
+        }
+    }
+    if moved.is_empty() {
+        return unmoved;
+    }
+    match settings::save(&host.dir, secrets, &next) {
+        Ok(()) => *settings = next,
+        Err(_) => {
+            for name in &moved {
+                let _ = secrets.delete(&secret_key(name, "query"));
+            }
+            unmoved.extend(moved);
+        }
+    }
+    unmoved
+}
+
 /// Whether the connectors of `a` and `b` offer the same tools, as far as the
 /// settings say: a read-only mark moves none in read-and-send mode.
 fn offers_alike(a: &Settings, b: &Settings) -> bool {
@@ -982,9 +1064,9 @@ fn offers_alike(a: &Settings, b: &Settings) -> bool {
         .eq(b.connectors.iter().map(offers))
 }
 
-/// The names of the secrets a connector of `kind` uses.
-fn secret_names(kind: &Kind) -> Vec<String> {
-    match kind {
+/// The names of the secrets `connector` uses.
+fn secret_names(connector: &Connector) -> Vec<String> {
+    let mut names = match &connector.kind {
         Kind::Local { env, .. } => env
             .iter()
             .filter(|v| v.value == EnvValue::Secret)
@@ -995,7 +1077,11 @@ fn secret_names(kind: &Kind) -> Vec<String> {
             ..
         } => vec!["header".to_string()],
         Kind::Remote { .. } => Vec::new(),
+    };
+    if connector.query_secret && matches!(connector.kind, Kind::Remote { .. }) {
+        names.push("query".to_string());
     }
+    names
 }
 
 fn uses_keys(connector: &str, names: &[String]) -> Vec<String> {
@@ -1003,9 +1089,13 @@ fn uses_keys(connector: &str, names: &[String]) -> Vec<String> {
 }
 
 /// The names of the secrets a remote connector may hold, whichever way it
-/// signs in.
-fn remote_names() -> [String; 2] {
-    ["header".to_string(), "oauth".to_string()]
+/// signs in and whatever its address holds.
+fn remote_names() -> [String; 3] {
+    [
+        "header".to_string(),
+        "oauth".to_string(),
+        "query".to_string(),
+    ]
 }
 
 /// What is stored under a name before a change deletes it, to put back if
@@ -1066,7 +1156,7 @@ impl Kept {
 /// secret that could not be deleted, never a value.
 fn delete_secrets(secrets: &dyn Secrets, c: &Connector) -> Result<(), String> {
     let failures: Vec<String> = match &c.kind {
-        Kind::Local { .. } => secret_names(&c.kind)
+        Kind::Local { .. } => secret_names(c)
             .into_iter()
             .filter_map(|name| {
                 let deleted = secrets.delete(&secret_key(&c.name, &name));
@@ -1260,15 +1350,10 @@ impl ServerHandler for ProxyClient {
         }
         let not_available = || ErrorData::invalid_params(format!("{name} is not available"), None);
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
-        let (mode, marks, kind) = proxy
-            .locked()
-            .connectors
-            .iter()
-            .find(|c| c.name == connector)
-            .map(|c| (c.mode, c.marks.clone(), c.kind.clone()))
-            .ok_or_else(not_available)?;
+        let found = proxy.connector(connector).map_err(|_| not_available())?;
+        let (mode, marks) = (found.mode, found.marks.clone());
         // A remote connector that cannot be used says why, and sends nothing.
-        if let Kind::Remote { .. } = &kind {
+        if let Kind::Remote { .. } = &found.kind {
             match proxy.state(connector) {
                 ConnectorState::Ready => {}
                 ConnectorState::NeedsSignIn => {
@@ -1306,9 +1391,8 @@ impl ServerHandler for ProxyClient {
                 .approve(
                     &self.who,
                     &name,
-                    connector,
+                    &found,
                     &stored,
-                    &kind,
                     request.arguments.as_ref(),
                 )
                 .await?;

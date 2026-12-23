@@ -70,9 +70,19 @@ aside before writing. Two set-aside copies are kept: the one just made and,
 of the others, the latest stamped no later than now (or, when all are stamped
 ahead, the latest).
 
+A remote address's query is a secret (see Remote connectors), and a connector
+that had one is marked `query_secret`; only its file holds that field, so an
+older version sets such a file aside as a newer one.
+
+A stored address that still has a query, from before, is converted when the
+proxy starts: the query goes to `Secrets` first and the settings are saved
+second. If either fails, the connector stays as it was, keeps working, is among
+`Proxy::problems`, and is tried again at the next start.
+
 A file of version 1 is read and left as it is until a change is saved. That
 save keeps the old file as `connectors.json.v1` and writes version 2; the
-change saved after it deletes the copy. If the copy or the new file cannot be
+change saved after it deletes the copy. A file with a query in an address is
+converted without a copy, which would hold the query in plain text. If the copy or the new file cannot be
 written, both are tried once more; failing again, the change is not made and
 `connectors.json` is not changed. The secrets and the stored tool list that an
 `add` had deleted under the new connector's name are put back; one that cannot
@@ -98,7 +108,8 @@ one at a time:
 - `Proxy::settings()` returns a copy of the settings in use.
 - `Proxy::add(connector, secrets)` adds a connector and stores each
   `(name, value)` secret under `connector/<name>/<secret>`: a local
-  connector's secret variables, or a remote one's `header`. A connector
+  connector's secret variables, or a remote one's `header`. The query of a
+  remote address is taken out of it and stored as `query`. A connector
   that is not valid or not new, or a secret it does not use, stores
   nothing. Whatever an earlier connector by the same name left in the
   secrets is deleted first: a secret given no value is not set, and an
@@ -106,7 +117,7 @@ one at a time:
   has its tools listed once; a listing that fails is among
   `Proxy::problems`, and one the connector was removed during keeps nothing.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
-  (secret variables, a header, OAuth credentials), its stored tool list and
+  (secret variables, a header, OAuth credentials, an address's query), its stored tool list and
   its problems, and stops its server once no call uses it. An error means
   the connector was not removed, or, once the removal was saved, that a
   secret could not be deleted (named, never its value); a stored tool list
@@ -136,7 +147,8 @@ A call reaches its connector's server only through the gate:
    the connector, the tool, a preview of the arguments, and whether the tool
    can be marked. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens) shown as `••••` wherever it occurs, however short. The answer:
+   tokens, an address's query and each of its parameters' values) shown as
+   `••••` wherever it occurs, however short. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` marks the tool as read only in the signed settings, then
      runs it; later calls do not ask. A tool its server declares destructive
@@ -186,6 +198,15 @@ server refuses is refreshed once; refused again, the credentials are dropped
 and the connector needs a new sign-in. `Proxy::state` tells which, without
 contacting the server, and `Proxy::sign_out` forgets the credentials.
 
+The query of an address is kept as the secret `connector/<name>/query`, not in
+the stored address, and put back when connecting and signing in. Without it the
+connector is a problem and nothing connects. A connection that fails names only
+the server's host and port, never the address; a server's own error has the
+query and its parameters' values masked. A part of the path that is a key is
+not recognised and stays in the settings in plain text. Signing in with OAuth
+uses the whole address, so the query reaches the server's sign-in as part of
+the resource it names.
+
 Whichever way it signs in, a remote connector follows a redirect only
 within the origin it started from: a redirect to another origin fails with
 "<name>: the server redirected to another origin", and nothing is sent there.
@@ -202,4 +223,5 @@ argument list, a log, an error message or an approval preview.
 
 A host that collects `tracing` logs must keep rmcp's authorization logging
 (the `rmcp::transport::auth` target) at `info` or above: at `debug`, rmcp
-logs the authorization code it exchanges and the token response.
+logs the authorization code it exchanges and the token response, and for an
+OAuth connector the addresses it discovers from, query included.

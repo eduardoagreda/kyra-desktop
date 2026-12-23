@@ -57,7 +57,9 @@ pub struct EnvVar {
     pub value: EnvValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Its `Debug` output hides what an address may hold: a user name, a
+/// password and the query.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Remote {
         url: Url,
@@ -70,12 +72,43 @@ pub enum Kind {
     },
 }
 
+impl std::fmt::Debug for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Remote { url, auth } => {
+                let mut shown = url.clone();
+                // Both fail only for an address that can hold neither.
+                let _ = shown.set_username("");
+                let _ = shown.set_password(None);
+                if shown.query().is_some() {
+                    shown.set_query(Some("..."));
+                }
+                f.debug_struct("Remote")
+                    .field("url", &shown.as_str())
+                    .field("auth", auth)
+                    .finish()
+            }
+            Self::Local { command, args, env } => f
+                .debug_struct("Local")
+                .field("command", command)
+                .field("args", args)
+                .field("env", env)
+                .finish(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connector {
     pub name: String,
     pub kind: Kind,
     pub mode: Mode,
     pub marks: BTreeSet<String>,
+    /// A remote connector whose address had a query string: the query is
+    /// kept under `secret_key(connector, "query")`, not in the address.
+    /// Written only when set, so a file without one is as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub query_secret: bool,
 }
 
 impl Connector {
@@ -86,6 +119,7 @@ impl Connector {
             kind,
             mode: Mode::ReadOnly,
             marks: BTreeSet::new(),
+            query_secret: false,
         }
     }
 }
@@ -159,6 +193,28 @@ pub(crate) fn is_loopback(url: &Url) -> bool {
         Some(Host::Ipv6(a)) => IpAddr::V6(a).is_loopback(),
         None => false,
     }
+}
+
+/// The query of `url`, if it holds anything.
+pub(crate) fn query_of(url: &Url) -> Option<&str> {
+    url.query().filter(|q| !q.is_empty())
+}
+
+/// Whether a remote connector's address holds a query.
+fn holds_query(c: &Connector) -> bool {
+    matches!(&c.kind, Kind::Remote { url, .. } if query_of(url).is_some())
+}
+
+/// Takes the query out of a remote connector's address and marks the
+/// connector: the caller keeps the query with its secrets.
+pub(crate) fn take_query(c: &mut Connector) -> Option<String> {
+    let Kind::Remote { url, .. } = &mut c.kind else {
+        return None;
+    };
+    let query = query_of(url)?.to_string();
+    url.set_query(None);
+    c.query_secret = true;
+    Some(query)
 }
 
 /// The rules every connector must meet, whether it is added by the person
@@ -431,8 +487,9 @@ pub(crate) fn is_version_1(dir: &Path, secrets: &dyn Secrets) -> Result<bool, Se
 
 /// Saves the settings. A file that [`load`] would set aside, such as one a
 /// newer program wrote since, is set aside first. Over a version 1 file, a
-/// copy of it is kept as `connectors.json.v1`, and a conversion that fails
-/// is tried once more; the save after that one deletes the copy.
+/// copy of it is kept as `connectors.json.v1`, unless an address in it holds
+/// a query, and a conversion that fails is tried once more; the save after
+/// that one deletes the copy.
 pub fn save(dir: &Path, secrets: &dyn Secrets, settings: &Settings) -> Result<(), SettingsError> {
     settings.validate()?;
     let key = match read_key(secrets)? {
@@ -460,23 +517,33 @@ pub fn save(dir: &Path, secrets: &dyn Secrets, settings: &Settings) -> Result<()
     let mut old = None;
     if let Some(bytes) = read_file(&path)? {
         if current(&key, &bytes).is_some_and(|s| s.validate().is_ok()) {
-            old = v1::read(&key, &bytes).is_some().then_some(bytes);
+            old = v1::read(&key, &bytes).map(|s| (bytes, s.connectors.iter().any(holds_query)));
         } else {
             set_aside(&path)?;
         }
     }
-    if let Some(old) = old {
-        // No copy, no conversion: the file stays as it was.
-        let convert = || {
-            crate::atomic::write_private(&copy, &old)?;
-            crate::atomic::write_private(&path, &out)
-        };
-        convert().or_else(|_| convert())?;
-    } else {
-        crate::atomic::write_private(&path, &out)?;
-        // The settings are saved: a copy that cannot be deleted now is
-        // deleted by a later save, not reported as a change that failed.
-        let _ = std::fs::remove_file(&copy);
+    match &old {
+        Some((old, false)) => {
+            // No copy, no conversion: the file stays as it was.
+            let convert = || {
+                crate::atomic::write_private(&copy, old)?;
+                crate::atomic::write_private(&path, &out)
+            };
+            convert().or_else(|_| convert())?;
+        }
+        _ => {
+            let write = || crate::atomic::write_private(&path, &out);
+            // A query is a secret: a conversion keeps no copy of it, and is
+            // tried twice all the same.
+            if old.is_some() {
+                write().or_else(|_| write())?;
+            } else {
+                write()?;
+            }
+            // The settings are saved: a copy that cannot be deleted now is
+            // deleted by a later save, not reported as a change that failed.
+            let _ = std::fs::remove_file(&copy);
+        }
     }
     Ok(())
 }
