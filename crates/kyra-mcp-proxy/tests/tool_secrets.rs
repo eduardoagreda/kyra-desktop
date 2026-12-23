@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[path = "support/accept.rs"]
+mod accept;
+
+use accept::accept_declared;
 use futures::future::BoxFuture;
 use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::host::*;
@@ -290,6 +294,8 @@ async fn a_list_is_not_stored_while_the_secrets_cannot_be_read() {
 async fn answered(secret: &str, arguments: serde_json::Value) -> String {
     let f = fixture(&[("db", secret)], |_, _| {});
     f.proxy.refresh_tools("db").await.unwrap();
+    // It had no list when the proxy started, so its read asks until accepted.
+    accept_declared(&f.proxy, "db").await;
     let arguments = arguments.as_object().unwrap().clone();
     let request = rmcp::model::CallToolRequestParams::new("db__read").with_arguments(arguments);
     match connect(&f.proxy).await.call_tool(request).await {

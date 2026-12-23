@@ -1,6 +1,8 @@
 //! A connector that waits for the person: nothing of it runs, connects, signs
 //! in or reaches a client until the person said yes to what they were shown.
 
+#[path = "support/accept.rs"]
+mod accept;
 #[path = "support/faulty.rs"]
 mod faulty;
 
@@ -21,6 +23,7 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use url::Url;
 
+use accept::accept_declared;
 use faulty::Faulty;
 
 const WAITING: &str = "db: it is waiting for the person to confirm it";
@@ -272,6 +275,9 @@ async fn confirming_lists_it_once() {
     assert_eq!(f.started(), 1);
     assert_eq!(f.proxy.state("db"), ConnectorState::Ready);
     assert!(!f.proxy.settings().get("db").unwrap().unconfirmed);
+    // Yes to running it is no yes to what its server says of a tool.
+    assert!(client_sees(&f.proxy).await.0.is_empty());
+    accept_declared(&f.proxy, "db").await;
     assert_eq!(client_sees(&f.proxy).await.0, ["db__read"]);
     assert_eq!(f.restart().state("db"), ConnectorState::Ready);
     let again = f.yes().await.unwrap_err();

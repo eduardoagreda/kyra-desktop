@@ -131,7 +131,8 @@ one at a time:
   Two things are refused: an address with a user name or password ("use a
   header"), and the variables that put other code into a program,
   `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and `LD_AUDIT`. The connector is
-  always stored read only with no marks, whatever it was handed in with.
+  always stored read only with no marks and nothing accepted, whatever it was
+  handed in with.
 - `Proxy::add_waiting(connector, secrets)`, `Proxy::review(name)` and
   `Proxy::confirm(name, fingerprint)`: see Connectors that wait.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
@@ -147,8 +148,8 @@ one at a time:
 - `Proxy::tools(name)` and `Proxy::decide(name, choices)`: see Deciding about
   tools.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
-- `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
-  again.
+- `Proxy::unmark(name, tool)` takes a read-only mark or acceptance off: the
+  tool asks again.
 - `Proxy::unpair(proof)` forgets a paired program, or one whose pairing
   could not be saved: its connections, open ones included, ask to pair
   again. Unpairing a program that is neither changes nothing.
@@ -230,8 +231,10 @@ A call reaches its connector's server only through the gate:
 2. One of the host's `extra` tools goes to `Extra::call`.
 3. A tool that is unknown, or that the connector's mode does not offer,
    answers "<name> is not available".
-4. A tool that reads (declared read only, or marked by the person, and never
-   declared destructive) runs.
+4. A tool that reads runs: one the person accepted as read only, still the
+   tool they accepted, and not declared destructive. That its server declares
+   it read only is a suggestion and never enough (see What runs without
+   asking).
 5. Any other tool waits for `Approver::tool`, which gets the client's name,
    the connector, the tool, a preview of the arguments, and whether the tool
    can be marked. The preview is pretty JSON cut at 600 characters, with every
@@ -240,16 +243,39 @@ A call reaches its connector's server only through the gate:
    short; one parameter's value of the query is masked on its own only when it
    has 8 characters or more. The answer:
    - `Allow` runs this call only.
-   - `AllowReadOnly` marks the tool as read only in the signed settings, then
-     runs it; later calls do not ask. A tool its server declares destructive
-     is never marked, so this answer runs it once, like `Allow`. A mark that
-     cannot be saved is not kept: the call runs, the next one asks again,
-     and the failure is among `Proxy::problems`.
+   - `AllowReadOnly` accepts the tool as it was shown as read only in the
+     signed settings, then runs it; later calls do not ask until it changes. A
+     tool its server declares destructive is never accepted, so this answer
+     runs it once, like `Allow`. One that cannot be saved is not kept: the
+     call runs, the next one asks again, and the failure is among
+     `Proxy::problems`.
    - `Refuse` answers "The person did not allow <connector>__<tool>."
    - `Unavailable` answers "Open {app_name} to approve this."
 
 Nothing is sent to a server before the person allows it, and only if the
-connector's mode still offers the tool once the person has answered.
+connector's mode still offers the tool once the person has answered, and the
+stored tool is still the one they were shown: one that changed meanwhile does
+not run.
+
+## What runs without asking
+
+Only what the person accepted, as it was when they accepted it. What is
+compared is the tool's description, input schema and annotations. A tool that
+changed in any of them asks again, and nothing expires with time.
+
+- A connector added now has nothing accepted. In read-only mode, the default,
+  it offers no tool until the person accepts some, so a host must bring a way
+  to decide: see Deciding about tools.
+- Read-only mode offers accepted tools. One that changed since stays offered
+  there, so that a call can ask about that tool alone, without touching the
+  connector's mode. A tool never accepted is hidden. In read-and-send mode
+  every tool is offered and anything not accepted asks.
+- A connector from before this record keeps what ran without asking: at the
+  first start its marked and declared read-only tools are accepted as stored
+  that day. With no list that can be used then, those of the next list stored
+  are offered and ask. A mark whose tool is in no list asks as well.
+- A record that cannot be saved is not lost: it is taken again at the next
+  start, and no new list is stored over the one it came from until it is.
 
 ## Secrets in results
 

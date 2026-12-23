@@ -1,6 +1,9 @@
 //! Managing connectors: what only the host app does, when the person asks.
 //! Every change is saved in the signed settings.
 
+#[path = "support/accept.rs"]
+mod accept;
+use accept::{accept, accept_declared};
 #[path = "support/faulty.rs"]
 mod faulty;
 
@@ -246,6 +249,7 @@ async fn adding_a_local_connector_stores_its_secrets_and_lists_it_once() {
     // The settings file holds no secret.
     let file = std::fs::read_to_string(f.dir.path().join("connectors.json")).unwrap();
     assert!(!file.contains("tok-1"));
+    accept_declared(&f.proxy, "db").await;
     let client = connect(&f.proxy, the_host()).await;
     assert_eq!(names(&client).await, ["db__read"]);
 }
@@ -513,6 +517,8 @@ async fn unmark_puts_the_approval_back() {
         .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
         .unwrap();
     f.proxy.refresh_tools("db").await.unwrap();
+    // Its mark had no list to be tied to: the person says it again.
+    accept(&f.proxy, "db", "query").await;
     let client = connect(&f.proxy, the_host()).await;
     assert_eq!(call(&client, "db__query").await.unwrap(), "query:{}");
     assert_eq!(approver.tool_asks(), 0, "a marked tool runs");
@@ -1183,6 +1189,8 @@ async fn an_existing_connector_the_new_rules_refuse_is_kept_and_not_used() {
         .put(&secret_key("loads", "FAKE_TOKEN"), "tok-1")
         .unwrap();
     assert_eq!(f.proxy.settings(), settings, "kept as it is");
+    // It had no list when the proxy started, so nothing of it is accepted.
+    accept_declared(&f.proxy, "good").await;
     let client = connect(&f.proxy, the_host()).await;
     assert_eq!(names(&client).await, ["good__read"]);
     let loads = "the variable LD_PRELOAD is not allowed: it puts other code into the program";
