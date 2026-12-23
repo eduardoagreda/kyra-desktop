@@ -10,6 +10,7 @@
 //! `call <pid>` to the `FAKE_STARTS` file. A `wait_for` argument naming a
 //! file makes that call wait until the file exists. `FAKE_STDERR` is printed to
 //! stderr at start (`\n` separates lines; `$FAKE_TOKEN` is replaced by its value).
+//! A `result` argument is the whole result a call answers.
 //! `FAKE_FAIL_ONCE` names a file: a start that finds no such file creates it
 //! and exits without speaking; later starts run normally.
 
@@ -95,6 +96,13 @@ impl ServerHandler for Fake {
             while !path.exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
+        }
+        // A `result` argument is answered as it is, so a test says what the
+        // server repeats.
+        if let Some(result) = request.arguments.as_ref().and_then(|a| a.get("result")) {
+            let result: CallToolResult = serde_json::from_value(result.clone())
+                .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+            return Ok(result.into());
         }
         let text = if request.name == "whoami" {
             std::env::var("FAKE_TOKEN").unwrap_or_default()

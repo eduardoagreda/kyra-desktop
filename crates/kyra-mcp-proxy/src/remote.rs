@@ -33,7 +33,7 @@ use url::Url;
 
 use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, SecretError, Secrets};
-use crate::preview::Masker;
+use crate::preview::{Masker, MIN_CHARS};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::{query_of, RemoteAuth};
 use crate::upstream::{Connect, Credentials, Session, Upstream};
@@ -94,10 +94,10 @@ pub(crate) fn full_address(
     Ok(full)
 }
 
-/// What of a query is secret: all of it, and each parameter's value, as
-/// written and as a server reads it.
+/// What of a query is secret: all of it, and each parameter's value of
+/// [`MIN_CHARS`] or more, as written and as a server reads it.
 fn query_values(query: &str) -> Vec<String> {
-    let mut values = vec![query.to_string()];
+    let mut values = Vec::new();
     for pair in query.split('&') {
         let (name, value) = match pair.split_once('=') {
             Some((_, value)) => (false, value),
@@ -109,7 +109,8 @@ fn query_values(query: &str) -> Vec<String> {
                 .map(|(k, v)| if name { k } else { v }.into_owned()),
         );
     }
-    values.retain(|v| !v.is_empty());
+    values.retain(|v| v.chars().count() >= MIN_CHARS);
+    values.push(query.to_string());
     values
 }
 
