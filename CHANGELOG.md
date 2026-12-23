@@ -21,6 +21,8 @@ since the version you last opened, once. A change of the last number alone shows
   can still pass.
 - In approvals, a short value after the `?` of an address is no longer masked on its own, so ordinary text is not
   covered up; the whole of what follows the `?` still is.
+- A secret a server repeats in the description of its tools is now shown to the agent as `••••` too, and is no longer
+  written to disk with the list of tools. A tool whose name holds a secret is left out and shown as a problem.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7

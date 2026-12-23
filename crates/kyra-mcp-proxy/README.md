@@ -203,6 +203,30 @@ What this does not stop:
   included, so images, audio, blob resources and `data:…;base64,` addresses
   are passed on as they are), split into pieces, or repeated only in part.
 
+## Secrets in tool listings
+
+A server's tool listing can repeat a secret too, so what a client is given of a
+tool (title, description, input and output schemas, annotations, `_meta`) has
+the connector's secrets masked as a result does, from 8 characters. A tool
+whose name holds one is left out, since a masked name could not be called, and
+`Proxy::problems` says so without showing the name.
+
+Masking happens before a list is stored, so the file under `tools/` holds no
+secret and listing reads none. The secrets are read before the server is asked
+and after; if they cannot be, the new list is not stored. A list stored by an
+earlier version is masked, with the secrets as they are now, the first time
+`Proxy::check_unverified_lists`, a client's listing or a call reads it, and
+stored back; no server is started for it. While its secrets cannot be read,
+that connector alone lists no tools and is told as a problem.
+`Proxy::problems` reads such a list without changing the file. A list a host
+stores itself with `Catalog::store` is treated the same way. An earlier version
+of this crate does not trust a masked list and asks the server again.
+
+Two things remain: a secret that changed since an earlier version stored the
+list (a renewed OAuth token) is not recognised in it until the tools are listed
+again (`Proxy::refresh_tools`), and a tool the person marked as read only
+before stays named in the settings.
+
 ## Local connectors
 
 A local connector is a program run as an MCP server over stdio, started on

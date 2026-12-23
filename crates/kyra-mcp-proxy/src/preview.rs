@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use rmcp::model::{CallToolResult, ErrorData, JsonObject};
+use rmcp::model::{CallToolResult, ErrorData, JsonObject, Tool};
 use serde_json::Value;
 
 /// What a secret's value is replaced with.
@@ -60,6 +60,26 @@ impl Masker {
         let mut json = serde_json::to_value(&result)?;
         if !self.protocol(&mut json) {
             return Ok(result);
+        }
+        serde_json::from_value(json)
+    }
+
+    /// `tool` with every secret masked in all it is described by, its name
+    /// included: a name with [`MASK`] in it is one no client may be given.
+    /// Fails when what is left is not a tool any more.
+    pub(crate) fn tool(&self, tool: &Tool) -> Result<Tool, serde_json::Error> {
+        let mut json = serde_json::to_value(tool)?;
+        // The keys of the tool and of its annotations are the protocol's;
+        // those of schemas and `_meta` are the server's and are masked too.
+        for (key, value) in json.as_object_mut().into_iter().flatten() {
+            match value {
+                Value::Object(annotations) if key == "annotations" => {
+                    for value in annotations.values_mut() {
+                        *value = self.value(value);
+                    }
+                }
+                _ => *value = self.value(value),
+            }
         }
         serde_json::from_value(json)
     }

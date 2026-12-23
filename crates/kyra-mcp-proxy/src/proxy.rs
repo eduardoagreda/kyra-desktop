@@ -21,7 +21,7 @@ use crate::host::{
     secret_key, ClientIdentity, Decision, Host, Proof, Remembered, Said, Secrets, ToolApproval,
 };
 use crate::local;
-use crate::preview::{preview, Masker, PREVIEW_CHARS};
+use crate::preview::{preview, Masker, MASK, PREVIEW_CHARS};
 use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
@@ -125,6 +125,10 @@ pub struct Proxy {
     tools_changed: watch::Sender<()>,
 }
 
+/// Why a connector's tools are held back while its secrets cannot be read:
+/// there is nothing to mask them with.
+const NOT_MASKED: &str = "its secrets could not be read, so its tools are not listed";
+
 /// A connector's shared connection, and the flag that, once set, keeps
 /// work it still runs from recording anything.
 struct Shared {
@@ -222,7 +226,7 @@ impl Proxy {
     /// as `(program name, reason)`. A stored list that does not verify is
     /// not one by itself: only a failure to ask its server again is.
     pub fn problems(&self) -> Vec<(String, String)> {
-        let mut problems = self.listing_from(Catalog::brief).problems;
+        let mut problems = self.listing_from(Catalog::brief, false).problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
         problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
         drop(unlisted);
@@ -346,7 +350,8 @@ impl Proxy {
             ));
         }
         let upstream = self.upstream(connector).ok_or_else(gone)?;
-        let answer = upstream.tools().await;
+        let found = self.connector(connector).map_err(|_| gone())?;
+        let answer = self.masked_tools(&found, &upstream).await;
         let tools = {
             let _managing = self.managing.lock().await;
             // Removing or replacing a connector drops its connection, so
@@ -398,7 +403,8 @@ impl Proxy {
         tokio::spawn(async move {
             // Reading the lists and the secrets may take its time.
             let reader = Arc::clone(&proxy);
-            let read = tokio::task::spawn_blocking(move || reader.listing_from(Catalog::brief));
+            let read =
+                tokio::task::spawn_blocking(move || reader.listing_from(Catalog::brief, true));
             let Ok(listing) = read.await else {
                 return;
             };
@@ -623,15 +629,64 @@ impl Proxy {
         Ok(())
     }
 
+    /// The server's tools with the connector's secrets masked, as they are
+    /// stored. The secrets are read before the server is asked and after, as
+    /// for a call's result.
+    async fn masked_tools(
+        &self,
+        connector: &Connector,
+        upstream: &Upstream,
+    ) -> Result<Vec<Tool>, ErrorData> {
+        let before = self.answer_secrets(connector).await;
+        let tools = upstream.tools().await?;
+        let error =
+            |why: &str| ErrorData::internal_error(format!("{}: {why}", connector.name), None);
+        let after = self.answer_secrets(connector).await;
+        let (Ok(mut secrets), Ok(after)) = (before, after) else {
+            return Err(error(
+                "its secrets could not be read, so its tools were not stored",
+            ));
+        };
+        secrets.extend(after);
+        mask_tools(&secrets, &tools).map_err(|_| error("its tool list could not be masked"))
+    }
+
+    /// The stored tools of `connector` as a client may be given them. A list
+    /// not yet masked is masked with the secrets, read here, and stored back
+    /// when `keep` says so; a secret that cannot be read is an error.
+    fn stored_tools(
+        &self,
+        connector: &Connector,
+        load: fn(&Catalog, &str) -> Result<Vec<Tool>, String>,
+        keep: bool,
+    ) -> Result<Vec<Tool>, String> {
+        let name = &connector.name;
+        if !self.catalog.unmasked(name) {
+            return load(&self.catalog, name);
+        }
+        // The file as it was, so a newer one is never written over.
+        let was = self.catalog.file(name).ok().flatten();
+        let tools = self.catalog.load(name)?;
+        let secrets = values_to_mask(self.host.secrets.as_ref(), connector)
+            .map_err(|_| NOT_MASKED.to_string())?;
+        let masked = mask_tools(&secrets, &tools)
+            .map_err(|_| "its tool list could not be masked".to_string())?;
+        if let Some(was) = was.filter(|_| keep) {
+            // One that cannot be stored is masked again the next time.
+            let _ = self.catalog.mask_over(name, &was, &masked);
+        }
+        Ok(masked)
+    }
+
     /// Lists a connector's tools once, just after it was added. A listing
     /// that fails is among [`Proxy::problems`]. What it found is kept only
     /// if the connector is still the one added, checked while nothing can
     /// remove it.
     async fn list_once(&self, name: &str, kind: &Kind) {
-        let Some(upstream) = self.upstream(name) else {
+        let (Some(upstream), Ok(found)) = (self.upstream(name), self.connector(name)) else {
             return;
         };
-        let tools = upstream.tools().await;
+        let tools = self.masked_tools(&found, &upstream).await;
         let _managing = self.managing.lock().await;
         if self.locked().get(name).map(|c| &c.kind) != Some(kind) {
             return;
@@ -797,47 +852,21 @@ impl Proxy {
         Masker::new(&said).error(error)
     }
 
-    /// The values of `connector`'s secrets to mask in what its server
-    /// answers: [`Proxy::secret_values`], and what of a header's value is
-    /// secret on its own.
+    /// [`values_to_mask`], read on a blocking thread: a store such as a
+    /// keychain may take its time.
     async fn answer_secrets(&self, connector: &Connector) -> Result<Vec<String>, String> {
-        let mut values = self.secret_values(connector).await?;
-        if let Kind::Remote {
-            auth: RemoteAuth::Header { .. },
-            ..
-        } = &connector.kind
-        {
-            // The header's value is the first of them, when it is set.
-            let credentials = values.first().map(|v| remote::header_credentials(v));
-            values.extend(credentials.unwrap_or_default());
-        }
-        Ok(values)
+        let (secrets, connector) = (Arc::clone(&self.host.secrets), connector.clone());
+        tokio::task::spawn_blocking(move || values_to_mask(secrets.as_ref(), &connector))
+            .await
+            .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
     }
 
-    /// The values of `connector`'s secrets, for masking an approval's
-    /// preview and a tool's answer, read on a blocking thread: a store such as a keychain may
-    /// take its time. The error names what failed, never a value.
+    /// [`stored_values`], read on a blocking thread.
     async fn secret_values(&self, connector: &Connector) -> Result<Vec<String>, String> {
         let (secrets, connector) = (Arc::clone(&self.host.secrets), connector.clone());
-        tokio::task::spawn_blocking(move || {
-            let secrets = secrets.as_ref();
-            match &connector.kind {
-                Kind::Local { env, .. } => local::secret_values(&connector.name, env, secrets),
-                Kind::Remote { url, auth } => remote::secret_values(secrets, &connector.name, auth)
-                    .and_then(|mut values| {
-                        values.extend(remote::query_secret_values(
-                            secrets,
-                            &connector.name,
-                            url,
-                            connector.query_secret,
-                        )?);
-                        Ok(values)
-                    })
-                    .map_err(|e| format!("the secret store failed: {e}")),
-            }
-        })
-        .await
-        .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
+        tokio::task::spawn_blocking(move || stored_values(secrets.as_ref(), &connector))
+            .await
+            .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
     }
 
     /// The one way to change the settings: `edit` changes a copy, which is
@@ -1040,11 +1069,16 @@ impl Proxy {
     /// The host's tools unprefixed, then each connector's stored tools that
     /// its mode offers, qualified, in settings order.
     fn listing(&self) -> Listing {
-        self.listing_from(Catalog::load)
+        self.listing_from(Catalog::load, true)
     }
 
-    /// The listing, with each connector's stored tools read by `load`.
-    fn listing_from(&self, load: fn(&Catalog, &str) -> Result<Vec<Tool>, String>) -> Listing {
+    /// The listing, with each connector's stored tools read by `load`; `keep`
+    /// says whether a list masked on the way is stored back.
+    fn listing_from(
+        &self,
+        load: fn(&Catalog, &str) -> Result<Vec<Tool>, String>,
+        keep: bool,
+    ) -> Listing {
         let mut tools = self
             .host
             .extra
@@ -1054,13 +1088,15 @@ impl Proxy {
         let mut problems = Vec::new();
         let mut untrusted = Vec::new();
         // Copy what is needed out of the lock: the files are read without it.
-        let connectors: Vec<_> = self
-            .locked()
-            .connectors
-            .iter()
-            .map(|c| (c.name.clone(), c.mode, c.marks.clone(), c.kind.clone()))
-            .collect();
-        for (name, mode, marks, kind) in &connectors {
+        let connectors = self.locked().connectors.clone();
+        for connector in &connectors {
+            let Connector {
+                name,
+                kind,
+                mode,
+                marks,
+                ..
+            } = connector;
             if let Some(why) = self.refusal(name) {
                 problems.push((name.clone(), why));
                 continue;
@@ -1075,7 +1111,7 @@ impl Proxy {
                     }
                 }
             }
-            let stored = match load(&self.catalog, name) {
+            let stored = match self.stored_tools(connector, load, keep) {
                 Ok(stored) => stored,
                 Err(why) => {
                     // Said only once its server was asked and failed.
@@ -1089,6 +1125,11 @@ impl Proxy {
             };
             for mut tool in stored {
                 let original = tool.name.to_string();
+                if original.contains(MASK) {
+                    let why = "a tool was left out: its name holds a secret";
+                    problems.push((name.clone(), why.to_string()));
+                    continue;
+                }
                 let Some(full) = listed_name(name, &tool, *mode, marks, self.host.name_limit)
                 else {
                     // A tool the mode does not offer is left out quietly.
@@ -1120,6 +1161,47 @@ impl Proxy {
             untrusted,
         }
     }
+}
+
+/// The values of `connector`'s secrets, for masking an approval's preview.
+/// The error names what failed, never a value.
+fn stored_values(secrets: &dyn Secrets, connector: &Connector) -> Result<Vec<String>, String> {
+    match &connector.kind {
+        Kind::Local { env, .. } => local::secret_values(&connector.name, env, secrets),
+        Kind::Remote { url, auth } => remote::secret_values(secrets, &connector.name, auth)
+            .and_then(|mut values| {
+                values.extend(remote::query_secret_values(
+                    secrets,
+                    &connector.name,
+                    url,
+                    connector.query_secret,
+                )?);
+                Ok(values)
+            })
+            .map_err(|e| format!("the secret store failed: {e}")),
+    }
+}
+
+/// The values to mask in what `connector`'s server says: [`stored_values`],
+/// and what of a header's value is secret on its own.
+fn values_to_mask(secrets: &dyn Secrets, connector: &Connector) -> Result<Vec<String>, String> {
+    let mut values = stored_values(secrets, connector)?;
+    if let Kind::Remote {
+        auth: RemoteAuth::Header { .. },
+        ..
+    } = &connector.kind
+    {
+        // The header's value is the first of them, when it is set.
+        let credentials = values.first().map(|v| remote::header_credentials(v));
+        values.extend(credentials.unwrap_or_default());
+    }
+    Ok(values)
+}
+
+/// `tools` with `secrets` masked as they are in a result.
+fn mask_tools(secrets: &[String], tools: &[Tool]) -> Result<Vec<Tool>, serde_json::Error> {
+    let masker = Masker::for_results(secrets);
+    tools.iter().map(|tool| masker.tool(tool)).collect()
 }
 
 /// Moves the query of each address that holds one to the secrets: the secret
@@ -1497,9 +1579,22 @@ impl ProxyClient {
                 }
             }
         }
-        let stored = proxy
-            .catalog
-            .stored(connector)
+        // A list not yet masked is masked first, which reads the secrets.
+        let stored = if proxy.catalog.unmasked(connector) {
+            let (reader, of) = (Arc::clone(proxy), found.clone());
+            tokio::task::spawn_blocking(move || reader.stored_tools(&of, Catalog::load, true))
+                .await
+                .unwrap_or_else(|_| Err(NOT_MASKED.to_string()))
+        } else {
+            proxy.catalog.load(connector)
+        };
+        if stored.as_ref().is_err_and(|why| why == NOT_MASKED) {
+            let why =
+                format!("{connector}: its secrets could not be read, so the call was not made");
+            return Err(ErrorData::internal_error(why, None));
+        }
+        let stored = stored
+            .unwrap_or_default()
             .into_iter()
             .find(|t| t.name == tool);
         // Only what the listing offers right now may run; the server is not

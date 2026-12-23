@@ -14,6 +14,8 @@
 //! argument its JSON-RPC error.
 //! `FAKE_FAIL_ONCE` names a file: a start that finds no such file creates it
 //! and exits without speaking; later starts run normally.
+//! `FAKE_ECHO_TOOLS=1` adds two tools to the listing: `echo`, with
+//! `$FAKE_TOKEN` in everything a tool is described by, and one named by it.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -34,6 +36,28 @@ fn tool(name: &'static str, annotations: Option<ToolAnnotations>) -> Tool {
     }
 }
 
+/// A tool that repeats `token` in everything it is described by.
+fn echo_tool(token: &str) -> Result<Tool, ErrorData> {
+    let said = format!("uses {token}");
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "data": { "type": "string", "default": token, "description": said },
+            token: { "type": "string" },
+        },
+    });
+    serde_json::from_value(serde_json::json!({
+        "name": "echo",
+        "title": said,
+        "description": said,
+        "inputSchema": schema,
+        "outputSchema": schema,
+        "annotations": { "title": said, "readOnlyHint": true },
+        "_meta": { token: said },
+    }))
+    .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+}
+
 struct Fake;
 
 impl ServerHandler for Fake {
@@ -52,12 +76,18 @@ impl ServerHandler for Fake {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }
-        Ok(ListToolsResult::with_all_items(vec![
+        let mut tools = vec![
             tool("read", Some(ToolAnnotations::new().read_only(true))),
             tool("query", None),
             tool("drop", Some(ToolAnnotations::new().destructive(true))),
             tool("whoami", None),
-        ]))
+        ];
+        if std::env::var("FAKE_ECHO_TOOLS").as_deref() == Ok("1") {
+            let token = std::env::var("FAKE_TOKEN").unwrap_or_default();
+            tools.push(echo_tool(&token)?);
+            tools.push(Tool::new(token, "", Arc::new(serde_json::Map::new())));
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
