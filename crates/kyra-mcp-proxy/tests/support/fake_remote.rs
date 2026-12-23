@@ -412,6 +412,12 @@ impl ServerHandler for Fake {
             .lock()
             .unwrap()
             .push(request.name.to_string());
+        // A `result` argument is answered as it is, so a test says what the
+        // server repeats.
+        if let Some(result) = request.arguments.as_ref().and_then(|a| a.get("result")) {
+            let result: CallToolResult = serde_json::from_value(result.clone()).unwrap();
+            return Ok(result.into());
+        }
         let id = request
             .arguments
             .as_ref()

@@ -1,8 +1,9 @@
-//! What an approval shows of a call's arguments.
+//! Masking secrets: in what an approval shows of a call's arguments, and in
+//! what a tool answers.
 
 use std::ops::Range;
 
-use rmcp::model::JsonObject;
+use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::Value;
 
 /// What a secret's value is replaced with.
@@ -11,10 +12,15 @@ pub const MASK: &str = "••••";
 /// How many characters of the arguments an approval shows.
 pub const PREVIEW_CHARS: usize = 600;
 
-/// Replaces secrets with [`MASK`]: the approval preview and a local
-/// server's error output both mask through it. Every secret is masked
+/// The fewest characters of a secret that is masked in a tool's result, and
+/// of a single value of an address's query that is masked anywhere: a shorter
+/// one would mask ordinary text.
+pub(crate) const MIN_CHARS: usize = 8;
+
+/// Replaces secrets with [`MASK`]: the approval preview, a tool's result and
+/// a server's errors all mask through it. Every secret it is given is masked
 /// wherever it occurs, however short: a short one may mask more than it
-/// needs to, never less.
+/// needs to, never less. Which short ones it is given is the caller's choice.
 pub(crate) struct Masker {
     /// Where occurrences overlap, all of them become one mask, so one
     /// secret holding another is masked whole.
@@ -25,6 +31,64 @@ impl Masker {
     pub(crate) fn new(secrets: &[String]) -> Self {
         let secrets = secrets.iter().filter(|s| !s.is_empty()).cloned().collect();
         Self { secrets }
+    }
+
+    /// For a tool's result: the secrets of [`MIN_CHARS`] or more.
+    pub(crate) fn for_results(secrets: &[String]) -> Self {
+        let mut masker = Self::new(secrets);
+        masker.secrets.retain(|s| s.chars().count() >= MIN_CHARS);
+        masker
+    }
+
+    /// `result` with every secret masked; the very same one when it holds
+    /// none. Fails when what is left is not a result any more.
+    pub(crate) fn result(
+        &self,
+        result: CallToolResult,
+    ) -> Result<CallToolResult, serde_json::Error> {
+        if self.secrets.is_empty() {
+            return Ok(result);
+        }
+        // Walked as JSON, so no field a result has or gains is passed over.
+        let mut json = serde_json::to_value(&result)?;
+        if !self.protocol(&mut json) {
+            return Ok(result);
+        }
+        serde_json::from_value(json)
+    }
+
+    /// Masks the strings of a result's own structure, leaving its keys, its
+    /// fixed words and its base64. Returns whether anything changed.
+    fn protocol(&self, value: &mut Value) -> bool {
+        match value {
+            Value::String(s) if !(s.starts_with("data:") && s.contains(";base64,")) => {
+                let hits = self.hits(s);
+                if !hits.is_empty() {
+                    *s = masked(s, &hits);
+                }
+                !hits.is_empty()
+            }
+            Value::Array(items) => items
+                .iter_mut()
+                .fold(false, |changed, item| self.protocol(item) | changed),
+            Value::Object(object) => object.iter_mut().fold(false, |changed, (key, value)| {
+                changed
+                    | match key.as_str() {
+                        // Words of the protocol, and base64: a mask inside
+                        // would break them.
+                        "type" | "resultType" | "audience" | "data" | "blob" => false,
+                        // The server's own: keys and every value.
+                        "structuredContent" | "_meta" => {
+                            let masked = self.value(value);
+                            let differs = masked != *value;
+                            *value = masked;
+                            differs
+                        }
+                        _ => self.protocol(value),
+                    }
+            }),
+            _ => false,
+        }
     }
 
     /// The longest secret, in bytes.

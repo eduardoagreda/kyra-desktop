@@ -158,8 +158,9 @@ A call reaches its connector's server only through the gate:
    the connector, the tool, a preview of the arguments, and whether the tool
    can be marked. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens, an address's query and each of its parameters' values) shown as
-   `••••` wherever it occurs, however short. The answer:
+   tokens, an address's query) shown as `••••` wherever it occurs, however
+   short; one parameter's value of the query is masked on its own only when it
+   has 8 characters or more. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` marks the tool as read only in the signed settings, then
      runs it; later calls do not ask. A tool its server declares destructive
@@ -171,6 +172,34 @@ A call reaches its connector's server only through the gate:
 
 Nothing is sent to a server before the person allows it, and only if the
 connector's mode still offers the tool once the person has answered.
+
+## Secrets in results
+
+Before a connector's result reaches the client, every secret of that connector
+that has 8 characters or more is replaced by `••••`: a secret variable, a
+header's value, an OAuth access or refresh token (the one before and the one
+after a refresh made during the call), the whole query of its address and each
+of its parameters' values, as written and as a server reads it. This covers
+results that are errors too, and every text in them: text content, embedded
+text resources, the name, title, description and address of a resource link,
+structured content and `_meta`, keys included. A result with nothing to mask is
+passed on unchanged. The host's own `extra` tools are not a connector and are
+not touched.
+
+If the secrets cannot be read before the call, it is not made. If they cannot
+be read after it, the tool has run but its result is withheld, and the error
+says so.
+
+What this does not stop:
+
+- A secret shorter than 8 characters can pass.
+- A server that disguises a secret is not stopped: encoded in any way (base64
+  included, so images, audio, blob resources and `data:…;base64,` addresses
+  are passed on as they are),
+  split into pieces, or repeated only in part (the token of a header value
+  stored as `Bearer <token>`, say).
+- A JSON-RPC error in place of a result is not a result: of it, only the
+  address's query is masked.
 
 ## Local connectors
 
@@ -226,7 +255,7 @@ contacting the server, and `Proxy::sign_out` forgets the credentials.
 The query of an address is kept as the secret `connector/<name>/query`, not in
 the stored address, and put back when connecting and signing in. Without it the
 connector is a problem and nothing connects. A server's own error has the
-query and its parameters' values masked. A part of the path that is a key is
+query and each of its parameters' values of 8 characters or more masked. A part of the path that is a key is
 not recognised and stays in the settings in plain text. Signing in with OAuth
 uses the whole address, so the query reaches the server's sign-in as part of
 the resource it names.

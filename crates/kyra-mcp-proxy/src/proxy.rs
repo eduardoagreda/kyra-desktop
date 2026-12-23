@@ -19,7 +19,7 @@ use crate::catalog::{self, Catalog};
 use crate::gate::{can_mark, listed_name, offered, qualified, reads, split, Mode};
 use crate::host::{secret_key, ClientIdentity, Decision, Host, Proof, Secrets, ToolApproval};
 use crate::local;
-use crate::preview::{preview, PREVIEW_CHARS};
+use crate::preview::{preview, Masker, PREVIEW_CHARS};
 use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
@@ -783,7 +783,7 @@ impl Proxy {
     }
 
     /// The values of `connector`'s secrets, for masking an approval's
-    /// preview, read on a blocking thread: a store such as a keychain may
+    /// preview and a tool's result, read on a blocking thread: a store such as a keychain may
     /// take its time. The error names what failed, never a value.
     async fn secret_values(&self, connector: &Connector) -> Result<Vec<String>, String> {
         let (secrets, connector) = (Arc::clone(&self.host.secrets), connector.clone());
@@ -1490,9 +1490,34 @@ impl ServerHandler for ProxyClient {
             };
             retry = marked || reads(&stored, &marks);
         }
+        let found = proxy.connector(connector).map_err(|_| not_available())?;
+        // What the server answers is masked, so its secrets are read before
+        // anything runs, and again after: a token refreshed meanwhile is
+        // masked as the old and as the new one. The store's own error may
+        // repeat a secret, so it is not passed on.
+        let unread = |then: &str| {
+            let why = format!("{connector}: its secrets could not be read{then}");
+            ErrorData::internal_error(why, None)
+        };
+        let mut secrets = proxy
+            .secret_values(&found)
+            .await
+            .map_err(|_| unread(", so the call was not made"))?;
         let upstream = proxy.upstream(connector).ok_or_else(not_available)?;
         request.name = tool.to_string().into();
-        Ok(upstream.call(request, retry).await?.into())
+        let result = upstream.call(request, retry).await?;
+        let withheld = ": the call ran, but its answer is withheld";
+        secrets.extend(
+            proxy
+                .secret_values(&found)
+                .await
+                .map_err(|_| unread(withheld))?,
+        );
+        let result = Masker::for_results(&secrets).result(result).map_err(|_| {
+            let why = format!("{connector}: its answer could not be masked{withheld}");
+            ErrorData::internal_error(why, None)
+        })?;
+        Ok(result.into())
     }
 }
 
