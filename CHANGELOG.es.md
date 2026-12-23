@@ -26,6 +26,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Un secreto que un servidor repite en la descripción de sus herramientas ahora también llega al agente como `••••`, y
   ya no se escribe en disco con la lista de herramientas. Una herramienta cuyo nombre contiene un secreto se deja fuera
   y se muestra como problema.
+- Quitar un conector mientras iniciaba sesión podía dejarle esa sesión al siguiente conector con el mismo nombre.
+  Ahora termina con un error y no se guarda nada.
 - Un conector traído desde otro lugar ahora puede esperar por ti: nada de él se ejecuta, se conecta ni llega a un agente
   hasta que veas lo que ejecutaría y digas que sí, y el sí no vale si el conector cambió mientras tanto.
 - Un conector agregado al proxy empieza siempre como de solo lectura, venga como venga.
