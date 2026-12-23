@@ -129,6 +129,7 @@ impl From<Connector> for settings::Connector {
             query_secret: false,
             unconfirmed: false,
             accepted: None,
+            pending: false,
         }
     }
 }

@@ -148,10 +148,14 @@ impl Catalog {
     /// changed. One stored before fingerprints has none.
     pub fn fingerprints(&self, connector: &str) -> Result<BTreeMap<String, String>, String> {
         let tools: Vec<Brief> = self.parse(connector)?;
-        Ok(tools
-            .into_iter()
-            .filter_map(|brief| Some((brief.name, brief.fingerprint?)))
-            .collect())
+        let mut told = BTreeMap::new();
+        for brief in tools {
+            // Of two tools with one name the first is the one offered.
+            if let Some(fingerprint) = brief.fingerprint {
+                told.entry(brief.name).or_insert(fingerprint);
+            }
+        }
+        Ok(told)
     }
 
     fn parse<T: DeserializeOwned>(&self, connector: &str) -> Result<Vec<T>, String> {
@@ -293,10 +297,13 @@ impl Catalog {
         replace(&self.kept_path(connector), &json)
     }
 
-    /// The kept version of `connector`'s tool that `fingerprint` stands for.
-    /// It needs no signature: one changed on disk stands for another.
-    pub(crate) fn kept(&self, connector: &str, fingerprint: &str) -> Option<Tool> {
-        let version = self.versions(connector).remove(fingerprint)?;
+    /// The kept version of `connector`'s tool `name` that `fingerprint`
+    /// stands for. It needs no signature: one changed on disk stands for
+    /// another. Tools that differ only in name share one, so the name is the
+    /// one asked for.
+    pub(crate) fn kept(&self, connector: &str, name: &str, fingerprint: &str) -> Option<Tool> {
+        let mut version = self.versions(connector).remove(fingerprint)?;
+        version.name = name.to_string().into();
         (gate::fingerprint(&version) == fingerprint).then_some(version)
     }
 
@@ -416,6 +423,17 @@ mod tests {
             .unwrap();
         assert_eq!(catalog.fingerprints("db").unwrap(), carried);
         assert_eq!(catalog.load("db").unwrap(), [read]);
+    }
+
+    #[test]
+    fn of_two_tools_with_one_name_the_first_ones_fingerprint_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = catalog(dir.path());
+        let first = Tool::new("a", "first", Arc::new(serde_json::Map::new()));
+        let second = Tool::new("a", "second", Arc::new(serde_json::Map::new()));
+        catalog.store("db", &[first.clone(), second]).unwrap();
+        let told = catalog.fingerprints("db").unwrap();
+        assert_eq!(told["a"], crate::gate::fingerprint(&first));
     }
 
     #[test]

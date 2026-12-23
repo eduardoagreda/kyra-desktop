@@ -758,6 +758,7 @@ impl Proxy {
         connector.mode = Mode::ReadOnly;
         connector.marks.clear();
         connector.accepted = Some(BTreeMap::new());
+        connector.pending = false;
         connector.unconfirmed = waiting;
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
@@ -902,6 +903,7 @@ impl Proxy {
             // Nothing was decided about a connector that never ran.
             c.marks.clear();
             c.accepted = Some(BTreeMap::new());
+            c.pending = false;
             std::mem::replace(&mut c.unconfirmed, false)
         })
         .await?;
@@ -952,7 +954,14 @@ impl Proxy {
         if life.over() {
             return;
         }
-        if let Err(e) = tools.and_then(|tools| upstream.store(&tools)) {
+        let stored = match tools {
+            Ok(tools) => match self.settle_baseline(name, &tools).await {
+                Ok(()) => upstream.store(&tools),
+                Err(why) => Err(ErrorData::internal_error(why, None)),
+            },
+            Err(e) => Err(e),
+        };
+        if let Err(e) = stored {
             self.unlisted
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -996,7 +1005,13 @@ impl Proxy {
     }
 
     /// Takes the person's read-only mark off a tool: its calls ask again.
+    ///
+    /// One that waits for the person has nothing to take off and says it
+    /// waits.
     pub async fn unmark(&self, name: &str, tool: &str) -> Result<(), ProxyError> {
+        if self.waits(name) {
+            return Err(ProxyError::Connector(format!("{name}: {WAITING}")));
+        }
         self.change_connector(name, |c| take_off(c, tool)).await
     }
 
@@ -1046,9 +1061,6 @@ impl Proxy {
         if taken.is_empty() {
             return Ok(());
         }
-        self.settle_baseline(connector, &tools)
-            .await
-            .map_err(refused)?;
         let found = self.connector(connector)?;
         let kept: Vec<_> = taken
             .iter()
@@ -1058,7 +1070,9 @@ impl Proxy {
             .keep(connector, found.accepted.as_ref(), &kept)
             .map_err(|e| refused(format!("what was accepted could not be kept: {e}")))?;
         self.change_connector(connector, |c| {
-            let before = (c.marks.clone(), c.accepted.clone());
+            let before = (c.marks.clone(), c.accepted.clone(), c.pending);
+            // What the person decided from a list is all there is to it.
+            c.pending = false;
             for (choice, tool) in taken {
                 if choice.reads {
                     let declared = declared_read_only(tool);
@@ -1067,7 +1081,7 @@ impl Proxy {
                     take_off(c, &choice.tool);
                 }
             }
-            before != (c.marks.clone(), c.accepted.clone())
+            before != (c.marks.clone(), c.accepted.clone(), c.pending)
         })
         .await
     }
@@ -1304,8 +1318,6 @@ impl Proxy {
     /// read only as it was shown, `fingerprint` standing for that.
     async fn mark(&self, connector: &str, tool: &Tool, fingerprint: &str) -> Result<(), String> {
         let _managing = self.managing.lock().await;
-        self.settle_baseline(connector, std::slice::from_ref(tool))
-            .await?;
         let declared = declared_read_only(tool);
         let accepted = self.connector(connector).ok().and_then(|c| c.accepted);
         self.catalog
@@ -1321,32 +1333,26 @@ impl Proxy {
         .await
     }
 
-    /// Records `connector`'s baseline, if it has none, before `coming` takes
-    /// the place of the list it is taken from, and saves one not saved yet.
-    /// With no usable list, what of `coming` would have run without asking is
-    /// accepted as no tool in particular, so it asks. The caller holds
-    /// `managing`.
+    /// Before `coming`, a list the proxy is about to store, takes its place:
+    /// saves a baseline that is not saved yet, and records what of it would
+    /// have run without asking as accepted as no tool in particular, so it
+    /// asks, for a connector that had no list to take one from. The caller
+    /// holds `managing`.
     async fn settle_baseline(&self, connector: &str, coming: &[Tool]) -> Result<(), String> {
         let Ok(found) = self.connector(connector) else {
             return Ok(());
         };
-        let taken = match found.accepted {
-            Some(_) if !self.unsaved.load(Ordering::SeqCst) => return Ok(()),
-            Some(_) => None,
-            None => {
-                let (catalog, secrets) = (self.catalog.clone(), Arc::clone(&self.host.secrets));
-                let of = found.clone();
-                let stored = tokio::task::spawn_blocking(move || {
-                    stored_baseline(&catalog, secrets.as_ref(), &of)
-                })
-                .await
-                .map_err(|_| "reading the stored list stopped".to_string())?;
-                Some(stored.unwrap_or_else(|| baseline(&found, coming, |_| String::new())))
-            }
-        };
+        if !found.pending && !self.unsaved.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.change(|settings| {
-            if let Some(c) = settings.get_mut(connector) {
-                c.accepted = taken.or_else(|| c.accepted.take());
+            if let Some(c) = settings.get_mut(connector).filter(|c| c.pending) {
+                let asking = baseline(c, coming, |_| String::new());
+                let accepted = c.accepted.get_or_insert_with(BTreeMap::new);
+                for (tool, stands) in asking {
+                    accepted.entry(tool).or_insert(stands);
+                }
+                c.pending = false;
             }
             Ok(true)
         })
@@ -1626,7 +1632,7 @@ fn standing(catalog: &Catalog, connector: &Connector, tool: &Tool, fingerprint: 
     match accepted {
         Some(was) if was == fingerprint && !destructive => Standing::Accepted,
         Some(was) => {
-            let change = catalog.kept(&connector.name, was).map(|before| {
+            let change = catalog.kept(&connector.name, name, was).map(|before| {
                 Box::new(ToolChange {
                     before,
                     after: version(tool),
@@ -1796,25 +1802,31 @@ fn stored_baseline(
 }
 
 /// Gives every connector from before its baseline, as its list is stored now,
-/// and saves them. A version 1 file is left for the first change to convert.
-/// Whether a baseline is in use that the file does not hold.
+/// or marks it as pending one, and saves them. A version 1 file with nothing
+/// pending is left for the first change to convert. Whether a baseline is in
+/// use that the file does not hold.
 fn take_baselines(host: &Host, catalog: &Catalog, settings: &mut Settings) -> bool {
     let secrets = host.secrets.as_ref();
     let mut taken = false;
+    let mut pending = false;
     for c in settings.connectors.iter_mut() {
         if c.accepted.is_some() {
             continue;
         }
         // One that waits never ran: nothing of it was ever accepted.
-        c.accepted = if c.unconfirmed {
+        let stored = if c.unconfirmed {
             Some(BTreeMap::new())
         } else {
             stored_baseline(catalog, secrets, c)
         };
-        taken |= c.accepted.is_some();
+        // With no list to take it from, nothing of a later one is accepted.
+        c.pending = stored.is_none();
+        pending |= c.pending;
+        c.accepted = Some(stored.unwrap_or_default());
+        taken = true;
     }
     let saved = || {
-        matches!(settings::is_version_1(&host.dir, secrets), Ok(false))
+        (pending || matches!(settings::is_version_1(&host.dir, secrets), Ok(false)))
             && settings::save(&host.dir, secrets, settings).is_ok()
     };
     taken && !saved()
@@ -2552,9 +2564,10 @@ mod tests {
         }
         let old = include_bytes!("../tests/fixtures/settings-v1.json");
         std::fs::write(dir.path().join("connectors.json"), old).unwrap();
-        // A stored list each for a connector of the file and for `new`.
+        // A stored list for every connector of the file, so none is pending a
+        // baseline and the start leaves the file as it is, and one for `new`.
         let catalog = Catalog::open(dir.path(), secrets.as_ref());
-        for name in ["files", "new"] {
+        for name in ["open", "keyed", "oauth", "dynamic", "files", "new"] {
             let tool = Tool::new("list", "", Arc::new(serde_json::Map::new()));
             catalog.store(name, &[tool]).unwrap();
         }

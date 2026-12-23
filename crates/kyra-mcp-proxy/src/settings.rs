@@ -119,6 +119,11 @@ pub struct Connector {
     /// set, so a file without one is as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<BTreeMap<String, String>>,
+    /// It had no usable list when the record was first taken: nothing of a
+    /// later one is accepted, and the next one the proxy stores has its
+    /// declared read-only tools asked about. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 impl Connector {
@@ -132,6 +137,7 @@ impl Connector {
             query_secret: false,
             unconfirmed: false,
             accepted: None,
+            pending: false,
         }
     }
 }
