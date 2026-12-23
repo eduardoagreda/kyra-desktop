@@ -40,6 +40,8 @@ since the version you last opened, once. A change of the last number alone shows
   starts with no connectors.
 - A server that says its tools changed is listed again, at most once a minute, and so is one that a call starts.
   A server that is stopped is not started for it. If the listing fails, its accepted tools ask until one succeeds.
+- Every failure the proxy tells of now also has a kind, so a program that uses it can say it in its own words without
+  reading the text.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7

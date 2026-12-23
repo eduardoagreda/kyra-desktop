@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::catalog::Catalog;
+use crate::kind::{Kinded, ProblemKind};
 use crate::proxy::ProxyOptions;
 
 /// How long a stopping server gets to exit before it is killed.
@@ -23,8 +24,11 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 pub(crate) trait Connect: Send + Sync + 'static {
     /// Opens a new session with the server. Errors already name the connector.
     /// `listener` hears what the server says on the session.
-    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>>;
+    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, Refusal>>;
 }
+
+/// Why a request or a session failed, and its kind.
+pub(crate) type Refusal = Kinded<ErrorData>;
 
 /// The client's side of a session: marks that the server said its tools
 /// changed.
@@ -40,7 +44,7 @@ impl ClientHandler for Listener {
 pub(crate) trait Credentials: Send + Sync {
     /// The server refused these credentials: drops them if they are still
     /// the stored ones, and says what the call answers.
-    fn forget_refused(&self) -> BoxFuture<'_, ErrorData>;
+    fn forget_refused(&self) -> BoxFuture<'_, Refusal>;
 
     /// A server's own error, without what of these credentials it repeats.
     fn masked(&self, error: ErrorData) -> ErrorData {
@@ -90,7 +94,7 @@ struct State {
     running: Option<Arc<Running>>,
     next_generation: u64,
     /// The last failed start and the number of the attempt it ended.
-    last_failure: Option<(u64, ErrorData)>,
+    last_failure: Option<(u64, Refusal)>,
 }
 
 struct Activity {
@@ -142,8 +146,10 @@ impl Drop for InUse {
 enum Failure {
     /// The server went away during the attempt.
     Died,
+    /// No session opened.
+    Unopened(Refusal),
     /// The server refused the session's credentials; what the call answers.
-    Refused(ErrorData),
+    Refused(Refusal),
     /// The server did not answer in time.
     TimedOut(ErrorData),
     Other(ErrorData),
@@ -152,7 +158,7 @@ enum Failure {
 impl Failure {
     /// Whether the session is of no more use after this failure.
     fn ends_session(&self) -> bool {
-        !matches!(self, Failure::Other(_))
+        !matches!(self, Failure::Other(_) | Failure::Unopened(_))
     }
 }
 
@@ -202,7 +208,7 @@ impl Inner {
     /// The running server's peer, started if needed, with a claim that keeps
     /// it running. The claim is made under the state lock, so the idle
     /// watcher cannot stop the server in between.
-    async fn acquire(self: &Arc<Self>, for_call: bool) -> Result<Lease, ErrorData> {
+    async fn acquire(self: &Arc<Self>, for_call: bool) -> Result<Lease, Refusal> {
         let seen = self.attempts.load(Ordering::SeqCst);
         let mut state = self.state.lock().await;
         if state.running.as_ref().is_some_and(|r| {
@@ -263,10 +269,15 @@ impl Inner {
     }
 
     /// What a failed attempt answers.
-    fn answer(&self, failure: Failure) -> ErrorData {
+    fn answer(&self, failure: Failure) -> Refusal {
         match failure {
-            Failure::Died => self.error("the server stopped during the call"),
-            Failure::Refused(e) | Failure::TimedOut(e) | Failure::Other(e) => e,
+            Failure::Died => Kinded::new(
+                self.error("the server stopped during the call"),
+                ProblemKind::ServerStopped,
+            ),
+            Failure::Unopened(refusal) | Failure::Refused(refusal) => refusal,
+            Failure::TimedOut(e) => Kinded::new(e, ProblemKind::ServerDidNotAnswer),
+            Failure::Other(e) => Kinded::new(e, ProblemKind::ListingFailed),
         }
     }
 
@@ -281,7 +292,7 @@ impl Inner {
     where
         F: std::future::Future<Output = Result<T, ServiceError>>,
     {
-        let lease = self_.acquire(for_call).await.map_err(Failure::Other)?;
+        let lease = self_.acquire(for_call).await.map_err(Failure::Unopened)?;
         let generation = lease.running.generation;
         let peer = lease.running.session.service.peer().clone();
         let timeout = self_.options.call_timeout;
@@ -391,7 +402,7 @@ impl Upstream {
         if retry && matches!(outcome, Err(Failure::Died)) {
             outcome = call(request).await;
         }
-        outcome.map_err(|f| inner.answer(f))
+        outcome.map_err(|f| inner.answer(f).error)
     }
 
     /// Closes the session now, used or not; calls still running keep it
@@ -402,7 +413,7 @@ impl Upstream {
     }
 
     /// The server's tools, asked for now and not stored.
-    pub(crate) async fn tools(&self) -> Result<Vec<Tool>, ErrorData> {
+    pub(crate) async fn tools(&self) -> Result<Vec<Tool>, Refusal> {
         let inner = &self.inner;
         Inner::attempt(
             inner,
@@ -416,19 +427,20 @@ impl Upstream {
     /// The server's tools asked of the server that is running, and not
     /// stored: none is started for it, its idle time goes on, and a failure
     /// leaves the session as it is for the next call to find.
-    pub(crate) async fn tools_if_running(&self) -> Result<Vec<Tool>, ErrorData> {
+    pub(crate) async fn tools_if_running(&self) -> Result<Vec<Tool>, Refusal> {
         let inner = &self.inner;
+        let failed = |what: ErrorData| Kinded::new(what, ProblemKind::ListingFailed);
         let running = inner.state.lock().await.running.clone();
         let running = running
             .filter(|r| !r.session.service.is_closed())
-            .ok_or_else(|| inner.error("its server is not running"))?;
+            .ok_or_else(|| failed(inner.error("its server is not running")))?;
         let peer = running.session.service.peer().clone();
         let listed = tokio::time::timeout(inner.options.call_timeout, peer.list_all_tools()).await;
         // Closes it if it was let go meanwhile.
         stop(Some(running)).await;
         listed
-            .map_err(|_| inner.error("no answer to the listing"))?
-            .map_err(|e| inner.error(e))
+            .map_err(|_| failed(inner.error("no answer to the listing")))?
+            .map_err(|e| failed(inner.error(e)))
     }
 
     /// Marked each time the tools are to be listed again. It ends with the
@@ -464,9 +476,12 @@ mod tests {
     struct Forget(Arc<AtomicUsize>);
 
     impl Credentials for Forget {
-        fn forget_refused(&self) -> BoxFuture<'_, ErrorData> {
+        fn forget_refused(&self) -> BoxFuture<'_, Refusal> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { ErrorData::invalid_request("x: sign in first", None) })
+            Box::pin(async {
+                let said = ErrorData::invalid_request("x: sign in first", None);
+                Kinded::new(said, ProblemKind::NeedsSignIn)
+            })
         }
     }
 
@@ -483,7 +498,7 @@ mod tests {
         let forgotten = Arc::new(AtomicUsize::new(0));
         let creds = Forget(Arc::clone(&forgotten));
         match failure("x", auth_required(), Some(&creds)).await {
-            Failure::Refused(e) => assert_eq!(e.message, "x: sign in first"),
+            Failure::Refused(e) => assert_eq!(e.error.message, "x: sign in first"),
             _ => panic!("not a refusal"),
         }
         assert_eq!(forgotten.load(Ordering::SeqCst), 1);
@@ -552,7 +567,7 @@ mod tests {
     struct InProcess(Arc<AtomicUsize>);
 
     impl Connect for InProcess {
-        fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>> {
+        fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, Refusal>> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 let (server_io, client_io) = tokio::io::duplex(65536);

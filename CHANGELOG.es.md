@@ -43,6 +43,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Un servidor que avisa que sus herramientas cambiaron se vuelve a consultar, como máximo una vez por minuto, y
   también el que una llamada pone en marcha. Un servidor detenido no se inicia para eso.
   Si la consulta falla, las herramientas aceptadas preguntan hasta que una funcione.
+- Cada fallo que el proxy cuenta trae ahora además una clase, así un programa que lo use puede decirlo con sus propias
+  palabras sin leer el texto.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7
