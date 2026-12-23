@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use rmcp::model::ErrorData;
+use rmcp::service::ClientInitializeError;
 use rmcp::transport::child_process::process_wrap::tokio::CommandWrap;
 use rmcp::transport::TokioChildProcess;
 use rmcp::ServiceExt;
@@ -17,10 +18,11 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, Secrets};
+use crate::kind::{Kinded, ProblemKind};
 use crate::preview::{masked, Masker};
 use crate::proxy::ProxyOptions;
 use crate::settings::{EnvValue, EnvVar};
-use crate::upstream::{Connect, Life, Listener, Session, Upstream, REPLACED};
+use crate::upstream::{Connect, Life, Listener, Refusal, Session, Upstream, REPLACED};
 
 /// The variables a local server inherits from the proxy.
 const INHERITED: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
@@ -156,11 +158,11 @@ type Environment = Vec<(String, String)>;
 
 /// Why each local connector's last start failed, by name, for the host app.
 /// A start that works removes its entry.
-pub(crate) type StartFailures = Arc<Mutex<HashMap<String, String>>>;
+pub(crate) type StartFailures = Arc<Mutex<HashMap<String, Kinded<String>>>>;
 
 /// A failed start: what the app is shown, and what the call answers.
 struct Failed {
-    why: String,
+    why: Kinded<String>,
     answer: ErrorData,
 }
 
@@ -232,9 +234,12 @@ pub(crate) fn secret_values(
 
 impl Local {
     /// A failure the call may name in full: it holds no server output.
-    fn failed(&self, why: String) -> Failed {
+    fn failed(&self, why: String, kind: ProblemKind) -> Failed {
         let answer = ErrorData::internal_error(format!("{}: {why}", self.name), None);
-        Failed { why, answer }
+        Failed {
+            why: Kinded::new(why, kind),
+            answer,
+        }
     }
 
     /// The server's environment: the inherited variables, then the
@@ -254,9 +259,10 @@ impl Local {
                         v
                     }
                     Ok(None) => {
-                        return Err(self.failed(format!("the secret {} is not set", var.name)))
+                        let why = format!("the secret {} is not set", var.name);
+                        return Err(self.failed(why, ProblemKind::SecretMissing));
                     }
-                    Err(why) => return Err(self.failed(why)),
+                    Err(why) => return Err(self.failed(why, ProblemKind::SecretStore)),
                 },
             };
             env.retain(|(k, _)| k != &var.name);
@@ -264,20 +270,20 @@ impl Local {
         }
         // Looked at after reading the secrets: see `Life`.
         if self.life.over() {
-            return Err(self.failed(REPLACED.to_string()));
+            return Err(self.failed(REPLACED.to_string(), ProblemKind::ConnectorChanged));
         }
         Ok((env, secrets))
     }
 
     /// Starts the server, and records for the app why a start failed or
     /// that it worked.
-    async fn start(&self, listener: Listener) -> Result<Session, ErrorData> {
+    async fn start(&self, listener: Listener) -> Result<Session, Refusal> {
         let started = self.try_start(listener).await;
         let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         // Checked under the lock that forgetting the connector takes after
         // setting it, so a late start never brings a failure back.
         if self.retired.load(Ordering::SeqCst) {
-            return started.map_err(|Failed { answer, .. }| answer);
+            return started.map_err(|Failed { why, answer }| Kinded::new(answer, why.kind));
         }
         match started {
             Ok(session) => {
@@ -285,8 +291,9 @@ impl Local {
                 Ok(session)
             }
             Err(Failed { why, answer }) => {
+                let kind = why.kind;
                 failures.insert(self.name.clone(), why);
-                Err(answer)
+                Err(Kinded::new(answer, kind))
             }
         }
     }
@@ -299,32 +306,44 @@ impl Local {
         let (transport, stderr) = TokioChildProcess::builder(command)
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| self.failed(format!("the program could not be started: {e}")))?;
+            .map_err(|e| {
+                let why = format!("the program could not be started: {e}");
+                self.failed(why, ProblemKind::ServerDidNotStart)
+            })?;
         // Drained for as long as the server runs, so it never blocks on a
         // full pipe; only the tail is kept, for a failed start.
         let tail = Arc::new(Mutex::new(Tail::new(secrets.clone())));
         let reader = stderr.map(|stderr| tokio::spawn(drain(stderr, Arc::clone(&tail))));
         // A timeout drops this future, and the transport with it: the child dies.
-        let why = match tokio::time::timeout(self.options.start_timeout, listener.serve(transport))
-            .await
-        {
-            Ok(Ok(service)) => {
-                return Ok(Session {
-                    service,
-                    credentials: None,
-                })
-            }
-            Err(_) => format!(
-                "the server did not answer within {:?} of starting",
-                self.options.start_timeout
-            ),
-            // The library's error repeats what the server answered: masked as
-            // the server's error output is.
-            Ok(Err(e)) => format!(
-                "the server did not speak MCP: {}",
-                Masker::new(&secrets).text(&e.to_string())
-            ),
-        };
+        let (why, kind) =
+            match tokio::time::timeout(self.options.start_timeout, listener.serve(transport)).await
+            {
+                Ok(Ok(service)) => {
+                    return Ok(Session {
+                        service,
+                        credentials: None,
+                    })
+                }
+                Err(_) => (
+                    format!(
+                        "the server did not answer within {:?} of starting",
+                        self.options.start_timeout
+                    ),
+                    ProblemKind::ServerDidNotAnswer,
+                ),
+                // The library's error repeats what the server answered: masked as
+                // the server's error output is.
+                Ok(Err(e)) => (
+                    format!(
+                        "the server did not speak MCP: {}",
+                        Masker::new(&secrets).text(&e.to_string())
+                    ),
+                    match e {
+                        ClientInitializeError::JsonRpcError(_) => ProblemKind::SessionRefused,
+                        _ => ProblemKind::NotMcp,
+                    },
+                ),
+            };
         if let Some(reader) = reader {
             let _ = tokio::time::timeout(TAIL_WAIT, reader).await;
         }
@@ -338,12 +357,15 @@ impl Local {
         // the app is shown it, never the calling client.
         let answer =
             ErrorData::internal_error(format!("{} did not start; see the app", self.name), None);
-        Err(Failed { why, answer })
+        Err(Failed {
+            why: Kinded::new(why, kind),
+            answer,
+        })
     }
 }
 
 impl Connect for Local {
-    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>> {
+    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, Refusal>> {
         Box::pin(self.start(listener))
     }
 }
@@ -471,7 +493,10 @@ mod tests {
         let Err(Failed { why, .. }) = broken.environment() else {
             panic!("a store that fails fails the start");
         };
-        assert_eq!(secret_values("db", &broken.env, &HalfBroken), Err(why));
+        assert_eq!(
+            secret_values("db", &broken.env, &HalfBroken),
+            Err(why.error)
+        );
     }
 
     #[test]

@@ -20,7 +20,8 @@
 //! `fail`, `tools/list` is an error, and while it is `fail:<said>` the error
 //! says `<said>`, `$FAKE_TOKEN` replaced by its value, in its message and its
 //! data. `FAKE_REFUSE` is such a `<said>` that `initialize` answers as an
-//! error. `FAKE_LISTS` names a file that gets one
+//! error. While `FAKE_ABOUT`'s text is `exit`, `tools/list` ends the server.
+//! `FAKE_LISTS` names a file that gets one
 //! line per `tools/list`. A call with `notify: <n>` says `n` times that the
 //! tools changed before it answers; one with `every_ms` keeps saying so.
 
@@ -121,6 +122,9 @@ impl ServerHandler for Fake {
         }
         if let Some(said) = about.strip_prefix("fail:") {
             return Err(quoting(said));
+        }
+        if about == "exit" {
+            std::process::exit(0);
         }
         if about == "fail" {
             return Err(ErrorData::internal_error("no list", None));

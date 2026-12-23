@@ -192,6 +192,49 @@ contacts nothing, its calls answer the rule it breaks, and `Proxy::state` and
 `Proxy::problems` name that rule. Removing it settles it, and it can then be
 added again without what is refused. The other connectors are not affected.
 
+## Kinds of failure
+
+A host that says failures in its own words reads their kind, not their text:
+the texts may be reworded, the kinds stay. Each of these adds to a function
+that keeps working as before:
+
+- `Proxy::problems_with_kinds()`: the same problems in the same order, each a
+  `Problem` with its `connector`, `reason` and `kind`, and `after_sign_in` for
+  a listing that failed once a sign-in had succeeded.
+- `Proxy::state_kind(name)`: the kind of what `Proxy::state` says keeps a
+  connector from being used; none for one that is ready or waits.
+- `add_kinded`, `add_waiting_kinded`, `confirm_kinded`, `sign_in_kinded` and
+  `refresh_tools_kinded`: the error as `Kinded`, its `error` and its `kind`.
+
+A settings file that was set aside is not among them: `Proxy::start` answers
+`Loaded::SetAside`. `ProblemKind` is `non_exhaustive`:
+
+| `ProblemKind` | When |
+| --- | --- |
+| `NoSuchConnector` | there is no connector by that name |
+| `Waiting` | it waits for the person to confirm it |
+| `NotAllowed` | it breaks a rule, so it is not added or used |
+| `Invalid` | what was asked does not fit: a name or definition, a secret it does not use, a confirmation or sign-in it takes none of |
+| `ConnectorChanged` | it was removed, added again or changed, meanwhile or since it was shown |
+| `NeedsSignIn` | it signs in with OAuth and has no credentials |
+| `SignInFailed` | the sign-in did not finish |
+| `CredentialsRefused` | the server refused what it was sent, or asks for credentials there are none of |
+| `SecretMissing` | a secret it needs is not set, or cannot be sent |
+| `SecretStore` | the secret store failed |
+| `ServerDidNotStart` | a local server's program could not be run |
+| `ServerDidNotAnswer` | the server did not answer in time |
+| `ServerUnreachable` | a remote server: not reached, an HTTP status, or a redirect not followed |
+| `NotMcp` | what answered did not speak MCP, a local program that exits without speaking included |
+| `SessionRefused` | the server answered the start of a session with an error |
+| `ServerStopped` | the server stopped, or the connection broke, during a request |
+| `ListingFailed` | the server answered the listing with an error |
+| `ListNotVerified` | the stored list did not verify and the server could not be asked again |
+| `ListUnreadable` | a stored list cannot be read, parsed or masked |
+| `ToolsNotRelisted` | the server said its tools changed, or was started again, and they are not listed yet |
+| `ToolLeftOut` | a tool is left out of the listing |
+| `NotSaved` | settings, a tool list, what was accepted or a pairing could not be saved |
+| `LeftBehind` | something of a removed or changed connector could not be cleared |
+
 ## Deciding about tools
 
 A person can decide about a connector's tools before any is called, all at

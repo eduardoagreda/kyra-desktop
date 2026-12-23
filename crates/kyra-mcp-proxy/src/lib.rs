@@ -5,6 +5,7 @@ mod atomic;
 pub mod catalog;
 pub mod gate;
 pub mod host;
+mod kind;
 mod local;
 pub mod preview;
 pub mod proxy;
