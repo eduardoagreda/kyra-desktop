@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use rmcp::model::{
@@ -247,7 +247,14 @@ pub struct Proxy {
     unsaved: AtomicBool,
     /// Marked whenever the tools offered to clients may have changed.
     tools_changed: watch::Sender<()>,
+    /// The least time between two listings a connector's server brings on.
+    relist_every: Mutex<Duration>,
+    /// This proxy, for the work it starts and outlives a call.
+    me: Weak<Proxy>,
 }
+
+/// How often at most a connector's server has its tools listed again.
+const RELIST_EVERY: Duration = Duration::from_secs(60);
 
 /// Why a connector's tools are held back while its secrets cannot be read:
 /// there is nothing to mask them with.
@@ -297,7 +304,7 @@ impl Proxy {
         };
         let catalog = Catalog::open(&host.dir, host.secrets.as_ref());
         let unsaved = take_baselines(&host, &catalog, &mut settings);
-        let proxy = Proxy {
+        let proxy = Arc::new_cyclic(|me| Proxy {
             host,
             store_said,
             options,
@@ -325,8 +332,10 @@ impl Proxy {
             unpairs: AtomicU64::new(0),
             unsaved: AtomicBool::new(unsaved),
             tools_changed: watch::Sender::new(()),
-        };
-        Ok((Arc::new(proxy), loaded))
+            relist_every: Mutex::new(RELIST_EVERY),
+            me: me.clone(),
+        });
+        Ok((proxy, loaded))
     }
 
     /// The stored tool lists, as the listing reads them.
@@ -337,6 +346,13 @@ impl Proxy {
     /// A copy of the settings in use.
     pub fn settings(&self) -> Settings {
         self.locked().clone()
+    }
+
+    /// Changes how often a connector that keeps saying its tools changed is
+    /// listed: once a minute unless a test says otherwise.
+    #[doc(hidden)]
+    pub fn list_again_at_most_every(&self, interval: Duration) {
+        *self.relist_every.lock().unwrap_or_else(|e| e.into_inner()) = interval;
     }
 
     pub fn options(&self) -> &ProxyOptions {
@@ -490,7 +506,76 @@ impl Proxy {
             retired,
         };
         upstreams.insert(name.to_string(), shared);
+        self.hear(name, &upstream);
         Some(upstream)
+    }
+
+    /// Lists `connector` again whenever `upstream` says there is something
+    /// to list, at most once in each interval: what it says meanwhile is
+    /// listed at the end of it, so the last change is not lost.
+    fn hear(&self, connector: &str, upstream: &Arc<Upstream>) {
+        let mut said = upstream.changes();
+        let (proxy, upstream) = (self.me.clone(), Arc::downgrade(upstream));
+        let connector = connector.to_string();
+        tokio::spawn(async move {
+            while said.changed().await.is_ok() {
+                let (Some(proxy), Some(upstream)) = (proxy.upgrade(), upstream.upgrade()) else {
+                    return;
+                };
+                proxy.list_again(&connector, &upstream).await;
+                let every = *proxy.relist_every.lock().unwrap_or_else(|e| e.into_inner());
+                drop((proxy, upstream));
+                tokio::time::sleep(every).await;
+            }
+        });
+    }
+
+    /// Lists a connector's tools because its server brought it on, asking
+    /// only a server that is running. A listing that fails changes nothing,
+    /// and clients are told only if what they are offered changed.
+    async fn list_again(self: &Arc<Self>, connector: &str, upstream: &Arc<Upstream>) {
+        if self.waits(connector) || self.refusal(connector).is_some() {
+            return;
+        }
+        let Ok(found) = self.connector(connector) else {
+            return;
+        };
+        let Ok(tools) = self.masked_tools(&found, upstream, false).await else {
+            return;
+        };
+        let _managing = self.managing.lock().await;
+        if !self.still_connected(connector, upstream) {
+            return;
+        }
+        let before = self.offered_now().await;
+        if self.settle_baseline(connector, &tools).await.is_err() || upstream.store(&tools).is_err()
+        {
+            return;
+        }
+        self.unlisted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector);
+        if self.offered_now().await != before {
+            self.tools_changed.send_replace(());
+        }
+    }
+
+    /// The tools a client would be listed now.
+    async fn offered_now(self: &Arc<Self>) -> Option<Vec<Tool>> {
+        let proxy = Arc::clone(self);
+        let listed = tokio::task::spawn_blocking(move || proxy.listing().tools);
+        listed.await.ok()
+    }
+
+    /// Whether `upstream` is still the connection of `connector`: removing or
+    /// replacing a connector drops it.
+    fn still_connected(&self, connector: &str, upstream: &Arc<Upstream>) -> bool {
+        self.upstreams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(connector)
+            .is_some_and(|shared| Arc::ptr_eq(&shared.upstream, upstream))
     }
 
     /// Asks a connector's server for its tools, connecting if needed, and
@@ -513,17 +598,11 @@ impl Proxy {
         }
         let upstream = self.upstream(connector).ok_or_else(gone)?;
         let found = self.connector(connector).map_err(|_| gone())?;
-        let answer = self.masked_tools(&found, &upstream).await;
+        let answer = self.masked_tools(&found, &upstream, true).await;
         let tools = {
             let _managing = self.managing.lock().await;
-            // Removing or replacing a connector drops its connection, so
-            // the one asked is still the connector's only if it is unchanged.
-            let current = self
-                .upstreams
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(connector)
-                .is_some_and(|shared| Arc::ptr_eq(&shared.upstream, &upstream));
+            // The one asked is still the connector's only if it is unchanged.
+            let current = self.still_connected(connector, &upstream);
             if !current {
                 return Err(match self.locked().get(connector) {
                     None => gone(),
@@ -857,9 +936,14 @@ impl Proxy {
         &self,
         connector: &Connector,
         upstream: &Upstream,
+        start: bool,
     ) -> Result<Vec<Tool>, ErrorData> {
         let before = self.answer_secrets(connector).await;
-        let tools = upstream.tools().await?;
+        let tools = if start {
+            upstream.tools().await?
+        } else {
+            upstream.tools_if_running().await?
+        };
         let error =
             |why: &str| ErrorData::internal_error(format!("{}: {why}", connector.name), None);
         let after = self.answer_secrets(connector).await;
@@ -949,7 +1033,7 @@ impl Proxy {
         if found.unconfirmed {
             return;
         }
-        let tools = self.masked_tools(&found, &upstream).await;
+        let tools = self.masked_tools(&found, &upstream, true).await;
         let _managing = self.managing.lock().await;
         if life.over() {
             return;

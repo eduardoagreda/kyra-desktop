@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool};
-use rmcp::service::{RunningService, ServiceError};
-use rmcp::RoleClient;
+use rmcp::service::{NotificationContext, RunningService, ServiceError};
+use rmcp::{ClientHandler, RoleClient};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::catalog::Catalog;
@@ -21,7 +22,18 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 /// How a connector's server is reached.
 pub(crate) trait Connect: Send + Sync + 'static {
     /// Opens a new session with the server. Errors already name the connector.
-    fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>>;
+    /// `listener` hears what the server says on the session.
+    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>>;
+}
+
+/// The client's side of a session: marks that the server said its tools
+/// changed.
+pub(crate) struct Listener(watch::Sender<()>);
+
+impl ClientHandler for Listener {
+    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
+        self.0.send_replace(());
+    }
 }
 
 /// The credentials one session sent, if it sent any.
@@ -59,7 +71,7 @@ pub(crate) const REPLACED: &str = "the connector was removed or added again";
 
 /// One open session with a connector's server.
 pub(crate) struct Session {
-    pub(crate) service: RunningService<RoleClient, ()>,
+    pub(crate) service: RunningService<RoleClient, Listener>,
     /// `None` for a session that sends no credentials (a local server): an
     /// authorization error from it is no refusal; it ends the session like
     /// any other transport failure (see [`failure`]).
@@ -96,6 +108,10 @@ struct Inner {
     activity: Mutex<Activity>,
     /// Start attempts finished so far (read without the lock).
     attempts: AtomicU64,
+    /// Marked when the server's tools are to be listed again: it said they
+    /// changed, or it was started for a call, having said nothing while
+    /// stopped.
+    changed: watch::Sender<()>,
 }
 
 /// Keeps the server in use while it lives.
@@ -186,7 +202,7 @@ impl Inner {
     /// The running server's peer, started if needed, with a claim that keeps
     /// it running. The claim is made under the state lock, so the idle
     /// watcher cannot stop the server in between.
-    async fn acquire(self: &Arc<Self>) -> Result<Lease, ErrorData> {
+    async fn acquire(self: &Arc<Self>, for_call: bool) -> Result<Lease, ErrorData> {
         let seen = self.attempts.load(Ordering::SeqCst);
         let mut state = self.state.lock().await;
         if state.running.as_ref().is_some_and(|r| {
@@ -202,7 +218,8 @@ impl Inner {
                     return Err(error.clone());
                 }
             }
-            let started = self.connect.open().await;
+            let listener = Listener(self.changed.clone());
+            let started = self.connect.open(listener).await;
             let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
             let session = match started {
                 Ok(session) => session,
@@ -218,7 +235,10 @@ impl Inner {
                 generation,
             }));
             self.activity().last_used = Instant::now();
-            tokio::spawn(watch(Arc::downgrade(self), generation));
+            tokio::spawn(watch_idle(Arc::downgrade(self), generation));
+            if for_call {
+                self.changed.send_replace(());
+            }
         }
         let running = state.running.as_ref().expect("just started");
         Ok(Lease {
@@ -255,12 +275,13 @@ impl Inner {
     /// opens a new one; calls still running on it are left to finish.
     async fn attempt<T, F>(
         self_: &Arc<Self>,
+        for_call: bool,
         request: impl FnOnce(rmcp::Peer<RoleClient>) -> F,
     ) -> Result<T, Failure>
     where
         F: std::future::Future<Output = Result<T, ServiceError>>,
     {
-        let lease = self_.acquire().await.map_err(Failure::Other)?;
+        let lease = self_.acquire(for_call).await.map_err(Failure::Other)?;
         let generation = lease.running.generation;
         let peer = lease.running.session.service.peer().clone();
         let timeout = self_.options.call_timeout;
@@ -291,7 +312,7 @@ async fn stop(running: Option<Arc<Running>>) {
 
 /// Stops generation `generation` once it has sat unused for `options.idle`.
 /// Holds the connector only while it checks, so a dropped connector is freed.
-async fn watch(inner: Weak<Inner>, generation: u64) {
+async fn watch_idle(inner: Weak<Inner>, generation: u64) {
     loop {
         let wait = {
             let Some(inner) = inner.upgrade() else { return };
@@ -344,6 +365,7 @@ impl Upstream {
                 options,
                 state: tokio::sync::Mutex::new(State::default()),
                 attempts: AtomicU64::new(0),
+                changed: watch::Sender::new(()),
                 activity: Mutex::new(Activity {
                     in_flight: 0,
                     last_used: Instant::now(),
@@ -361,10 +383,9 @@ impl Upstream {
     ) -> Result<CallToolResult, ErrorData> {
         let inner = &self.inner;
         let call = |request: CallToolRequestParams| {
-            Inner::attempt(
-                inner,
-                move |peer| async move { peer.call_tool(request).await },
-            )
+            Inner::attempt(inner, true, move |peer| async move {
+                peer.call_tool(request).await
+            })
         };
         let mut outcome = call(request.clone()).await;
         if retry && matches!(outcome, Err(Failure::Died)) {
@@ -383,9 +404,37 @@ impl Upstream {
     /// The server's tools, asked for now and not stored.
     pub(crate) async fn tools(&self) -> Result<Vec<Tool>, ErrorData> {
         let inner = &self.inner;
-        Inner::attempt(inner, |peer| async move { peer.list_all_tools().await })
-            .await
-            .map_err(|f| inner.answer(f))
+        Inner::attempt(
+            inner,
+            false,
+            |peer| async move { peer.list_all_tools().await },
+        )
+        .await
+        .map_err(|f| inner.answer(f))
+    }
+
+    /// The server's tools asked of the server that is running, and not
+    /// stored: none is started for it, its idle time goes on, and a failure
+    /// leaves the session as it is for the next call to find.
+    pub(crate) async fn tools_if_running(&self) -> Result<Vec<Tool>, ErrorData> {
+        let inner = &self.inner;
+        let running = inner.state.lock().await.running.clone();
+        let running = running
+            .filter(|r| !r.session.service.is_closed())
+            .ok_or_else(|| inner.error("its server is not running"))?;
+        let peer = running.session.service.peer().clone();
+        let listed = tokio::time::timeout(inner.options.call_timeout, peer.list_all_tools()).await;
+        // Closes it if it was let go meanwhile.
+        stop(Some(running)).await;
+        listed
+            .map_err(|_| inner.error("no answer to the listing"))?
+            .map_err(|e| inner.error(e))
+    }
+
+    /// Marked each time the tools are to be listed again. It ends with the
+    /// connection's owner.
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.inner.changed.subscribe()
     }
 
     /// Stores `tools`, their secrets masked, for later listings.
@@ -503,7 +552,7 @@ mod tests {
     struct InProcess(Arc<AtomicUsize>);
 
     impl Connect for InProcess {
-        fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>> {
+        fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 let (server_io, client_io) = tokio::io::duplex(65536);
@@ -512,7 +561,7 @@ mod tests {
                         let _ = service.waiting().await;
                     }
                 });
-                let service = ().serve(client_io).await.unwrap();
+                let service = listener.serve(client_io).await.unwrap();
                 Ok(Session {
                     service,
                     credentials: None,

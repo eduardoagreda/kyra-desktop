@@ -38,6 +38,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   sigue haciéndolo, hasta que cambie.
 - Una versión anterior del proxy no lee los ajustes una vez que registran lo que aceptaste: los aparta y arranca sin
   conectores.
+- Un servidor que avisa que sus herramientas cambiaron se vuelve a consultar, como máximo una vez por minuto, y
+  también el que una llamada pone en marcha. Un servidor detenido no se inicia para eso.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7
