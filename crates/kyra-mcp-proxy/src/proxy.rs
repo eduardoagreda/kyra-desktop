@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ErrorData, ListToolsResult, PaginatedRequestParams,
@@ -221,8 +221,9 @@ pub struct Proxy {
     catalog: Catalog,
     /// One per connector, ended when it is removed or replaced.
     lives: Mutex<HashMap<String, Life>>,
-    /// Connectors whose stored list did not verify and was asked for again.
-    relisted: Mutex<BTreeSet<String>>,
+    /// Connectors asked again for a list that did not verify: when, and
+    /// whether a listing has succeeded since.
+    relisted: Mutex<BTreeMap<String, (Instant, bool)>>,
     /// One per connector, made on first use and shared by every client.
     upstreams: Mutex<HashMap<String, Shared>>,
     /// Remote connectors that cannot be used until signed in or out again.
@@ -325,7 +326,7 @@ impl Proxy {
             store_said,
             options,
             catalog,
-            relisted: Mutex::new(BTreeSet::new()),
+            relisted: Mutex::new(BTreeMap::new()),
             lives: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             saving: tokio::sync::Mutex::new(()),
@@ -459,15 +460,13 @@ impl Proxy {
             .remove(connector);
         self.unrefreshed().remove(connector);
         // One that stops verifying from now on is checked again.
-        self.unchecked(connector);
+        if let Some(asked) = self.relisted().get_mut(connector) {
+            asked.1 = true;
+        }
     }
 
-    /// Lets a stored list of `connector` that does not verify be asked for.
-    fn unchecked(&self, connector: &str) {
-        self.relisted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(connector);
+    fn relisted(&self) -> MutexGuard<'_, BTreeMap<String, (Instant, bool)>> {
+        self.relisted.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Why `connector`, though stored, is not to be used.
@@ -735,16 +734,22 @@ impl Proxy {
     }
 
     /// Asks `connector`'s server for its tools again, because its stored list
-    /// did not verify; `None` when it was asked before and no listing has
-    /// succeeded since. A listing that fails is among [`Proxy::problems`].
+    /// did not verify; `None` when it was asked before and either no listing
+    /// has succeeded since or the interval has not passed. A listing that fails is among [`Proxy::problems`].
     fn relist(proxy: &Arc<Proxy>, connector: String) -> Option<tokio::task::JoinHandle<()>> {
-        let first = proxy
-            .relisted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(connector.clone());
-        if !first {
-            return None;
+        {
+            // Read before the other lock is taken.
+            let every = *proxy.relist_every.lock().unwrap_or_else(|e| e.into_inner());
+            let mut relisted = proxy.relisted();
+            let again = relisted
+                .get(&connector)
+                .is_none_or(|(at, listed)| *listed && at.elapsed() >= every);
+            if !again {
+                return None;
+            }
+            // A file that keeps failing to verify, however it is listed, has
+            // its server asked at most once in the interval.
+            relisted.insert(connector.clone(), (Instant::now(), false));
         }
         let proxy = Arc::clone(proxy);
         Some(tokio::spawn(async move {
@@ -1467,7 +1472,7 @@ impl Proxy {
         let upstream = self.forget_upstream(connector);
         self.settle(connector);
         self.unrefreshed().remove(connector);
-        self.unchecked(connector);
+        self.relisted().remove(connector);
         for records in [&*self.start_failures, &self.mark_failures, &self.leftovers] {
             records
                 .lock()
