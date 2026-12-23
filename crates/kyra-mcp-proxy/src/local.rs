@@ -20,7 +20,7 @@ use crate::host::{secret_key, Host, Secrets};
 use crate::preview::{masked, Masker};
 use crate::proxy::ProxyOptions;
 use crate::settings::{EnvValue, EnvVar};
-use crate::upstream::{Connect, Life, Session, Upstream, REPLACED};
+use crate::upstream::{Connect, Life, Listener, Session, Upstream, REPLACED};
 
 /// The variables a local server inherits from the proxy.
 const INHERITED: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
@@ -271,8 +271,8 @@ impl Local {
 
     /// Starts the server, and records for the app why a start failed or
     /// that it worked.
-    async fn start(&self) -> Result<Session, ErrorData> {
-        let started = self.try_start().await;
+    async fn start(&self, listener: Listener) -> Result<Session, ErrorData> {
+        let started = self.try_start(listener).await;
         let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         // Checked under the lock that forgetting the connector takes after
         // setting it, so a late start never brings a failure back.
@@ -291,7 +291,7 @@ impl Local {
         }
     }
 
-    async fn try_start(&self) -> Result<Session, Failed> {
+    async fn try_start(&self, listener: Listener) -> Result<Session, Failed> {
         let (env, secrets) = self.environment()?;
         let command = CommandWrap::with_new(&self.command, |command| {
             command.args(&self.args).env_clear().envs(env);
@@ -305,7 +305,8 @@ impl Local {
         let tail = Arc::new(Mutex::new(Tail::new(secrets)));
         let reader = stderr.map(|stderr| tokio::spawn(drain(stderr, Arc::clone(&tail))));
         // A timeout drops this future, and the transport with it: the child dies.
-        let why = match tokio::time::timeout(self.options.start_timeout, ().serve(transport)).await
+        let why = match tokio::time::timeout(self.options.start_timeout, listener.serve(transport))
+            .await
         {
             Ok(Ok(service)) => {
                 return Ok(Session {
@@ -337,8 +338,8 @@ impl Local {
 }
 
 impl Connect for Local {
-    fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>> {
-        Box::pin(self.start())
+    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>> {
+        Box::pin(self.start(listener))
     }
 }
 

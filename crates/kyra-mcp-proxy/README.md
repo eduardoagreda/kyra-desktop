@@ -113,6 +113,17 @@ the next time a client lists tools. It is told among `Proxy::problems` only if
 that fails, with the reason, until a later listing succeeds.
 `Proxy::refresh_tools` asks at any time.
 
+A connector's tools are also listed again while the proxy runs, when its
+server says they changed (`notifications/tools/list_changed`) and when a call
+starts its server, which said nothing while it was stopped. At most one such
+listing a minute is made for a connector, and what is said meanwhile is listed
+at the end of that minute. It asks only a server that is running: it never
+starts one, nor keeps an idle one from stopping. A listing that fails changes
+nothing, one that changes nothing a client is offered tells no client, and a
+waiting connector is never listed. The list is masked and compared like any
+other, so an accepted tool that changed asks from then on; the call that
+started the server is judged by the list stored before it.
+
 ## Managing connectors
 
 Only the host app changes the settings, when the person asks; no MCP tool
@@ -150,6 +161,8 @@ one at a time:
 - `Proxy::tools(name)` and `Proxy::decide(name, choices)`: see Deciding about
   tools.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
+- `Proxy::refresh_tools(name)` asks the server for its tools now, starting it
+  if needed, stores them and returns how many there are.
 - `Proxy::unmark(name, tool)` takes a read-only mark or acceptance off (a
   connector that waits has none and says it waits): the
   tool asks again.
