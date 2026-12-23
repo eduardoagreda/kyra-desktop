@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::model::ErrorData;
+use rmcp::service::ClientInitializeError;
 use rmcp::transport::auth::{
     AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
     CredentialStore, StoredCredentials,
@@ -670,17 +671,47 @@ impl Remote {
             ))),
             Ok(Err(e)) if e.is_authorization_required() => Err(credentials.forget_refused().await),
             Ok(Err(_)) if elsewhere.load(Ordering::SeqCst) => Err(self.error(ELSEWHERE)),
-            // The error may repeat the address or what the server answered:
-            // neither is passed on, only the host and port.
-            Ok(Err(_)) => Err(self.error(format!(
-                "the server did not speak MCP, or could not be reached{}",
-                place(&self.url)
-            ))),
+            Ok(Err(e)) => Err(self.not_connected(&e, &credentials)),
             Ok(Ok(service)) => Ok(Session {
                 service,
                 credentials: Some(Box::new(credentials)),
             }),
         }
+    }
+
+    /// Why no session opened, in words of this crate: the library's error may
+    /// repeat the address or what the server answered, so it is never passed
+    /// on. Only the server's own MCP error is, masked like any other.
+    fn not_connected(&self, e: &ClientInitializeError, sent: &Sent) -> ErrorData {
+        let at = place(&self.url);
+        let not_mcp = || format!("the server answered something that is not MCP{at}");
+        let status = |status: u16| format!("the server answered HTTP {status}{at}");
+        let why = match e {
+            ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
+                return self.not_connected(fallback, sent)
+            }
+            ClientInitializeError::JsonRpcError(said) => {
+                let why = format!("the server refused to start a session: {}", said.message);
+                return sent.masked(self.error(why));
+            }
+            ClientInitializeError::TransportError { error, .. } => {
+                match error.error.downcast_ref::<HttpError>() {
+                    Some(StreamableHttpError::Client(e)) if e.is_redirect() => {
+                        format!("the server redirected too many times{at}")
+                    }
+                    Some(StreamableHttpError::Client(e)) => http_failure(e, &at),
+                    Some(StreamableHttpError::HttpStatus(e)) => status(e.status),
+                    Some(StreamableHttpError::InsufficientScope(_)) => status(403),
+                    Some(StreamableHttpError::UnexpectedServerResponse(said)) => {
+                        status_named(said).map_or_else(not_mcp, status)
+                    }
+                    Some(StreamableHttpError::Auth(e)) => describe(e),
+                    _ => not_mcp(),
+                }
+            }
+            _ => not_mcp(),
+        };
+        self.error(why)
     }
 
     async fn connect(&self) -> Result<Session, ErrorData> {
@@ -862,16 +893,24 @@ fn describe(e: &AuthError) -> String {
             place(resource_metadata_url)
         ),
         AuthError::MetadataError(_) => "the server's sign-in details could not be read".into(),
-        AuthError::HttpError(e) => {
-            let at = e.url().map(place).unwrap_or_default();
-            match e.status() {
-                Some(status) => format!("the server answered HTTP {}{at}", status.as_u16()),
-                None if e.is_timeout() => format!("the server did not answer in time{at}"),
-                None => format!("the server could not be reached{at}"),
-            }
-        }
+        AuthError::HttpError(e) => http_failure(e, &e.url().map(place).unwrap_or_default()),
         _ => "the sign-in failed".into(),
     }
+}
+
+/// A failed HTTP request: its status, or why there was none.
+fn http_failure(e: &reqwest::Error, at: &str) -> String {
+    match e.status() {
+        Some(status) => format!("the server answered HTTP {}{at}", status.as_u16()),
+        None if e.is_timeout() => format!("the server did not answer in time{at}"),
+        None => format!("the server could not be reached{at}"),
+    }
+}
+
+/// The status rmcp names when a server refuses a request without an MCP
+/// answer: it says `HTTP 404 Not Found: <body>`. Only the number is read.
+fn status_named(said: &str) -> Option<u16> {
+    said.strip_prefix("HTTP ")?.get(..3)?.parse().ok()
 }
 
 /// `d` in words: "5 minutes", "30 seconds", "200 ms".

@@ -223,12 +223,25 @@ contacting the server, and `Proxy::sign_out` forgets the credentials.
 
 The query of an address is kept as the secret `connector/<name>/query`, not in
 the stored address, and put back when connecting and signing in. Without it the
-connector is a problem and nothing connects. A connection that fails names only
-the server's host and port, never the address; a server's own error has the
+connector is a problem and nothing connects. A server's own error has the
 query and its parameters' values masked. A part of the path that is a key is
 not recognised and stays in the settings in plain text. Signing in with OAuth
 uses the whole address, so the query reaches the server's sign-in as part of
 the resource it names.
+
+A connection that fails says why in words of the proxy, never in the HTTP
+library's, which could repeat the address. It names at most the server's host
+and port:
+
+- "the server answered HTTP <status>"
+- "the server could not be reached"
+- "the server did not answer in time", or "the server did not answer within
+  <time> of connecting"
+- "the server redirected too many times", or "the server redirected to another
+  origin"
+- "the server answered something that is not MCP"
+- "the server refused to start a session: <the server's own message>", masked
+  like any other server error
 
 An address with a user name or password is refused; use a header.
 
