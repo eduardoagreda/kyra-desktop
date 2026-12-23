@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use rmcp::model::ErrorData;
@@ -23,6 +23,13 @@ use crate::preview::{masked, Masker};
 use crate::proxy::ProxyOptions;
 use crate::settings::{EnvValue, EnvVar};
 use crate::upstream::{Connect, Life, Listener, Refusal, Session, Upstream, REPLACED};
+
+/// The guard the host holds back program starts with, once it has given one:
+/// see [`Proxy::set_start_guard`](crate::proxy::Proxy::set_start_guard).
+pub(crate) type StartGuard = Arc<OnceLock<Arc<Mutex<()>>>>;
+
+/// How often a start looks whether the host's guard is free.
+const GUARD_POLL: Duration = Duration::from_millis(5);
 
 /// The variables a local server inherits from the proxy.
 const INHERITED: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
@@ -178,6 +185,7 @@ struct Local {
     /// records nothing.
     retired: Arc<AtomicBool>,
     life: Life,
+    guard: StartGuard,
 }
 
 /// The shared connection to a local connector's server. Once `retired` is
@@ -194,6 +202,7 @@ pub(crate) fn upstream(
     failures: StartFailures,
     retired: Arc<AtomicBool>,
     life: Life,
+    guard: StartGuard,
 ) -> Upstream {
     let local = Local {
         name: name.to_string(),
@@ -205,6 +214,7 @@ pub(crate) fn upstream(
         failures,
         retired,
         life,
+        guard,
     };
     Upstream::new(name, Box::new(local), catalog, options)
 }
@@ -275,6 +285,33 @@ impl Local {
         Ok((env, secrets))
     }
 
+    /// Runs `start`, which forks and execs, while holding the host's guard if
+    /// there is one. The guard is waited for without blocking a thread, and no
+    /// longer than a start may take, so that a host holding it while it calls
+    /// the proxy gets a failed start and not a deadlock. `None`: it was not
+    /// freed in time.
+    async fn while_held<T>(&self, start: impl FnOnce() -> T) -> Option<T> {
+        let Some(guard) = self.guard.get() else {
+            return Some(start());
+        };
+        let began = Instant::now();
+        loop {
+            match guard.try_lock() {
+                Ok(_held) => return Some(start()),
+                // The host panicked while holding it: it holds it no more.
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    let _held = poisoned.into_inner();
+                    return Some(start());
+                }
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if began.elapsed() >= self.options.start_timeout {
+                return None;
+            }
+            tokio::time::sleep(GUARD_POLL).await;
+        }
+    }
+
     /// Starts the server, and records for the app why a start failed or
     /// that it worked.
     async fn start(&self, listener: Listener) -> Result<Session, Refusal> {
@@ -303,13 +340,32 @@ impl Local {
         let command = CommandWrap::with_new(&self.command, |command| {
             command.args(&self.args).env_clear().envs(env);
         });
-        let (transport, stderr) = TokioChildProcess::builder(command)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                let why = format!("the program could not be started: {e}");
-                self.failed(why, ProblemKind::ServerDidNotStart)
-            })?;
+        let not_started = |e: String| {
+            let why = format!("the program could not be started: {e}");
+            self.failed(why, ProblemKind::ServerDidNotStart)
+        };
+        // Only the fork and exec are inside: nothing here waits for the server.
+        let spawned = self
+            .while_held(|| {
+                // It may have been removed while the guard was waited for.
+                (!self.life.over()).then(|| {
+                    TokioChildProcess::builder(command)
+                        .stderr(Stdio::piped())
+                        .spawn()
+                })
+            })
+            .await;
+        let (transport, stderr) = match spawned {
+            Some(Some(spawned)) => spawned.map_err(|e| not_started(e.to_string()))?,
+            Some(None) => {
+                return Err(self.failed(REPLACED.to_string(), ProblemKind::ConnectorChanged))
+            }
+            None => {
+                let waited = self.options.start_timeout;
+                let why = format!("the host held back program starts for {waited:?}");
+                return Err(not_started(why));
+            }
+        };
         // Drained for as long as the server runs, so it never blocks on a
         // full pipe; only the tail is kept, for a failed start.
         let tail = Arc::new(Mutex::new(Tail::new(secrets.clone())));
@@ -485,6 +541,7 @@ mod tests {
             failures: StartFailures::default(),
             retired: Arc::default(),
             life: Life::default(),
+            guard: StartGuard::default(),
         };
         let ok = local(vec![var("A")]);
         let (_, started) = ok.environment().ok().unwrap();

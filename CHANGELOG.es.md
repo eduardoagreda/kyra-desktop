@@ -47,6 +47,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   palabras sin leer el texto.
 - Un programa puede traer un conector que ya tenías con el proxy ya en marcha, y se trata como uno encontrado al
   arrancar: lo que su servidor declara de solo lectura se vuelve a ofrecer, y pregunta antes de ejecutarse.
+- Un programa que use el proxy puede retener un momento el arranque de los servidores locales, para que ninguno se quede
+  con una conexión que ese programa todavía está preparando.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7

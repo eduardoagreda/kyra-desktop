@@ -236,6 +236,8 @@ pub struct Proxy {
     unrefreshed: Mutex<BTreeMap<String, &'static str>>,
     /// Local connectors whose last start failed, and why.
     start_failures: local::StartFailures,
+    /// What the host holds back program starts with.
+    start_guard: local::StartGuard,
     /// Connectors whose last read-only mark could not be saved, and why.
     mark_failures: Mutex<HashMap<String, Kinded<String>>>,
     /// Connectors whose leftovers could not be cleared once their removal
@@ -348,6 +350,7 @@ impl Proxy {
             unlisted: Mutex::new(HashMap::new()),
             unrefreshed: Mutex::new(BTreeMap::new()),
             start_failures: local::StartFailures::default(),
+            start_guard: local::StartGuard::default(),
             mark_failures: Mutex::new(HashMap::new()),
             leftovers: Mutex::new(
                 unmoved
@@ -366,6 +369,23 @@ impl Proxy {
             me: me.clone(),
         });
         Ok((proxy, loaded))
+    }
+
+    /// Gives the proxy a lock of the host's to hold while it starts a local
+    /// connector's program, from before the fork until the program is running
+    /// and never while it waits for the server to speak. A host that must make
+    /// descriptors no child process may inherit, and cannot make them so in
+    /// one step, holds the same lock while it makes and marks them.
+    ///
+    /// The host's one rule: while it holds the lock it neither calls the proxy
+    /// nor awaits anything. A start that finds it held for the whole start
+    /// timeout fails, so breaking the rule costs a failed start and never a
+    /// deadlock.
+    ///
+    /// Give it right after [`Proxy::start`], which starts no program. Only the
+    /// first lock given is used.
+    pub fn set_start_guard(&self, guard: Arc<Mutex<()>>) {
+        let _ = self.start_guard.set(guard);
     }
 
     /// The stored tool lists, as the listing reads them.
@@ -558,6 +578,7 @@ impl Proxy {
                 Arc::clone(&self.start_failures),
                 Arc::clone(&retired),
                 life,
+                Arc::clone(&self.start_guard),
             ),
             Kind::Remote { url, auth } => remote::upstream(
                 name,
