@@ -31,6 +31,9 @@ pub(crate) type StartGuard = Arc<OnceLock<Arc<Mutex<()>>>>;
 /// How often a start looks whether the host's guard is free.
 const GUARD_POLL: Duration = Duration::from_millis(5);
 
+/// Held by the one program of the crate's being started.
+static SPAWNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The variables a local server inherits from the proxy.
 const INHERITED: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
 /// How much of a server's error output a failed start repeats.
@@ -285,17 +288,21 @@ impl Local {
         Ok((env, secrets))
     }
 
-    /// Runs `start`, which forks and execs, while holding the host's guard if
-    /// there is one. The guard is waited for without blocking a thread, and no
+    /// Runs `start`, which forks and execs, while no other program of the
+    /// crate's is being started, so that none inherits another's pipes, and
+    /// while holding the host's guard if there is one. The crate's lock is
+    /// taken first and the host's only tried: neither is waited for while the
+    /// other is held. The guard is waited for without blocking a thread, and no
     /// longer than a start may take, so that a host holding it while it calls
     /// the proxy gets a failed start and not a deadlock. `None`: it was not
     /// freed in time.
     async fn while_held<T>(&self, start: impl FnOnce() -> T) -> Option<T> {
-        let Some(guard) = self.guard.get() else {
-            return Some(start());
-        };
         let began = Instant::now();
         loop {
+            let starting = SPAWNING.lock().await;
+            let Some(guard) = self.guard.get() else {
+                return Some(start());
+            };
             match guard.try_lock() {
                 Ok(_held) => return Some(start()),
                 // The host panicked while holding it: it holds it no more.
@@ -308,6 +315,7 @@ impl Local {
             if began.elapsed() >= self.options.start_timeout {
                 return None;
             }
+            drop(starting);
             tokio::time::sleep(GUARD_POLL).await;
         }
     }
@@ -457,6 +465,34 @@ mod tests {
             wide.push(b"\n");
         }
         assert!(wide.text().len() <= TAIL_BYTES);
+    }
+
+    #[tokio::test]
+    async fn no_program_is_started_while_another_is_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let local = Local {
+            name: "db".into(),
+            command: PathBuf::from("/usr/bin/touch"),
+            args: vec![ran.display().to_string()],
+            env: vec![],
+            secrets: Arc::new(crate::host::MemorySecrets::new()),
+            options: ProxyOptions::default(),
+            failures: StartFailures::default(),
+            retired: Arc::default(),
+            life: Life::default(),
+            guard: StartGuard::default(),
+        };
+        let catalog = Catalog::open(dir.path(), local.secrets.as_ref());
+        let upstream = Upstream::new("db", Box::new(local), catalog, ProxyOptions::default());
+        // As another start holds it between its fork and its exec.
+        let starting = SPAWNING.lock().await;
+        let listing = tokio::spawn(async move { upstream.tools().await.is_err() });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!ran.exists(), "started while another start was under way");
+        drop(starting);
+        assert!(listing.await.unwrap());
+        assert!(ran.exists());
     }
 
     #[test]

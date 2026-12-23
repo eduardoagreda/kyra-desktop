@@ -220,12 +220,12 @@ A settings file that was set aside is not among them: `Proxy::start` answers
 | `ConnectorChanged` | it was removed, added again or changed, meanwhile or since it was shown |
 | `NeedsSignIn` | it signs in with OAuth and has no credentials |
 | `SignInFailed` | the sign-in did not finish |
-| `CredentialsRefused` | the server refused what it was sent, or asks for credentials there are none of |
+| `CredentialsRefused` | the server refused what it was sent (HTTP 401 or 403, when a session starts or later), or asks for credentials there are none of |
 | `SecretMissing` | a secret it needs is not set, or cannot be sent |
 | `SecretStore` | the secret store failed |
 | `ServerDidNotStart` | a local server's program could not be run |
 | `ServerDidNotAnswer` | the server did not answer in time |
-| `ServerUnreachable` | a remote server: not reached, an HTTP status, or a redirect not followed |
+| `ServerUnreachable` | a remote server: not reached, any other HTTP status, or a redirect not followed |
 | `NotMcp` | what answered did not speak MCP, a local program that exits without speaking included |
 | `SessionRefused` | the server answered the start of a session with an error |
 | `ServerStopped` | the server stopped, or the connection broke, during a request |
@@ -479,8 +479,14 @@ server is waited for, and not for a remote connector or a sign-in, which start
 no program. The one rule for the host: while it holds the lock it neither calls
 the proxy nor awaits anything. A start that finds it held for the whole start
 timeout fails ("the host held back program starts"), so a host that breaks the
-rule gets a failed start and not a deadlock. With no lock given, programs are
-started as before.
+rule gets a failed start and not a deadlock.
+
+With or without that lock, the crate starts one program at a time, so that no
+local server inherits another's pipes. The host's lock covers program starts
+only: the sockets the crate opens itself, to remote servers and for the
+sign-in's return, are opened without it, and where the system cannot make a
+socket close-on-exec in one step, a program the host starts at that instant may
+inherit one.
 
 A secret variable is part of the running server's environment: while it runs,
 other programs of the same person can read it, and whatever the server starts
@@ -549,10 +555,28 @@ receives the browser's callback.
 
 ## Credentials
 
-Credentials live only behind `Secrets`. They never appear in a file, an
-argument list, a log, an error message or an approval preview.
+Credentials live only behind `Secrets`. The proxy never puts them in a file,
+an argument list, an error message or an approval preview, and writes no log
+of its own.
 
-A host that collects `tracing` logs must keep rmcp's authorization logging
-(the `rmcp::transport::auth` target) at `info` or above: at `debug`, rmcp
-logs the authorization code it exchanges and the token response, and for an
-OAuth connector the addresses it discovers from, query included.
+Its dependency rmcp does log, and what it logs can hold them. **A host that
+collects `tracing` logs must drop everything of the `rmcp` target, at every
+level.** In the pinned version (3.16.0):
+
+- `rmcp::service`, at `info`, logs what each server says of itself when a
+  session opens, its instructions included, which may repeat a secret it was
+  given.
+- `rmcp::transport::common::reqwest::streamable_http_client`, at `error` and
+  `warn`, logs the `Content-Type` a server answers with, and the error of
+  reading its JSON, which may quote it.
+- `rmcp::transport::worker`, at `error`, logs why a remote session broke, and
+  `rmcp::transport::streamable_http_client` the errors of its event stream.
+  The proxy takes a server's answer out of the HTTP errors it hands rmcp, so
+  these no longer hold the body of a refusal, but an error rmcp makes itself
+  may still quote the server.
+- `rmcp::transport::auth`, at `debug`, logs the authorization code it
+  exchanges and the token response, and for an OAuth connector the addresses
+  it discovers from, query included.
+
+The `debug` and `trace` messages of the HTTP libraries under it were not
+checked: keep those off too.

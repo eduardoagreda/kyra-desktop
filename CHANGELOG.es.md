@@ -49,6 +49,11 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   arrancar: lo que su servidor declara de solo lectura se vuelve a ofrecer, y pregunta antes de ejecutarse.
 - Un programa que use el proxy puede retener un momento el arranque de los servidores locales, para que ninguno se quede
   con una conexión que ese programa todavía está preparando.
+- Un servidor que rechaza una clave o un inicio de sesión ahora se informa como credenciales rechazadas, no como un
+  servidor inalcanzable o detenido. Un almacén de secretos que falla durante un inicio de sesión se informa como tal.
+- Un conector de antes que todavía esperaba tu aprobación sigue esperando.
+- La documentación del proxy ahora dice qué escribe en los registros una de sus bibliotecas, que puede incluir secretos,
+  y que el programa que use el proxy debe descartar esos registros.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7
