@@ -45,6 +45,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   Si la consulta falla, las herramientas aceptadas preguntan hasta que una funcione.
 - Cada fallo que el proxy cuenta trae ahora además una clase, así un programa que lo use puede decirlo con sus propias
   palabras sin leer el texto.
+- Un programa puede traer un conector que ya tenías con el proxy ya en marcha, y se trata como uno encontrado al
+  arrancar: lo que su servidor declara de solo lectura se vuelve a ofrecer, y pregunta antes de ejecutarse.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7

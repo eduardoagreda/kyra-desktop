@@ -285,6 +285,17 @@ const WAITING: &str = "it is waiting for the person to confirm it";
 /// key signs can pass for one.
 const REVIEW: &[u8] = b"kyra-mcp-proxy review 1\0";
 
+/// How a connector comes to be added.
+#[derive(Clone, Copy, PartialEq)]
+enum Arrival {
+    /// Typed by the person now.
+    New,
+    /// Got from elsewhere, and waiting for the person.
+    Waiting,
+    /// The person's from before this proxy.
+    FromBefore,
+}
+
 /// A connector's shared connection, and the flag that, once set, keeps
 /// work it still runs from recording anything.
 struct Shared {
@@ -937,7 +948,7 @@ impl Proxy {
         connector: Connector,
         secrets: Vec<(String, String)>,
     ) -> Result<(), Kinded<ProxyError>> {
-        self.put_in(connector, secrets, false).await
+        self.put_in(connector, secrets, Arrival::New).await
     }
 
     /// [`Proxy::add`] for a connector the person has not seen, such as an
@@ -960,21 +971,40 @@ impl Proxy {
         connector: Connector,
         secrets: Vec<(String, String)>,
     ) -> Result<(), Kinded<ProxyError>> {
-        self.put_in(connector, secrets, true).await
+        self.put_in(connector, secrets, Arrival::Waiting).await
+    }
+
+    /// [`Proxy::add`] for a connector the person already had in an older
+    /// installation, handed over after the proxy started. It is stored as
+    /// [`Proxy::start`] records one it finds in the settings with no list:
+    /// its mode and marks are kept, nothing is accepted, and it is pending,
+    /// so the tools of the first list the proxy stores that are declared read
+    /// only or marked are offered and ask. None runs without asking. It is
+    /// refused for the same reasons as by [`Proxy::add`], and its tools are
+    /// listed once. Only for what the person had: anything else goes to
+    /// [`Proxy::add`] or [`Proxy::add_waiting`].
+    pub async fn add_from_before(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+    ) -> Result<(), Kinded<ProxyError>> {
+        self.put_in(connector, secrets, Arrival::FromBefore).await
     }
 
     async fn put_in(
         &self,
         connector: Connector,
         secrets: Vec<(String, String)>,
-        waiting: bool,
+        arrival: Arrival,
     ) -> Result<(), Kinded<ProxyError>> {
         let (mut connector, mut secrets) = (connector, secrets);
-        connector.mode = Mode::ReadOnly;
-        connector.marks.clear();
+        if arrival != Arrival::FromBefore {
+            connector.mode = Mode::ReadOnly;
+            connector.marks.clear();
+        }
         connector.accepted = Some(BTreeMap::new());
-        connector.pending = false;
-        connector.unconfirmed = waiting;
+        connector.pending = arrival == Arrival::FromBefore;
+        connector.unconfirmed = arrival == Arrival::Waiting;
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
         let unfit = |e: SettingsError, kind| Kinded::new(ProxyError::Settings(e), kind);
