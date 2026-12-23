@@ -339,6 +339,13 @@ description and address of a resource link, structured content and `_meta`,
 keys included. A result with nothing to mask is passed on unchanged. The host's
 own `extra` tools are not a connector and are not touched.
 
+The same holds for what a server says when its tools cannot be listed: the
+reason kept among `Proxy::problems` and the error of `Proxy::refresh_tools`
+are masked from 8 characters, and so is what a sign-in that failed says. A
+local server's refusal to start is masked as its error output is (see Local
+connectors). If the secrets cannot be read around a listing, what the server
+said is withheld.
+
 If the secrets cannot be read before the call, it is not made. If they cannot
 be read after it, the result or the error is withheld, and the error says so.
 What the secret store's own errors say is shown to the host app
@@ -399,7 +406,7 @@ the first call and shared by every client. A start that fails answers the
 calling client only "<name> did not start; see the app": a server's error
 output may hold secrets the proxy cannot know. The reason, with the last
 lines of the server's error output (the connector's secret values shown as
-`••••`), is among `Proxy::problems` and in `Proxy::state` until a start
+`••••` in both), is among `Proxy::problems` and in `Proxy::state` until a start
 works.
 
 A server gets `PATH`, `HOME`, `USER` and `LANG` from the host, then every

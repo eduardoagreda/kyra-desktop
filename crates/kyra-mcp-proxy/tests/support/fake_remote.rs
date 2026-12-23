@@ -39,6 +39,7 @@ pub enum Check {
 
 #[derive(Default)]
 pub struct RemoteState {
+    list_error: Mutex<Option<String>>,
     origin: String,
     issued: Mutex<HashSet<String>>,
     refused: Mutex<HashSet<String>>,
@@ -157,6 +158,12 @@ impl FakeRemote {
             url: format!("{origin}/mcp"),
             state,
         }
+    }
+
+    /// Answer every `tools/list` from now on with an error that says `said`,
+    /// the tokens issued so far in the place of `$ISSUED`.
+    pub fn fail_lists(&self, said: &str) {
+        *self.state.list_error.lock().unwrap() = Some(said.to_string());
     }
 
     /// Name `url` as the authorization endpoint from now on.
@@ -403,6 +410,11 @@ impl ServerHandler for Fake {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         self.state.lists.fetch_add(1, Ordering::SeqCst);
+        if let Some(said) = self.state.list_error.lock().unwrap().clone() {
+            let issued: Vec<_> = self.state.issued.lock().unwrap().iter().cloned().collect();
+            let said = said.replace("$ISSUED", &issued.join(" "));
+            return Err(ErrorData::internal_error(said, None));
+        }
         Ok(ListToolsResult::with_all_items(vec![
             tool("echo", true),
             tool("write", false),

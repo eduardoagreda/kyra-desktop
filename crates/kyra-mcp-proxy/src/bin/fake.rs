@@ -17,7 +17,10 @@
 //! `FAKE_ECHO_TOOLS=1` adds two tools to the listing: `echo`, with
 //! `$FAKE_TOKEN` in everything a tool is described by, and one named by it.
 //! `FAKE_ABOUT` names a file whose text describes `query`; while the text is
-//! `fail`, `tools/list` is an error. `FAKE_LISTS` names a file that gets one
+//! `fail`, `tools/list` is an error, and while it is `fail:<said>` the error
+//! says `<said>`, `$FAKE_TOKEN` replaced by its value, in its message and its
+//! data. `FAKE_REFUSE` is such a `<said>` that `initialize` answers as an
+//! error. `FAKE_LISTS` names a file that gets one
 //! line per `tools/list`. A call with `notify: <n>` says `n` times that the
 //! tools changed before it answers; one with `every_ms` keeps saying so.
 
@@ -62,6 +65,13 @@ fn echo_tool(token: &str) -> Result<Tool, ErrorData> {
     .map_err(|e| ErrorData::internal_error(e.to_string(), None))
 }
 
+/// An error that says `said`, the token in the place of `$FAKE_TOKEN`.
+fn quoting(said: &str) -> ErrorData {
+    let token = std::env::var("FAKE_TOKEN").unwrap_or_default();
+    let said = said.trim_end().replace("$FAKE_TOKEN", &token);
+    ErrorData::internal_error(said.clone(), Some(serde_json::json!({ "said": said })))
+}
+
 struct Fake;
 
 impl ServerHandler for Fake {
@@ -70,6 +80,18 @@ impl ServerHandler for Fake {
             .enable_tools()
             .enable_tool_list_changed();
         ServerConfig::new(capabilities.build())
+    }
+
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, ErrorData> {
+        if let Ok(said) = std::env::var("FAKE_REFUSE") {
+            return Err(quoting(&said));
+        }
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
     }
 
     async fn list_tools(
@@ -96,6 +118,9 @@ impl ServerHandler for Fake {
             {
                 let _ = writeln!(file, "list");
             }
+        }
+        if let Some(said) = about.strip_prefix("fail:") {
+            return Err(quoting(said));
         }
         if about == "fail" {
             return Err(ErrorData::internal_error("no list", None));

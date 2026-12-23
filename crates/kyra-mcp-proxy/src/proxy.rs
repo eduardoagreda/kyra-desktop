@@ -791,7 +791,7 @@ impl Proxy {
             ))
         };
         let found = self.connector(connector)?;
-        let (url, client_id) = match found.kind {
+        let (url, client_id) = match found.kind.clone() {
             Kind::Remote {
                 url,
                 auth: RemoteAuth::OAuth { client_id },
@@ -803,8 +803,9 @@ impl Proxy {
             }
         };
         let (secrets, name) = (Arc::clone(&self.host.secrets), connector.to_string());
+        let query_secret = found.query_secret;
         let url = tokio::task::spawn_blocking(move || {
-            remote::full_address(secrets.as_ref(), &name, &url, found.query_secret)
+            remote::full_address(secrets.as_ref(), &name, &url, query_secret)
         })
         .await
         .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
@@ -826,9 +827,16 @@ impl Proxy {
         if life.over() {
             return Err(replaced());
         }
-        signed.map_err(|why| {
-            ProxyError::Connector(format!("{connector}: the sign-in failed: {why}"))
-        })?;
+        if let Err(why) = signed {
+            // The reason may hold what the server sent the browser back with.
+            // With the secrets unreadable, the query sent is still at hand.
+            let mut secrets = self.answer_secrets(&found).await.unwrap_or_default();
+            secrets.extend(url.query().into_iter().flat_map(remote::query_values));
+            let why = Masker::for_results(&secrets).text(&why);
+            return Err(ProxyError::Connector(format!(
+                "{connector}: the sign-in failed: {why}"
+            )));
+        }
         self.settle(connector);
         // A connection opened before held no credentials.
         self.forget_upstream(connector);
@@ -1005,8 +1013,10 @@ impl Proxy {
     }
 
     /// The server's tools with the connector's secrets masked, as they are
-    /// stored. The secrets are read before the server is asked and after, as
-    /// for a call's result.
+    /// stored, or why they could not be listed, masked the same way: every
+    /// listing asked of a server is made here, so nothing it says is kept or
+    /// returned as it came. The secrets are read before the server is asked
+    /// and after, as for a call's result.
     async fn masked_tools(
         &self,
         connector: &Connector,
@@ -1014,20 +1024,24 @@ impl Proxy {
         start: bool,
     ) -> Result<Vec<Tool>, ErrorData> {
         let before = self.answer_secrets(connector).await;
-        let tools = if start {
-            upstream.tools().await?
+        let listed = if start {
+            upstream.tools().await
         } else {
-            upstream.tools_if_running().await?
+            upstream.tools_if_running().await
         };
         let error =
             |why: &str| ErrorData::internal_error(format!("{}: {why}", connector.name), None);
         let after = self.answer_secrets(connector).await;
         let (Ok(mut secrets), Ok(after)) = (before, after) else {
-            return Err(error(
-                "its secrets could not be read, so its tools were not stored",
-            ));
+            return Err(error(match listed {
+                Ok(_) => "its secrets could not be read, so its tools were not stored",
+                Err(_) => {
+                    "its secrets could not be read, so why its tools were not listed is withheld"
+                }
+            }));
         };
         secrets.extend(after);
+        let tools = listed.map_err(|e| Masker::for_results(&secrets).error(e))?;
         mask_tools(&secrets, &tools).map_err(|_| error("its tool list could not be masked"))
     }
 
