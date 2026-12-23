@@ -1188,7 +1188,12 @@ async fn an_existing_connector_the_new_rules_refuse_is_kept_and_not_used() {
     f.secrets
         .put(&secret_key("loads", "FAKE_TOKEN"), "tok-1")
         .unwrap();
-    assert_eq!(f.proxy.settings(), settings, "kept as it is");
+    let mut started = settings.clone();
+    for c in &mut started.connectors {
+        // With no list on that day, each is recorded as pending one.
+        (c.accepted, c.pending) = (Some(Default::default()), true);
+    }
+    assert_eq!(f.proxy.settings(), started, "kept as it is");
     // It had no list when the proxy started, so nothing of it is accepted.
     accept_declared(&f.proxy, "good").await;
     let client = connect(&f.proxy, the_host()).await;
@@ -1285,11 +1290,16 @@ async fn an_existing_address_with_a_query_is_converted() {
         let Loaded::Read(read) = loaded else {
             panic!("expected Read, got {loaded:?}");
         };
-        assert_eq!(read, f.proxy.settings(), "{version}");
+        // With no list on that day, the proxy records it as pending a baseline.
+        let mut started = read.clone();
+        for c in &mut started.connectors {
+            (c.accepted, c.pending) = (Some(Default::default()), true);
+        }
+        assert_eq!(started, f.proxy.settings(), "{version}");
         assert_eq!(f.secret("api", "query").as_deref(), Some("token=s3cret"));
         assert!(read.get("api").unwrap().query_secret);
         assert_eq!(url_of(&read, "api"), "https://example.com/mcp");
-        assert_eq!(f.saved(), read, "{version}");
+        assert_eq!(f.saved(), started, "{version}");
         // Nor does any copy the conversion made hold it.
         let left = holding(f.dir.path(), "s3cret");
         assert!(left.is_empty(), "{version}: {left:?}");
@@ -1304,13 +1314,17 @@ async fn an_existing_address_with_a_query_is_converted() {
 #[tokio::test]
 async fn a_query_that_cannot_be_stored_leaves_the_connector_as_it_was() {
     for version in [1, 2] {
-        let written = Mutex::new(Vec::new());
         let (f, _) = started_on(|dir, secrets| {
-            *written.lock().unwrap() = old_with_a_query(dir, secrets, version);
+            old_with_a_query(dir, secrets, version);
             secrets.fail_puts_of("/query");
         });
-        let path = f.dir.path().join("connectors.json");
-        assert_eq!(std::fs::read(path).unwrap(), *written.lock().unwrap());
+        // Only the missing baseline is recorded, so the file is written.
+        let saved = f.saved();
+        assert!(saved.get("api").unwrap().pending);
+        assert_eq!(
+            url_of(&saved, "api"),
+            "https://example.com/mcp?token=s3cret"
+        );
         let settings = f.proxy.settings();
         assert!(!settings.get("api").unwrap().query_secret);
         assert_eq!(

@@ -89,7 +89,9 @@ proxy starts: the query goes to `Secrets` first and the settings are saved
 second. If either fails, the connector stays as it was, keeps working, is among
 `Proxy::problems`, and is tried again at the next start.
 
-A file of version 1 is read and left as it is until a change is saved. That
+A file of version 1 is read and left as it is until a change is saved, or
+until the proxy starts and finds a connector with no list to take a baseline
+from, which it records at once (see What runs without asking). That
 save keeps the old file as `connectors.json.v1` and writes version 2; the
 change saved after it deletes the copy. A file with a query in an address is
 converted without a copy, which would hold the query in plain text. If the copy or the new file cannot be
@@ -148,7 +150,8 @@ one at a time:
 - `Proxy::tools(name)` and `Proxy::decide(name, choices)`: see Deciding about
   tools.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
-- `Proxy::unmark(name, tool)` takes a read-only mark or acceptance off: the
+- `Proxy::unmark(name, tool)` takes a read-only mark or acceptance off (a
+  connector that waits has none and says it waits): the
   tool asks again.
 - `Proxy::unpair(proof)` forgets a paired program, or one whose pairing
   could not be saved: its connections, open ones included, ask to pair
@@ -279,10 +282,18 @@ changed in any of them asks again, and nothing expires with time.
   every tool is offered and anything not accepted asks.
 - A connector from before this record keeps what ran without asking: at the
   first start its marked and declared read-only tools are accepted as stored
-  that day. With no list that can be used then, those of the next list stored
-  are offered and ask. A mark whose tool is in no list asks as well.
+  that day.
+- One with no list that can be used that day is recorded as pending one
+  (`pending` in its settings, saved at once, also over a version 1 file). No
+  later list is taken as accepted, however it arrives and however often the
+  proxy starts: the declared read-only and marked tools of the next list the
+  proxy stores are offered and ask. Allowing one of them accepts that tool
+  alone, and `Proxy::decide` accepts what it names. A mark whose tool is in no
+  list asks as well. An older version sets a settings file with these fields
+  aside.
 - A record that cannot be saved is not lost: it is taken again at the next
-  start, and no new list is stored over the one it came from until it is.
+  start, and the proxy stores no new list over the one it came from until it
+  is.
 
 ## Secrets in results
 

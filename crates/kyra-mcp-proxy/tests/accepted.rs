@@ -532,13 +532,15 @@ async fn with_no_usable_list_what_would_have_run_asks_once_one_is_stored() {
     db.marks.insert("query".into());
     let (dir, secrets) = unlisted(db);
     let f = start(dir, secrets);
-    assert_eq!(saved(&f), None, "an empty list is no baseline");
+    assert_eq!(saved(&f), Some(BTreeMap::new()));
+    assert!(pending(&f), "an empty list is no baseline");
     f.proxy.refresh_tools("db").await.unwrap();
     let asking = BTreeMap::from([
         ("query".to_string(), String::new()),
         ("read".to_string(), String::new()),
     ]);
     assert_eq!(saved(&f), Some(asking));
+    assert!(!pending(&f));
     let agent = connect(&f.proxy).await;
     assert_eq!(agent.names().await, ["db__read", "db__query"]);
     f.answer(&[Decision::Refuse, Decision::Refuse]);
@@ -719,9 +721,86 @@ async fn a_late_answer_decides_nothing_for_the_connector_that_took_its_place() {
 }
 
 #[tokio::test]
-async fn deciding_nothing_takes_no_empty_list_for_a_baseline() {
+async fn deciding_nothing_leaves_the_next_list_awaited() {
     let (dir, secrets) = unlisted(fake(Mode::ReadOnly));
     let f = start(dir, secrets);
     f.proxy.decide("db", &[]).await.unwrap();
-    assert_eq!(saved(&f), None);
+    assert!(pending(&f));
+}
+
+#[tokio::test]
+async fn the_version_before_a_change_is_the_one_of_that_name() {
+    let twin = |name| tool(name, "same", None);
+    let f = fixture(added(Mode::ReadAndSend), &[twin("get_a"), twin("get_b")]);
+    let (a, b) = (
+        shown(&f.proxy, "get_a").await,
+        shown(&f.proxy, "get_b").await,
+    );
+    f.proxy
+        .decide("db", &[choice(&a, true), choice(&b, true)])
+        .await
+        .unwrap();
+    f.store(&[tool("get_a", "other", None), twin("get_b")]);
+    let before = |standing: Standing| match standing {
+        Standing::Changed(Some(change)) => change.before.name.to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(before(shown(&f.proxy, "get_a").await.standing), "get_a");
+    // Nor is a name written on disk believed.
+    let path = f.dir.path().join("accepted/db.json");
+    let kept = std::fs::read_to_string(&path).unwrap();
+    let renamed = kept.replace("get_a", "get_z").replace("get_b", "get_z");
+    std::fs::write(&path, renamed).unwrap();
+    assert_eq!(before(shown(&f.proxy, "get_a").await.standing), "get_a");
+}
+
+fn pending(f: &Fixture) -> bool {
+    let Loaded::Read(settings) = load(f.dir.path(), f.secrets.as_ref()).unwrap() else {
+        panic!("the settings are read");
+    };
+    settings.get("db").unwrap().pending
+}
+
+/// A connector with no list on the day of the update, whose list the host
+/// stored afterwards: two declared read-only tools and one that is not.
+fn listed_by_the_host_later() -> Fixture {
+    let (dir, secrets) = unlisted(in_mode(Mode::ReadAndSend));
+    let f = start(dir, secrets);
+    let other = tool("other", "", Some(ToolAnnotations::new().read_only(true)));
+    f.store(&[read(), other, query()]);
+    f
+}
+
+#[tokio::test]
+async fn no_later_list_is_accepted_without_the_person() {
+    // By restarting.
+    let f = listed_by_the_host_later();
+    let f = start(f.dir, f.secrets);
+    assert_eq!(saved(&f), Some(BTreeMap::new()));
+    assert!(pending(&f));
+
+    // By deciding one tool.
+    let q = shown(&f.proxy, "query").await;
+    f.proxy.decide("db", &[choice(&q, true)]).await.unwrap();
+    let only = BTreeMap::from([("query".to_string(), q.fingerprint)]);
+    assert_eq!(saved(&f), Some(only.clone()));
+    assert!(!pending(&f), "the person has decided from a list");
+
+    // By allowing one as read only.
+    let f = listed_by_the_host_later();
+    let agent = connect(&f.proxy).await;
+    f.answer(&[Decision::AllowReadOnly]);
+    agent.call("db__query").await;
+    assert_eq!(saved(&f), Some(only));
+}
+
+#[tokio::test]
+async fn unmarking_on_a_waiting_connector_says_it_waits() {
+    let f = fixture(in_mode(Mode::ReadOnly), &[]);
+    f.proxy.add_waiting(missing("new"), vec![]).await.unwrap();
+    let error = f.proxy.unmark("new", "query").await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "new: it is waiting for the person to confirm it"
+    );
 }
