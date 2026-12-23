@@ -20,6 +20,8 @@ since the version you last opened, once. A change of the last number alone shows
   `••••`, the token of a `Bearer` or `Basic` header too. A shorter one, or one the server disguises (encoded, split),
   can still pass. It is also caught without the blanks around it, escaped as JSON writes it, and, for a key of several
   lines, line by line.
+- The same goes for what a server says when its tools cannot be listed, when it refuses to start and when a sign-in
+  fails: neither the problem shown nor the error repeats those secrets.
 - In approvals, a short value after the `?` of an address is no longer masked on its own, so ordinary text is not
   covered up; the whole of what follows the `?` still is.
 - A secret a server repeats in the description of its tools is now shown to the agent as `••••` too, and is no longer

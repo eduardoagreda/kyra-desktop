@@ -302,7 +302,7 @@ impl Local {
             .map_err(|e| self.failed(format!("the program could not be started: {e}")))?;
         // Drained for as long as the server runs, so it never blocks on a
         // full pipe; only the tail is kept, for a failed start.
-        let tail = Arc::new(Mutex::new(Tail::new(secrets)));
+        let tail = Arc::new(Mutex::new(Tail::new(secrets.clone())));
         let reader = stderr.map(|stderr| tokio::spawn(drain(stderr, Arc::clone(&tail))));
         // A timeout drops this future, and the transport with it: the child dies.
         let why = match tokio::time::timeout(self.options.start_timeout, listener.serve(transport))
@@ -318,7 +318,12 @@ impl Local {
                 "the server did not answer within {:?} of starting",
                 self.options.start_timeout
             ),
-            Ok(Err(e)) => format!("the server did not speak MCP: {e}"),
+            // The library's error repeats what the server answered: masked as
+            // the server's error output is.
+            Ok(Err(e)) => format!(
+                "the server did not speak MCP: {}",
+                Masker::new(&secrets).text(&e.to_string())
+            ),
         };
         if let Some(reader) = reader {
             let _ = tokio::time::timeout(TAIL_WAIT, reader).await;

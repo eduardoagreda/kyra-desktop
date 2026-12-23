@@ -21,6 +21,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   al agente como `••••`, también el token de una cabecera `Bearer` o `Basic`. Uno más corto, o uno que el servidor
   disfrace (codificado, partido), todavía puede pasar. También se detecta sin los espacios que lo rodean, escapado como
   lo escribe JSON y, si es una clave de varias líneas, línea por línea.
+- Lo mismo vale para lo que un servidor dice cuando no se pueden listar sus herramientas, cuando se niega a arrancar
+  y cuando falla un inicio de sesión: ni el problema que se muestra ni el error repiten esos secretos.
 - En las aprobaciones, un valor corto después del `?` de una dirección ya no se oculta por sí solo, para no tapar texto
   común; todo lo que sigue al `?`, completo, se sigue ocultando.
 - Un secreto que un servidor repite en la descripción de sus herramientas ahora también llega al agente como `••••`, y

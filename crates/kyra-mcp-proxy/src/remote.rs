@@ -98,7 +98,7 @@ pub(crate) fn full_address(
 
 /// What of a query is secret: all of it, and each parameter's value of
 /// [`MIN_CHARS`] or more, as written and as a server reads it.
-fn query_values(query: &str) -> Vec<String> {
+pub(crate) fn query_values(query: &str) -> Vec<String> {
     let mut values = Vec::new();
     for pair in query.split('&') {
         let (name, value) = match pair.split_once('=') {
