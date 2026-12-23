@@ -110,7 +110,7 @@ disk, copied from another connector, or stored before lists were signed) is
 never used: the connector lists no tools and its calls are refused. Its server
 is asked again once, when the host calls `Proxy::check_unverified_lists` or
 the next time a client lists tools, and again if a list stored after that does
-not verify either. It is told among `Proxy::problems` only if
+not verify either, though no sooner than a minute after it was last asked. It is told among `Proxy::problems` only if
 that fails, with the reason, until a later listing succeeds.
 `Proxy::refresh_tools` asks at any time.
 

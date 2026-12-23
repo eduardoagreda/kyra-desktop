@@ -575,6 +575,10 @@ async fn a_baseline_that_cannot_be_saved_lets_no_new_list_take_its_place() {
 #[tokio::test]
 async fn a_pending_connector_stays_pending_though_it_could_not_be_saved() {
     use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() == 0 } {
+        eprintln!("skipped: a folder cannot be closed to root");
+        return;
+    }
     let (dir, secrets) = unlisted(fake(Mode::ReadAndSend));
     let writable = |mode| {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();

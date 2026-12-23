@@ -401,13 +401,39 @@ async fn a_pending_connectors_first_heard_list_is_told_once() {
 
 #[tokio::test]
 async fn a_list_that_stops_verifying_again_is_checked_again() {
-    let f = added(IDLE, NEVER).await;
+    let every = Duration::from_millis(200);
+    let f = added(IDLE, every).await;
     let list = f.file("tools/db.json");
     for checks in [2, 3] {
+        // Past the interval the check before is held to.
+        tokio::time::sleep(every).await;
         std::fs::write(&list, b"not json").unwrap();
         f.proxy.check_unverified_lists().await.unwrap();
         assert_eq!((f.lists(), f.stored().as_str()), (checks, "first"));
     }
+}
+
+#[tokio::test]
+async fn a_list_that_keeps_failing_to_verify_is_not_asked_for_without_bound() {
+    let f = added(IDLE, NEVER).await;
+    let list = f.file("tools/db.json");
+    for _ in 0..4 {
+        // As another program rewriting the file would.
+        std::fs::write(&list, b"not json").unwrap();
+        f.proxy.check_unverified_lists().await.unwrap();
+    }
+    assert_eq!(f.lists(), 2);
+}
+
+/// Whether the tests run as root, for whom a folder's mode stops no write:
+/// what provokes a failure that way cannot, and says so.
+#[cfg(unix)]
+fn root() -> bool {
+    let root = unsafe { libc::geteuid() == 0 };
+    if root {
+        eprintln!("skipped: a folder cannot be closed to root");
+    }
+    root
 }
 
 #[cfg(unix)]
@@ -419,6 +445,9 @@ fn writable(path: &std::path::Path, mode: u32) {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_heard_list_that_cannot_be_stored_is_said_so() {
+    if root() {
+        return;
+    }
     let f = added(IDLE, NEVER).await;
     let agent = connect(&f.proxy).await;
     writable(&f.file("tools"), 0o500);
@@ -432,6 +461,9 @@ async fn a_heard_list_that_cannot_be_stored_is_said_so() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_heard_list_whose_record_cannot_be_saved_is_said_so() {
+    if root() {
+        return;
+    }
     let (f, agent) = pending().await;
     // The server writes to these: they are there before the folder is closed.
     for file in ["starts", "lists"] {
