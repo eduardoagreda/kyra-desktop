@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use crate::catalog::Catalog;
 use crate::kind::{Kinded, ProblemKind};
 use crate::proxy::ProxyOptions;
+use crate::remote;
 
 /// How long a stopping server gets to exit before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -45,6 +46,13 @@ pub(crate) trait Credentials: Send + Sync {
     /// The server refused these credentials: drops them if they are still
     /// the stored ones, and says what the call answers.
     fn forget_refused(&self) -> BoxFuture<'_, Refusal>;
+
+    /// The server answered a request of the open session with 401 or 403
+    /// and asked for no sign-in: nothing stored is touched.
+    fn rejected(&self, status: u16) -> Refusal {
+        let why = ErrorData::internal_error(format!("the server answered HTTP {status}"), None);
+        Kinded::new(why, ProblemKind::CredentialsRefused)
+    }
 
     /// A server's own error, without what of these credentials it repeats.
     fn masked(&self, error: ErrorData) -> ErrorData {
@@ -144,8 +152,9 @@ impl Drop for InUse {
 
 /// Why one attempt failed.
 enum Failure {
-    /// The server went away during the attempt.
-    Died,
+    /// The server went away during the attempt, or answered it with an HTTP
+    /// status.
+    Died(Option<u16>),
     /// No session opened.
     Unopened(Refusal),
     /// The server refused the session's credentials; what the call answers.
@@ -169,6 +178,10 @@ async fn failure(name: &str, e: ServiceError, credentials: Option<&dyn Credentia
         Some(credentials) if e.is_authorization_required() => {
             Failure::Refused(credentials.forget_refused().await)
         }
+        _ if credentials.is_some() && matches!(remote::http_status(&e), Some(401 | 403)) => {
+            let status = remote::http_status(&e).unwrap_or(401);
+            Failure::Refused(credentials.expect("checked").rejected(status))
+        }
         _ => match (classify(name, e), credentials) {
             (Failure::Other(error), Some(credentials)) => Failure::Other(credentials.masked(error)),
             (failure, _) => failure,
@@ -180,6 +193,7 @@ async fn failure(name: &str, e: ServiceError, credentials: Option<&dyn Credentia
 /// name; a transport that closed or failed to send (an authorization error
 /// without credentials among them) means the server went away.
 fn classify(name: &str, e: ServiceError) -> Failure {
+    let status = remote::http_status(&e);
     match e {
         ServiceError::McpError(mut e) => {
             e.message = format!("{name}: {}", e.message).into();
@@ -187,7 +201,7 @@ fn classify(name: &str, e: ServiceError) -> Failure {
         }
         ServiceError::TransportClosed
         | ServiceError::TransportSend(_)
-        | ServiceError::Cancelled { .. } => Failure::Died,
+        | ServiceError::Cancelled { .. } => Failure::Died(status),
         other => Failure::Other(ErrorData::internal_error(format!("{name}: {other}"), None)),
     }
 }
@@ -271,9 +285,13 @@ impl Inner {
     /// What a failed attempt answers.
     fn answer(&self, failure: Failure) -> Refusal {
         match failure {
-            Failure::Died => Kinded::new(
+            Failure::Died(None) => Kinded::new(
                 self.error("the server stopped during the call"),
                 ProblemKind::ServerStopped,
+            ),
+            Failure::Died(Some(status)) => Kinded::new(
+                self.error(format!("the server answered HTTP {status}")),
+                remote::status_kind(status),
             ),
             Failure::Unopened(refusal) | Failure::Refused(refusal) => refusal,
             Failure::TimedOut(e) => Kinded::new(e, ProblemKind::ServerDidNotAnswer),
@@ -399,7 +417,7 @@ impl Upstream {
             })
         };
         let mut outcome = call(request.clone()).await;
-        if retry && matches!(outcome, Err(Failure::Died)) {
+        if retry && matches!(outcome, Err(Failure::Died(_))) {
             outcome = call(request).await;
         }
         outcome.map_err(|f| inner.answer(f).error)
@@ -440,7 +458,11 @@ impl Upstream {
         stop(Some(running)).await;
         listed
             .map_err(|_| failed(inner.error("no answer to the listing")))?
-            .map_err(|e| failed(inner.error(e)))
+            .map_err(|e| {
+                let kind =
+                    remote::http_status(&e).map_or(ProblemKind::ListingFailed, remote::status_kind);
+                Kinded::new(inner.error(e), kind)
+            })
     }
 
     /// Marked each time the tools are to be listed again. It ends with the
@@ -506,7 +528,7 @@ mod tests {
         // the session ends as if the server had stopped.
         assert!(matches!(
             failure("x", auth_required(), None).await,
-            Failure::Died
+            Failure::Died(None)
         ));
         assert_eq!(forgotten.load(Ordering::SeqCst), 1);
     }
@@ -523,7 +545,7 @@ mod tests {
         }
         assert!(matches!(
             failure("db", ServiceError::TransportClosed, None).await,
-            Failure::Died
+            Failure::Died(None)
         ));
         assert!(matches!(
             failure("db", auth_required(), Some(&creds)).await,

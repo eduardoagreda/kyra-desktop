@@ -242,6 +242,64 @@ async fn credentials_refused() {
     assert_eq!(f.listing("api").await, ProblemKind::CredentialsRefused);
 }
 
+/// What a header connector answered with `status` says, at the start of a
+/// session and on one already open, and that nothing sent is repeated.
+async fn refused_header(status: u16, expected: ProblemKind) {
+    let server = FakeRemote::start(Check::None).await;
+    let auth = RemoteAuth::Header {
+        name: "x-key".into(),
+    };
+    let f = Fixture::new(vec![]);
+    let header = vec![("header".into(), "k-12345678".into())];
+    f.proxy.add(api(&server.url, auth), header).await.unwrap();
+    assert_eq!(f.kinds("api"), []);
+    server.answer_with(status);
+    // On the open session first, then on a new one.
+    for _ in 0..2 {
+        let failed = f.proxy.refresh_tools_kinded("api").await.unwrap_err();
+        assert_eq!(failed.kind, expected, "{failed}");
+        assert!(!failed.error.message.contains("k-12345678"), "{failed}");
+    }
+}
+
+#[tokio::test]
+async fn a_plain_401_or_403_is_credentials_refused_on_any_session() {
+    for status in [401, 403] {
+        refused_header(status, ProblemKind::CredentialsRefused).await;
+    }
+}
+
+#[tokio::test]
+async fn another_status_is_server_unreachable_on_any_session() {
+    for status in [400, 500] {
+        refused_header(status, ProblemKind::ServerUnreachable).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_the_start_with_401_is_credentials_refused() {
+    let server = FakeRemote::start(Check::None).await;
+    server.answer_with(401);
+    let auth = RemoteAuth::Header {
+        name: "x-key".into(),
+    };
+    let f = Fixture::new(vec![]);
+    let header = vec![("header".into(), "k-12345678".into())];
+    f.proxy.add(api(&server.url, auth), header).await.unwrap();
+    assert_eq!(f.kinds("api"), [ProblemKind::CredentialsRefused]);
+}
+
+#[tokio::test]
+async fn a_refusal_on_an_open_session_does_not_delete_the_sign_in() {
+    let server = FakeRemote::start(Check::OAuth).await;
+    let f = Fixture::new(vec![api(&server.url, oauth())]);
+    f.proxy.sign_in("api").await.unwrap();
+    server.answer_with(403);
+    assert_eq!(f.listing("api").await, ProblemKind::CredentialsRefused);
+    server.answer_with(0);
+    f.proxy.refresh_tools("api").await.unwrap();
+}
+
 #[tokio::test]
 async fn secret_missing() {
     let f = Fixture::new(vec![]);
