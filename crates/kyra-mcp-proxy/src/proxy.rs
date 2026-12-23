@@ -2,7 +2,7 @@
 //! stored tool lists; calls go to the connector's server.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -68,6 +68,76 @@ impl std::fmt::Display for ProxyError {
     }
 }
 
+/// What [`Proxy::review`] shows of a connector before the person says yes to
+/// it. It holds no secret value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub name: String,
+    pub kind: ReviewKind,
+    /// The secrets that are stored for it, by name.
+    pub secrets_set: Vec<String>,
+    /// Stands for all of the above and the secrets' values:
+    /// [`Proxy::confirm`] takes it.
+    pub fingerprint: String,
+}
+
+/// What a connector would run or connect to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewKind {
+    Local {
+        command: PathBuf,
+        args: Vec<String>,
+        env: Vec<ReviewedVar>,
+    },
+    Remote {
+        /// Without its query, which is a secret.
+        address: String,
+        has_query: bool,
+        auth: RemoteAuth,
+    },
+}
+
+impl ReviewKind {
+    fn of(connector: &Connector) -> Self {
+        match &connector.kind {
+            Kind::Local { command, args, env } => Self::Local {
+                command: command.clone(),
+                args: args.clone(),
+                env: env
+                    .iter()
+                    .map(|v| ReviewedVar {
+                        name: v.name.clone(),
+                        value: v.value.clone(),
+                        changes_what_is_loaded: settings::changes_what_is_loaded(&v.name),
+                    })
+                    .collect(),
+            },
+            Kind::Remote { url, auth } => {
+                let mut shown = url.clone();
+                shown.set_query(None);
+                // Refused when added; never shown from a file that holds one.
+                let _ = shown.set_username("");
+                let _ = shown.set_password(None);
+                Self::Remote {
+                    address: shown.to_string(),
+                    has_query: connector.query_secret || settings::query_of(url).is_some(),
+                    auth: auth.clone(),
+                }
+            }
+        }
+    }
+}
+
+/// A variable a local connector's program would be given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewedVar {
+    pub name: String,
+    /// The plain value, or that it is a secret one.
+    pub value: EnvValue,
+    /// As [`settings::changes_what_is_loaded`] says.
+    pub changes_what_is_loaded: bool,
+}
+
 /// Whether a connector can be used now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectorState {
@@ -75,6 +145,9 @@ pub enum ConnectorState {
     /// A remote connector that signs in with OAuth and has no credentials.
     NeedsSignIn,
     Problem(String),
+    /// Added with [`Proxy::add_waiting`] and not yet confirmed: nothing of
+    /// it runs.
+    Waiting,
 }
 
 impl std::error::Error for ProxyError {}
@@ -128,6 +201,13 @@ pub struct Proxy {
 /// Why a connector's tools are held back while its secrets cannot be read:
 /// there is nothing to mask them with.
 const NOT_MASKED: &str = "its secrets could not be read, so its tools are not listed";
+
+/// Why nothing of a connector that waits for the person is used.
+const WAITING: &str = "it is waiting for the person to confirm it";
+
+/// Signed ahead of what a review's fingerprint stands for, so nothing else the
+/// key signs can pass for one.
+const REVIEW: &[u8] = b"kyra-mcp-proxy review 1\0";
 
 /// A connector's shared connection, and the flag that, once set, keeps
 /// work it still runs from recording anything.
@@ -286,6 +366,11 @@ impl Proxy {
             .map(settings::Refusal::why)
     }
 
+    /// Whether `connector` waits for the person's yes.
+    fn waits(&self, connector: &str) -> bool {
+        self.locked().get(connector).is_some_and(|c| c.unconfirmed)
+    }
+
     fn locked(&self) -> MutexGuard<'_, Settings> {
         self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -301,7 +386,7 @@ impl Proxy {
         } = self
             .locked()
             .get(name)
-            .filter(|c| settings::refused(c).is_none())?
+            .filter(|c| !c.unconfirmed && settings::refused(c).is_none())?
             .clone();
         let retired = Arc::new(AtomicBool::new(false));
         let upstream = match kind {
@@ -343,6 +428,12 @@ impl Proxy {
     /// it.
     pub async fn refresh_tools(&self, connector: &str) -> Result<usize, ErrorData> {
         let gone = || ErrorData::invalid_params(format!("{connector}: no such connector"), None);
+        if self.waits(connector) {
+            return Err(ErrorData::invalid_request(
+                format!("{connector}: {WAITING}"),
+                None,
+            ));
+        }
         if let Some(why) = self.refusal(connector) {
             return Err(ErrorData::invalid_request(
                 format!("{connector}: {why}"),
@@ -455,6 +546,9 @@ impl Proxy {
     /// not undo the sign-in: it is reported among [`Proxy::problems`]. Only
     /// the host app calls this, when the person asks.
     pub async fn sign_in(&self, connector: &str) -> Result<(), ProxyError> {
+        if self.waits(connector) {
+            return Err(ProxyError::Connector(format!("{connector}: {WAITING}")));
+        }
         if let Some(why) = self.refusal(connector) {
             return Err(ProxyError::Connector(format!("{connector}: {why}")));
         }
@@ -532,12 +626,42 @@ impl Proxy {
     /// and stored as the secret `query`. Its tools are then listed once,
     /// if it can be used without signing in; a listing that fails does not
     /// undo the add and is among [`Proxy::problems`].
+    ///
+    /// The connector is read only with no marks, whatever it was handed in
+    /// with: only [`Proxy::set_mode`] and the person's answer to a call change
+    /// that. This is for what the person typed themselves: it runs at once.
+    /// What a host got from elsewhere goes to [`Proxy::add_waiting`].
     pub async fn add(
         &self,
         connector: Connector,
         secrets: Vec<(String, String)>,
     ) -> Result<(), ProxyError> {
+        self.put_in(connector, secrets, false).await
+    }
+
+    /// [`Proxy::add`] for a connector the person has not seen, such as an
+    /// imported one: it is refused for the same reasons and stored the same
+    /// way, but waits. Nothing of it runs, connects, signs in, or is listed or
+    /// offered to a client, across restarts, until [`Proxy::confirm`]. A host
+    /// shows it with [`Proxy::review`] and discards it with [`Proxy::remove`].
+    pub async fn add_waiting(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+    ) -> Result<(), ProxyError> {
+        self.put_in(connector, secrets, true).await
+    }
+
+    async fn put_in(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+        waiting: bool,
+    ) -> Result<(), ProxyError> {
         let (mut connector, mut secrets) = (connector, secrets);
+        connector.mode = Mode::ReadOnly;
+        connector.marks.clear();
+        connector.unconfirmed = waiting;
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
         self.locked().clone().add(connector.clone())?;
@@ -678,6 +802,64 @@ impl Proxy {
         Ok(masked)
     }
 
+    /// What the person is to be shown of a connector before saying yes to it,
+    /// with the fingerprint [`Proxy::confirm`] takes. Nothing is run or sent.
+    pub async fn review(&self, name: &str) -> Result<Review, ProxyError> {
+        let _managing = self.managing.lock().await;
+        let connector = self.connector(name)?;
+        self.reviewed(&connector).await
+    }
+
+    /// The person's yes to the waiting connector `name`, with the fingerprint
+    /// [`Proxy::review`] gave of what they saw. A connector that is not that
+    /// any more, in its definition or in any of its secrets, stays waiting.
+    /// From here on it is as one added with [`Proxy::add`]: it is saved as
+    /// confirmed first and its tools are then listed once. An error leaves it
+    /// waiting, with nothing run.
+    pub async fn confirm(&self, name: &str, fingerprint: &str) -> Result<(), ProxyError> {
+        let refused = |why: &str| ProxyError::Connector(format!("{name}: {why}"));
+        let managing = self.managing.lock().await;
+        let connector = self.connector(name)?;
+        if !connector.unconfirmed {
+            return Err(refused("it is not waiting to be confirmed"));
+        }
+        if let Some(why) = self.refusal(name) {
+            return Err(refused(&why));
+        }
+        if self.reviewed(&connector).await?.fingerprint != fingerprint {
+            return Err(refused("it changed since it was shown; review it again"));
+        }
+        self.change_connector(name, |c| std::mem::replace(&mut c.unconfirmed, false))
+            .await?;
+        drop(managing);
+        if self.state(name) == ConnectorState::Ready {
+            self.list_once(name, &connector.kind).await;
+        }
+        Ok(())
+    }
+
+    /// [`Proxy::review`] of `connector`, its secrets read now.
+    async fn reviewed(&self, connector: &Connector) -> Result<Review, ProxyError> {
+        let (secrets, found) = (Arc::clone(&self.host.secrets), connector.clone());
+        let stored = tokio::task::spawn_blocking(move || stored_secrets(secrets.as_ref(), &found))
+            .await
+            .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
+        let fail = |why: String| ProxyError::Connector(format!("{}: {why}", connector.name));
+        let stored = stored.map_err(fail)?;
+        // The definition and each secret's value, so a yes never lands on a
+        // value the person did not see stored.
+        let fingerprint = serde_json::to_vec(&(connector, &stored))
+            .ok()
+            .and_then(|bytes| self.catalog.seal(REVIEW, &bytes))
+            .ok_or_else(|| fail("it could not be fingerprinted".to_string()))?;
+        Ok(Review {
+            name: connector.name.clone(),
+            kind: ReviewKind::of(connector),
+            secrets_set: stored.into_iter().map(|(name, _)| name).collect(),
+            fingerprint,
+        })
+    }
+
     /// Lists a connector's tools once, just after it was added. A listing
     /// that fails is among [`Proxy::problems`]. What it found is kept only
     /// if the connector is still the one added, checked while nothing can
@@ -688,7 +870,9 @@ impl Proxy {
         };
         let tools = self.masked_tools(&found, &upstream).await;
         let _managing = self.managing.lock().await;
-        if self.locked().get(name).map(|c| &c.kind) != Some(kind) {
+        // Not one that was added again to wait meanwhile.
+        let still = self.locked().get(name).filter(|c| !c.unconfirmed).cloned();
+        if still.map(|c| c.kind).as_ref() != Some(kind) {
             return;
         }
         if let Err(e) = tools.and_then(|tools| upstream.store(&tools)) {
@@ -795,6 +979,9 @@ impl Proxy {
 
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
+        if self.waits(connector) {
+            return ConnectorState::Waiting;
+        }
         if let Some(why) = self.refusal(connector) {
             return ConnectorState::Problem(why);
         }
@@ -1097,6 +1284,10 @@ impl Proxy {
                 marks,
                 ..
             } = connector;
+            // Nothing of it is read or said until the person confirmed it.
+            if connector.unconfirmed {
+                continue;
+            }
             if let Some(why) = self.refusal(name) {
                 problems.push((name.clone(), why));
                 continue;
@@ -1104,7 +1295,7 @@ impl Proxy {
             if let Kind::Remote { .. } = kind {
                 match self.state(name) {
                     ConnectorState::Ready => {}
-                    ConnectorState::NeedsSignIn => continue,
+                    ConnectorState::NeedsSignIn | ConnectorState::Waiting => continue,
                     ConnectorState::Problem(why) => {
                         problems.push((name.clone(), why));
                         continue;
@@ -1198,6 +1389,28 @@ fn values_to_mask(secrets: &dyn Secrets, connector: &Connector) -> Result<Vec<St
     Ok(values)
 }
 
+/// Every secret `connector` may hold that is stored, with its value. The error
+/// names what could not be read, never a value or what the store said.
+fn stored_secrets(
+    secrets: &dyn Secrets,
+    connector: &Connector,
+) -> Result<Vec<(String, String)>, String> {
+    let mut names = secret_names(connector);
+    if let Kind::Remote { .. } = connector.kind {
+        names.extend(remote_names());
+    }
+    names.sort();
+    names.dedup();
+    let mut stored = Vec::new();
+    for name in names {
+        let value = secrets
+            .get(&secret_key(&connector.name, &name))
+            .map_err(|_| format!("the secret {name} could not be read"))?;
+        stored.extend(value.map(|value| (name, value)));
+    }
+    Ok(stored)
+}
+
 /// `tools` with `secrets` masked as they are in a result.
 fn mask_tools(secrets: &[String], tools: &[Tool]) -> Result<Vec<Tool>, serde_json::Error> {
     let masker = Masker::for_results(secrets);
@@ -1243,7 +1456,7 @@ fn move_queries(host: &Host, settings: &mut Settings) -> Vec<String> {
 fn offers_alike(a: &Settings, b: &Settings) -> bool {
     let offers = |c: &Connector| {
         let marks = (c.mode == Mode::ReadOnly).then(|| c.marks.clone());
-        (c.name.clone(), c.kind.clone(), c.mode, marks)
+        (c.name.clone(), c.kind.clone(), c.mode, marks, c.unconfirmed)
     };
     a.connectors
         .iter()
@@ -1554,6 +1767,9 @@ impl ProxyClient {
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let found = proxy.connector(connector).map_err(|_| not_available())?;
         let (mode, marks) = (found.mode, found.marks.clone());
+        if found.unconfirmed {
+            return Err(not_available());
+        }
         // A connector the rules refuse says which, and nothing of it runs.
         if let Some(why) = proxy.refusal(connector) {
             return Err(ErrorData::invalid_request(
@@ -1565,6 +1781,7 @@ impl ProxyClient {
         if let Kind::Remote { .. } = &found.kind {
             match proxy.state(connector) {
                 ConnectorState::Ready => {}
+                ConnectorState::Waiting => return Err(not_available()),
                 ConnectorState::NeedsSignIn => {
                     return Err(ErrorData::invalid_request(
                         remote::sign_in_first(connector, &proxy.host.app_name),
@@ -1625,6 +1842,9 @@ impl ProxyClient {
             // The person may have changed the connector while asked: the
             // call runs only if the listing still offers it.
             let Some(marks) = proxy.locked().get(connector).and_then(|c| {
+                if c.unconfirmed {
+                    return None;
+                }
                 let offered = listed_name(connector, &stored, c.mode, &c.marks, limit);
                 (offered.as_deref() == Some(&name)).then(|| c.marks.clone())
             }) else {
@@ -1676,7 +1896,6 @@ mod tests {
     use crate::settings::Connector;
     use futures::future::BoxFuture;
     use rmcp::ServiceExt;
-    use std::path::PathBuf;
     use std::sync::OnceLock;
 
     /// While asked, changes the settings as `meanwhile` says, then answers.

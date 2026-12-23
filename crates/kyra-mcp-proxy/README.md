@@ -74,6 +74,12 @@ A remote address's query is a secret (see Remote connectors), and a connector
 that had one is marked `query_secret`; only its file holds that field, so an
 older version sets such a file aside as a newer one.
 
+A connector that waits for the person (see Connectors that wait) is marked
+`unconfirmed`. Only its file holds that field, so a file with none is as before
+and an older version reads it. An older version sets a file with a waiting
+connector aside as a newer one: it starts with no connectors and never runs
+the waiting one.
+
 A stored address that still has a query, from before, is converted when the
 proxy starts: the query goes to `Secrets` first and the settings are saved
 second. If either fails, the connector stays as it was, keeps working, is among
@@ -120,7 +126,10 @@ one at a time:
   `Proxy::problems`, and one the connector was removed during keeps nothing.
   Two things are refused: an address with a user name or password ("use a
   header"), and the variables that put other code into a program,
-  `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and `LD_AUDIT`.
+  `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and `LD_AUDIT`. The connector is
+  always stored read only with no marks, whatever it was handed in with.
+- `Proxy::add_waiting(connector, secrets)`, `Proxy::review(name)` and
+  `Proxy::confirm(name, fingerprint)`: see Connectors that wait.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
   (secret variables, a header, OAuth credentials, an address's query), its stored tool list and
   its problems, and stops its server once no call uses it. An error means
@@ -143,6 +152,36 @@ covers, is kept in the file but not used: it lists no tools, starts and
 contacts nothing, its calls answer the rule it breaks, and `Proxy::state` and
 `Proxy::problems` name that rule. Removing it, or adding it again without what
 is refused, settles it. The other connectors are not affected.
+
+## Connectors that wait
+
+`add` is for what the person typed themselves: it runs at once. A connector a
+host got from elsewhere, such as another program's settings file, goes to
+`add_waiting`. It takes the same things, refuses for the same reasons and
+stores the same way, the secrets included, but the connector waits:
+`Proxy::state` answers `ConnectorState::Waiting`, nothing of it is run,
+connected to or signed in, no client is listed its tools or can call one, and
+this holds across restarts. `refresh_tools` and `sign_in` refuse it.
+
+To let the person decide, a host shows them `review(name)`, a `Review`:
+
+- `kind`: for a local connector, the `command`, every one of the `args` and
+  every variable with its plain value or the fact that it is a secret one
+  (`EnvValue`), and `changes_what_is_loaded`; for a remote one, the `address`
+  without its query, `has_query`, and how it signs in (`auth`).
+- `secrets_set`: the names of the secrets stored for it.
+- `fingerprint`.
+
+No secret value is in it. Arguments and plain variables are shown in full: a
+token among them is for the person to notice.
+
+`confirm(name, fingerprint)` is their yes. The fingerprint stands for the whole
+definition and every stored secret, value included (as a keyed digest), so a
+yes is refused, and the connector stays waiting, if anything changed since:
+review it again. A yes that cannot be saved also leaves it waiting, with
+nothing run. Once saved it is like any other connector, and its tools are
+listed once. `remove(name)` is their no: it deletes the connector and its
+secrets.
 
 ## Approvals
 

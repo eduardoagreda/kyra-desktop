@@ -81,6 +81,14 @@ impl Catalog {
         Some(mac)
     }
 
+    /// A keyed digest of `bytes` under `context`, with the key that signs the
+    /// lists: it stands for them and says nothing of them to whoever does not
+    /// hold the key. `None` without the key.
+    pub(crate) fn seal(&self, context: &[u8], bytes: &[u8]) -> Option<String> {
+        let mac = self.mac(context, "", bytes)?;
+        Some(STANDARD.encode(mac.finalize().into_bytes()))
+    }
+
     /// The stored tools of `connector`. No file is an empty list; a file
     /// that cannot be read, does not verify or cannot be parsed is an error
     /// saying so.
