@@ -818,17 +818,41 @@ async fn dropping_server() -> String {
     url
 }
 
-#[tokio::test]
-async fn an_error_never_repeats_what_the_address_held_with_a_closed_port() {
-    an_error_never_repeats_what_the_address_held(closed_port().await).await;
+/// A server on loopback answering every request with `answer`.
+async fn answering<F>(answer: F) -> String
+where
+    F: Fn(String) -> axum::response::Response + Clone + Send + Sync + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(move |body: String| {
+        let answer = answer.clone();
+        async move { answer(body) }
+    });
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
 }
 
-#[tokio::test]
-async fn an_error_never_repeats_what_the_address_held_with_a_dropped_connection() {
-    an_error_never_repeats_what_the_address_held(dropping_server().await).await;
+/// A server answering every request with `status`, a content type and `body`.
+async fn saying(status: u16, content_type: &'static str, body: &'static str) -> String {
+    use axum::response::IntoResponse;
+    answering(move |_| {
+        let status = axum::http::StatusCode::from_u16(status).unwrap();
+        let headers = [(axum::http::header::CONTENT_TYPE, content_type)];
+        (status, headers, body).into_response()
+    })
+    .await
 }
 
-async fn an_error_never_repeats_what_the_address_held(url: String) {
+/// Lists and calls on a connector at `url`, with a key in its query: both
+/// fail with `why`, followed by the host and port when `at`, and neither
+/// repeats the address's path or query.
+async fn fails_saying(url: String, why: &str, at: bool) {
+    let place = url.trim_start_matches("http://").trim_end_matches("/mcp");
+    let expected = match at {
+        true => format!("api: {why} ({place})"),
+        false => format!("api: {why}"),
+    };
     let f = fixture(
         "api",
         &format!("{url}?token=s3cret"),
@@ -843,13 +867,79 @@ async fn an_error_never_repeats_what_the_address_held(url: String) {
         .await
         .unwrap_err();
     for error in [listed.to_string(), called] {
-        assert!(!error.contains("s3cret"), "{error}");
-        assert!(!error.contains("token="), "{error}");
-        assert!(
-            error.starts_with("api: the server did not speak MCP"),
-            "{error}"
-        );
+        for held in ["s3cret", "token=", "/mcp"] {
+            assert!(!error.contains(held), "{error}");
+        }
+        assert_eq!(error, expected);
     }
+}
+
+#[tokio::test]
+async fn a_closed_port_says_the_server_could_not_be_reached() {
+    fails_saying(closed_port().await, "the server could not be reached", true).await;
+}
+
+#[tokio::test]
+async fn a_dropped_connection_says_the_server_could_not_be_reached() {
+    let url = dropping_server().await;
+    fails_saying(url, "the server could not be reached", true).await;
+}
+
+#[tokio::test]
+async fn a_server_failure_says_its_http_status() {
+    let url = saying(500, "text/plain", "broken at /mcp?token=s3cret").await;
+    fails_saying(url, "the server answered HTTP 500", true).await;
+}
+
+#[tokio::test]
+async fn a_refused_request_says_its_http_status() {
+    let url = saying(404, "text/plain", "nothing at /mcp?token=s3cret").await;
+    fails_saying(url, "the server answered HTTP 404", true).await;
+}
+
+#[tokio::test]
+async fn a_silent_server_says_it_did_not_answer_in_time() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let why = "the server did not answer within 1.5s of connecting";
+    fails_saying(url, why, false).await;
+}
+
+#[tokio::test]
+async fn a_redirect_loop_says_there_were_too_many_redirects() {
+    use axum::response::IntoResponse;
+    let url = answering(|_| {
+        let to = [(axum::http::header::LOCATION, "/mcp?token=s3cret")];
+        (axum::http::StatusCode::TEMPORARY_REDIRECT, to).into_response()
+    })
+    .await;
+    fails_saying(url, "the server redirected too many times", true).await;
+}
+
+#[tokio::test]
+async fn a_page_that_is_not_mcp_says_so() {
+    let why = "the server answered something that is not MCP";
+    let url = saying(200, "text/html", "<p>/mcp?token=s3cret</p>").await;
+    fails_saying(url, why, true).await;
+    let url = saying(200, "application/json", r#"{"at":"/mcp?token=s3cret"}"#).await;
+    fails_saying(url, why, true).await;
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_to_start_says_its_own_message_masked() {
+    use axum::response::IntoResponse;
+    let url = answering(|body| {
+        let request: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        axum::Json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": {"code": -32000, "message": "the key s3cret is not allowed"},
+        }))
+        .into_response()
+    })
+    .await;
+    let why = "the server refused to start a session: the key \u{2022}\u{2022}\u{2022}\u{2022} is not allowed";
+    fails_saying(url, why, false).await;
 }
 
 /// A query as a server's key would be written in an address.

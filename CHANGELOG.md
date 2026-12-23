@@ -9,6 +9,8 @@ since the version you last opened, once. A change of the last number alone shows
 
 - A key written after the `?` of a server's address is now kept with the other secrets, not in the settings file, and an
   error no longer repeats the address. Addresses already saved are converted the next time the proxy starts.
+- A connection that fails still says why: the HTTP status, a server that could not be reached or took too long, too
+  many redirects, an answer that is not MCP, or the server's own refusal.
 - An address with a user name or password is refused: use a header. So are the variables `DYLD_INSERT_LIBRARIES`,
   `LD_PRELOAD` and `LD_AUDIT`, which put other code into a program. A connector already saved with one of these is kept,
   not used, and shown as a problem.
