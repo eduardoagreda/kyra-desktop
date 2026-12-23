@@ -470,6 +470,18 @@ before the person agrees. This removes the quiet case only: a command such as
 `env` or `sh` can set anything, so the person's look at the whole command is
 the protection.
 
+A host that must make descriptors no child process may inherit, and cannot
+make them so in one step (on macOS a socket pair is marked close-on-exec only
+after it exists), gives the proxy a lock of its own with
+`Proxy::set_start_guard`, right after `Proxy::start`. The proxy holds it while
+it starts a local connector's program, and at no other time: not while the
+server is waited for, and not for a remote connector or a sign-in, which start
+no program. The one rule for the host: while it holds the lock it neither calls
+the proxy nor awaits anything. A start that finds it held for the whole start
+timeout fails ("the host held back program starts"), so a host that breaks the
+rule gets a failed start and not a deadlock. With no lock given, programs are
+started as before.
+
 A secret variable is part of the running server's environment: while it runs,
 other programs of the same person can read it, and whatever the server starts
 inherits it. A server stops after sitting unused (5 minutes by default). A host

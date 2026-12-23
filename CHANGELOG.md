@@ -44,6 +44,8 @@ since the version you last opened, once. A change of the last number alone shows
   reading the text.
 - A program can bring over a connector you already had after the proxy has started, and it is treated as one found at
   the start: what its server calls read only is offered again, and asks before it runs.
+- A program that uses the proxy can hold back the start of local servers for a moment, so that none of them gets hold
+  of a connection that program is still setting up.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7
