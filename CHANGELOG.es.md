@@ -3,7 +3,7 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
-## Unreleased
+## 0.2.8
 
 ### Direcciones y variables, en el proxy MCP
 
