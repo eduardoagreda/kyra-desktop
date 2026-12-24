@@ -3,6 +3,20 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## Unreleased
+
+### Direcciones y variables, en el proxy MCP
+
+- Una clave escrita después del `?` de la dirección de un servidor se guarda ahora con los demás secretos, no en el
+  archivo de ajustes, y un error ya no repite la dirección. Las direcciones ya guardadas se convierten la próxima vez
+  que arranca el proxy.
+- Una conexión que falla sigue diciendo por qué: el estado HTTP, un servidor al que no se pudo llegar o que tardó
+  demasiado, demasiadas redirecciones, una respuesta que no es MCP o el rechazo del propio servidor.
+- Una dirección con usuario o contraseña se rechaza: usa una cabecera. También las variables `DYLD_INSERT_LIBRARIES`,
+  `LD_PRELOAD` y `LD_AUDIT`, que meten otro código dentro de un programa. Un conector ya guardado con alguna de estas
+  se conserva, no se usa y se muestra como problema.
+- Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
+
 ## 0.2.7
 
 ### La última letra de un renglón, entera

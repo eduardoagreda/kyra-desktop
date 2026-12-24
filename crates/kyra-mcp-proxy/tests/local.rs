@@ -751,3 +751,27 @@ async fn a_start_that_works_again_clears_the_problem() {
     let _ = client.cancel().await;
     f.finish(&["db"]).await;
 }
+
+#[test]
+fn a_variable_that_changes_what_is_loaded_is_flagged() {
+    for name in [
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "PATH",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "RUBYOPT",
+        "PERL5LIB",
+        "JAVA_TOOL_OPTIONS",
+        "BASH_ENV",
+    ] {
+        assert!(changes_what_is_loaded(name), "{name}");
+    }
+    for name in ["TOKEN", "HOME", "LANG", "PATHS", "OLD_VALUE"] {
+        assert!(!changes_what_is_loaded(name), "{name}");
+    }
+}

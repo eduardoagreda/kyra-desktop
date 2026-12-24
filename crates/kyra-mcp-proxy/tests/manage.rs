@@ -1058,3 +1058,312 @@ async fn a_change_that_cannot_convert_the_file_changes_nothing_and_works_when_tr
     f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
     assert!(!dir_of_copy(f.dir.path()).exists());
 }
+
+/// A remote connector at `url`, with no credentials.
+fn at(name: &str, url: &str) -> Connector {
+    Connector::new(
+        name,
+        Kind::Remote {
+            url: Url::parse(url).unwrap(),
+            auth: RemoteAuth::None,
+        },
+    )
+}
+
+/// A server on this computer that counts the connections made to it, and
+/// its `host:port`.
+async fn counting_server() -> (String, Arc<Mutex<usize>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let count = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&count);
+    tokio::spawn(async move {
+        loop {
+            let _ = listener.accept().await.unwrap();
+            *counted.lock().unwrap() += 1;
+        }
+    });
+    (address, count)
+}
+
+/// The fake as `name`, with one more plain variable.
+fn fake_with(name: &str, dir: &Path, variable: &str) -> Connector {
+    let mut connector = fake(name, dir);
+    if let Kind::Local { env, .. } = &mut connector.kind {
+        env.push(EnvVar {
+            name: variable.into(),
+            value: EnvValue::Plain("/nonexistent/lib".into()),
+        });
+    }
+    connector
+}
+
+#[tokio::test]
+async fn an_address_with_a_user_name_or_password_is_refused() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    for url in [
+        "https://bob:hunter2@example.com/mcp",
+        "https://hunter2@example.com/mcp",
+        "https://:hunter2@example.com/mcp?token=hunter3",
+    ] {
+        let error = f.proxy.add(at("api", url), vec![]).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the address must not hold a user name or password: use a header",
+            "{url}"
+        );
+        assert!(!format!("{error:?}").contains("hunter"), "{error:?}");
+        assert!(f.proxy.settings().get("api").is_none());
+        assert_eq!(f.secret("api", "query"), None);
+    }
+}
+
+#[tokio::test]
+async fn a_variable_that_injects_code_is_refused() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    for variable in [
+        "DYLD_INSERT_LIBRARIES",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        // The same variable, with the start of its value in its name.
+        "LD_PRELOAD=/nonexistent/first",
+    ] {
+        let connector = fake_with("db", f.dir.path(), variable);
+        let error = f.proxy.add(connector, token("tok-1")).await.unwrap_err();
+        let shown = variable.split('=').next().unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("the variable {shown} is not allowed: it puts other code into the program")
+        );
+        assert!(f.proxy.settings().get("db").is_none());
+        assert_eq!(f.secret("db", "FAKE_TOKEN"), None);
+        assert!(!f.starts().exists(), "{variable}");
+    }
+}
+
+#[tokio::test]
+async fn other_variables_that_change_what_is_loaded_are_allowed() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    for (i, variable) in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "NODE_OPTIONS"]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("db{i}");
+        let connector = fake_with(&name, f.dir.path(), variable);
+        f.proxy.add(connector, token("tok-1")).await.unwrap();
+        assert!(f.proxy.settings().get(&name).is_some());
+    }
+}
+
+#[tokio::test]
+async fn an_existing_connector_the_new_rules_refuse_is_kept_and_not_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, connections) = counting_server().await;
+    let mut settings = Settings::default();
+    settings.add(fake("good", dir.path())).unwrap();
+    let mut loads = fake_with("loads", dir.path(), "LD_PRELOAD");
+    loads.mode = Mode::ReadAndSend;
+    settings.add(loads).unwrap();
+    let url = format!("http://bob:hunter2@{address}/mcp");
+    settings.add(at("keyed", &url)).unwrap();
+    let mut signs = at("signs", &url);
+    if let Kind::Remote { auth, .. } = &mut signs.kind {
+        *auth = RemoteAuth::OAuth { client_id: None };
+    }
+    settings.add(signs).unwrap();
+    let f = fixture(settings.clone(), Scripted::new(&[], &[]));
+    let read = rmcp::model::Tool::new("read", "", Arc::new(serde_json::Map::new()))
+        .with_annotations(rmcp::model::ToolAnnotations::new().read_only(true));
+    for name in ["good", "loads", "keyed", "signs"] {
+        let tools = std::slice::from_ref(&read);
+        f.proxy.catalog().store(name, tools).unwrap();
+    }
+    f.secrets
+        .put(&secret_key("loads", "FAKE_TOKEN"), "tok-1")
+        .unwrap();
+    assert_eq!(f.proxy.settings(), settings, "kept as it is");
+    let client = connect(&f.proxy, the_host()).await;
+    assert_eq!(names(&client).await, ["good__read"]);
+    let loads = "the variable LD_PRELOAD is not allowed: it puts other code into the program";
+    let held = "the address must not hold a user name or password: use a header";
+    for (name, why) in [("loads", loads), ("keyed", held), ("signs", held)] {
+        assert_eq!(f.proxy.state(name), ConnectorState::Problem(why.into()));
+        assert_eq!(problems_of(&f.proxy, name), [why]);
+        let told = format!("{name}: {why}");
+        assert_eq!(
+            call(&client, &format!("{name}__read")).await.unwrap_err(),
+            told
+        );
+        assert_eq!(f.proxy.refresh_tools(name).await.unwrap_err().message, told);
+    }
+    assert_eq!(
+        f.proxy.sign_in("signs").await.unwrap_err().to_string(),
+        format!("signs: {held}")
+    );
+    assert!(!f.starts().exists(), "nothing started");
+    assert_eq!(*connections.lock().unwrap(), 0, "nothing was contacted");
+    assert!(!format!("{:?}", f.proxy.problems()).contains("hunter2"));
+    // A change to another connector keeps them in the file.
+    f.proxy.set_mode("good", Mode::ReadAndSend).await.unwrap();
+    assert_eq!(f.saved().connectors.len(), 4);
+    f.proxy.remove("keyed").await.unwrap();
+    assert!(f.saved().get("keyed").is_none());
+}
+
+#[tokio::test]
+async fn debug_output_never_holds_a_password_or_a_query() {
+    let connector = at("api", "https://bob:hunter2@example.com/mcp?token=s3cret");
+    let mut settings = Settings::default();
+    settings.add(connector).unwrap();
+    let shown = format!("{:?}", Loaded::Read(settings));
+    for held in ["bob", "hunter2", "s3cret", "token="] {
+        assert!(!shown.contains(held), "{shown}");
+    }
+    assert!(shown.contains("example.com"), "{shown}");
+}
+
+/// A connector added before queries were secrets, as the file holds it.
+fn old_with_a_query(dir: &Path, secrets: &Faulty, version: u32) -> Vec<u8> {
+    let kind = r#"{"Remote":{"url":"https://example.com/mcp?token=s3cret","auth":"None"}}"#;
+    let settings = format!(
+        r#"{{"connectors":[{{"name":"api","kind":{kind},"mode":"read-only","marks":[]}}],"paired":[]}}"#
+    );
+    version_1_file(dir, secrets);
+    let file = if version == 1 {
+        let mac = signed(secrets, settings.as_bytes());
+        format!(r#"{{"v":1,"settings":{settings},"mac":"{mac}"}}"#).into_bytes()
+    } else {
+        version_2_file(&format!(r#"{{"v":2,"settings":{settings}}}"#), secrets)
+    };
+    std::fs::write(dir.join("connectors.json"), &file).unwrap();
+    file
+}
+
+/// Every file under `dir` whose bytes hold `needle`.
+fn holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .flat_map(|path| match std::fs::read(&path) {
+            Ok(bytes) if bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) => {
+                vec![path]
+            }
+            Ok(_) => vec![],
+            Err(_) => holding(&path, needle),
+        })
+        .collect()
+}
+
+fn url_of(settings: &Settings, name: &str) -> String {
+    match &settings.get(name).unwrap().kind {
+        Kind::Remote { url, .. } => url.to_string(),
+        Kind::Local { .. } => panic!("a remote connector"),
+    }
+}
+
+#[tokio::test]
+async fn an_existing_address_with_a_query_is_converted() {
+    for version in [1, 2] {
+        let (f, loaded) = started_on(|dir, secrets| {
+            old_with_a_query(dir, secrets, version);
+        });
+        let Loaded::Read(read) = loaded else {
+            panic!("expected Read, got {loaded:?}");
+        };
+        assert_eq!(read, f.proxy.settings(), "{version}");
+        assert_eq!(f.secret("api", "query").as_deref(), Some("token=s3cret"));
+        assert!(read.get("api").unwrap().query_secret);
+        assert_eq!(url_of(&read, "api"), "https://example.com/mcp");
+        assert_eq!(f.saved(), read, "{version}");
+        // Nor does any copy the conversion made hold it.
+        let left = holding(f.dir.path(), "s3cret");
+        assert!(left.is_empty(), "{version}: {left:?}");
+        assert!(f
+            .proxy
+            .problems()
+            .iter()
+            .all(|(_, why)| !why.contains("s3cret")));
+    }
+}
+
+#[tokio::test]
+async fn a_query_that_cannot_be_stored_leaves_the_connector_as_it_was() {
+    for version in [1, 2] {
+        let written = Mutex::new(Vec::new());
+        let (f, _) = started_on(|dir, secrets| {
+            *written.lock().unwrap() = old_with_a_query(dir, secrets, version);
+            secrets.fail_puts_of("/query");
+        });
+        let path = f.dir.path().join("connectors.json");
+        assert_eq!(std::fs::read(path).unwrap(), *written.lock().unwrap());
+        let settings = f.proxy.settings();
+        assert!(!settings.get("api").unwrap().query_secret);
+        assert_eq!(
+            url_of(&settings, "api"),
+            "https://example.com/mcp?token=s3cret"
+        );
+        assert_eq!(
+            problems_of(&f.proxy, "api"),
+            ["the query of its address could not be moved to the secret store"]
+        );
+        assert_eq!(f.proxy.state("api"), ConnectorState::Ready);
+    }
+}
+
+#[tokio::test]
+async fn a_conversion_of_a_query_that_cannot_be_saved_changes_nothing() {
+    let written = Mutex::new(Vec::new());
+    let (f, _) = started_on(|dir, secrets| {
+        *written.lock().unwrap() = old_with_a_query(dir, secrets, 2);
+        // The key is read to load the file and cannot be read to save it.
+        secrets.fail_saves_after(1);
+    });
+    let path = f.dir.path().join("connectors.json");
+    assert_eq!(std::fs::read(path).unwrap(), *written.lock().unwrap());
+    let settings = f.proxy.settings();
+    assert!(!settings.get("api").unwrap().query_secret);
+    assert_eq!(f.secret("api", "query"), None);
+    assert_eq!(
+        problems_of(&f.proxy, "api"),
+        ["the query of its address could not be moved to the secret store"]
+    );
+}
+
+#[tokio::test]
+async fn removing_a_connector_deletes_its_query_secret() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.secrets
+        .put(&secret_key("api", "query"), "left-over")
+        .unwrap();
+    f.proxy
+        .add(at("api", "https://example.com/mcp"), vec![])
+        .await
+        .unwrap();
+    assert_eq!(f.secret("api", "query"), None, "not inherited");
+    f.proxy.remove("api").await.unwrap();
+    f.proxy
+        .add(at("api", "http://127.0.0.1:9/mcp?token=s3cret"), vec![])
+        .await
+        .unwrap();
+    assert_eq!(f.secret("api", "query").as_deref(), Some("token=s3cret"));
+    f.proxy.remove("api").await.unwrap();
+    assert_eq!(f.secret("api", "query"), None);
+}
+
+#[tokio::test]
+async fn an_add_whose_query_cannot_be_stored_keeps_nothing() {
+    let f = fixture(Settings::default(), Scripted::new(&[], &[]));
+    f.secrets.fail_puts_of("/query");
+    let error = f
+        .proxy
+        .add(at("api", "https://example.com/mcp?token=s3cret"), vec![])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("api: the secret query could not be stored"),
+        "{error}"
+    );
+    assert!(!error.contains("s3cret"), "{error}");
+    assert!(f.proxy.settings().get("api").is_none());
+}

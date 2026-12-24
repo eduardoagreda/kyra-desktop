@@ -61,6 +61,8 @@ pub struct RemoteState {
     registered: Mutex<Vec<String>>,
     /// Client ids sent to `/authorize`.
     authorized: Mutex<Vec<String>>,
+    /// The query of every `/mcp` request, in order.
+    queries: Mutex<Vec<Option<String>>>,
     /// Names of the tools called, in order.
     calls: Mutex<Vec<String>>,
     /// The authorization endpoint the metadata names, when not its own.
@@ -210,6 +212,10 @@ impl FakeRemote {
         self.state.authorized.lock().unwrap().clone()
     }
 
+    pub fn queries(&self) -> Vec<Option<String>> {
+        self.state.queries.lock().unwrap().clone()
+    }
+
     pub fn calls(&self) -> Vec<String> {
         self.state.calls.lock().unwrap().clone()
     }
@@ -221,6 +227,8 @@ impl FakeRemote {
 }
 
 async fn gate(state: Arc<RemoteState>, check: Check, request: Request, next: Next) -> Response {
+    let query = request.uri().query().map(str::to_string);
+    state.queries.lock().unwrap().push(query);
     let headers = request.headers();
     let accepted = match &check {
         Check::None => true,
@@ -411,6 +419,12 @@ impl ServerHandler for Fake {
             .and_then(|id| id.as_str())
             .unwrap_or_default()
             .to_string();
+        if let Some(said) = id.strip_prefix("fail:") {
+            return Err(ErrorData::invalid_params(
+                format!("no such thing: {said}"),
+                Some(json!({ "asked": said })),
+            ));
+        }
         Ok(CallToolResult::success(vec![ContentBlock::text(id)]).into())
     }
 }

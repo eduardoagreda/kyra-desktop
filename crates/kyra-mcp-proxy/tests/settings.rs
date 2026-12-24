@@ -706,3 +706,20 @@ fn with_every_copy_stamped_ahead_the_latest_stamp_is_kept() {
     assert!(made.exists() && newer.exists());
     assert!(!older.exists());
 }
+
+#[test]
+fn only_a_file_with_a_query_secret_holds_the_field_an_older_program_does_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = MemorySecrets::new();
+    let file = || std::fs::read_to_string(dir.path().join("connectors.json")).unwrap();
+    let mut settings = sample();
+    save(dir.path(), &secrets, &settings).unwrap();
+    assert!(!file().contains("query_secret"));
+    settings.get_mut("docs").unwrap().query_secret = true;
+    save(dir.path(), &secrets, &settings).unwrap();
+    assert!(file().contains(r#""query_secret":true"#));
+    assert!(matches!(
+        load(dir.path(), &secrets).unwrap(),
+        Loaded::Read(r) if r == settings
+    ));
+}
