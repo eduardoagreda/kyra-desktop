@@ -16,6 +16,10 @@
 //! and exits without speaking; later starts run normally.
 //! `FAKE_ECHO_TOOLS=1` adds two tools to the listing: `echo`, with
 //! `$FAKE_TOKEN` in everything a tool is described by, and one named by it.
+//! `FAKE_ABOUT` names a file whose text describes `query`; while the text is
+//! `fail`, `tools/list` is an error. `FAKE_LISTS` names a file that gets one
+//! line per `tools/list`. A call with `notify: <n>` says `n` times that the
+//! tools changed before it answers; one with `every_ms` keeps saying so.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -62,7 +66,10 @@ struct Fake;
 
 impl ServerHandler for Fake {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tool_list_changed();
+        ServerConfig::new(capabilities.build())
     }
 
     async fn list_tools(
@@ -76,9 +83,26 @@ impl ServerHandler for Fake {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }
+        let about = std::env::var("FAKE_ABOUT")
+            .ok()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        // Counted once the text is read: a test may change it from here on.
+        if let Ok(path) = std::env::var("FAKE_LISTS") {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(file, "list");
+            }
+        }
+        if about == "fail" {
+            return Err(ErrorData::internal_error("no list", None));
+        }
         let mut tools = vec![
             tool("read", Some(ToolAnnotations::new().read_only(true))),
-            tool("query", None),
+            Tool::new("query", about, Arc::new(serde_json::Map::new())),
             tool("drop", Some(ToolAnnotations::new().destructive(true))),
             tool("whoami", None),
         ];
@@ -93,7 +117,7 @@ impl ServerHandler for Fake {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if let Ok(path) = std::env::var("FAKE_STARTS") {
             if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -103,6 +127,21 @@ impl ServerHandler for Fake {
             {
                 let _ = writeln!(file, "call {}", std::process::id());
             }
+        }
+        let number = |name: &str| {
+            let arguments = request.arguments.as_ref();
+            arguments.and_then(|a| a.get(name)).and_then(|v| v.as_u64())
+        };
+        for _ in 0..number("notify").unwrap_or_default() {
+            let _ = context.peer.notify_tool_list_changed().await;
+        }
+        if let Some(ms) = number("every_ms") {
+            let peer = context.peer.clone();
+            tokio::spawn(async move {
+                while peer.notify_tool_list_changed().await.is_ok() {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                }
+            });
         }
         let asked = request
             .arguments

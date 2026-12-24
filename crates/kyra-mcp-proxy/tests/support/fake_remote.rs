@@ -51,6 +51,8 @@ pub struct RemoteState {
     refuse_codes: AtomicBool,
     /// code → (client id, PKCE challenge)
     codes: Mutex<HashMap<String, (String, String)>>,
+    /// `tools/list` requests answered.
+    lists: AtomicUsize,
     /// MCP sessions opened (one per `initialize`).
     sessions: AtomicUsize,
     /// MCP sessions closed by the client (`DELETE /mcp`).
@@ -190,6 +192,10 @@ impl FakeRemote {
     /// Refuse every authorization code at the token endpoint, from now on.
     pub fn refuse_codes(&self) {
         self.state.refuse_codes.store(true, Ordering::SeqCst);
+    }
+
+    pub fn lists(&self) -> usize {
+        self.state.lists.load(Ordering::SeqCst)
     }
 
     pub fn sessions(&self) -> usize {
@@ -396,6 +402,7 @@ impl ServerHandler for Fake {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        self.state.lists.fetch_add(1, Ordering::SeqCst);
         Ok(ListToolsResult::with_all_items(vec![
             tool("echo", true),
             tool("write", false),
@@ -405,13 +412,18 @@ impl ServerHandler for Fake {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         self.state
             .calls
             .lock()
             .unwrap()
             .push(request.name.to_string());
+        // A `notify` argument says the tools changed before answering.
+        let arguments = request.arguments.as_ref();
+        if arguments.is_some_and(|a| a.contains_key("notify")) {
+            let _ = context.peer.notify_tool_list_changed().await;
+        }
         // A `result` argument is answered as it is, so a test says what the
         // server repeats.
         if let Some(result) = request.arguments.as_ref().and_then(|a| a.get("result")) {

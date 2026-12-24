@@ -31,6 +31,16 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Un conector traído desde otro lugar ahora puede esperar por ti: nada de él se ejecuta, se conecta ni llega a un agente
   hasta que veas lo que ejecutaría y digas que sí, y el sí no vale si el conector cambió mientras tanto.
 - Un conector agregado al proxy empieza siempre como de solo lectura, venga como venga.
+- Una herramienta deja de ejecutarse sin preguntar cuando su servidor cambia su descripción, lo que recibe o cómo se
+  describe a sí misma, y la pregunta puede mostrar cómo era y cómo es ahora.
+- Lo que un servidor llama de solo lectura ahora es solo una sugerencia: un conector recién agregado no ejecuta nada
+  por su cuenta hasta que aceptes sus herramientas, una por una o varias a la vez. Lo que ya se ejecutaba sin preguntar
+  sigue haciéndolo, hasta que cambie.
+- Una versión anterior del proxy no lee los ajustes una vez que registran lo que aceptaste: los aparta y arranca sin
+  conectores.
+- Un servidor que avisa que sus herramientas cambiaron se vuelve a consultar, como máximo una vez por minuto, y
+  también el que una llamada pone en marcha. Un servidor detenido no se inicia para eso.
+  Si la consulta falla, las herramientas aceptadas preguntan hasta que una funcione.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7
