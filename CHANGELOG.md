@@ -20,6 +20,8 @@ since the version you last opened, once. A change of the last number alone shows
   `••••`, the token of a `Bearer` or `Basic` header too. A shorter one, or one the server disguises (encoded, split),
   can still pass. It is also caught without the blanks around it, escaped as JSON writes it, and, for a key of several
   lines, line by line.
+- The same goes for what a server says when its tools cannot be listed, when it refuses to start and when a sign-in
+  fails: neither the problem shown nor the error repeats those secrets.
 - In approvals, a short value after the `?` of an address is no longer masked on its own, so ordinary text is not
   covered up; the whole of what follows the `?` still is.
 - A secret a server repeats in the description of its tools is now shown to the agent as `••••` too, and is no longer
@@ -38,6 +40,17 @@ since the version you last opened, once. A change of the last number alone shows
   starts with no connectors.
 - A server that says its tools changed is listed again, at most once a minute, and so is one that a call starts.
   A server that is stopped is not started for it. If the listing fails, its accepted tools ask until one succeeds.
+- Every failure the proxy tells of now also has a kind, so a program that uses it can say it in its own words without
+  reading the text.
+- A program can bring over a connector you already had after the proxy has started, and it is treated as one found at
+  the start: what its server calls read only is offered again, and asks before it runs.
+- A program that uses the proxy can hold back the start of local servers for a moment, so that none of them gets hold
+  of a connection that program is still setting up.
+- A server that rejects a key or a sign-in is now told as refused credentials, not as a server that cannot be reached or
+  that stopped. A secret store that fails during a sign-in is told as such.
+- A connector from before that was still waiting for your yes keeps waiting.
+- The proxy's documentation now says what one of its libraries writes to logs, which can include secrets, and that a
+  program using the proxy must drop those logs.
 - Kyra does not use the proxy yet, so nothing changes in what you see.
 
 ## 0.2.7

@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Query, Request, State};
@@ -39,16 +39,26 @@ pub enum Check {
 
 #[derive(Default)]
 pub struct RemoteState {
+    list_error: Mutex<Option<String>>,
     origin: String,
     issued: Mutex<HashSet<String>>,
     refused: Mutex<HashSet<String>>,
     refuse_all: AtomicBool,
     /// Answer 500 to every accepted `/mcp` request.
     broken: AtomicBool,
+    /// Unless 0: the status of every accepted `/mcp` request, its body
+    /// repeating the headers sent.
+    status: AtomicU16,
     /// Never answer the OAuth metadata requests.
     stalled: AtomicBool,
     /// Refuse every authorization code at the token endpoint.
     refuse_codes: AtomicBool,
+    /// The status and body of every registration, when not its own.
+    register_with: Mutex<Option<(u16, String)>>,
+    /// The status and body of every token answer, when not its own.
+    token_with: Mutex<Option<(u16, String)>>,
+    /// The token endpoint the metadata names, when not its own.
+    token_at: Mutex<Option<String>>,
     /// code → (client id, PKCE challenge)
     codes: Mutex<HashMap<String, (String, String)>>,
     /// `tools/list` requests answered.
@@ -141,6 +151,9 @@ impl FakeRemote {
                     if let Some(at) = s3.authorize_at.lock().unwrap().clone() {
                         metadata["authorization_endpoint"] = at.into();
                     }
+                    if let Some(at) = s3.token_at.lock().unwrap().clone() {
+                        metadata["token_endpoint"] = at.into();
+                    }
                     Json(metadata)
                 }),
             )
@@ -157,6 +170,12 @@ impl FakeRemote {
             url: format!("{origin}/mcp"),
             state,
         }
+    }
+
+    /// Answer every `tools/list` from now on with an error that says `said`,
+    /// the tokens issued so far in the place of `$ISSUED`.
+    pub fn fail_lists(&self, said: &str) {
+        *self.state.list_error.lock().unwrap() = Some(said.to_string());
     }
 
     /// Name `url` as the authorization endpoint from now on.
@@ -184,6 +203,12 @@ impl FakeRemote {
         self.state.broken.store(false, Ordering::SeqCst);
     }
 
+    /// Answer every `/mcp` request that passes the check with `status`, from
+    /// now on; 0 answers them again.
+    pub fn answer_with(&self, status: u16) {
+        self.state.status.store(status, Ordering::SeqCst);
+    }
+
     /// Never answer the OAuth metadata requests, from now on.
     pub fn stall_discovery(&self) {
         self.state.stalled.store(true, Ordering::SeqCst);
@@ -192,6 +217,22 @@ impl FakeRemote {
     /// Refuse every authorization code at the token endpoint, from now on.
     pub fn refuse_codes(&self) {
         self.state.refuse_codes.store(true, Ordering::SeqCst);
+    }
+
+    /// Answer every registration with `status` and `body`, from now on.
+    pub fn answer_registration(&self, status: u16, body: &str) {
+        *self.state.register_with.lock().unwrap() = Some((status, body.to_string()));
+    }
+
+    /// Answer every token request with `status` and the JSON `body`, from now
+    /// on.
+    pub fn answer_token(&self, status: u16, body: &str) {
+        *self.state.token_with.lock().unwrap() = Some((status, body.to_string()));
+    }
+
+    /// Name `url` as the token endpoint from now on.
+    pub fn token_at(&self, url: &str) {
+        *self.state.token_at.lock().unwrap() = Some(url.to_string());
     }
 
     pub fn lists(&self) -> usize {
@@ -262,6 +303,11 @@ async fn gate(state: Arc<RemoteState>, check: Check, request: Request, next: Nex
         )
             .into_response();
     }
+    let status = state.status.load(Ordering::SeqCst);
+    if status != 0 {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, format!("sent {:?}", request.headers())).into_response();
+    }
     if state.broken.load(Ordering::SeqCst) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
@@ -277,10 +323,21 @@ async fn stall(state: &RemoteState) {
     }
 }
 
+/// The answer a test gave an endpoint, if it gave one.
+fn told(with: &Mutex<Option<(u16, String)>>) -> Option<Response> {
+    let (status, body) = with.lock().unwrap().clone()?;
+    let status = StatusCode::from_u16(status).unwrap();
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    Some((status, json, body).into_response())
+}
+
 async fn register(
     State(state): State<Arc<RemoteState>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
+    if let Some(told) = told(&state.register_with) {
+        return told;
+    }
     let mut registered = state.registered.lock().unwrap();
     registered.push(body["client_name"].as_str().unwrap_or_default().to_string());
     Json(json!({
@@ -324,6 +381,9 @@ async fn token(
     State(state): State<Arc<RemoteState>>,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    if let Some(told) = told(&state.token_with) {
+        return told;
+    }
     let refused = || {
         (
             StatusCode::BAD_REQUEST,
@@ -403,6 +463,11 @@ impl ServerHandler for Fake {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         self.state.lists.fetch_add(1, Ordering::SeqCst);
+        if let Some(said) = self.state.list_error.lock().unwrap().clone() {
+            let issued: Vec<_> = self.state.issued.lock().unwrap().iter().cloned().collect();
+            let said = said.replace("$ISSUED", &issued.join(" "));
+            return Err(ErrorData::internal_error(said, None));
+        }
         Ok(ListToolsResult::with_all_items(vec![
             tool("echo", true),
             tool("write", false),

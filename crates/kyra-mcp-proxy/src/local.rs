@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use rmcp::model::ErrorData;
+use rmcp::service::ClientInitializeError;
 use rmcp::transport::child_process::process_wrap::tokio::CommandWrap;
 use rmcp::transport::TokioChildProcess;
 use rmcp::ServiceExt;
@@ -17,10 +18,21 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, Secrets};
+use crate::kind::{Kinded, ProblemKind};
 use crate::preview::{masked, Masker};
 use crate::proxy::ProxyOptions;
 use crate::settings::{EnvValue, EnvVar};
-use crate::upstream::{Connect, Life, Listener, Session, Upstream, REPLACED};
+use crate::upstream::{Connect, Life, Listener, Refusal, Session, Upstream, REPLACED};
+
+/// The guard the host holds back program starts with, once it has given one:
+/// see [`Proxy::set_start_guard`](crate::proxy::Proxy::set_start_guard).
+pub(crate) type StartGuard = Arc<OnceLock<Arc<Mutex<()>>>>;
+
+/// How often a start looks whether the host's guard is free.
+const GUARD_POLL: Duration = Duration::from_millis(5);
+
+/// Held by the one program of the crate's being started.
+static SPAWNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The variables a local server inherits from the proxy.
 const INHERITED: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
@@ -156,11 +168,11 @@ type Environment = Vec<(String, String)>;
 
 /// Why each local connector's last start failed, by name, for the host app.
 /// A start that works removes its entry.
-pub(crate) type StartFailures = Arc<Mutex<HashMap<String, String>>>;
+pub(crate) type StartFailures = Arc<Mutex<HashMap<String, Kinded<String>>>>;
 
 /// A failed start: what the app is shown, and what the call answers.
 struct Failed {
-    why: String,
+    why: Kinded<String>,
     answer: ErrorData,
 }
 
@@ -176,6 +188,7 @@ struct Local {
     /// records nothing.
     retired: Arc<AtomicBool>,
     life: Life,
+    guard: StartGuard,
 }
 
 /// The shared connection to a local connector's server. Once `retired` is
@@ -192,6 +205,7 @@ pub(crate) fn upstream(
     failures: StartFailures,
     retired: Arc<AtomicBool>,
     life: Life,
+    guard: StartGuard,
 ) -> Upstream {
     let local = Local {
         name: name.to_string(),
@@ -203,6 +217,7 @@ pub(crate) fn upstream(
         failures,
         retired,
         life,
+        guard,
     };
     Upstream::new(name, Box::new(local), catalog, options)
 }
@@ -232,9 +247,12 @@ pub(crate) fn secret_values(
 
 impl Local {
     /// A failure the call may name in full: it holds no server output.
-    fn failed(&self, why: String) -> Failed {
+    fn failed(&self, why: String, kind: ProblemKind) -> Failed {
         let answer = ErrorData::internal_error(format!("{}: {why}", self.name), None);
-        Failed { why, answer }
+        Failed {
+            why: Kinded::new(why, kind),
+            answer,
+        }
     }
 
     /// The server's environment: the inherited variables, then the
@@ -254,9 +272,10 @@ impl Local {
                         v
                     }
                     Ok(None) => {
-                        return Err(self.failed(format!("the secret {} is not set", var.name)))
+                        let why = format!("the secret {} is not set", var.name);
+                        return Err(self.failed(why, ProblemKind::SecretMissing));
                     }
-                    Err(why) => return Err(self.failed(why)),
+                    Err(why) => return Err(self.failed(why, ProblemKind::SecretStore)),
                 },
             };
             env.retain(|(k, _)| k != &var.name);
@@ -264,20 +283,52 @@ impl Local {
         }
         // Looked at after reading the secrets: see `Life`.
         if self.life.over() {
-            return Err(self.failed(REPLACED.to_string()));
+            return Err(self.failed(REPLACED.to_string(), ProblemKind::ConnectorChanged));
         }
         Ok((env, secrets))
     }
 
+    /// Runs `start`, which forks and execs, while no other program of the
+    /// crate's is being started, so that none inherits another's pipes, and
+    /// while holding the host's guard if there is one. The crate's lock is
+    /// taken first and the host's only tried: neither is waited for while the
+    /// other is held. The guard is waited for without blocking a thread, and no
+    /// longer than a start may take, so that a host holding it while it calls
+    /// the proxy gets a failed start and not a deadlock. `None`: it was not
+    /// freed in time.
+    async fn while_held<T>(&self, start: impl FnOnce() -> T) -> Option<T> {
+        let began = Instant::now();
+        loop {
+            let starting = SPAWNING.lock().await;
+            let Some(guard) = self.guard.get() else {
+                return Some(start());
+            };
+            match guard.try_lock() {
+                Ok(_held) => return Some(start()),
+                // The host panicked while holding it: it holds it no more.
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    let _held = poisoned.into_inner();
+                    return Some(start());
+                }
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if began.elapsed() >= self.options.start_timeout {
+                return None;
+            }
+            drop(starting);
+            tokio::time::sleep(GUARD_POLL).await;
+        }
+    }
+
     /// Starts the server, and records for the app why a start failed or
     /// that it worked.
-    async fn start(&self, listener: Listener) -> Result<Session, ErrorData> {
+    async fn start(&self, listener: Listener) -> Result<Session, Refusal> {
         let started = self.try_start(listener).await;
         let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         // Checked under the lock that forgetting the connector takes after
         // setting it, so a late start never brings a failure back.
         if self.retired.load(Ordering::SeqCst) {
-            return started.map_err(|Failed { answer, .. }| answer);
+            return started.map_err(|Failed { why, answer }| Kinded::new(answer, why.kind));
         }
         match started {
             Ok(session) => {
@@ -285,8 +336,9 @@ impl Local {
                 Ok(session)
             }
             Err(Failed { why, answer }) => {
+                let kind = why.kind;
                 failures.insert(self.name.clone(), why);
-                Err(answer)
+                Err(Kinded::new(answer, kind))
             }
         }
     }
@@ -296,30 +348,66 @@ impl Local {
         let command = CommandWrap::with_new(&self.command, |command| {
             command.args(&self.args).env_clear().envs(env);
         });
-        let (transport, stderr) = TokioChildProcess::builder(command)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| self.failed(format!("the program could not be started: {e}")))?;
+        let not_started = |e: String| {
+            let why = format!("the program could not be started: {e}");
+            self.failed(why, ProblemKind::ServerDidNotStart)
+        };
+        // Only the fork and exec are inside: nothing here waits for the server.
+        let spawned = self
+            .while_held(|| {
+                // It may have been removed while the guard was waited for.
+                (!self.life.over()).then(|| {
+                    TokioChildProcess::builder(command)
+                        .stderr(Stdio::piped())
+                        .spawn()
+                })
+            })
+            .await;
+        let (transport, stderr) = match spawned {
+            Some(Some(spawned)) => spawned.map_err(|e| not_started(e.to_string()))?,
+            Some(None) => {
+                return Err(self.failed(REPLACED.to_string(), ProblemKind::ConnectorChanged))
+            }
+            None => {
+                let waited = self.options.start_timeout;
+                let why = format!("the host held back program starts for {waited:?}");
+                return Err(not_started(why));
+            }
+        };
         // Drained for as long as the server runs, so it never blocks on a
         // full pipe; only the tail is kept, for a failed start.
-        let tail = Arc::new(Mutex::new(Tail::new(secrets)));
+        let tail = Arc::new(Mutex::new(Tail::new(secrets.clone())));
         let reader = stderr.map(|stderr| tokio::spawn(drain(stderr, Arc::clone(&tail))));
         // A timeout drops this future, and the transport with it: the child dies.
-        let why = match tokio::time::timeout(self.options.start_timeout, listener.serve(transport))
-            .await
-        {
-            Ok(Ok(service)) => {
-                return Ok(Session {
-                    service,
-                    credentials: None,
-                })
-            }
-            Err(_) => format!(
-                "the server did not answer within {:?} of starting",
-                self.options.start_timeout
-            ),
-            Ok(Err(e)) => format!("the server did not speak MCP: {e}"),
-        };
+        let (why, kind) =
+            match tokio::time::timeout(self.options.start_timeout, listener.serve(transport)).await
+            {
+                Ok(Ok(service)) => {
+                    return Ok(Session {
+                        service,
+                        credentials: None,
+                    })
+                }
+                Err(_) => (
+                    format!(
+                        "the server did not answer within {:?} of starting",
+                        self.options.start_timeout
+                    ),
+                    ProblemKind::ServerDidNotAnswer,
+                ),
+                // The library's error repeats what the server answered: masked as
+                // the server's error output is.
+                Ok(Err(e)) => (
+                    format!(
+                        "the server did not speak MCP: {}",
+                        Masker::new(&secrets).text(&e.to_string())
+                    ),
+                    match e {
+                        ClientInitializeError::JsonRpcError(_) => ProblemKind::SessionRefused,
+                        _ => ProblemKind::NotMcp,
+                    },
+                ),
+            };
         if let Some(reader) = reader {
             let _ = tokio::time::timeout(TAIL_WAIT, reader).await;
         }
@@ -333,12 +421,15 @@ impl Local {
         // the app is shown it, never the calling client.
         let answer =
             ErrorData::internal_error(format!("{} did not start; see the app", self.name), None);
-        Err(Failed { why, answer })
+        Err(Failed {
+            why: Kinded::new(why, kind),
+            answer,
+        })
     }
 }
 
 impl Connect for Local {
-    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>> {
+    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, Refusal>> {
         Box::pin(self.start(listener))
     }
 }
@@ -374,6 +465,34 @@ mod tests {
             wide.push(b"\n");
         }
         assert!(wide.text().len() <= TAIL_BYTES);
+    }
+
+    #[tokio::test]
+    async fn no_program_is_started_while_another_is_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let local = Local {
+            name: "db".into(),
+            command: PathBuf::from("/usr/bin/touch"),
+            args: vec![ran.display().to_string()],
+            env: vec![],
+            secrets: Arc::new(crate::host::MemorySecrets::new()),
+            options: ProxyOptions::default(),
+            failures: StartFailures::default(),
+            retired: Arc::default(),
+            life: Life::default(),
+            guard: StartGuard::default(),
+        };
+        let catalog = Catalog::open(dir.path(), local.secrets.as_ref());
+        let upstream = Upstream::new("db", Box::new(local), catalog, ProxyOptions::default());
+        // As another start holds it between its fork and its exec.
+        let starting = SPAWNING.lock().await;
+        let listing = tokio::spawn(async move { upstream.tools().await.is_err() });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!ran.exists(), "started while another start was under way");
+        drop(starting);
+        assert!(listing.await.unwrap());
+        assert!(ran.exists());
     }
 
     #[test]
@@ -458,6 +577,7 @@ mod tests {
             failures: StartFailures::default(),
             retired: Arc::default(),
             life: Life::default(),
+            guard: StartGuard::default(),
         };
         let ok = local(vec![var("A")]);
         let (_, started) = ok.environment().ok().unwrap();
@@ -466,7 +586,10 @@ mod tests {
         let Err(Failed { why, .. }) = broken.environment() else {
             panic!("a store that fails fails the start");
         };
-        assert_eq!(secret_values("db", &broken.env, &HalfBroken), Err(why));
+        assert_eq!(
+            secret_values("db", &broken.env, &HalfBroken),
+            Err(why.error)
+        );
     }
 
     #[test]

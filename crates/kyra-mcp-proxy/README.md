@@ -158,6 +158,8 @@ one at a time:
   `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and `LD_AUDIT`. The connector is
   always stored read only with no marks and nothing accepted, whatever it was
   handed in with.
+- `Proxy::add_from_before(connector, secrets)` adds one the person already
+  had elsewhere: see What runs without asking. Its error is `Kinded`.
 - `Proxy::add_waiting(connector, secrets)`, `Proxy::review(name)` and
   `Proxy::confirm(name, fingerprint)`: see Connectors that wait.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
@@ -191,6 +193,57 @@ covers, is kept in the file but not used: it lists no tools, starts and
 contacts nothing, its calls answer the rule it breaks, and `Proxy::state` and
 `Proxy::problems` name that rule. Removing it settles it, and it can then be
 added again without what is refused. The other connectors are not affected.
+
+## Kinds of failure
+
+A host that says failures in its own words reads their kind, not their text:
+the texts may be reworded, the kinds stay. Each of these adds to a function
+that keeps working as before:
+
+- `Proxy::problems_with_kinds()`: the same problems in the same order, each a
+  `Problem` with its `connector`, `reason` and `kind`, and `after_sign_in` for
+  a listing that failed once a sign-in had succeeded.
+- `Proxy::state_kind(name)`: the kind of what `Proxy::state` says keeps a
+  connector from being used; none for one that is ready or waits.
+- `add_kinded`, `add_waiting_kinded`, `confirm_kinded`, `sign_in_kinded` and
+  `refresh_tools_kinded`: the error as `Kinded`, its `error` and its `kind`.
+
+A settings file that was set aside is not among them: `Proxy::start` answers
+`Loaded::SetAside`. `ProblemKind` is `non_exhaustive`:
+
+| `ProblemKind` | When |
+| --- | --- |
+| `NoSuchConnector` | there is no connector by that name |
+| `Waiting` | it waits for the person to confirm it |
+| `NotAllowed` | it breaks a rule, so it is not added or used |
+| `Invalid` | what was asked does not fit: a name or definition, a secret it does not use, a confirmation or sign-in it takes none of |
+| `ConnectorChanged` | it was removed, added again or changed, meanwhile or since it was shown |
+| `NeedsSignIn` | it signs in with OAuth and has no credentials |
+| `SignInFailed` | the sign-in did not finish, for none of the reasons told apart |
+| `TokenExchangeFailed` | the server answered the exchange of the sign-in code, but not with a token |
+| `BrowserNotOpened` | the person's browser could not be opened to sign in |
+| `SignInTimedOut` | the person did not finish signing in at the browser in the time allowed |
+| `CredentialsRefused` | the server refused what it was sent (HTTP 401 or 403, when a session starts or later) or the sign-in, or asks for credentials there are none of |
+| `SecretMissing` | a secret it needs is not set, or cannot be sent |
+| `SecretStore` | the secret store failed |
+| `ServerDidNotStart` | a local server's program could not be run |
+| `ServerDidNotAnswer` | the server did not answer in time |
+| `ServerUnreachable` | a remote server: not reached, any other HTTP status, or a redirect not followed |
+| `NotMcp` | what answered did not speak MCP, a local program that exits without speaking included |
+| `SessionRefused` | the server answered the start of a session with an error |
+| `ServerStopped` | the server stopped, or the connection broke, during a request |
+| `ListingFailed` | the server answered the listing with an error |
+| `ListNotVerified` | the stored list did not verify and the server could not be asked again |
+| `ListUnreadable` | a stored list cannot be read, parsed or masked |
+| `ToolsNotRelisted` | the server said its tools changed, or was started again, and they are not listed yet |
+| `ToolLeftOut` | a tool is left out of the listing |
+| `NotSaved` | settings, a tool list, what was accepted or a pairing could not be saved |
+| `LeftBehind` | something of a removed or changed connector could not be cleared |
+
+A sign-in's kind has two limits. The library that speaks the protocol keeps some failures only as text, so a
+registration or an exchange of the code is told apart by that library's own words, never the server's. And it gives up
+on a request after 30 seconds: with a `start_timeout` above that, a server that does not answer a sign-in is told as
+`ServerUnreachable`.
 
 ## Deciding about tools
 
@@ -322,6 +375,13 @@ changed in any of them asks again, and nothing expires with time.
   start, and the proxy stores no new list over the one it came from until it
   is.
 
+A host that brings connectors over from an older installation of its own, and
+could not put them in the settings before the proxy started, adds them with
+`Proxy::add_from_before`. Each is stored as one found at start with no list:
+its mode and marks kept, nothing accepted, and pending. `Proxy::add` is for
+what is new to the person, and leaves nothing of it offered in read-only mode
+until accepted.
+
 ## Secrets in results
 
 Before a connector's result reaches the client, every secret of that connector
@@ -338,6 +398,13 @@ every text in them: text content, embedded text resources, the name, title,
 description and address of a resource link, structured content and `_meta`,
 keys included. A result with nothing to mask is passed on unchanged. The host's
 own `extra` tools are not a connector and are not touched.
+
+The same holds for what a server says when its tools cannot be listed: the
+reason kept among `Proxy::problems` and the error of `Proxy::refresh_tools`
+are masked from 8 characters, and so is what a sign-in that failed says. A
+local server's refusal to start is masked as its error output is (see Local
+connectors). If the secrets cannot be read around a listing, what the server
+said is withheld.
 
 If the secrets cannot be read before the call, it is not made. If they cannot
 be read after it, the result or the error is withheld, and the error says so.
@@ -399,7 +466,7 @@ the first call and shared by every client. A start that fails answers the
 calling client only "<name> did not start; see the app": a server's error
 output may hold secrets the proxy cannot know. The reason, with the last
 lines of the server's error output (the connector's secret values shown as
-`••••`), is among `Proxy::problems` and in `Proxy::state` until a start
+`••••` in both), is among `Proxy::problems` and in `Proxy::state` until a start
 works.
 
 A server gets `PATH`, `HOME`, `USER` and `LANG` from the host, then every
@@ -410,6 +477,24 @@ or the other `DYLD_*` and `LD_*`, also change what a program loads, and
 before the person agrees. This removes the quiet case only: a command such as
 `env` or `sh` can set anything, so the person's look at the whole command is
 the protection.
+
+A host that must make descriptors no child process may inherit, and cannot
+make them so in one step (on macOS a socket pair is marked close-on-exec only
+after it exists), gives the proxy a lock of its own with
+`Proxy::set_start_guard`, right after `Proxy::start`. The proxy holds it while
+it starts a local connector's program, and at no other time: not while the
+server is waited for, and not for a remote connector or a sign-in, which start
+no program. The one rule for the host: while it holds the lock it neither calls
+the proxy nor awaits anything. A start that finds it held for the whole start
+timeout fails ("the host held back program starts"), so a host that breaks the
+rule gets a failed start and not a deadlock.
+
+With or without that lock, the crate starts one program at a time, so that no
+local server inherits another's pipes. The host's lock covers program starts
+only: the sockets the crate opens itself, to remote servers and for the
+sign-in's return, are opened without it, and where the system cannot make a
+socket close-on-exec in one step, a program the host starts at that instant may
+inherit one.
 
 A secret variable is part of the running server's environment: while it runs,
 other programs of the same person can read it, and whatever the server starts
@@ -478,10 +563,28 @@ receives the browser's callback.
 
 ## Credentials
 
-Credentials live only behind `Secrets`. They never appear in a file, an
-argument list, a log, an error message or an approval preview.
+Credentials live only behind `Secrets`. The proxy never puts them in a file,
+an argument list, an error message or an approval preview, and writes no log
+of its own.
 
-A host that collects `tracing` logs must keep rmcp's authorization logging
-(the `rmcp::transport::auth` target) at `info` or above: at `debug`, rmcp
-logs the authorization code it exchanges and the token response, and for an
-OAuth connector the addresses it discovers from, query included.
+Its dependency rmcp does log, and what it logs can hold them. **A host that
+collects `tracing` logs must drop everything of the `rmcp` target, at every
+level.** In the pinned version (3.16.0):
+
+- `rmcp::service`, at `info`, logs what each server says of itself when a
+  session opens, its instructions included, which may repeat a secret it was
+  given.
+- `rmcp::transport::common::reqwest::streamable_http_client`, at `error` and
+  `warn`, logs the `Content-Type` a server answers with, and the error of
+  reading its JSON, which may quote it.
+- `rmcp::transport::worker`, at `error`, logs why a remote session broke, and
+  `rmcp::transport::streamable_http_client` the errors of its event stream.
+  The proxy takes a server's answer out of the HTTP errors it hands rmcp, so
+  these no longer hold the body of a refusal, but an error rmcp makes itself
+  may still quote the server.
+- `rmcp::transport::auth`, at `debug`, logs the authorization code it
+  exchanges and the token response, and for an OAuth connector the addresses
+  it discovers from, query included.
+
+The `debug` and `trace` messages of the HTTP libraries under it were not
+checked: keep those off too.

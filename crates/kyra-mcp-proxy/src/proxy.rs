@@ -24,6 +24,7 @@ use crate::host::{
     secret_key, ClientIdentity, Decision, Host, Proof, Remembered, Said, Secrets, Standing,
     ToolApproval, ToolChange,
 };
+pub use crate::kind::{Kinded, Problem, ProblemKind};
 use crate::local;
 use crate::preview::{preview, Masker, MASK, PREVIEW_CHARS};
 use crate::remote;
@@ -229,18 +230,20 @@ pub struct Proxy {
     /// Remote connectors that cannot be used until signed in or out again.
     faults: remote::Faults,
     /// Connectors whose tools could not be listed, and why.
-    unlisted: Mutex<HashMap<String, String>>,
+    unlisted: Mutex<HashMap<String, Problem>>,
     /// Connectors whose tools were to be listed again and have not been, and
     /// what failed.
     unrefreshed: Mutex<BTreeMap<String, &'static str>>,
     /// Local connectors whose last start failed, and why.
     start_failures: local::StartFailures,
+    /// What the host holds back program starts with.
+    start_guard: local::StartGuard,
     /// Connectors whose last read-only mark could not be saved, and why.
-    mark_failures: Mutex<HashMap<String, String>>,
+    mark_failures: Mutex<HashMap<String, Kinded<String>>>,
     /// Connectors whose leftovers could not be cleared once their removal
     /// or change was saved, or whose query could not be moved to the secrets
     /// at start, and why.
-    leftovers: Mutex<HashMap<String, String>>,
+    leftovers: Mutex<HashMap<String, Kinded<String>>>,
     /// Programs whose last pairing could not be saved: their proof, the
     /// name they gave, and why.
     pairing_failures: Mutex<Vec<(Proof, String, String)>>,
@@ -284,6 +287,17 @@ const WAITING: &str = "it is waiting for the person to confirm it";
 /// key signs can pass for one.
 const REVIEW: &[u8] = b"kyra-mcp-proxy review 1\0";
 
+/// How a connector comes to be added.
+#[derive(Clone, Copy, PartialEq)]
+enum Arrival {
+    /// Typed by the person now.
+    New,
+    /// Got from elsewhere, and waiting for the person.
+    Waiting,
+    /// The person's from before this proxy.
+    FromBefore,
+}
+
 /// A connector's shared connection, and the flag that, once set, keeps
 /// work it still runs from recording anything.
 struct Shared {
@@ -293,7 +307,7 @@ struct Shared {
 
 struct Listing {
     tools: Vec<Tool>,
-    problems: Vec<(String, String)>,
+    problems: Vec<Problem>,
     /// Connectors whose stored list did not verify.
     untrusted: Vec<String>,
 }
@@ -336,13 +350,14 @@ impl Proxy {
             unlisted: Mutex::new(HashMap::new()),
             unrefreshed: Mutex::new(BTreeMap::new()),
             start_failures: local::StartFailures::default(),
+            start_guard: local::StartGuard::default(),
             mark_failures: Mutex::new(HashMap::new()),
             leftovers: Mutex::new(
                 unmoved
                     .into_iter()
                     .map(|name| {
                         let why = "the query of its address could not be moved to the secret store";
-                        (name, why.to_string())
+                        (name, Kinded::new(why.to_string(), ProblemKind::SecretStore))
                     })
                     .collect(),
             ),
@@ -354,6 +369,23 @@ impl Proxy {
             me: me.clone(),
         });
         Ok((proxy, loaded))
+    }
+
+    /// Gives the proxy a lock of the host's to hold while it starts a local
+    /// connector's program, from before the fork until the program is running
+    /// and never while it waits for the server to speak. A host that must make
+    /// descriptors no child process may inherit, and cannot make them so in
+    /// one step, holds the same lock while it makes and marks them.
+    ///
+    /// The host's one rule: while it holds the lock it neither calls the proxy
+    /// nor awaits anything. A start that finds it held for the whole start
+    /// timeout fails, so breaking the rule costs a failed start and never a
+    /// deadlock.
+    ///
+    /// Give it right after [`Proxy::start`], which starts no program. Only the
+    /// first lock given is used.
+    pub fn set_start_guard(&self, guard: Arc<Mutex<()>>) {
+        let _ = self.start_guard.set(guard);
     }
 
     /// The stored tool lists, as the listing reads them.
@@ -394,16 +426,29 @@ impl Proxy {
     /// as `(program name, reason)`. A stored list that does not verify is
     /// not one by itself: only a failure to ask its server again is.
     pub fn problems(&self) -> Vec<(String, String)> {
+        self.problems_with_kinds()
+            .into_iter()
+            .map(|p| (p.connector, p.reason))
+            .collect()
+    }
+
+    /// [`Proxy::problems`], in the same order, each with its kind.
+    pub fn problems_with_kinds(&self) -> Vec<Problem> {
         let mut problems = self.listing_from(Catalog::brief, false).problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
-        problems.extend(unlisted.iter().map(|(c, why)| (c.clone(), why.clone())));
+        problems.extend(unlisted.values().cloned());
         drop(unlisted);
         let stale = self.unrefreshed().clone();
-        problems.extend(stale.into_iter().map(|(c, what)| (c, not_relisted(what))));
+        problems.extend(
+            stale.into_iter().map(|(c, what)| {
+                Problem::new(&c, not_relisted(what), ProblemKind::ToolsNotRelisted)
+            }),
+        );
         problems.extend(self.start_failures());
+        let kinded = |(c, why): (&String, &Kinded<String>)| Problem::new(c, &why.error, why.kind);
         for records in [&self.mark_failures, &self.leftovers] {
             let records = records.lock().unwrap_or_else(|e| e.into_inner());
-            problems.extend(records.iter().map(|(c, why)| (c.clone(), why.clone())));
+            problems.extend(records.iter().map(kinded));
         }
         let pairings = self
             .pairing_failures
@@ -412,23 +457,29 @@ impl Proxy {
         problems.extend(
             pairings
                 .iter()
-                .map(|(_, name, why)| (name.clone(), why.clone())),
+                .map(|(_, name, why)| Problem::new(name, why, ProblemKind::NotSaved)),
         );
         problems
     }
 
     /// Why local connectors' last starts failed, in name order.
-    fn start_failures(&self) -> Vec<(String, String)> {
+    fn start_failures(&self) -> Vec<Problem> {
         let failures = self
             .start_failures
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let mut failures: Vec<_> = failures
             .iter()
-            .map(|(c, why)| (c.clone(), why.clone()))
+            .map(|(c, why)| Problem::new(c, &why.error, why.kind))
             .collect();
-        failures.sort();
+        failures.sort_by(|a, b| a.connector.cmp(&b.connector));
         failures
+    }
+
+    /// Holds a listing that failed against `connector`.
+    fn hold_unlisted(&self, problem: Problem) {
+        let mut unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
+        unlisted.insert(problem.connector.clone(), problem);
     }
 
     fn fault(&self, connector: &str) -> Option<String> {
@@ -527,6 +578,7 @@ impl Proxy {
                 Arc::clone(&self.start_failures),
                 Arc::clone(&retired),
                 life,
+                Arc::clone(&self.start_guard),
             ),
             Kind::Remote { url, auth } => remote::upstream(
                 name,
@@ -650,18 +702,27 @@ impl Proxy {
     /// connector is still the one asked, checked while nothing can remove
     /// it.
     pub async fn refresh_tools(&self, connector: &str) -> Result<usize, ErrorData> {
-        let gone = || ErrorData::invalid_params(format!("{connector}: no such connector"), None);
+        self.refresh_tools_kinded(connector)
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// [`Proxy::refresh_tools`], its error with its kind.
+    pub async fn refresh_tools_kinded(&self, connector: &str) -> Result<usize, Kinded<ErrorData>> {
+        let gone = || {
+            let why = format!("{connector}: no such connector");
+            let error = ErrorData::invalid_params(why, None);
+            Kinded::new(error, ProblemKind::NoSuchConnector)
+        };
+        let refused = |why: &str, kind| {
+            let error = ErrorData::invalid_request(format!("{connector}: {why}"), None);
+            Kinded::new(error, kind)
+        };
         if self.waits(connector) {
-            return Err(ErrorData::invalid_request(
-                format!("{connector}: {WAITING}"),
-                None,
-            ));
+            return Err(refused(WAITING, ProblemKind::Waiting));
         }
         if let Some(why) = self.refusal(connector) {
-            return Err(ErrorData::invalid_request(
-                format!("{connector}: {why}"),
-                None,
-            ));
+            return Err(refused(&why, ProblemKind::NotAllowed));
         }
         let upstream = self.upstream(connector).ok_or_else(gone)?;
         let found = self.connector(connector).map_err(|_| gone())?;
@@ -673,11 +734,14 @@ impl Proxy {
             if !current {
                 return Err(match self.locked().get(connector) {
                     None => gone(),
-                    Some(_) => ErrorData::invalid_params(
-                        format!(
-                            "{connector}: the connector changed while its tools were asked for"
+                    Some(_) => Kinded::new(
+                        ErrorData::invalid_params(
+                            format!(
+                                "{connector}: the connector changed while its tools were asked for"
+                            ),
+                            None,
                         ),
-                        None,
+                        ProblemKind::ConnectorChanged,
                     ),
                 });
             }
@@ -689,6 +753,7 @@ impl Proxy {
                     Err(ErrorData::internal_error(why, None))
                 }
             };
+            let stored = stored.map_err(|e| Kinded::new(e, ProblemKind::NotSaved));
             // A record made for this list may have moved what is offered.
             if stored.is_err() {
                 self.tools_changed.send_replace(());
@@ -753,21 +818,16 @@ impl Proxy {
         }
         let proxy = Arc::clone(proxy);
         Some(tokio::spawn(async move {
-            let Err(e) = proxy.refresh_tools(&connector).await else {
+            let Err(e) = proxy.refresh_tools_kinded(&connector).await else {
                 return;
             };
             // Nothing to tell of a connector removed or listed meanwhile.
             let _managing = proxy.managing.lock().await;
             let still = proxy.catalog.brief(&connector);
             if still.is_err_and(|why| why == catalog::NOT_TRUSTED) {
-                proxy
-                    .unlisted
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(
-                        connector,
-                        format!("its tool list could not be read: {}", e.message),
-                    );
+                let why = format!("its tool list could not be read: {}", e.error.message);
+                let kind = ProblemKind::ListNotVerified;
+                proxy.hold_unlisted(Problem::new(&connector, why, kind));
             }
         }))
     }
@@ -777,38 +837,48 @@ impl Proxy {
     /// not undo the sign-in: it is reported among [`Proxy::problems`]. Only
     /// the host app calls this, when the person asks.
     pub async fn sign_in(&self, connector: &str) -> Result<(), ProxyError> {
+        self.sign_in_kinded(connector)
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// [`Proxy::sign_in`], its error with its kind.
+    pub async fn sign_in_kinded(&self, connector: &str) -> Result<(), Kinded<ProxyError>> {
+        let refused = |why: &str, kind| about(connector, why, kind);
         if self.waits(connector) {
-            return Err(ProxyError::Connector(format!("{connector}: {WAITING}")));
+            return Err(refused(WAITING, ProblemKind::Waiting));
         }
         if let Some(why) = self.refusal(connector) {
-            return Err(ProxyError::Connector(format!("{connector}: {why}")));
+            return Err(refused(&why, ProblemKind::NotAllowed));
         }
         // Taken before the settings are read: see `Life`.
         let life = self.life(connector);
         let replaced = || {
-            ProxyError::Connector(format!(
-                "{connector}: it was removed or added again while signing in, so nothing was stored"
-            ))
+            let why = "it was removed or added again while signing in, so nothing was stored";
+            refused(why, ProblemKind::ConnectorChanged)
         };
-        let found = self.connector(connector)?;
-        let (url, client_id) = match found.kind {
+        let found = self.connector(connector).map_err(no_such)?;
+        let (url, client_id) = match found.kind.clone() {
             Kind::Remote {
                 url,
                 auth: RemoteAuth::OAuth { client_id },
             } => (url, client_id),
             _ => {
-                return Err(ProxyError::Connector(format!(
-                    "{connector}: this connector does not sign in with OAuth"
-                )))
+                let why = "this connector does not sign in with OAuth";
+                return Err(refused(why, ProblemKind::Invalid));
             }
         };
         let (secrets, name) = (Arc::clone(&self.host.secrets), connector.to_string());
+        let query_secret = found.query_secret;
         let url = tokio::task::spawn_blocking(move || {
-            remote::full_address(secrets.as_ref(), &name, &url, found.query_secret)
+            remote::full_address(secrets.as_ref(), &name, &url, query_secret)
         })
         .await
-        .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
-        .map_err(|why| ProxyError::Connector(format!("{connector}: {why}")))?;
+        .unwrap_or_else(|_| {
+            let why = "the secret store stopped".to_string();
+            Err(Kinded::new(why, ProblemKind::SecretStore))
+        })
+        .map_err(|why| refused(&why.error, why.kind))?;
         // The query just read may be another connector's by now.
         if life.over() {
             return Err(replaced());
@@ -826,24 +896,31 @@ impl Proxy {
         if life.over() {
             return Err(replaced());
         }
-        signed.map_err(|why| {
-            ProxyError::Connector(format!("{connector}: the sign-in failed: {why}"))
-        })?;
+        if let Err(Kinded { error: why, kind }) = signed {
+            // The reason may hold what the server sent the browser back with:
+            // with the secrets unreadable there is nothing to mask it with.
+            let why = match self.answer_secrets(&found).await {
+                Ok(mut secrets) => {
+                    secrets.extend(url.query().into_iter().flat_map(remote::query_values));
+                    Masker::for_results(&secrets).text(&why)
+                }
+                Err(_) => "its secrets could not be read, so why is withheld".to_string(),
+            };
+            let why = format!("the sign-in failed: {why}");
+            return Err(refused(&why, kind));
+        }
         self.settle(connector);
         // A connection opened before held no credentials.
         self.forget_upstream(connector);
-        let listed = self.refresh_tools(connector).await;
+        let listed = self.refresh_tools_kinded(connector).await;
         if let Some(e) = listed.err().filter(|_| !life.over()) {
-            self.unlisted
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(
-                    connector.to_string(),
-                    format!(
-                        "its tool list could not be read after signing in: {}",
-                        e.message
-                    ),
-                );
+            let why = format!(
+                "its tool list could not be read after signing in: {}",
+                e.error.message
+            );
+            let mut problem = Problem::new(connector, why, e.kind);
+            problem.after_sign_in = true;
+            self.hold_unlisted(problem);
             // Signed in, the tools stored before are offered again.
             self.tools_changed.send_replace(());
         }
@@ -886,7 +963,17 @@ impl Proxy {
         connector: Connector,
         secrets: Vec<(String, String)>,
     ) -> Result<(), ProxyError> {
-        self.put_in(connector, secrets, false).await
+        let added = self.add_kinded(connector, secrets).await;
+        added.map_err(|failed| failed.error)
+    }
+
+    /// [`Proxy::add`], its error with its kind.
+    pub async fn add_kinded(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+    ) -> Result<(), Kinded<ProxyError>> {
+        self.put_in(connector, secrets, Arrival::New).await
     }
 
     /// [`Proxy::add`] for a connector the person has not seen, such as an
@@ -899,26 +986,70 @@ impl Proxy {
         connector: Connector,
         secrets: Vec<(String, String)>,
     ) -> Result<(), ProxyError> {
-        self.put_in(connector, secrets, true).await
+        let added = self.add_waiting_kinded(connector, secrets).await;
+        added.map_err(|failed| failed.error)
+    }
+
+    /// [`Proxy::add_waiting`], its error with its kind.
+    pub async fn add_waiting_kinded(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+    ) -> Result<(), Kinded<ProxyError>> {
+        self.put_in(connector, secrets, Arrival::Waiting).await
+    }
+
+    /// [`Proxy::add`] for a connector the person already had in an older
+    /// installation, handed over after the proxy started. It is stored as
+    /// [`Proxy::start`] records one it finds in the settings with no list:
+    /// its mode and marks are kept, nothing is accepted, and it is pending,
+    /// so the tools of the first list the proxy stores that are declared read
+    /// only or marked are offered and ask. None runs without asking. It is
+    /// refused for the same reasons as by [`Proxy::add`], and its tools are
+    /// listed once. One given as `unconfirmed` waits as it did: nothing of it
+    /// runs or is listed until [`Proxy::confirm`].
+    ///
+    /// Only for what the person had: anything else goes to
+    /// [`Proxy::add`] or [`Proxy::add_waiting`].
+    pub async fn add_from_before(
+        &self,
+        connector: Connector,
+        secrets: Vec<(String, String)>,
+    ) -> Result<(), Kinded<ProxyError>> {
+        self.put_in(connector, secrets, Arrival::FromBefore).await
     }
 
     async fn put_in(
         &self,
         connector: Connector,
         secrets: Vec<(String, String)>,
-        waiting: bool,
-    ) -> Result<(), ProxyError> {
+        arrival: Arrival,
+    ) -> Result<(), Kinded<ProxyError>> {
         let (mut connector, mut secrets) = (connector, secrets);
-        connector.mode = Mode::ReadOnly;
-        connector.marks.clear();
+        // One from before that the person had not confirmed yet still waits,
+        // as it would had it been in the settings at the start.
+        let waits = match arrival {
+            Arrival::New => false,
+            Arrival::Waiting => true,
+            Arrival::FromBefore => connector.unconfirmed,
+        };
+        if arrival != Arrival::FromBefore {
+            connector.mode = Mode::ReadOnly;
+            connector.marks.clear();
+        }
         connector.accepted = Some(BTreeMap::new());
-        connector.pending = false;
-        connector.unconfirmed = waiting;
+        connector.pending = arrival == Arrival::FromBefore && !waits;
+        connector.unconfirmed = waits;
         let name = connector.name.clone();
         let managing = self.managing.lock().await;
-        self.locked().clone().add(connector.clone())?;
+        let unfit = |e: SettingsError, kind| Kinded::new(ProxyError::Settings(e), kind);
+        let fail = |why: String, kind| about(&name, &why, kind);
+        self.locked()
+            .clone()
+            .add(connector.clone())
+            .map_err(|e| unfit(e, ProblemKind::Invalid))?;
         if let Some(refusal) = settings::refused(&connector) {
-            return Err(SettingsError::from(refusal).into());
+            return Err(unfit(refusal.into(), ProblemKind::NotAllowed));
         }
         if let Some(query) = settings::take_query(&mut connector) {
             secrets.retain(|(secret, _)| secret != "query");
@@ -926,9 +1057,8 @@ impl Proxy {
         }
         let uses = secret_names(&connector);
         if let Some((unknown, _)) = secrets.iter().find(|(s, _)| !uses.contains(s)) {
-            return Err(ProxyError::Connector(format!(
-                "{name}: {unknown} is not one of its secrets"
-            )));
+            let why = format!("{unknown} is not one of its secrets");
+            return Err(fail(why, ProblemKind::Invalid));
         }
         // Should the save that converts the file fail, the secrets and the
         // tool list deleted below are put back.
@@ -940,11 +1070,11 @@ impl Proxy {
         })
         .await
         .unwrap_or_else(|_| Err("the secret store stopped".to_string()))
-        .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+        .map_err(|why| fail(why, ProblemKind::SecretStore))?;
         // Whatever an earlier connector by this name left behind.
         self.forget(&name)
             .await
-            .map_err(|why| ProxyError::Connector(format!("{name}: {why}")))?;
+            .map_err(|why| fail(why, ProblemKind::LeftBehind))?;
         let store = Arc::clone(&self.host.secrets);
         let owner = name.clone();
         let earlier = uses_keys(&name, &uses);
@@ -978,11 +1108,11 @@ impl Proxy {
         .await
         .unwrap_or_else(|_| Err("the secret store stopped".to_string()));
         let added = match stored {
-            Ok(()) => {
-                self.change(|s| s.add(connector).map(|()| true).map_err(|e| e.to_string()))
-                    .await
-            }
-            Err(why) => Err(why),
+            Ok(()) => self
+                .change(|s| s.add(connector).map(|()| true).map_err(|e| e.to_string()))
+                .await
+                .map_err(|why| Kinded::new(why, ProblemKind::NotSaved)),
+            Err(why) => Err(Kinded::new(why, ProblemKind::SecretStore)),
         };
         if let Err(why) = added {
             // Nothing of a connector that was not added is kept.
@@ -995,7 +1125,7 @@ impl Proxy {
                 before.restore(store.as_ref(), &catalog, &owner);
             })
             .await;
-            return Err(ProxyError::Connector(format!("{name}: {why}")));
+            return Err(fail(why.error, why.kind));
         }
         drop(managing);
         if self.state(&name) == ConnectorState::Ready {
@@ -1005,30 +1135,45 @@ impl Proxy {
     }
 
     /// The server's tools with the connector's secrets masked, as they are
-    /// stored. The secrets are read before the server is asked and after, as
-    /// for a call's result.
+    /// stored, or why they could not be listed, masked the same way: every
+    /// listing asked of a server is made here, so nothing it says is kept or
+    /// returned as it came. The secrets are read before the server is asked
+    /// and after, as for a call's result.
     async fn masked_tools(
         &self,
         connector: &Connector,
         upstream: &Upstream,
         start: bool,
-    ) -> Result<Vec<Tool>, ErrorData> {
+    ) -> Result<Vec<Tool>, Kinded<ErrorData>> {
         let before = self.answer_secrets(connector).await;
-        let tools = if start {
-            upstream.tools().await?
+        let listed = if start {
+            upstream.tools().await
         } else {
-            upstream.tools_if_running().await?
+            upstream.tools_if_running().await
         };
-        let error =
-            |why: &str| ErrorData::internal_error(format!("{}: {why}", connector.name), None);
+        let error = |why: &str, kind| {
+            let why = format!("{}: {why}", connector.name);
+            Kinded::new(ErrorData::internal_error(why, None), kind)
+        };
         let after = self.answer_secrets(connector).await;
         let (Ok(mut secrets), Ok(after)) = (before, after) else {
-            return Err(error(
-                "its secrets could not be read, so its tools were not stored",
-            ));
+            let why = match listed {
+                Ok(_) => "its secrets could not be read, so its tools were not stored",
+                Err(_) => {
+                    "its secrets could not be read, so why its tools were not listed is withheld"
+                }
+            };
+            return Err(error(why, ProblemKind::SecretStore));
         };
         secrets.extend(after);
-        mask_tools(&secrets, &tools).map_err(|_| error("its tool list could not be masked"))
+        let tools = listed
+            .map_err(|e| Kinded::new(Masker::for_results(&secrets).error(e.error), e.kind))?;
+        mask_tools(&secrets, &tools).map_err(|_| {
+            error(
+                "its tool list could not be masked",
+                ProblemKind::ListUnreadable,
+            )
+        })
     }
 
     /// What the person is to be shown of a connector before saying yes to it,
@@ -1046,17 +1191,34 @@ impl Proxy {
     /// confirmed first and its tools are then listed once. An error leaves it
     /// waiting, with nothing run.
     pub async fn confirm(&self, name: &str, fingerprint: &str) -> Result<(), ProxyError> {
-        let refused = |why: &str| ProxyError::Connector(format!("{name}: {why}"));
+        self.confirm_kinded(name, fingerprint)
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// [`Proxy::confirm`], its error with its kind.
+    pub async fn confirm_kinded(
+        &self,
+        name: &str,
+        fingerprint: &str,
+    ) -> Result<(), Kinded<ProxyError>> {
+        let refused = |why: &str, kind| about(name, why, kind);
         let managing = self.managing.lock().await;
-        let connector = self.connector(name)?;
+        let connector = self.connector(name).map_err(no_such)?;
         if !connector.unconfirmed {
-            return Err(refused("it is not waiting to be confirmed"));
+            return Err(refused(
+                "it is not waiting to be confirmed",
+                ProblemKind::Invalid,
+            ));
         }
         if let Some(why) = self.refusal(name) {
-            return Err(refused(&why));
+            return Err(refused(&why, ProblemKind::NotAllowed));
         }
-        if self.reviewed(&connector).await?.fingerprint != fingerprint {
-            return Err(refused("it changed since it was shown; review it again"));
+        let reviewed = self.reviewed(&connector).await;
+        let reviewed = reviewed.map_err(|e| Kinded::new(e, ProblemKind::SecretStore))?;
+        if reviewed.fingerprint != fingerprint {
+            let why = "it changed since it was shown; review it again";
+            return Err(refused(why, ProblemKind::ConnectorChanged));
         }
         self.change_connector(name, |c| {
             // Nothing was decided about a connector that never ran.
@@ -1065,7 +1227,8 @@ impl Proxy {
             c.pending = false;
             std::mem::replace(&mut c.unconfirmed, false)
         })
-        .await?;
+        .await
+        .map_err(|e| Kinded::new(e, ProblemKind::NotSaved))?;
         drop(managing);
         if self.state(name) == ConnectorState::Ready {
             self.list_once(name).await;
@@ -1117,17 +1280,13 @@ impl Proxy {
             Ok(tools) => match self.settle_baseline(name, &tools).await {
                 Ok(()) => upstream.store(&tools),
                 Err(why) => Err(ErrorData::internal_error(why, None)),
-            },
+            }
+            .map_err(|e| Kinded::new(e, ProblemKind::NotSaved)),
             Err(e) => Err(e),
         };
         if let Err(e) = stored {
-            self.unlisted
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(
-                    name.to_string(),
-                    format!("its tool list could not be read: {}", e.message),
-                );
+            let why = format!("its tool list could not be read: {}", e.error.message);
+            self.hold_unlisted(Problem::new(name, why, e.kind));
         } else {
             self.listed_now(name);
         }
@@ -1336,15 +1495,26 @@ impl Proxy {
 
     /// Whether `connector` can be used now. Nothing is sent to its server.
     pub fn state(&self, connector: &str) -> ConnectorState {
+        self.state_and_kind(connector).0
+    }
+
+    /// The kind of what [`Proxy::state`] says keeps `connector` from being
+    /// used: none for one that is ready or waits.
+    pub fn state_kind(&self, connector: &str) -> Option<ProblemKind> {
+        self.state_and_kind(connector).1
+    }
+
+    fn state_and_kind(&self, connector: &str) -> (ConnectorState, Option<ProblemKind>) {
+        let problem = |why: String, kind| (ConnectorState::Problem(why), Some(kind));
         if self.waits(connector) {
-            return ConnectorState::Waiting;
+            return (ConnectorState::Waiting, None);
         }
         if let Some(why) = self.refusal(connector) {
-            return ConnectorState::Problem(why);
+            return problem(why, ProblemKind::NotAllowed);
         }
         let found = match self.connector(connector) {
             Ok(found) => found,
-            Err(e) => return ConnectorState::Problem(e.to_string()),
+            Err(e) => return problem(e.to_string(), ProblemKind::NoSuchConnector),
         };
         match found.kind {
             Kind::Local { .. } => {
@@ -1353,12 +1523,13 @@ impl Proxy {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 match failures.get(connector) {
-                    Some(why) => ConnectorState::Problem(why.clone()),
-                    None => ConnectorState::Ready,
+                    Some(why) => problem(why.error.clone(), why.kind),
+                    None => (ConnectorState::Ready, None),
                 }
             }
             Kind::Remote { auth, .. } => match self.fault(connector) {
-                Some(why) => ConnectorState::Problem(why),
+                // Only credentials that could not be removed are held.
+                Some(why) => problem(why, ProblemKind::SecretStore),
                 None => remote::state(
                     self.host.secrets.as_ref(),
                     connector,
@@ -1456,7 +1627,7 @@ impl Proxy {
                     self.leftovers
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(old.name.clone(), why);
+                        .insert(old.name.clone(), Kinded::new(why, ProblemKind::LeftBehind));
                 }
             }
         }
@@ -1548,9 +1719,10 @@ impl Proxy {
             }
             Err(why) => {
                 if still_there {
+                    let why = format!("the read-only mark on {tool} could not be saved: {why}");
                     failures.insert(
                         connector.to_string(),
-                        format!("the read-only mark on {tool} could not be saved: {why}"),
+                        Kinded::new(why, ProblemKind::NotSaved),
                     );
                 }
                 false
@@ -1706,15 +1878,17 @@ impl Proxy {
                 continue;
             }
             if let Some(why) = self.refusal(name) {
-                problems.push((name.clone(), why));
+                problems.push(Problem::new(name, why, ProblemKind::NotAllowed));
                 continue;
             }
             if let Kind::Remote { .. } = kind {
-                match self.state(name) {
+                let (state, kind) = self.state_and_kind(name);
+                match state {
                     ConnectorState::Ready => {}
                     ConnectorState::NeedsSignIn | ConnectorState::Waiting => continue,
                     ConnectorState::Problem(why) => {
-                        problems.push((name.clone(), why));
+                        let kind = kind.unwrap_or(ProblemKind::SecretStore);
+                        problems.push(Problem::new(name, why, kind));
                         continue;
                     }
                 }
@@ -1727,7 +1901,12 @@ impl Proxy {
                     if why == catalog::NOT_TRUSTED {
                         untrusted.push(name.clone());
                     } else {
-                        problems.push((name.clone(), why));
+                        let kind = if why == NOT_MASKED {
+                            ProblemKind::SecretStore
+                        } else {
+                            ProblemKind::ListUnreadable
+                        };
+                        problems.push(Problem::new(name, why, kind));
                     }
                     continue;
                 }
@@ -1736,7 +1915,7 @@ impl Proxy {
                 let original = tool.name.to_string();
                 if original.contains(MASK) {
                     let why = "a tool was left out: its name holds a secret";
-                    problems.push((name.clone(), why.to_string()));
+                    problems.push(Problem::new(name, why, ProblemKind::ToolLeftOut));
                     continue;
                 }
                 let limit = self.host.name_limit;
@@ -1748,16 +1927,15 @@ impl Proxy {
                         } else {
                             "its name is not valid"
                         };
-                        problems
-                            .push((name.clone(), format!("tool {original} was left out: {why}")));
+                        let why = format!("tool {original} was left out: {why}");
+                        problems.push(Problem::new(name, why, ProblemKind::ToolLeftOut));
                     }
                     continue;
                 };
                 if !taken.insert(full.clone()) {
-                    problems.push((
-                        name.clone(),
-                        format!("tool {original} was left out: its name clashes with another tool"),
-                    ));
+                    let why =
+                        format!("tool {original} was left out: its name clashes with another tool");
+                    problems.push(Problem::new(name, why, ProblemKind::ToolLeftOut));
                     continue;
                 }
                 tool.name = full.into();
@@ -1770,6 +1948,16 @@ impl Proxy {
             untrusted,
         }
     }
+}
+
+/// What is refused of the connector `name`, and its kind.
+fn about(name: &str, why: &str, kind: ProblemKind) -> Kinded<ProxyError> {
+    Kinded::new(ProxyError::Connector(format!("{name}: {why}")), kind)
+}
+
+/// The error of asking for a connector there is none of.
+fn no_such(error: ProxyError) -> Kinded<ProxyError> {
+    Kinded::new(error, ProblemKind::NoSuchConnector)
 }
 
 /// The stored tools of `connector` as a client may be given them. A list not

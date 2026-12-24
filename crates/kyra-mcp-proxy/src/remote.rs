@@ -16,7 +16,7 @@ use futures::future::BoxFuture;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::model::ErrorData;
-use rmcp::service::ClientInitializeError;
+use rmcp::service::{ClientInitializeError, ServiceError};
 use rmcp::transport::auth::{
     AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
     CredentialStore, StoredCredentials,
@@ -35,10 +35,11 @@ use url::Url;
 
 use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, SecretError, Secrets};
+use crate::kind::{Kinded, ProblemKind};
 use crate::preview::{Masker, MIN_CHARS};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::{query_of, RemoteAuth};
-use crate::upstream::{Connect, Credentials, Life, Listener, Session, Upstream, REPLACED};
+use crate::upstream::{Connect, Credentials, Life, Listener, Refusal, Session, Upstream, REPLACED};
 
 /// How long `sign_in` waits for the browser to come back.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -71,14 +72,17 @@ fn query(
     connector: &str,
     url: &Url,
     query_secret: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, Kinded<String>> {
     if !query_secret {
         return Ok(query_of(url).map(str::to_string));
     }
     match secrets.get(&query_key(connector)) {
         Ok(Some(query)) => Ok(Some(query)),
-        Ok(None) => Err(NO_QUERY.to_string()),
-        Err(e) => Err(format!("the secret store failed: {e}")),
+        Ok(None) => Err(Kinded::new(NO_QUERY.into(), ProblemKind::SecretMissing)),
+        Err(e) => Err(Kinded::new(
+            format!("the secret store failed: {e}"),
+            ProblemKind::SecretStore,
+        )),
     }
 }
 
@@ -88,7 +92,7 @@ pub(crate) fn full_address(
     connector: &str,
     url: &Url,
     query_secret: bool,
-) -> Result<Url, String> {
+) -> Result<Url, Kinded<String>> {
     let mut full = url.clone();
     if let Some(query) = query(secrets, connector, url, query_secret)? {
         full.set_query(Some(&query));
@@ -98,7 +102,7 @@ pub(crate) fn full_address(
 
 /// What of a query is secret: all of it, and each parameter's value of
 /// [`MIN_CHARS`] or more, as written and as a server reads it.
-fn query_values(query: &str) -> Vec<String> {
+pub(crate) fn query_values(query: &str) -> Vec<String> {
     let mut values = Vec::new();
     for pair in query.split('&') {
         let (name, value) = match pair.split_once('=') {
@@ -378,37 +382,43 @@ fn redirects_within_origin(elsewhere: Arc<AtomicBool>) -> reqwest::redirect::Pol
     })
 }
 
-/// A remote connector's state, from what the secrets hold. Nothing is sent.
+/// A remote connector's state, from what the secrets hold, and the kind of
+/// what keeps it from being used. Nothing is sent.
 pub(crate) fn state(
     secrets: &dyn Secrets,
     connector: &str,
     auth: &RemoteAuth,
     query_secret: bool,
-) -> ConnectorState {
-    let store_failed =
-        |e: SecretError| ConnectorState::Problem(format!("the secret store failed: {e}"));
+) -> (ConnectorState, Option<ProblemKind>) {
+    let problem = |why: String, kind| (ConnectorState::Problem(why), Some(kind));
+    let store_failed = |e: SecretError| {
+        problem(
+            format!("the secret store failed: {e}"),
+            ProblemKind::SecretStore,
+        )
+    };
+    let missing = |why: String| problem(why, ProblemKind::SecretMissing);
+    let ready = (ConnectorState::Ready, None);
     if query_secret {
         match secrets.get(&query_key(connector)) {
             Ok(Some(_)) => {}
-            Ok(None) => return ConnectorState::Problem(NO_QUERY.into()),
+            Ok(None) => return missing(NO_QUERY.into()),
             Err(e) => return store_failed(e),
         }
     }
     match auth {
-        RemoteAuth::None => ConnectorState::Ready,
+        RemoteAuth::None => ready,
         RemoteAuth::Header { name } => match secrets.get(&header_key(connector)) {
             Ok(Some(value)) => match header_pair(name, &value) {
-                Ok(_) => ConnectorState::Ready,
-                Err(why) => ConnectorState::Problem(why),
+                Ok(_) => ready,
+                Err(why) => missing(why),
             },
-            Ok(None) => {
-                ConnectorState::Problem(format!("the value of the header {name} is not set"))
-            }
+            Ok(None) => missing(format!("the value of the header {name} is not set")),
             Err(e) => store_failed(e),
         },
         RemoteAuth::OAuth { .. } => match signed_in(secrets, connector) {
-            Ok(true) => ConnectorState::Ready,
-            Ok(false) => ConnectorState::NeedsSignIn,
+            Ok(true) => ready,
+            Ok(false) => (ConnectorState::NeedsSignIn, Some(ProblemKind::NeedsSignIn)),
             Err(e) => store_failed(e),
         },
     }
@@ -452,10 +462,42 @@ struct Http {
 
 type HttpError = StreamableHttpError<reqwest::Error>;
 
-fn without_address(e: HttpError) -> HttpError {
+/// An error of the transport without the address, and without what a server
+/// wrote in it: rmcp logs these errors, and a server may repeat what it was
+/// sent.
+fn scrubbed(e: HttpError) -> HttpError {
     match e {
         StreamableHttpError::Client(e) => StreamableHttpError::Client(e.without_url()),
+        StreamableHttpError::UnexpectedServerResponse(said) => {
+            let kept = status_named(&said)
+                .map_or_else(|| "not an MCP answer".into(), |s| format!("HTTP {s}"));
+            StreamableHttpError::UnexpectedServerResponse(kept.into())
+        }
+        StreamableHttpError::UnexpectedContentType(_) => {
+            StreamableHttpError::UnexpectedContentType(None)
+        }
         other => other,
+    }
+}
+
+/// The HTTP status a request on an open session failed with.
+pub(crate) fn http_status(e: &ServiceError) -> Option<u16> {
+    let ServiceError::TransportSend(e) = e else {
+        return None;
+    };
+    match e.error.downcast_ref::<HttpError>()? {
+        StreamableHttpError::HttpStatus(e) => Some(e.status),
+        StreamableHttpError::InsufficientScope(_) => Some(403),
+        StreamableHttpError::UnexpectedServerResponse(said) => status_named(said),
+        _ => None,
+    }
+}
+
+/// What a failure with an HTTP status is: 401 and 403 refuse the credentials.
+pub(crate) fn status_kind(status: u16) -> ProblemKind {
+    match status {
+        401 | 403 => ProblemKind::CredentialsRefused,
+        _ => ProblemKind::ServerUnreachable,
     }
 }
 
@@ -489,7 +531,7 @@ impl StreamableHttpClient for Http {
         self.client
             .post_message(uri, message, session_id, auth_header, custom_headers)
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn post_message_with_max_sse_event_size(
@@ -512,7 +554,7 @@ impl StreamableHttpClient for Http {
                 max_sse_event_size,
             )
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn post_message_with_response_limits(
@@ -535,7 +577,7 @@ impl StreamableHttpClient for Http {
                 limits,
             )
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn delete_session(
@@ -549,7 +591,7 @@ impl StreamableHttpClient for Http {
         self.client
             .delete_session(uri, session_id, auth_header, custom_headers)
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn get_stream(
@@ -564,7 +606,7 @@ impl StreamableHttpClient for Http {
         self.client
             .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 
     async fn get_stream_with_max_sse_event_size(
@@ -587,7 +629,7 @@ impl StreamableHttpClient for Http {
                 max_sse_event_size,
             )
             .await
-            .map_err(without_address)
+            .map_err(scrubbed)
     }
 }
 
@@ -639,21 +681,40 @@ pub(crate) fn upstream(
 }
 
 impl Remote {
-    fn error(&self, what: impl std::fmt::Display) -> ErrorData {
-        ErrorData::internal_error(format!("{}: {what}", self.name), None)
+    fn error(&self, what: impl std::fmt::Display, kind: ProblemKind) -> Refusal {
+        let error = ErrorData::internal_error(format!("{}: {what}", self.name), None);
+        Kinded::new(error, kind)
+    }
+
+    fn store_failed(&self, e: impl std::fmt::Display) -> Refusal {
+        let why = format!("the secret store failed: {e}");
+        self.error(why, ProblemKind::SecretStore)
+    }
+
+    /// An rmcp error of the sign-in a session is opened with.
+    fn auth_failed(&self, e: &AuthError) -> Refusal {
+        let kind = match e {
+            AuthError::CredentialStoreError(_) => ProblemKind::SecretStore,
+            _ => ProblemKind::ServerUnreachable,
+        };
+        self.error(describe(e), kind)
     }
 
     /// Called after reading a secret: one read for a connector that is over
     /// may be the next one's, and is not sent.
-    fn still_there(&self) -> Result<(), ErrorData> {
+    fn still_there(&self) -> Result<(), Refusal> {
         if self.life.over() {
-            return Err(self.error(REPLACED));
+            return Err(self.error(REPLACED, ProblemKind::ConnectorChanged));
         }
         Ok(())
     }
 
-    fn sign_in_first(&self) -> ErrorData {
-        ErrorData::invalid_request(sign_in_first(&self.name, &self.app_name), None)
+    fn sign_in_first(&self) -> Refusal {
+        let why = sign_in_first(&self.name, &self.app_name);
+        Kinded::new(
+            ErrorData::invalid_request(why, None),
+            ProblemKind::NeedsSignIn,
+        )
     }
 
     /// What the transport is given: the address without its query.
@@ -666,30 +727,28 @@ impl Remote {
     }
 
     /// The header holding the pasted value, marked sensitive.
-    fn header(&self, name: &str) -> Result<HashMap<HeaderName, HeaderValue>, ErrorData> {
+    fn header(&self, name: &str) -> Result<HashMap<HeaderName, HeaderValue>, Refusal> {
         let value = match self.secrets.get(&header_key(&self.name)) {
             Ok(Some(v)) => v,
             Ok(None) => {
-                return Err(self.error(format!("the value of the header {name} is not set")))
+                let why = format!("the value of the header {name} is not set");
+                return Err(self.error(why, ProblemKind::SecretMissing));
             }
-            Err(e) => return Err(self.error(format!("the secret store failed: {e}"))),
+            Err(e) => return Err(self.store_failed(e)),
         };
         self.still_there()?;
-        let (header, value) = header_pair(name, &value).map_err(|why| self.error(why))?;
+        let (header, value) =
+            header_pair(name, &value).map_err(|why| self.error(why, ProblemKind::SecretMissing))?;
         Ok(HashMap::from([(header, value)]))
     }
 
     /// An authorization manager restored from the stored credentials;
     /// none stored is "sign in first", answered without sending anything.
-    async fn manager(
-        &self,
-        address: &Url,
-        known: &Known,
-    ) -> Result<AuthorizationManager, ErrorData> {
+    async fn manager(&self, address: &Url, known: &Known) -> Result<AuthorizationManager, Refusal> {
         match signed_in(self.secrets.as_ref(), &self.name) {
             Ok(true) => {}
             Ok(false) => return Err(self.sign_in_first()),
-            Err(e) => return Err(self.error(format!("the secret store failed: {e}"))),
+            Err(e) => return Err(self.store_failed(e)),
         }
         let store = SecretStore {
             secrets: Arc::clone(&self.secrets),
@@ -699,11 +758,11 @@ impl Remote {
         };
         let mut manager = oauth_manager(address, store)
             .await
-            .map_err(|e| self.error(describe(&e)))?;
+            .map_err(|e| self.auth_failed(&e))?;
         match manager.initialize_from_store().await {
             Ok(true) => Ok(manager),
             Ok(false) => Err(self.sign_in_first()),
-            Err(e) => Err(self.error(describe(&e))),
+            Err(e) => Err(self.auth_failed(&e)),
         }
     }
 
@@ -714,18 +773,23 @@ impl Remote {
         credentials: Sent,
         elsewhere: &AtomicBool,
         listener: Listener,
-    ) -> Result<Session, ErrorData>
+    ) -> Result<Session, Refusal>
     where
         C: StreamableHttpClient + Send + Sync + 'static,
     {
         let transport = StreamableHttpClientTransport::with_client(client, config);
         match tokio::time::timeout(self.options.start_timeout, listener.serve(transport)).await {
-            Err(_) => Err(self.error(format!(
-                "the server did not answer within {:?} of connecting",
-                self.options.start_timeout
-            ))),
+            Err(_) => Err(self.error(
+                format!(
+                    "the server did not answer within {:?} of connecting",
+                    self.options.start_timeout
+                ),
+                ProblemKind::ServerDidNotAnswer,
+            )),
             Ok(Err(e)) if e.is_authorization_required() => Err(credentials.forget_refused().await),
-            Ok(Err(_)) if elsewhere.load(Ordering::SeqCst) => Err(self.error(ELSEWHERE)),
+            Ok(Err(_)) if elsewhere.load(Ordering::SeqCst) => {
+                Err(self.error(ELSEWHERE, ProblemKind::ServerUnreachable))
+            }
             Ok(Err(e)) => Err(self.not_connected(&e, &credentials)),
             Ok(Ok(service)) => Ok(Session {
                 service,
@@ -737,39 +801,45 @@ impl Remote {
     /// Why no session opened, in words of this crate: the library's error may
     /// repeat the address or what the server answered, so it is never passed
     /// on. Only the server's own MCP error is, masked like any other.
-    fn not_connected(&self, e: &ClientInitializeError, sent: &Sent) -> ErrorData {
+    fn not_connected(&self, e: &ClientInitializeError, sent: &Sent) -> Refusal {
         let at = place(&self.url);
         let not_mcp = || format!("the server answered something that is not MCP{at}");
         let status = |status: u16| format!("the server answered HTTP {status}{at}");
-        let why = match e {
+        let refused = |code: u16| (status(code), status_kind(code));
+        let unreachable = ProblemKind::ServerUnreachable;
+        let (why, kind) = match e {
             ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
                 return self.not_connected(fallback, sent)
             }
             ClientInitializeError::JsonRpcError(said) => {
                 let why = format!("the server refused to start a session: {}", said.message);
-                return sent.masked(self.error(why));
+                let refusal = self.error(why, ProblemKind::SessionRefused);
+                return Kinded::new(sent.masked(refusal.error), refusal.kind);
             }
             ClientInitializeError::TransportError { error, .. } => {
                 match error.error.downcast_ref::<HttpError>() {
-                    Some(StreamableHttpError::Client(e)) if e.is_redirect() => {
-                        format!("the server redirected too many times{at}")
+                    Some(StreamableHttpError::Client(e)) if e.is_redirect() => (
+                        format!("the server redirected too many times{at}"),
+                        unreachable,
+                    ),
+                    Some(StreamableHttpError::Client(e)) => (http_failure(e, &at), unreachable),
+                    Some(StreamableHttpError::HttpStatus(e)) => refused(e.status),
+                    Some(StreamableHttpError::InsufficientScope(_)) => {
+                        (status(403), ProblemKind::CredentialsRefused)
                     }
-                    Some(StreamableHttpError::Client(e)) => http_failure(e, &at),
-                    Some(StreamableHttpError::HttpStatus(e)) => status(e.status),
-                    Some(StreamableHttpError::InsufficientScope(_)) => status(403),
                     Some(StreamableHttpError::UnexpectedServerResponse(said)) => {
-                        status_named(said).map_or_else(not_mcp, status)
+                        status_named(said).map_or_else(|| (not_mcp(), ProblemKind::NotMcp), refused)
                     }
-                    Some(StreamableHttpError::Auth(e)) => describe(e),
-                    _ => not_mcp(),
+                    Some(StreamableHttpError::Auth(e)) => return self.auth_failed(e),
+                    _ => (not_mcp(), ProblemKind::NotMcp),
                 }
             }
-            _ => not_mcp(),
+            _ => (not_mcp(), ProblemKind::NotMcp),
         };
-        self.error(why)
+        self.error(why, kind)
     }
 
-    async fn connect(&self, listener: Listener) -> Result<Session, ErrorData> {
+    async fn connect(&self, listener: Listener) -> Result<Session, Refusal> {
         // A connection that cannot even be made fails within the start
         // timeout. A whole request is not bounded here: the session's event
         // stream stays open; each call and start is bounded by its own timeout.
@@ -780,7 +850,7 @@ impl Remote {
             &self.url,
             self.query_secret,
         )
-        .map_err(|why| self.error(why))?;
+        .map_err(|why| self.error(why.error, why.kind))?;
         self.still_there()?;
         let mut address = self.url.clone();
         if let Some(query) = &query {
@@ -791,7 +861,10 @@ impl Remote {
             .connect_timeout(self.options.start_timeout)
             .redirect(redirects_within_origin(Arc::clone(&elsewhere)))
             .build()
-            .map_err(|e| self.error(format!("the HTTP client could not be built: {e}")))?;
+            .map_err(|e| {
+                let why = format!("the HTTP client could not be built: {e}");
+                self.error(why, ProblemKind::ServerUnreachable)
+            })?;
         let sent = Sent {
             remote: self.clone(),
             known: Arc::default(),
@@ -818,10 +891,13 @@ impl Remote {
                 )
                 .await
                 .map_err(|_| {
-                    self.error(format!(
-                        "the server's sign-in details did not come within {}",
-                        in_words(self.options.start_timeout)
-                    ))
+                    self.error(
+                        format!(
+                            "the server's sign-in details did not come within {}",
+                            in_words(self.options.start_timeout)
+                        ),
+                        ProblemKind::ServerDidNotAnswer,
+                    )
                 })??;
                 let client = AuthClient::new(http, manager);
                 let config = self.config();
@@ -832,7 +908,7 @@ impl Remote {
 }
 
 impl Connect for Remote {
-    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>> {
+    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, Refusal>> {
         Box::pin(self.connect(listener))
     }
 }
@@ -850,21 +926,21 @@ struct Sent {
 /// credentials are of no more use and are removed, unless they are no
 /// longer the ones the session used (`known`: a newer sign-in, or a
 /// sign-out). Blocking: it reads and changes the secret store.
-fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
+fn forget_refused_oauth(remote: &Remote, known: &Known) -> Refusal {
     let key = oauth_key(&remote.name);
     locked(&key, || {
         if remote.life.over() {
-            return remote.error(REPLACED);
+            return remote.error(REPLACED, ProblemKind::ConnectorChanged);
         }
         let current = match remote.secrets.get(&key) {
             Ok(current) => current,
-            Err(e) => return remote.error(format!("the secret store failed: {e}")),
+            Err(e) => return remote.store_failed(e),
         };
         let Some(current) = current else {
             return remote.sign_in_first();
         };
         if Some(fingerprint(&current)) != known_now(known) {
-            return remote.error("the server refused the credentials this call used; the connector was signed in again since, so try again");
+            return remote.error("the server refused the credentials this call used; the connector was signed in again since, so try again", ProblemKind::CredentialsRefused);
         }
         match remote.secrets.delete(&key) {
             Ok(()) => remote.sign_in_first(),
@@ -874,7 +950,7 @@ fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
                 if !remote.retired.load(Ordering::SeqCst) {
                     faults.insert(remote.name.clone(), why.clone());
                 }
-                remote.error(why)
+                remote.error(why, ProblemKind::SecretStore)
             }
         }
     })
@@ -888,7 +964,15 @@ impl Credentials for Sent {
         Masker::new(&self.query).error(error)
     }
 
-    fn forget_refused(&self) -> BoxFuture<'_, ErrorData> {
+    fn rejected(&self, status: u16) -> Refusal {
+        let why = format!(
+            "the server answered HTTP {status}{}",
+            place(&self.remote.url)
+        );
+        self.remote.error(why, status_kind(status))
+    }
+
+    fn forget_refused(&self) -> BoxFuture<'_, Refusal> {
         let remote = &self.remote;
         match &remote.auth {
             RemoteAuth::OAuth { .. } => {
@@ -898,15 +982,19 @@ impl Credentials for Sent {
                         forget_refused_oauth(&blocking_remote, &known)
                     })
                     .await
-                    .unwrap_or_else(|_| remote.error("the secret store stopped"))
+                    .unwrap_or_else(|_| {
+                        remote.error("the secret store stopped", ProblemKind::SecretStore)
+                    })
                 })
             }
             RemoteAuth::Header { name } => {
-                let e = remote.error(format!("the server refused the value of the header {name}"));
+                let why = format!("the server refused the value of the header {name}");
+                let e = remote.error(why, ProblemKind::CredentialsRefused);
                 Box::pin(async move { e })
             }
             RemoteAuth::None => {
-                let e = remote.error("the server asks for credentials this connector has none of");
+                let why = "the server asks for credentials this connector has none of";
+                let e = remote.error(why, ProblemKind::CredentialsRefused);
                 Box::pin(async move { e })
             }
         }
@@ -983,16 +1071,87 @@ pub(crate) fn in_words(d: Duration) -> String {
     }
 }
 
+/// What kind of failure an authorization error of a sign-in is. rmcp keeps
+/// only the text of a registration's or a token exchange's failure, so those
+/// two are told apart by the words the libraries put in front of it, never by
+/// what the server wrote after them.
+fn sign_in_kind(e: &AuthError) -> ProblemKind {
+    match e {
+        AuthError::CredentialStoreError(_) => ProblemKind::SecretStore,
+        AuthError::HttpError(e) => match e.status() {
+            Some(status) => status_kind(status.as_u16()),
+            None if e.is_timeout() => ProblemKind::ServerDidNotAnswer,
+            None => ProblemKind::ServerUnreachable,
+        },
+        AuthError::DiscoveryRequestFailed { .. } => ProblemKind::ServerUnreachable,
+        AuthError::RegistrationFailed(said) => registration_kind(said),
+        AuthError::TokenExchangeFailed(said) => exchange_kind(said),
+        _ => ProblemKind::SignInFailed,
+    }
+}
+
+/// The words rmcp and `oauth2` put in front of a failure they keep only as
+/// text. A version of either that words them otherwise gives the general kind
+/// (`SignInFailed`, `TokenExchangeFailed`), and the tests of each kind fail.
+mod said {
+    /// rmcp wraps a failed registration's words twice.
+    pub const REGISTRATION: &str = "Dynamic registration failed: Registration failed: ";
+    /// A registration whose request was not answered.
+    pub const NOT_SENT: &str = "HTTP request error: ";
+    /// An exchange of the code whose request was not answered.
+    pub const NO_ANSWER: &str = "Request failed";
+    /// An OAuth error answer to the exchange; its code follows.
+    pub const ERROR_ANSWER: &str = "Server returned error response: ";
+}
+
+/// What a failed registration is.
+fn registration_kind(said: &str) -> ProblemKind {
+    let why = said.strip_prefix(said::REGISTRATION);
+    match why {
+        Some(why) if why.starts_with(said::NOT_SENT) => ProblemKind::ServerUnreachable,
+        Some(why) if matches!(status_named(why), Some(401 | 403)) => {
+            ProblemKind::CredentialsRefused
+        }
+        _ => ProblemKind::SignInFailed,
+    }
+}
+
+/// What a failed exchange of the code is, from `oauth2`'s words for it.
+fn exchange_kind(said: &str) -> ProblemKind {
+    // No answer came.
+    if said == said::NO_ANSWER {
+        return ProblemKind::ServerUnreachable;
+    }
+    // An OAuth error answer begins with its code.
+    let code = said
+        .strip_prefix(said::ERROR_ANSWER)
+        .and_then(|answer| answer.split([':', ' ']).next());
+    match code {
+        Some("access_denied" | "invalid_client" | "invalid_grant" | "unauthorized_client") => {
+            ProblemKind::CredentialsRefused
+        }
+        _ => ProblemKind::TokenExchangeFailed,
+    }
+}
+
+/// Why a sign-in did not finish, when no other kind tells it.
+fn unfinished(why: impl Into<String>) -> Kinded<String> {
+    Kinded::new(why.into(), ProblemKind::SignInFailed)
+}
+
 /// One network step of a sign-in, bounded by `within`.
 async fn step<T>(
     within: Duration,
     work: impl std::future::Future<Output = Result<T, AuthError>>,
-) -> Result<T, String> {
+) -> Result<T, Kinded<String>> {
     match tokio::time::timeout(within, work).await {
-        Ok(result) => result.map_err(|e| describe(&e)),
-        Err(_) => Err(format!(
-            "the server did not answer in time (within {})",
-            in_words(within)
+        Ok(result) => result.map_err(|e| Kinded::new(describe(&e), sign_in_kind(&e))),
+        Err(_) => Err(Kinded::new(
+            format!(
+                "the server did not answer in time (within {})",
+                in_words(within)
+            ),
+            ProblemKind::ServerDidNotAnswer,
         )),
     }
 }
@@ -1010,13 +1169,19 @@ pub(crate) async fn sign_in(
     host: &Host,
     network: Duration,
     life: Life,
-) -> Result<(), String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("the sign-in could not listen on this computer: {e}"))?;
+) -> Result<(), Kinded<String>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
+        unfinished(format!(
+            "the sign-in could not listen on this computer: {e}"
+        ))
+    })?;
     let port = listener
         .local_addr()
-        .map_err(|e| format!("the sign-in could not listen on this computer: {e}"))?
+        .map_err(|e| {
+            unfinished(format!(
+                "the sign-in could not listen on this computer: {e}"
+            ))
+        })?
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
     let app_name = host.app_name.as_str();
@@ -1043,7 +1208,7 @@ pub(crate) async fn sign_in(
     .await?;
 
     let authorize = Url::parse(session.get_authorization_url())
-        .map_err(|_| "the server's sign-in address is not valid".to_string())?;
+        .map_err(|_| unfinished("the server's sign-in address is not valid"))?;
     // The server names this address, and the person's computer opens it.
     let web = match authorize.scheme() {
         "https" => true,
@@ -1051,16 +1216,19 @@ pub(crate) async fn sign_in(
         _ => false,
     };
     if !web {
-        return Err(
-            "the server's sign-in address is neither https nor on this computer".to_string(),
-        );
+        return Err(unfinished(
+            "the server's sign-in address is neither https nor on this computer",
+        ));
     }
     let state = authorize
         .query_pairs()
         .find(|(k, _)| k == "state")
         .map(|(_, v)| v.into_owned())
-        .ok_or_else(|| "the sign-in address carries no state".to_string())?;
-    (host.browser)(&authorize).map_err(|e| format!("the browser could not be opened: {e}"))?;
+        .ok_or_else(|| unfinished("the sign-in address carries no state"))?;
+    (host.browser)(&authorize).map_err(|e| {
+        let why = format!("the browser could not be opened: {e}");
+        Kinded::new(why, ProblemKind::BrowserNotOpened)
+    })?;
 
     let (callback, mut browser) =
         wait_for_callback(listener, &state, app_name, SIGN_IN_TIMEOUT).await?;
@@ -1095,7 +1263,7 @@ enum Arrival {
     /// the outcome.
     Code(Callback, TcpStream),
     /// The real callback, saying the sign-in failed; already answered.
-    Failed(String),
+    Failed(Kinded<String>),
     /// Anything else; already answered and ignored.
     Stray,
 }
@@ -1109,7 +1277,7 @@ async fn wait_for_callback(
     state: &str,
     app_name: &str,
     within: Duration,
-) -> Result<(Callback, TcpStream), String> {
+) -> Result<(Callback, TcpStream), Kinded<String>> {
     let shared = Arc::new((state.to_string(), app_name.to_string()));
     let (tx, mut rx) = mpsc::channel::<Arrival>(1);
     let wait = async {
@@ -1137,9 +1305,10 @@ async fn wait_for_callback(
             }
         }
     };
-    tokio::time::timeout(within, wait)
-        .await
-        .map_err(|_| format!("the sign-in did not finish within {}", in_words(within)))?
+    tokio::time::timeout(within, wait).await.map_err(|_| {
+        let why = format!("the sign-in did not finish within {}", in_words(within));
+        Kinded::new(why, ProblemKind::SignInTimedOut)
+    })?
 }
 
 /// An OAuth error code is a short ASCII word; anything else is not repeated.
@@ -1182,7 +1351,13 @@ async fn serve_callback(mut stream: TcpStream, state: &str, app_name: &str) -> A
         let code = safe_error_code(&error).unwrap_or_else(|| "unknown_error".into());
         let message = format!("The server refused the sign-in ({code}). You can close this tab.");
         respond(&mut stream, "403 Forbidden", app_name, &message).await;
-        return Arrival::Failed(format!("the server refused the sign-in ({code})"));
+        // The codes that refuse, of those sent back to the browser.
+        let kind = match code.as_str() {
+            "access_denied" | "unauthorized_client" => ProblemKind::CredentialsRefused,
+            _ => ProblemKind::SignInFailed,
+        };
+        let why = format!("the server refused the sign-in ({code})");
+        return Arrival::Failed(Kinded::new(why, kind));
     }
     match param("code").filter(|code| !code.is_empty()) {
         Some(code) => Arrival::Code(
@@ -1195,7 +1370,7 @@ async fn serve_callback(mut stream: TcpStream, state: &str, app_name: &str) -> A
         None => {
             let message = "The sign-in came back without a code. Start it again from the app.";
             respond(&mut stream, "400 Bad Request", app_name, message).await;
-            Arrival::Failed("the sign-in came back without a code".to_string())
+            Arrival::Failed(unfinished("the sign-in came back without a code"))
         }
     }
 }
@@ -1246,10 +1421,31 @@ async fn respond(stream: &mut TcpStream, status: &str, app_name: &str, message: 
 mod tests {
     use super::*;
 
-    async fn wait(listener: TcpListener, state: &str, within: Duration) -> Result<String, String> {
+    async fn wait(
+        listener: TcpListener,
+        state: &str,
+        within: Duration,
+    ) -> Result<String, Kinded<String>> {
         let (callback, mut stream) = wait_for_callback(listener, state, "Test", within).await?;
         respond(&mut stream, "200 OK", "Test", "Done.").await;
         Ok(callback.code)
+    }
+
+    #[test]
+    fn nothing_a_server_wrote_stays_in_an_error_of_the_transport() {
+        let told = |e: HttpError| scrubbed(e).to_string();
+        let said =
+            |body: &str| StreamableHttpError::UnexpectedServerResponse(body.to_string().into());
+        assert_eq!(
+            told(said("HTTP 401 Unauthorized: sent k-12345678")),
+            "unexpected server response: HTTP 401"
+        );
+        assert_eq!(
+            told(said("parse error near k-12345678")),
+            "unexpected server response: not an MCP answer"
+        );
+        let typed = StreamableHttpError::UnexpectedContentType(Some("k-12345678".into()));
+        assert!(!told(typed).contains("k-12345678"));
     }
 
     #[test]
@@ -1493,7 +1689,9 @@ mod tests {
 
     /// Waits for a callback with state `s1` on a fresh listener; its port
     /// and the outcome, the code or the error text.
-    async fn listening(within: Duration) -> (u16, tokio::task::JoinHandle<Result<String, String>>) {
+    async fn listening(
+        within: Duration,
+    ) -> (u16, tokio::task::JoinHandle<Result<String, Kinded<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let task = tokio::spawn(async move { wait(listener, "s1", within).await });
@@ -1523,18 +1721,19 @@ mod tests {
             .await
             .contains("403"));
         let error = task.await.unwrap().unwrap_err();
-        assert!(error.contains("access_denied"), "{error}");
+        assert!(error.error.contains("access_denied"), "{error}");
 
         let (port, task) = listening(Duration::from_secs(5)).await;
         assert!(get(port, "/callback?state=s1").await.contains("400"));
         let error = task.await.unwrap().unwrap_err();
-        assert!(error.contains("without a code"), "{error}");
+        assert!(error.error.contains("without a code"), "{error}");
     }
 
     #[tokio::test]
     async fn a_sign_in_nobody_finishes_stops_at_its_timeout() {
         let (_port, task) = listening(Duration::from_millis(200)).await;
         let error = task.await.unwrap().unwrap_err();
-        assert_eq!(error, "the sign-in did not finish within 200 ms");
+        assert_eq!(error.error, "the sign-in did not finish within 200 ms");
+        assert_eq!(error.kind, ProblemKind::SignInTimedOut);
     }
 }
