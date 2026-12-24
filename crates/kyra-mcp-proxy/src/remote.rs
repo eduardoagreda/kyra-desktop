@@ -12,13 +12,17 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use reqwest::header::{HeaderName, HeaderValue};
+use rmcp::model::ClientJsonRpcMessage;
 use rmcp::model::ErrorData;
+use rmcp::service::ClientInitializeError;
 use rmcp::transport::auth::{
     AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession,
     CredentialStore, StoredCredentials,
 };
+use rmcp::transport::common::client_side_sse::BoxedSseResponse;
 use rmcp::transport::streamable_http_client::{
-    StreamableHttpClient, StreamableHttpClientTransportConfig,
+    StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
+    StreamableHttpPostResponse, StreamableHttpResponseLimits,
 };
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::ServiceExt;
@@ -29,8 +33,9 @@ use url::Url;
 
 use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, SecretError, Secrets};
+use crate::preview::Masker;
 use crate::proxy::{ConnectorState, ProxyOptions};
-use crate::settings::RemoteAuth;
+use crate::settings::{query_of, RemoteAuth};
 use crate::upstream::{Connect, Credentials, Session, Upstream};
 
 /// How long `sign_in` waits for the browser to come back.
@@ -47,6 +52,65 @@ fn oauth_key(connector: &str) -> String {
 /// Where the value of a connector's header lives.
 fn header_key(connector: &str) -> String {
     secret_key(connector, "header")
+}
+
+/// Where the query of a connector's address lives.
+fn query_key(connector: &str) -> String {
+    secret_key(connector, "query")
+}
+
+/// Why a connector whose address had a query cannot be used without it.
+const NO_QUERY: &str = "the query of its address is not set";
+
+/// The query to connect to `url` with: the stored one of a connector marked
+/// as having one, else the address's own, if a conversion left it there.
+fn query(
+    secrets: &dyn Secrets,
+    connector: &str,
+    url: &Url,
+    query_secret: bool,
+) -> Result<Option<String>, String> {
+    if !query_secret {
+        return Ok(query_of(url).map(str::to_string));
+    }
+    match secrets.get(&query_key(connector)) {
+        Ok(Some(query)) => Ok(Some(query)),
+        Ok(None) => Err(NO_QUERY.to_string()),
+        Err(e) => Err(format!("the secret store failed: {e}")),
+    }
+}
+
+/// The address to connect to: `url` with its query put back.
+pub(crate) fn full_address(
+    secrets: &dyn Secrets,
+    connector: &str,
+    url: &Url,
+    query_secret: bool,
+) -> Result<Url, String> {
+    let mut full = url.clone();
+    if let Some(query) = query(secrets, connector, url, query_secret)? {
+        full.set_query(Some(&query));
+    }
+    Ok(full)
+}
+
+/// What of a query is secret: all of it, and each parameter's value, as
+/// written and as a server reads it.
+fn query_values(query: &str) -> Vec<String> {
+    let mut values = vec![query.to_string()];
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((_, value)) => (false, value),
+            None => (true, pair),
+        };
+        values.push(value.to_string());
+        values.extend(
+            url::form_urlencoded::parse(pair.as_bytes())
+                .map(|(k, v)| if name { k } else { v }.into_owned()),
+        );
+    }
+    values.retain(|v| !v.is_empty());
+    values
 }
 
 /// What a call to a connector that is not signed in answers.
@@ -222,6 +286,22 @@ pub(crate) fn secret_values(
     })
 }
 
+/// The values of the query of a connector's address, for masking: the stored
+/// one, or the one a conversion left in the address.
+pub(crate) fn query_secret_values(
+    secrets: &dyn Secrets,
+    connector: &str,
+    url: &Url,
+    query_secret: bool,
+) -> Result<Vec<String>, SecretError> {
+    let query = if query_secret {
+        secrets.get(&query_key(connector))?
+    } else {
+        query_of(url).map(str::to_string)
+    };
+    Ok(query.iter().flat_map(|q| query_values(q)).collect())
+}
+
 /// The header a connector sends, marked sensitive, or why it cannot be
 /// sent. The reason names the header, never its value.
 fn header_pair(name: &str, value: &str) -> Result<(HeaderName, HeaderValue), String> {
@@ -259,9 +339,21 @@ fn redirects_within_origin(elsewhere: Arc<AtomicBool>) -> reqwest::redirect::Pol
 }
 
 /// A remote connector's state, from what the secrets hold. Nothing is sent.
-pub(crate) fn state(secrets: &dyn Secrets, connector: &str, auth: &RemoteAuth) -> ConnectorState {
+pub(crate) fn state(
+    secrets: &dyn Secrets,
+    connector: &str,
+    auth: &RemoteAuth,
+    query_secret: bool,
+) -> ConnectorState {
     let store_failed =
         |e: SecretError| ConnectorState::Problem(format!("the secret store failed: {e}"));
+    if query_secret {
+        match secrets.get(&query_key(connector)) {
+            Ok(Some(_)) => {}
+            Ok(None) => return ConnectorState::Problem(NO_QUERY.into()),
+            Err(e) => return store_failed(e),
+        }
+    }
     match auth {
         RemoteAuth::None => ConnectorState::Ready,
         RemoteAuth::Header { name } => match secrets.get(&header_key(connector)) {
@@ -299,18 +391,172 @@ pub(crate) fn sign_out(
 }
 
 /// Forgets every secret a remote connector may hold, whichever way it
-/// signs in now: its header's value and its OAuth credentials.
+/// signs in now: its header's value, its OAuth credentials and the query of
+/// its address.
 pub(crate) fn forget_all(secrets: &dyn Secrets, connector: &str) -> Result<(), SecretError> {
     let header = secrets.delete(&header_key(connector));
     let key = oauth_key(connector);
     let oauth = locked(&key, || secrets.delete(&key));
-    header.and(oauth)
+    let query = secrets.delete(&query_key(connector));
+    header.and(oauth).and(query)
+}
+
+/// reqwest as rmcp uses it, adding the connector's query to each request and
+/// taking the address out of its errors. rmcp is given the address without the
+/// query, so nothing it says or logs can hold it.
+#[derive(Clone)]
+struct Http {
+    client: reqwest::Client,
+    query: Option<Arc<str>>,
+}
+
+type HttpError = StreamableHttpError<reqwest::Error>;
+
+fn without_address(e: HttpError) -> HttpError {
+    match e {
+        StreamableHttpError::Client(e) => StreamableHttpError::Client(e.without_url()),
+        other => other,
+    }
+}
+
+impl Http {
+    fn address(&self, uri: Arc<str>) -> Arc<str> {
+        let Some(query) = &self.query else {
+            return uri;
+        };
+        match Url::parse(&uri) {
+            Ok(mut url) => {
+                url.set_query(Some(query));
+                url.as_str().into()
+            }
+            Err(_) => uri,
+        }
+    }
+}
+
+impl StreamableHttpClient for Http {
+    type Error = reqwest::Error;
+
+    async fn post_message(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<StreamableHttpPostResponse, HttpError> {
+        let uri = self.address(uri);
+        self.client
+            .post_message(uri, message, session_id, auth_header, custom_headers)
+            .await
+            .map_err(without_address)
+    }
+
+    async fn post_message_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<StreamableHttpPostResponse, HttpError> {
+        let uri = self.address(uri);
+        self.client
+            .post_message_with_max_sse_event_size(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            )
+            .await
+            .map_err(without_address)
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, HttpError> {
+        let uri = self.address(uri);
+        self.client
+            .post_message_with_response_limits(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                limits,
+            )
+            .await
+            .map_err(without_address)
+    }
+
+    async fn delete_session(
+        &self,
+        uri: Arc<str>,
+        session_id: Arc<str>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<(), HttpError> {
+        let uri = self.address(uri);
+        self.client
+            .delete_session(uri, session_id, auth_header, custom_headers)
+            .await
+            .map_err(without_address)
+    }
+
+    async fn get_stream(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<BoxedSseResponse, HttpError> {
+        let uri = self.address(uri);
+        self.client
+            .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
+            .await
+            .map_err(without_address)
+    }
+
+    async fn get_stream_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<BoxedSseResponse, HttpError> {
+        let uri = self.address(uri);
+        self.client
+            .get_stream_with_max_sse_event_size(
+                uri,
+                session_id,
+                last_event_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            )
+            .await
+            .map_err(without_address)
+    }
 }
 
 #[derive(Clone)]
 struct Remote {
     name: String,
+    /// The stored address: without the query, when that is a secret.
     url: Url,
+    query_secret: bool,
     auth: RemoteAuth,
     secrets: Arc<dyn Secrets>,
     app_name: String,
@@ -328,6 +574,7 @@ pub(crate) fn upstream(
     name: &str,
     url: Url,
     auth: RemoteAuth,
+    query_secret: bool,
     host: &Host,
     catalog: Catalog,
     options: ProxyOptions,
@@ -337,6 +584,7 @@ pub(crate) fn upstream(
     let remote = Remote {
         name: name.to_string(),
         url,
+        query_secret,
         auth,
         secrets: Arc::clone(&host.secrets),
         app_name: host.app_name.clone(),
@@ -356,8 +604,13 @@ impl Remote {
         ErrorData::invalid_request(sign_in_first(&self.name, &self.app_name), None)
     }
 
+    /// What the transport is given: the address without its query.
     fn config(&self) -> StreamableHttpClientTransportConfig {
-        StreamableHttpClientTransportConfig::with_uri(self.url.as_str())
+        let mut url = self.url.clone();
+        if query_of(&url).is_some() {
+            url.set_query(None);
+        }
+        StreamableHttpClientTransportConfig::with_uri(url.as_str())
     }
 
     /// The header holding the pasted value, marked sensitive.
@@ -375,7 +628,11 @@ impl Remote {
 
     /// An authorization manager restored from the stored credentials;
     /// none stored is "sign in first", answered without sending anything.
-    async fn manager(&self, known: &Known) -> Result<AuthorizationManager, ErrorData> {
+    async fn manager(
+        &self,
+        address: &Url,
+        known: &Known,
+    ) -> Result<AuthorizationManager, ErrorData> {
         match signed_in(self.secrets.as_ref(), &self.name) {
             Ok(true) => {}
             Ok(false) => return Err(self.sign_in_first()),
@@ -386,7 +643,7 @@ impl Remote {
             key: oauth_key(&self.name),
             known: Some(Arc::clone(known)),
         };
-        let mut manager = oauth_manager(&self.url, store)
+        let mut manager = oauth_manager(address, store)
             .await
             .map_err(|e| self.error(describe(&e)))?;
         match manager.initialize_from_store().await {
@@ -414,7 +671,7 @@ impl Remote {
             ))),
             Ok(Err(e)) if e.is_authorization_required() => Err(credentials.forget_refused().await),
             Ok(Err(_)) if elsewhere.load(Ordering::SeqCst) => Err(self.error(ELSEWHERE)),
-            Ok(Err(e)) => Err(self.error(format!("the server did not speak MCP: {e}"))),
+            Ok(Err(e)) => Err(self.not_connected(&e, &credentials)),
             Ok(Ok(service)) => Ok(Session {
                 service,
                 credentials: Some(Box::new(credentials)),
@@ -422,12 +679,59 @@ impl Remote {
         }
     }
 
+    /// Why no session opened, in words of this crate: the library's error may
+    /// repeat the address or what the server answered, so it is never passed
+    /// on. Only the server's own MCP error is, masked like any other.
+    fn not_connected(&self, e: &ClientInitializeError, sent: &Sent) -> ErrorData {
+        let at = place(&self.url);
+        let not_mcp = || format!("the server answered something that is not MCP{at}");
+        let status = |status: u16| format!("the server answered HTTP {status}{at}");
+        let why = match e {
+            ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
+                return self.not_connected(fallback, sent)
+            }
+            ClientInitializeError::JsonRpcError(said) => {
+                let why = format!("the server refused to start a session: {}", said.message);
+                return sent.masked(self.error(why));
+            }
+            ClientInitializeError::TransportError { error, .. } => {
+                match error.error.downcast_ref::<HttpError>() {
+                    Some(StreamableHttpError::Client(e)) if e.is_redirect() => {
+                        format!("the server redirected too many times{at}")
+                    }
+                    Some(StreamableHttpError::Client(e)) => http_failure(e, &at),
+                    Some(StreamableHttpError::HttpStatus(e)) => status(e.status),
+                    Some(StreamableHttpError::InsufficientScope(_)) => status(403),
+                    Some(StreamableHttpError::UnexpectedServerResponse(said)) => {
+                        status_named(said).map_or_else(not_mcp, status)
+                    }
+                    Some(StreamableHttpError::Auth(e)) => describe(e),
+                    _ => not_mcp(),
+                }
+            }
+            _ => not_mcp(),
+        };
+        self.error(why)
+    }
+
     async fn connect(&self) -> Result<Session, ErrorData> {
         // A connection that cannot even be made fails within the start
         // timeout. A whole request is not bounded here: the session's event
         // stream stays open; each call and start is bounded by its own timeout.
+        // Without its query a connector is not connected to at all.
+        let query = query(
+            self.secrets.as_ref(),
+            &self.name,
+            &self.url,
+            self.query_secret,
+        )
+        .map_err(|why| self.error(why))?;
+        let mut address = self.url.clone();
+        if let Some(query) = &query {
+            address.set_query(Some(query));
+        }
         let elsewhere = Arc::new(AtomicBool::new(false));
-        let http = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .connect_timeout(self.options.start_timeout)
             .redirect(redirects_within_origin(Arc::clone(&elsewhere)))
             .build()
@@ -435,6 +739,11 @@ impl Remote {
         let sent = Sent {
             remote: self.clone(),
             known: Arc::default(),
+            query: query.iter().flat_map(|q| query_values(q)).collect(),
+        };
+        let http = Http {
+            client,
+            query: query.map(Into::into),
         };
         match &self.auth {
             RemoteAuth::None => self.serve(http, self.config(), sent, &elsewhere).await,
@@ -444,15 +753,17 @@ impl Remote {
             }
             RemoteAuth::OAuth { .. } => {
                 // Discovery happens here, before the session opens.
-                let manager =
-                    tokio::time::timeout(self.options.start_timeout, self.manager(&sent.known))
-                        .await
-                        .map_err(|_| {
-                            self.error(format!(
-                                "the server's sign-in details did not come within {}",
-                                in_words(self.options.start_timeout)
-                            ))
-                        })??;
+                let manager = tokio::time::timeout(
+                    self.options.start_timeout,
+                    self.manager(&address, &sent.known),
+                )
+                .await
+                .map_err(|_| {
+                    self.error(format!(
+                        "the server's sign-in details did not come within {}",
+                        in_words(self.options.start_timeout)
+                    ))
+                })??;
                 let client = AuthClient::new(http, manager);
                 self.serve(client, self.config(), sent, &elsewhere).await
             }
@@ -471,6 +782,8 @@ struct Sent {
     remote: Remote,
     /// For OAuth: the stored credentials the session started from.
     known: Known,
+    /// The values of the query sent, which a server's error may repeat.
+    query: Vec<String>,
 }
 
 /// rmcp has already refreshed a refused OAuth token once: the stored
@@ -505,6 +818,19 @@ fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
 }
 
 impl Credentials for Sent {
+    fn masked(&self, mut error: ErrorData) -> ErrorData {
+        if self.query.is_empty() {
+            return error;
+        }
+        let masker = Masker::new(&self.query);
+        error.message = masker.text(&error.message).into();
+        // Data that repeats it is dropped whole.
+        error.data = error
+            .data
+            .filter(|data| masker.hits(&data.to_string()).is_empty());
+        error
+    }
+
     fn forget_refused(&self) -> BoxFuture<'_, ErrorData> {
         let remote = &self.remote;
         match &remote.auth {
@@ -567,16 +893,24 @@ fn describe(e: &AuthError) -> String {
             place(resource_metadata_url)
         ),
         AuthError::MetadataError(_) => "the server's sign-in details could not be read".into(),
-        AuthError::HttpError(e) => {
-            let at = e.url().map(place).unwrap_or_default();
-            match e.status() {
-                Some(status) => format!("the server answered HTTP {}{at}", status.as_u16()),
-                None if e.is_timeout() => format!("the server did not answer in time{at}"),
-                None => format!("the server could not be reached{at}"),
-            }
-        }
+        AuthError::HttpError(e) => http_failure(e, &e.url().map(place).unwrap_or_default()),
         _ => "the sign-in failed".into(),
     }
+}
+
+/// A failed HTTP request: its status, or why there was none.
+fn http_failure(e: &reqwest::Error, at: &str) -> String {
+    match e.status() {
+        Some(status) => format!("the server answered HTTP {}{at}", status.as_u16()),
+        None if e.is_timeout() => format!("the server did not answer in time{at}"),
+        None => format!("the server could not be reached{at}"),
+    }
+}
+
+/// The status rmcp names when a server refuses a request without an MCP
+/// answer: it says `HTTP 404 Not Found: <body>`. Only the number is read.
+fn status_named(said: &str) -> Option<u16> {
+    said.strip_prefix("HTTP ")?.get(..3)?.parse().ok()
 }
 
 /// `d` in words: "5 minutes", "30 seconds", "200 ms".
