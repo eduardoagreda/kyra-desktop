@@ -1,7 +1,10 @@
 //! Masking secrets: in what an approval shows of a call's arguments, and in
 //! what a tool answers.
 
+use std::fmt::Write as _;
 use std::ops::Range;
+
+use aho_corasick::AhoCorasick;
 
 use rmcp::model::{CallToolResult, ErrorData, JsonObject, Tool};
 use serde_json::Value;
@@ -17,6 +20,93 @@ pub const PREVIEW_CHARS: usize = 600;
 /// one would mask ordinary text.
 pub(crate) const MIN_CHARS: usize = 8;
 
+/// The fewest characters of one line of a multi-line secret that is masked on
+/// its own: a key's lines are long, a shorter line is ordinary text.
+const MIN_LINE_CHARS: usize = 16;
+
+/// What of `secret` a server may say back alone: all of it, without the blanks
+/// around it, and each long line of one that has several, since a server may
+/// quote a line or end the lines otherwise. The `-----BEGIN` and `-----END`
+/// lines of a key say nothing of it.
+fn said_alone(secret: &str) -> Vec<&str> {
+    let trimmed = secret.trim();
+    let mut said = vec![secret, trimmed];
+    if trimmed.contains('\n') {
+        said.extend(
+            trimmed
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.chars().count() >= MIN_LINE_CHARS && !l.starts_with("-----")),
+        );
+    }
+    said
+}
+
+/// `text` as a JSON string writes it, without its quotes, in the ways common
+/// serializers do: `/` as it is or as `\/`, characters beyond ASCII as they
+/// are or as `\u` escapes in either case, and `<`, `>` and `&` as they are or
+/// escaped, as Go does.
+fn as_json(text: &str) -> Vec<String> {
+    let written = serde_json::to_string(text).unwrap_or_default();
+    let plain = written
+        .get(1..written.len().saturating_sub(1))
+        .unwrap_or("");
+    let mut forms = vec![plain.to_string()];
+    let ways: [fn(&str) -> String; 2] = [
+        |form| form.replace('/', "\\/"),
+        |form| {
+            form.replace('<', "\\u003c")
+                .replace('>', "\\u003e")
+                .replace('&', "\\u0026")
+        },
+    ];
+    for way in ways {
+        let more: Vec<_> = forms.iter().map(|f| way(f)).collect();
+        forms.extend(more);
+    }
+    let escaped: Vec<_> = forms
+        .iter()
+        .flat_map(|form| {
+            [
+                beyond_ascii(form, |unit| format!("\\u{unit:04x}")),
+                beyond_ascii(form, |unit| format!("\\u{unit:04X}")),
+            ]
+        })
+        .collect();
+    forms.extend(escaped);
+    forms
+}
+
+/// `text` with each character beyond ASCII written by `escape`, one UTF-16
+/// unit at a time.
+fn beyond_ascii(text: &str, escape: impl Fn(u16) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.extend(c.encode_utf16(&mut [0; 2]).iter().map(|&unit| escape(unit)));
+        }
+    }
+    out
+}
+
+/// Where the base64 of a `data:` address starts, if all after its `;base64,`
+/// really is base64: what comes before is text like any other.
+fn base64_start(text: &str) -> Option<usize> {
+    let (head, data) = text.strip_prefix("data:")?.split_once(',')?;
+    if !head.ends_with(";base64") || head.contains(char::is_whitespace) {
+        return None;
+    }
+    let body = data.trim_end_matches('=');
+    let base64 = data.len() % 4 == 0
+        && data.len() - body.len() <= 2
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+    base64.then(|| text.len() - data.len())
+}
+
 /// Replaces secrets with [`MASK`]: the approval preview, a tool's result and
 /// a server's errors all mask through it. Every secret it is given is masked
 /// wherever it occurs, however short: a short one may mask more than it
@@ -25,25 +115,58 @@ pub(crate) struct Masker {
     /// Where occurrences overlap, all of them become one mask, so one
     /// secret holding another is masked whole.
     secrets: Vec<String>,
+    /// Finds all of them in one pass, however many there are. None without
+    /// secrets.
+    finder: Option<AhoCorasick>,
+    /// How many texts have been searched.
+    #[cfg(test)]
+    searches: std::sync::atomic::AtomicUsize,
 }
 
 impl Masker {
     pub(crate) fn new(secrets: &[String]) -> Self {
-        let secrets = secrets.iter().filter(|s| !s.is_empty()).cloned().collect();
-        Self { secrets }
+        Self::of(secrets, 1)
     }
 
     /// For a tool's result: the secrets of [`MIN_CHARS`] or more.
     pub(crate) fn for_results(secrets: &[String]) -> Self {
-        let mut masker = Self::new(secrets);
-        masker.secrets.retain(|s| s.chars().count() >= MIN_CHARS);
-        masker
+        Self::of(secrets, MIN_CHARS)
+    }
+
+    /// Masks every form of each secret, of those of `min` characters or more.
+    /// The minimum is measured on what is said, before any escaping.
+    fn of(secrets: &[String], min: usize) -> Self {
+        let mut forms: Vec<String> = secrets
+            .iter()
+            .flat_map(|secret| said_alone(secret))
+            .filter(|said| !said.is_empty() && said.chars().count() >= min)
+            .flat_map(|said| {
+                let mut forms = as_json(said);
+                forms.push(said.to_string());
+                forms
+            })
+            .collect();
+        // Most secrets are written one way only, and searched for once.
+        forms.sort_unstable();
+        forms.dedup();
+        // Building fails only past billions of states: no stored secret gets
+        // near, and nothing may go out unsearched.
+        let finder = (!forms.is_empty())
+            .then(|| AhoCorasick::new(&forms).expect("the secrets are too long to search for"));
+        Self {
+            secrets: forms,
+            finder,
+            #[cfg(test)]
+            searches: Default::default(),
+        }
     }
 
     /// `error` with every secret masked, in its message and in its data.
     pub(crate) fn error(&self, mut error: ErrorData) -> ErrorData {
         error.message = self.text(&error.message).into();
-        error.data = error.data.map(|data| self.value(&data));
+        if let Some(data) = &mut error.data {
+            self.mask_value(data, &mut String::new());
+        }
         error
     }
 
@@ -58,7 +181,7 @@ impl Masker {
         }
         // Walked as JSON, so no field a result has or gains is passed over.
         let mut json = serde_json::to_value(&result)?;
-        if !self.protocol(&mut json) {
+        if !self.protocol(&mut json, &mut String::new()) {
             return Ok(result);
         }
         serde_json::from_value(json)
@@ -71,14 +194,17 @@ impl Masker {
         let mut json = serde_json::to_value(tool)?;
         // The keys of the tool and of its annotations are the protocol's;
         // those of schemas and `_meta` are the server's and are masked too.
+        let digits = &mut String::new();
         for (key, value) in json.as_object_mut().into_iter().flatten() {
             match value {
                 Value::Object(annotations) if key == "annotations" => {
                     for value in annotations.values_mut() {
-                        *value = self.value(value);
+                        self.mask_value(value, digits);
                     }
                 }
-                _ => *value = self.value(value),
+                _ => {
+                    self.mask_value(value, digits);
+                }
             }
         }
         serde_json::from_value(json)
@@ -86,10 +212,15 @@ impl Masker {
 
     /// Masks the strings of a result's own structure, leaving its keys, its
     /// fixed words and its base64. Returns whether anything changed.
-    fn protocol(&self, value: &mut Value) -> bool {
+    fn protocol(&self, value: &mut Value, digits: &mut String) -> bool {
         match value {
-            Value::String(s) if !(s.starts_with("data:") && s.contains(";base64,")) => {
-                let hits = self.hits(s);
+            Value::String(s) => {
+                let mut hits = self.hits(s);
+                if !hits.is_empty() {
+                    if let Some(data) = base64_start(s) {
+                        hits.retain(|hit| hit.start < data);
+                    }
+                }
                 if !hits.is_empty() {
                     *s = masked(s, &hits);
                 }
@@ -97,7 +228,7 @@ impl Masker {
             }
             Value::Array(items) => items
                 .iter_mut()
-                .fold(false, |changed, item| self.protocol(item) | changed),
+                .fold(false, |changed, item| self.protocol(item, digits) | changed),
             Value::Object(object) => object.iter_mut().fold(false, |changed, (key, value)| {
                 changed
                     | match key.as_str() {
@@ -105,13 +236,8 @@ impl Masker {
                         // would break them.
                         "type" | "resultType" | "audience" | "data" | "blob" => false,
                         // The server's own: keys and every value.
-                        "structuredContent" | "_meta" => {
-                            let masked = self.value(value);
-                            let differs = masked != *value;
-                            *value = masked;
-                            differs
-                        }
-                        _ => self.protocol(value),
+                        "structuredContent" | "_meta" => self.mask_value(value, digits),
+                        _ => self.protocol(value, digits),
                     }
             }),
             _ => false,
@@ -125,17 +251,18 @@ impl Masker {
 
     /// Where secrets occur in `text`, overlapping occurrences merged, in order.
     pub(crate) fn hits(&self, text: &str) -> Vec<Range<usize>> {
-        let mut hits: Vec<Range<usize>> = Vec::new();
-        for secret in &self.secrets {
-            let mut from = 0;
-            while let Some(at) = text[from..].find(secret.as_str()) {
-                let start = from + at;
-                hits.push(start..start + secret.len());
-                // The next search starts one character on, so overlapping
-                // occurrences of the same secret are found too.
-                from = start + text[start..].chars().next().map_or(1, char::len_utf8);
-            }
-        }
+        let Some(finder) = &self.finder else {
+            return Vec::new();
+        };
+        #[cfg(test)]
+        self.searches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Every occurrence of every secret, overlapping ones included. None
+        // found, nothing is allocated.
+        let mut hits: Vec<Range<usize>> = finder
+            .find_overlapping_iter(text)
+            .map(|found| found.range())
+            .collect();
         hits.sort_by_key(|r| r.start);
         let mut merged: Vec<Range<usize>> = Vec::new();
         for hit in hits {
@@ -152,23 +279,46 @@ impl Masker {
         masked(text, &self.hits(text))
     }
 
-    fn object(&self, object: &JsonObject) -> JsonObject {
-        object
-            .iter()
-            .map(|(k, v)| (self.text(k), self.value(v)))
-            .collect()
-    }
-
-    fn value(&self, value: &Value) -> Value {
+    /// Masks every key and value of `value` where it is, and returns whether
+    /// anything changed. `digits` is room to write numbers in.
+    fn mask_value(&self, value: &mut Value, digits: &mut String) -> bool {
         match value {
-            Value::String(s) => Value::String(self.text(s)),
-            Value::Array(items) => Value::Array(items.iter().map(|v| self.value(v)).collect()),
-            Value::Object(o) => Value::Object(self.object(o)),
-            // A number holding a secret becomes text, so it can be masked.
-            Value::Number(n) if !self.hits(&n.to_string()).is_empty() => {
-                Value::String(self.text(&n.to_string()))
+            Value::String(s) => {
+                let hits = self.hits(s);
+                if !hits.is_empty() {
+                    *s = masked(s, &hits);
+                }
+                !hits.is_empty()
             }
-            other => other.clone(),
+            Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+                self.mask_value(item, digits) | changed
+            }),
+            // An object is made anew only when a key of it changes.
+            Value::Object(object) if object.keys().any(|k| !self.hits(k).is_empty()) => {
+                *object = std::mem::take(object)
+                    .into_iter()
+                    .map(|(key, mut value)| {
+                        self.mask_value(&mut value, digits);
+                        (self.text(&key), value)
+                    })
+                    .collect();
+                true
+            }
+            Value::Object(object) => object.values_mut().fold(false, |changed, value| {
+                self.mask_value(value, digits) | changed
+            }),
+            // A number holding a secret becomes text, so it can be masked.
+            Value::Number(n) => {
+                digits.clear();
+                // Writing to a String does not fail.
+                let _ = write!(digits, "{n}");
+                let hits = self.hits(digits);
+                if !hits.is_empty() {
+                    *value = Value::String(masked(digits, &hits));
+                }
+                !hits.is_empty()
+            }
+            _ => false,
         }
     }
 }
@@ -194,7 +344,8 @@ pub(crate) fn masked(text: &str, hits: &[Range<usize>]) -> String {
 /// more so a secret never shows in any form, however short it is.
 pub fn preview(arguments: &JsonObject, secrets: &[String], max: usize) -> String {
     let masker = Masker::new(secrets);
-    let masked = Value::Object(masker.object(arguments));
+    let mut masked = Value::Object(arguments.clone());
+    masker.mask_value(&mut masked, &mut String::new());
     let text = masker.text(&serde_json::to_string_pretty(&masked).unwrap_or_default());
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -273,5 +424,97 @@ mod tests {
         assert!(text.ends_with('…'));
         let short = preview(&object(json!({"k": "v"})), &[], 14);
         assert!(!short.ends_with('…'), "{short}");
+    }
+
+    #[test]
+    fn each_text_is_searched_once_however_many_forms_a_secret_has() {
+        let pem: String = (0..20)
+            .map(|i| format!("{i:02}abcdefghij/klmnopqrstuvwxyz<é>\n"))
+            .collect();
+        let masker = Masker::for_results(&[pem]);
+        assert!(masker.secrets.len() > 100);
+        let mut result = CallToolResult::success(vec![]);
+        let rows: Vec<Value> = (0..50).map(|i| json!({"id": i, "v": "a row"})).collect();
+        result.structured_content = Some(json!({ "rows": rows }));
+        masker.result(result).unwrap();
+        // The key "rows", then in each row two keys, a number and a string;
+        // and nothing else of an empty result is text.
+        let searches = masker.searches.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(searches, 1 + 50 * 4);
+    }
+
+    /// The plain way: every form searched for on its own, from every place.
+    fn plain_text(forms: &[String], text: &str) -> String {
+        let mut hidden = vec![false; text.len()];
+        for (at, _) in text.char_indices() {
+            for form in forms {
+                if text[at..].starts_with(form.as_str()) {
+                    hidden[at..at + form.len()].fill(true);
+                }
+            }
+        }
+        let mut out = String::new();
+        // Occurrences that overlap or touch are one mask.
+        let mut inside = false;
+        for (at, c) in text.char_indices() {
+            if !hidden[at] {
+                out.push(c);
+            } else if !inside {
+                out.push_str(MASK);
+            }
+            inside = hidden[at];
+        }
+        out
+    }
+
+    fn plain_value(forms: &[String], value: &Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(plain_text(forms, s)),
+            Value::Array(a) => a.iter().map(|v| plain_value(forms, v)).collect(),
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .map(|(k, v)| (plain_text(forms, k), plain_value(forms, v)))
+                    .collect(),
+            ),
+            Value::Number(n) if plain_text(forms, &n.to_string()) != n.to_string() => {
+                Value::String(plain_text(forms, &n.to_string()))
+            }
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn masking_is_the_same_as_searching_for_each_form_on_its_own() {
+        // A fixed sequence, so a failure repeats.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut below = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let letters = [
+            "a", "a", "b", "1", "/", "\"", "\\", "\n", " ", "é", "<", "•",
+        ];
+        for _ in 0..3000 {
+            let mut word = |most: usize| -> String {
+                let length = below(most);
+                (0..length).map(|_| letters[below(letters.len())]).collect()
+            };
+            // Short ones, so they overlap and hold one another.
+            let secrets = [word(4), word(6), word(30)];
+            let masker = Masker::new(&secrets);
+            let forms = &masker.secrets;
+            let said = format!("{}{}{}{}", word(8), secrets[1], secrets[0], word(8));
+            assert_eq!(masker.text(&said), plain_text(forms, &said), "{secrets:?}");
+            let mut value =
+                json!({ said.clone(): [said, word(9), 1111, 2.5], "a": word(5), "b": {"1": 1} });
+            let expected = plain_value(forms, &value);
+            let before = value.clone();
+            let changed = masker.mask_value(&mut value, &mut String::new());
+            assert_eq!(value, expected, "{secrets:?}");
+            // A secret that is a mask changes nothing and says it did.
+            assert!(changed || value == before, "{secrets:?}");
+        }
     }
 }

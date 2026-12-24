@@ -460,13 +460,14 @@ async fn a_removed_connector_leaves_no_problem_and_a_new_one_by_its_name_starts_
 async fn a_connector_added_again_runs_with_its_new_settings() {
     let approver = Scripted::new(&[Decision::Allow, Decision::Allow], &[]);
     let f = fixture(Settings::default(), approver);
-    let mut db = fake("db", f.dir.path());
-    db.mode = Mode::ReadAndSend;
+    let db = fake("db", f.dir.path());
     f.proxy.add(db.clone(), token("tok-1")).await.unwrap();
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
     let client = connect(&f.proxy, the_host()).await;
     assert_eq!(call(&client, "db__whoami").await.unwrap(), "tok-1");
     f.proxy.remove("db").await.unwrap();
     f.proxy.add(db, token("tok-2")).await.unwrap();
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
     assert_eq!(call(&client, "db__whoami").await.unwrap(), "tok-2");
     let pids = pids(&f.starts());
     #[cfg(unix)]

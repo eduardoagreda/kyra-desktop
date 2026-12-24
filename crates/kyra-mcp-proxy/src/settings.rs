@@ -109,6 +109,10 @@ pub struct Connector {
     /// Written only when set, so a file without one is as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub query_secret: bool,
+    /// Taken in with [`Proxy::add_waiting`](crate::proxy::Proxy::add_waiting)
+    /// and not yet confirmed: nothing of it runs. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 impl Connector {
@@ -120,6 +124,7 @@ impl Connector {
             mode: Mode::ReadOnly,
             marks: BTreeSet::new(),
             query_secret: false,
+            unconfirmed: false,
         }
     }
 }

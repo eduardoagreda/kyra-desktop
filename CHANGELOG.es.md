@@ -19,12 +19,18 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   muestra como problema de inmediato: antes se puede volver a preguntar al servidor, y solo se muestra un fallo.
 - Los secretos de 8 caracteres o más que un servidor repite en el resultado o el error de una herramienta ahora llegan
   al agente como `••••`, también el token de una cabecera `Bearer` o `Basic`. Uno más corto, o uno que el servidor
-  disfrace (codificado, partido), todavía puede pasar.
+  disfrace (codificado, partido), todavía puede pasar. También se detecta sin los espacios que lo rodean, escapado como
+  lo escribe JSON y, si es una clave de varias líneas, línea por línea.
 - En las aprobaciones, un valor corto después del `?` de una dirección ya no se oculta por sí solo, para no tapar texto
   común; todo lo que sigue al `?`, completo, se sigue ocultando.
 - Un secreto que un servidor repite en la descripción de sus herramientas ahora también llega al agente como `••••`, y
   ya no se escribe en disco con la lista de herramientas. Una herramienta cuyo nombre contiene un secreto se deja fuera
   y se muestra como problema.
+- Quitar un conector mientras iniciaba sesión podía dejarle esa sesión al siguiente conector con el mismo nombre.
+  Ahora termina con un error y no se guarda nada.
+- Un conector traído desde otro lugar ahora puede esperar por ti: nada de él se ejecuta, se conecta ni llega a un agente
+  hasta que veas lo que ejecutaría y digas que sí, y el sí no vale si el conector cambió mientras tanto.
+- Un conector agregado al proxy empieza siempre como de solo lectura, venga como venga.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7
