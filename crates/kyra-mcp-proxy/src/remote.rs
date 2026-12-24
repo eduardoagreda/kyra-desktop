@@ -1090,11 +1090,25 @@ fn sign_in_kind(e: &AuthError) -> ProblemKind {
     }
 }
 
-/// What a failed registration is. rmcp wraps the failure's words twice.
+/// The words rmcp and `oauth2` put in front of a failure they keep only as
+/// text. A version of either that words them otherwise gives the general kind
+/// (`SignInFailed`, `TokenExchangeFailed`), and the tests of each kind fail.
+mod said {
+    /// rmcp wraps a failed registration's words twice.
+    pub const REGISTRATION: &str = "Dynamic registration failed: Registration failed: ";
+    /// A registration whose request was not answered.
+    pub const NOT_SENT: &str = "HTTP request error: ";
+    /// An exchange of the code whose request was not answered.
+    pub const NO_ANSWER: &str = "Request failed";
+    /// An OAuth error answer to the exchange; its code follows.
+    pub const ERROR_ANSWER: &str = "Server returned error response: ";
+}
+
+/// What a failed registration is.
 fn registration_kind(said: &str) -> ProblemKind {
-    let why = said.strip_prefix("Dynamic registration failed: Registration failed: ");
+    let why = said.strip_prefix(said::REGISTRATION);
     match why {
-        Some(why) if why.starts_with("HTTP request error: ") => ProblemKind::ServerUnreachable,
+        Some(why) if why.starts_with(said::NOT_SENT) => ProblemKind::ServerUnreachable,
         Some(why) if matches!(status_named(why), Some(401 | 403)) => {
             ProblemKind::CredentialsRefused
         }
@@ -1105,12 +1119,12 @@ fn registration_kind(said: &str) -> ProblemKind {
 /// What a failed exchange of the code is, from `oauth2`'s words for it.
 fn exchange_kind(said: &str) -> ProblemKind {
     // No answer came.
-    if said == "Request failed" {
+    if said == said::NO_ANSWER {
         return ProblemKind::ServerUnreachable;
     }
     // An OAuth error answer begins with its code.
     let code = said
-        .strip_prefix("Server returned error response: ")
+        .strip_prefix(said::ERROR_ANSWER)
         .and_then(|answer| answer.split([':', ' ']).next());
     match code {
         Some("access_denied" | "invalid_client" | "invalid_grant" | "unauthorized_client") => {

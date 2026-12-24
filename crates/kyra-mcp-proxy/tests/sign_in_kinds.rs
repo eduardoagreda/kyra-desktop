@@ -94,10 +94,10 @@ async fn fails(server: &FakeRemote, browser: Browser, kind: ProblemKind) {
     fails_at(&server.url, browser, kind).await;
 }
 
-/// An address on this computer where nothing listens.
+/// An address on this computer where nothing listens: a port no test can be
+/// given, unlike one just let go, which another test may take meanwhile.
 fn nothing_there() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}/mcp", listener.local_addr().unwrap())
+    "http://127.0.0.1:1/mcp".to_string()
 }
 
 fn oauth_error(code: &str) -> String {

@@ -240,6 +240,11 @@ A settings file that was set aside is not among them: `Proxy::start` answers
 | `NotSaved` | settings, a tool list, what was accepted or a pairing could not be saved |
 | `LeftBehind` | something of a removed or changed connector could not be cleared |
 
+A sign-in's kind has two limits. The library that speaks the protocol keeps some failures only as text, so a
+registration or an exchange of the code is told apart by that library's own words, never the server's. And it gives up
+on a request after 30 seconds: with a `start_timeout` above that, a server that does not answer a sign-in is told as
+`ServerUnreachable`.
+
 ## Deciding about tools
 
 A person can decide about a connector's tools before any is called, all at
