@@ -1,6 +1,12 @@
 //! Managing connectors: what only the host app does, when the person asks.
 //! Every change is saved in the signed settings.
 
+#[path = "support/accept.rs"]
+mod accept;
+#[path = "support/fake_remote.rs"]
+mod fake_remote;
+use accept::{accept, accept_declared};
+use fake_remote::{Check, FakeRemote};
 #[path = "support/faulty.rs"]
 mod faulty;
 
@@ -246,6 +252,7 @@ async fn adding_a_local_connector_stores_its_secrets_and_lists_it_once() {
     // The settings file holds no secret.
     let file = std::fs::read_to_string(f.dir.path().join("connectors.json")).unwrap();
     assert!(!file.contains("tok-1"));
+    accept_declared(&f.proxy, "db").await;
     let client = connect(&f.proxy, the_host()).await;
     assert_eq!(names(&client).await, ["db__read"]);
 }
@@ -513,6 +520,8 @@ async fn unmark_puts_the_approval_back() {
         .put(&secret_key("db", "FAKE_TOKEN"), "tok-1")
         .unwrap();
     f.proxy.refresh_tools("db").await.unwrap();
+    // Its mark had no list to be tied to: the person says it again.
+    accept(&f.proxy, "db", "query").await;
     let client = connect(&f.proxy, the_host()).await;
     assert_eq!(call(&client, "db__query").await.unwrap(), "query:{}");
     assert_eq!(approver.tool_asks(), 0, "a marked tool runs");
@@ -1182,7 +1191,14 @@ async fn an_existing_connector_the_new_rules_refuse_is_kept_and_not_used() {
     f.secrets
         .put(&secret_key("loads", "FAKE_TOKEN"), "tok-1")
         .unwrap();
-    assert_eq!(f.proxy.settings(), settings, "kept as it is");
+    let mut started = settings.clone();
+    for c in &mut started.connectors {
+        // With no list on that day, each is recorded as pending one.
+        (c.accepted, c.pending) = (Some(Default::default()), true);
+    }
+    assert_eq!(f.proxy.settings(), started, "kept as it is");
+    // It had no list when the proxy started, so nothing of it is accepted.
+    accept_declared(&f.proxy, "good").await;
     let client = connect(&f.proxy, the_host()).await;
     assert_eq!(names(&client).await, ["good__read"]);
     let loads = "the variable LD_PRELOAD is not allowed: it puts other code into the program";
@@ -1231,7 +1247,16 @@ async fn debug_output_never_holds_a_password_or_a_query() {
 
 /// A connector added before queries were secrets, as the file holds it.
 fn old_with_a_query(dir: &Path, secrets: &Faulty, version: u32) -> Vec<u8> {
-    let kind = r#"{"Remote":{"url":"https://example.com/mcp?token=s3cret","auth":"None"}}"#;
+    old_at(
+        dir,
+        secrets,
+        version,
+        "https://example.com/mcp?token=s3cret",
+    )
+}
+
+fn old_at(dir: &Path, secrets: &Faulty, version: u32, url: &str) -> Vec<u8> {
+    let kind = format!(r#"{{"Remote":{{"url":"{url}","auth":"None"}}}}"#);
     let settings = format!(
         r#"{{"connectors":[{{"name":"api","kind":{kind},"mode":"read-only","marks":[]}}],"paired":[]}}"#
     );
@@ -1277,11 +1302,16 @@ async fn an_existing_address_with_a_query_is_converted() {
         let Loaded::Read(read) = loaded else {
             panic!("expected Read, got {loaded:?}");
         };
-        assert_eq!(read, f.proxy.settings(), "{version}");
+        // With no list on that day, the proxy records it as pending a baseline.
+        let mut started = read.clone();
+        for c in &mut started.connectors {
+            (c.accepted, c.pending) = (Some(Default::default()), true);
+        }
+        assert_eq!(started, f.proxy.settings(), "{version}");
         assert_eq!(f.secret("api", "query").as_deref(), Some("token=s3cret"));
         assert!(read.get("api").unwrap().query_secret);
         assert_eq!(url_of(&read, "api"), "https://example.com/mcp");
-        assert_eq!(f.saved(), read, "{version}");
+        assert_eq!(f.saved(), started, "{version}");
         // Nor does any copy the conversion made hold it.
         let left = holding(f.dir.path(), "s3cret");
         assert!(left.is_empty(), "{version}: {left:?}");
@@ -1296,24 +1326,34 @@ async fn an_existing_address_with_a_query_is_converted() {
 #[tokio::test]
 async fn a_query_that_cannot_be_stored_leaves_the_connector_as_it_was() {
     for version in [1, 2] {
-        let written = Mutex::new(Vec::new());
+        let server = FakeRemote::start(Check::None).await;
+        let url = format!("{}?token=s3cret", server.url);
         let (f, _) = started_on(|dir, secrets| {
-            *written.lock().unwrap() = old_with_a_query(dir, secrets, version);
+            old_at(dir, secrets, version, &url);
             secrets.fail_puts_of("/query");
         });
-        let path = f.dir.path().join("connectors.json");
-        assert_eq!(std::fs::read(path).unwrap(), *written.lock().unwrap());
+        // Only the missing baseline is recorded, so the file is written.
+        let saved = f.saved();
+        assert!(saved.get("api").unwrap().pending);
+        assert_eq!(url_of(&saved, "api"), url);
         let settings = f.proxy.settings();
         assert!(!settings.get("api").unwrap().query_secret);
-        assert_eq!(
-            url_of(&settings, "api"),
-            "https://example.com/mcp?token=s3cret"
-        );
+        assert_eq!(url_of(&settings, "api"), url);
         assert_eq!(
             problems_of(&f.proxy, "api"),
             ["the query of its address could not be moved to the secret store"]
         );
         assert_eq!(f.proxy.state("api"), ConnectorState::Ready);
+        // No copy of the file is left, which would hold the query again.
+        assert!(
+            !f.dir.path().join("connectors.json.v1").exists(),
+            "{version}"
+        );
+        // Unconverted, it still reaches its server with the query.
+        f.proxy.refresh_tools("api").await.unwrap();
+        let sent = server.queries();
+        assert!(!sent.is_empty(), "{version}");
+        assert!(sent.iter().all(|q| q.as_deref() == Some("token=s3cret")));
     }
 }
 
@@ -1343,7 +1383,7 @@ async fn removing_a_connector_deletes_its_query_secret() {
         .put(&secret_key("api", "query"), "left-over")
         .unwrap();
     f.proxy
-        .add(at("api", "https://example.com/mcp"), vec![])
+        .add(at("api", "http://127.0.0.1:9/mcp"), vec![])
         .await
         .unwrap();
     assert_eq!(f.secret("api", "query"), None, "not inherited");

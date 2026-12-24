@@ -8,6 +8,7 @@
 //! were masked, is masked by the proxy before a client is given anything of
 //! it.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,9 +18,10 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+use crate::gate;
 use crate::host::Secrets;
 
 /// Why a stored list that does not verify is not used.
@@ -41,6 +43,28 @@ struct Brief {
     /// Required, as in a whole tool, and skipped.
     #[serde(rename = "inputSchema")]
     _input_schema: IgnoredAny,
+    fingerprint: Option<String>,
+}
+
+/// A tool as it is stored: with its fingerprint beside it, which an earlier
+/// version reads past.
+#[derive(Serialize)]
+struct Entry<'a> {
+    #[serde(flatten)]
+    tool: &'a Tool,
+    fingerprint: String,
+}
+
+/// The JSON of a stored list of `tools`.
+fn entries(tools: &[Tool]) -> io::Result<Vec<u8>> {
+    let entries: Vec<_> = tools
+        .iter()
+        .map(|tool| Entry {
+            tool,
+            fingerprint: gate::fingerprint(tool),
+        })
+        .collect();
+    serde_json::to_vec(&entries).map_err(io::Error::other)
 }
 
 /// The stored tool lists under one directory, and the key that signs them.
@@ -68,6 +92,11 @@ impl Catalog {
 
     fn path_of(&self, connector: &str) -> PathBuf {
         self.dir.join("tools").join(format!("{connector}.json"))
+    }
+
+    /// Where the accepted versions of `connector`'s tools are kept.
+    fn kept_path(&self, connector: &str) -> PathBuf {
+        self.dir.join("accepted").join(format!("{connector}.json"))
     }
 
     /// The signature of `connector`'s list `json`: a list signed for one
@@ -113,6 +142,22 @@ impl Catalog {
             .collect())
     }
 
+    /// The fingerprint each stored tool of `connector` carries, by its name,
+    /// read as [`Catalog::brief`] reads: compare them with the accepted ones
+    /// of its [`Connector`](crate::settings::Connector) to tell which tools
+    /// changed. One stored before fingerprints has none.
+    pub fn fingerprints(&self, connector: &str) -> Result<BTreeMap<String, String>, String> {
+        let tools: Vec<Brief> = self.parse(connector)?;
+        let mut told = BTreeMap::new();
+        for brief in tools {
+            // Of two tools with one name the first is the one offered.
+            if let Some(fingerprint) = brief.fingerprint {
+                told.entry(brief.name).or_insert(fingerprint);
+            }
+        }
+        Ok(told)
+    }
+
     fn parse<T: DeserializeOwned>(&self, connector: &str) -> Result<Vec<T>, String> {
         let bytes = match std::fs::read(self.path_of(connector)) {
             Ok(bytes) => bytes,
@@ -148,8 +193,7 @@ impl Catalog {
     /// Replaces the stored tools of `connector`, taken as not masked. The
     /// file is readable by its owner only.
     pub fn store(&self, connector: &str, tools: &[Tool]) -> io::Result<()> {
-        let json = serde_json::to_vec(tools).map_err(io::Error::other)?;
-        self.write(connector, &json)
+        self.write(connector, &entries(tools)?)
     }
 
     fn write(&self, connector: &str, json: &[u8]) -> io::Result<()> {
@@ -176,8 +220,7 @@ impl Catalog {
     }
 
     fn masked_file(&self, connector: &str, tools: &[Tool]) -> io::Result<Vec<u8>> {
-        let json = serde_json::to_vec(tools).map_err(io::Error::other)?;
-        self.signed(MASKED_CONTEXT, MASKED, connector, &json)
+        self.signed(MASKED_CONTEXT, MASKED, connector, &entries(tools)?)
     }
 
     /// Replaces the stored tools of `connector` with `tools`, whose secrets
@@ -229,20 +272,68 @@ impl Catalog {
     }
 
     fn replace(&self, connector: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.path_of(connector);
-        let parent = path.parent().expect("a tools path has a parent");
-        std::fs::create_dir_all(parent)?;
-        crate::atomic::write_private(&path, bytes)
+        replace(&self.path_of(connector), bytes)
     }
 
-    /// Deletes the stored tools of `connector`; none stored is no error.
+    /// Keeps each of `tools`, masked, as a version the person accepted of
+    /// `connector`'s, beside those `accepted` still names; the others are
+    /// dropped. Read only to show what changed, never at rest.
+    pub(crate) fn keep(
+        &self,
+        connector: &str,
+        accepted: Option<&BTreeMap<String, String>>,
+        tools: &[&Tool],
+    ) -> io::Result<()> {
+        if tools.is_empty() {
+            return Ok(());
+        }
+        let _writing = self.writing();
+        let mut versions = self.versions(connector);
+        versions.retain(|was, _| accepted.is_some_and(|a| a.values().any(|v| v == was)));
+        for tool in tools {
+            versions.insert(gate::fingerprint(tool), gate::version(tool));
+        }
+        let json = serde_json::to_vec(&versions).map_err(io::Error::other)?;
+        replace(&self.kept_path(connector), &json)
+    }
+
+    /// The kept version of `connector`'s tool `name` that `fingerprint`
+    /// stands for. It needs no signature: one changed on disk stands for
+    /// another. Tools that differ only in name share one, so the name is the
+    /// one asked for.
+    pub(crate) fn kept(&self, connector: &str, name: &str, fingerprint: &str) -> Option<Tool> {
+        // Only what the fingerprint covers is shown: nothing else was checked.
+        let mut version = gate::version(&self.versions(connector).remove(fingerprint)?);
+        version.name = name.to_string().into();
+        (gate::fingerprint(&version) == fingerprint).then_some(version)
+    }
+
+    /// Every kept version of `connector`'s tools, by fingerprint.
+    fn versions(&self, connector: &str) -> BTreeMap<String, Tool> {
+        std::fs::read(self.kept_path(connector))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Deletes the stored tools of `connector` and the kept versions; none
+    /// stored is no error.
     pub fn remove(&self, connector: &str) -> io::Result<()> {
         let _writing = self.writing();
-        match std::fs::remove_file(self.path_of(connector)) {
+        let remove = |path: PathBuf| match std::fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
-        }
+        };
+        let kept = remove(self.kept_path(connector));
+        remove(self.path_of(connector)).and(kept)
     }
+}
+
+/// Writes `bytes` as the file at `path`, readable by its owner only.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().expect("a catalog path has a parent");
+    std::fs::create_dir_all(parent)?;
+    crate::atomic::write_private(path, bytes)
 }
 
 #[cfg(test)]
@@ -318,6 +409,32 @@ mod tests {
         assert_eq!(brief[0].annotations, read.annotations);
         assert_eq!(brief[1].annotations, None);
         assert!(brief.iter().all(|t| t.input_schema.is_empty()));
+    }
+
+    #[test]
+    fn a_stored_list_carries_each_fingerprint_where_the_light_reading_sees_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = catalog(dir.path());
+        let read = Tool::new("a", "long text", Arc::new(serde_json::Map::new()));
+        catalog.store("db", std::slice::from_ref(&read)).unwrap();
+        let carried = BTreeMap::from([("a".to_string(), crate::gate::fingerprint(&read))]);
+        assert_eq!(catalog.fingerprints("db").unwrap(), carried);
+        catalog
+            .store_masked("db", std::slice::from_ref(&read))
+            .unwrap();
+        assert_eq!(catalog.fingerprints("db").unwrap(), carried);
+        assert_eq!(catalog.load("db").unwrap(), [read]);
+    }
+
+    #[test]
+    fn of_two_tools_with_one_name_the_first_ones_fingerprint_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = catalog(dir.path());
+        let first = Tool::new("a", "first", Arc::new(serde_json::Map::new()));
+        let second = Tool::new("a", "second", Arc::new(serde_json::Map::new()));
+        catalog.store("db", &[first.clone(), second]).unwrap();
+        let told = catalog.fingerprints("db").unwrap();
+        assert_eq!(told["a"], crate::gate::fingerprint(&first));
     }
 
     #[test]

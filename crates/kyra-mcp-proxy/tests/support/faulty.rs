@@ -22,6 +22,9 @@ impl Faulty {
     /// Makes every save of the settings fail, or work again.
     pub fn fail_saves(&self, fail: bool) {
         self.saves.store(fail, Ordering::SeqCst);
+        if !fail {
+            self.saves_left.store(0, Ordering::SeqCst);
+        }
     }
 
     /// Lets the key that signs the settings be read `n` more times, so

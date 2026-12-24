@@ -74,6 +74,10 @@ A remote address's query is a secret (see Remote connectors), and a connector
 that had one is marked `query_secret`; only its file holds that field, so an
 older version sets such a file aside as a newer one.
 
+The accepted tools are in a connector's `accepted`. Only its file holds that
+field, so an older version sets a file that has one aside as a newer one, and
+starts with no connectors.
+
 A connector that waits for the person (see Connectors that wait) is marked
 `unconfirmed`. Only its file holds that field, so a file with none is as before
 and an older version reads it. An older version sets a file with a waiting
@@ -85,7 +89,9 @@ proxy starts: the query goes to `Secrets` first and the settings are saved
 second. If either fails, the connector stays as it was, keeps working, is among
 `Proxy::problems`, and is tried again at the next start.
 
-A file of version 1 is read and left as it is until a change is saved. That
+A file of version 1 is read and left as it is until a change is saved, or
+until the proxy starts and finds a connector with no list to take a baseline
+from, which it records at once (see What runs without asking). That
 save keeps the old file as `connectors.json.v1` and writes version 2; the
 change saved after it deletes the copy. A file with a query in an address is
 converted without a copy, which would hold the query in plain text. If the copy or the new file cannot be
@@ -103,9 +109,32 @@ settings, for its own connector. A list that does not verify (changed on
 disk, copied from another connector, or stored before lists were signed) is
 never used: the connector lists no tools and its calls are refused. Its server
 is asked again once, when the host calls `Proxy::check_unverified_lists` or
-the next time a client lists tools. It is told among `Proxy::problems` only if
-that fails, with the reason, until a later listing succeeds.
-`Proxy::refresh_tools` asks at any time.
+the next time a client lists tools, and again if a list stored after that does
+not verify either, though no sooner than a minute after it was last asked. It
+is told among `Proxy::problems` only if that fails, with the reason, until a
+later listing succeeds. `Proxy::refresh_tools` asks at any time.
+
+One limit: a list that stops verifying a second time within that minute leaves
+the connector with no tools, and nothing among `Proxy::problems`, until the
+minute ends and its server is asked again.
+
+A connector's tools are also listed again while the proxy runs, when its
+server says they changed (`notifications/tools/list_changed`) and when a call
+starts its server, which said nothing while it was stopped. At most one such
+listing a minute is made for a connector, and what is said meanwhile is listed
+at the end of that minute. It asks only a server that is running: it never
+starts one, nor keeps an idle one from stopping. A listing that fails changes
+nothing stored and is tried once more a minute later. Until a listing of that
+connector succeeds, it is among `Proxy::problems` and its accepted tools ask
+before they run; a restart of the proxy forgets this. A listing that changes
+nothing a client is offered tells no client, and a
+waiting connector is never listed. The list is masked and compared like any
+other, so an accepted tool that changed asks from then on; the call that
+started the server is judged by the list stored before it.
+
+One limit: what a server changes within the minute after a listing is seen at
+the end of that minute, so for up to that long an accepted tool can still run
+as the server now has it. The same holds while a listing is being asked for.
 
 ## Managing connectors
 
@@ -127,7 +156,8 @@ one at a time:
   Two things are refused: an address with a user name or password ("use a
   header"), and the variables that put other code into a program,
   `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD` and `LD_AUDIT`. The connector is
-  always stored read only with no marks, whatever it was handed in with.
+  always stored read only with no marks and nothing accepted, whatever it was
+  handed in with.
 - `Proxy::add_waiting(connector, secrets)`, `Proxy::review(name)` and
   `Proxy::confirm(name, fingerprint)`: see Connectors that wait.
 - `Proxy::remove(name)` deletes the connector, every secret it may hold
@@ -140,9 +170,14 @@ one at a time:
   begun for the first ends with an error and stores nothing, and a connection
   of the first that retries or renews its sign-in neither reads nor writes the
   secrets of the second.
+- `Proxy::tools(name)` and `Proxy::decide(name, choices)`: see Deciding about
+  tools.
 - `Proxy::set_mode(name, mode)` sets which tools are offered.
-- `Proxy::unmark(name, tool)` takes a read-only mark off: the tool asks
-  again.
+- `Proxy::refresh_tools(name)` asks the server for its tools now, starting it
+  if needed, stores them and returns how many there are.
+- `Proxy::unmark(name, tool)` takes a read-only mark or acceptance off (a
+  connector that waits has none and says it waits): the
+  tool asks again.
 - `Proxy::unpair(proof)` forgets a paired program, or one whose pairing
   could not be saved: its connections, open ones included, ask to pair
   again. Unpairing a program that is neither changes nothing.
@@ -154,8 +189,42 @@ is among `Proxy::problems`.
 A connector stored before those two refusals existed, and that one of them
 covers, is kept in the file but not used: it lists no tools, starts and
 contacts nothing, its calls answer the rule it breaks, and `Proxy::state` and
-`Proxy::problems` name that rule. Removing it, or adding it again without what
-is refused, settles it. The other connectors are not affected.
+`Proxy::problems` name that rule. Removing it settles it, and it can then be
+added again without what is refused. The other connectors are not affected.
+
+## Deciding about tools
+
+A person can decide about a connector's tools before any is called, all at
+once or one by one. `tools(name)` gives each stored tool as a `ConnectorTool`:
+
+- `tool`, with the connector's secrets masked;
+- `suggestion`: `Reads`, `Writes` or `Destructive`, which is what its server
+  says of it and never a decision;
+- `standing`: what the person decided, against the tool as it is now:
+  `NotAccepted`, `Accepted`, or `Changed` when what was accepted is not this
+  tool any more. `Changed` holds a `ToolChange`, the tool `before` (as it was
+  accepted) and `after` (as it is stored), each with its name, description,
+  input schema and annotations; none when the accepted version is not at hand,
+  as for a mark that had no stored list to be tied to;
+- `fingerprint`, which stands for its description, input schema and
+  annotations, whatever the order of their keys. A secret's value is no part
+  of it.
+
+`decide(name, choices)` takes several decisions, each a `Choice` of a tool, the
+`fingerprint` that was shown and whether it is accepted as read only. All are
+taken or none: a tool that changed since it was shown, one the connector does
+not have, a destructive one accepted as read only, or a save that fails leaves
+every decision as it was. "Select all" is the host's to build; it cannot reach
+a destructive tool. A connector that waits for the person has no tools to
+show: ask after `confirm`, once they are listed.
+
+The decisions are kept in the signed settings, each tool's name with the
+accepted fingerprint. The accepted version of each is kept under `accepted/`,
+masked like any listing, and read only to show a change; one altered on disk
+does not match its fingerprint and is not shown. `add`, `add_waiting` and `confirm` never carry one in
+from outside, and `remove` takes them away.
+`Catalog::fingerprints(name)` reads the stored fingerprints as lightly as
+`brief`, so a host at rest can compare them with `Connector::accepted`.
 
 ## Connectors that wait
 
@@ -195,26 +264,63 @@ A call reaches its connector's server only through the gate:
 2. One of the host's `extra` tools goes to `Extra::call`.
 3. A tool that is unknown, or that the connector's mode does not offer,
    answers "<name> is not available".
-4. A tool that reads (declared read only, or marked by the person, and never
-   declared destructive) runs.
+4. A tool that reads runs: one the person accepted as read only, still the
+   tool they accepted, and not declared destructive. That its server declares
+   it read only is a suggestion and never enough (see What runs without
+   asking).
 5. Any other tool waits for `Approver::tool`, which gets the client's name,
-   the connector, the tool, a preview of the arguments, and whether the tool
-   can be marked. The preview is pretty JSON cut at 600 characters, with every
+   the connector, the tool, a preview of the arguments, whether the tool can
+   be marked, and its `standing`. For one that changed since it was accepted
+   the host shows the `before` and `after` of `Standing::Changed`, where the
+   person can confirm in one step (`AllowReadOnly`) that it still only reads. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
    tokens, an address's query) shown as `••••` wherever it occurs, however
    short; one parameter's value of the query is masked on its own only when it
    has 8 characters or more. The answer:
    - `Allow` runs this call only.
-   - `AllowReadOnly` marks the tool as read only in the signed settings, then
-     runs it; later calls do not ask. A tool its server declares destructive
-     is never marked, so this answer runs it once, like `Allow`. A mark that
-     cannot be saved is not kept: the call runs, the next one asks again,
-     and the failure is among `Proxy::problems`.
+   - `AllowReadOnly` accepts the tool as it was shown as read only in the
+     signed settings, then runs it; later calls do not ask until it changes. A
+     tool its server declares destructive is never accepted, so this answer
+     runs it once, like `Allow`. One that cannot be saved is not kept: the
+     call runs, the next one asks again, and the failure is among
+     `Proxy::problems`.
    - `Refuse` answers "The person did not allow <connector>__<tool>."
    - `Unavailable` answers "Open {app_name} to approve this."
 
 Nothing is sent to a server before the person allows it, and only if the
-connector's mode still offers the tool once the person has answered.
+connector's mode still offers the tool once the person has answered, and the
+stored tool is still the one they were shown: one that changed meanwhile does
+not run.
+
+## What runs without asking
+
+Only what the person accepted, as it was when they accepted it. What is
+compared is the tool's description, input schema and annotations. A tool that
+changed in any of them asks again, and nothing expires with time.
+
+- A connector added now has nothing accepted. In read-only mode, the default,
+  it offers no tool until the person accepts some, so a host must bring a way
+  to decide: see Deciding about tools.
+- Read-only mode offers accepted tools. One that changed since stays offered
+  there, so that a call can ask about that tool alone, without touching the
+  connector's mode. A tool never accepted is hidden. In read-and-send mode
+  every tool is offered and anything not accepted asks.
+- A connector from before this record keeps what ran without asking: at the
+  first start its marked and declared read-only tools are accepted as stored
+  that day.
+- One with no list that can be used that day is recorded as pending one
+  (`pending` in its settings, saved at once, also over a version 1 file). No
+  later list is taken as accepted, however it arrives and however often the
+  proxy starts: the declared read-only and marked tools of the next list the
+  proxy stores are offered and ask. Allowing one of them accepts that tool
+  alone, and `Proxy::decide` accepts what it names. A mark whose tool is in no
+  list asks as well. An older version sets a settings file with these fields
+  aside.
+  If that first save fails, the connector is pending all the same, and
+  `Secrets` keeps `connector/<name>/pending baseline` so a restart knows it.
+- A record that cannot be saved is not lost: it is taken again at the next
+  start, and the proxy stores no new list over the one it came from until it
+  is.
 
 ## Secrets in results
 

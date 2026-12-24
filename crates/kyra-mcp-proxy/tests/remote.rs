@@ -1,3 +1,6 @@
+#[path = "support/accept.rs"]
+mod accept;
+use accept::accept_declared;
 #[path = "support/fake_remote.rs"]
 mod fake_remote;
 
@@ -970,6 +973,7 @@ async fn added_with_a_query(remote: &FakeRemote) -> Fixture {
         },
     );
     f.proxy.add(api, vec![]).await.unwrap();
+    accept_declared(&f.proxy, "api").await;
     f.proxy.set_mode("api", Mode::ReadAndSend).await.unwrap();
     f
 }
@@ -1073,6 +1077,7 @@ async fn signing_in_to_an_address_with_a_query_still_works() {
     );
     f.proxy.add(api, vec![]).await.unwrap();
     f.proxy.sign_in("signed").await.unwrap();
+    accept_declared(&f.proxy, "signed").await;
     let client = connect(&f.proxy).await;
     assert_eq!(call(&client, "signed__echo").await.unwrap(), "hi");
     assert_eq!(
@@ -1469,6 +1474,7 @@ async fn a_secret_store_that_cannot_be_read_lets_nothing_through() {
         let token = vec![("FAKE_TOKEN".to_string(), "tok-secret-1".to_string())];
         f.proxy.add(db, token).await.unwrap();
         f.proxy.refresh_tools("db").await.unwrap();
+        accept_declared(&f.proxy, "db").await;
         let calls = move || {
             let log = std::fs::read_to_string(&starts).unwrap_or_default();
             log.lines().filter(|l| l.starts_with("call ")).count()

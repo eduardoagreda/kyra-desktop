@@ -1,9 +1,13 @@
 //! Which tools a client may see, and how tool names are built.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use rmcp::model::Tool;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// Whether a connector may show its tools to a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,52 @@ pub fn split(qualified: &str) -> Option<(&str, &str)> {
     qualified.split_once("__")
 }
 
+/// Stands for what a person was shown of `tool`: its description, input
+/// schema and annotations, whatever the order of their keys. Of a stored tool,
+/// whose secrets are masked, so a secret's value is no part of it.
+pub fn fingerprint(tool: &Tool) -> String {
+    let parts = serde_json::json!([tool.description, tool.input_schema, tool.annotations]);
+    let mut text = String::new();
+    canonical(&parts, &mut text);
+    STANDARD.encode(Sha256::digest(text.as_bytes()))
+}
+
+/// The parts of `tool` a person is shown, under its name: what a
+/// [`fingerprint`] stands for and nothing else.
+pub(crate) fn version(tool: &Tool) -> Tool {
+    let mut version = Tool::new(tool.name.clone(), "", tool.input_schema.clone());
+    version.description = tool.description.clone();
+    version.annotations = tool.annotations.clone();
+    version
+}
+
+/// `value` written as JSON with the keys of every object in order.
+fn canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(object) => {
+            let mut keys: Vec<_> = object.keys().collect();
+            keys.sort();
+            out.push('{');
+            for key in keys {
+                out.push_str(&Value::from(key.as_str()).to_string());
+                out.push(':');
+                canonical(&object[key], out);
+                out.push(',');
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for item in items {
+                canonical(item, out);
+                out.push(',');
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
 pub fn declared_read_only(tool: &Tool) -> bool {
     tool.annotations
         .as_ref()
@@ -51,15 +101,31 @@ pub fn declared_destructive(tool: &Tool) -> bool {
         .is_some_and(|a| a.destructive_hint == Some(true))
 }
 
-/// Declared read only or marked by the person, and never declared
-/// destructive: destructive wins over every other claim.
-pub fn reads(tool: &Tool, marks: &BTreeSet<String>) -> bool {
-    !declared_destructive(tool) && (declared_read_only(tool) || marks.contains(tool.name.as_ref()))
+/// The person accepted `tool` as `fingerprint` says it is now, and it is not
+/// declared destructive: destructive wins over every other claim. What its
+/// server says of it never counts by itself.
+pub fn reads(tool: &Tool, fingerprint: &str, accepted: Option<&BTreeMap<String, String>>) -> bool {
+    !declared_destructive(tool)
+        && accepted
+            .and_then(|a| a.get(tool.name.as_ref()))
+            .is_some_and(|was| was == fingerprint)
 }
 
-pub fn offered(tool: &Tool, mode: Mode, marks: &BTreeSet<String>) -> bool {
+/// In read-only mode, a tool the person once accepted, whether or not it is
+/// still what was accepted: one that is not stays offered and asks. A mark
+/// with no accepted tool behind it counts for one that is not destructive.
+pub fn offered(
+    tool: &Tool,
+    mode: Mode,
+    marks: &BTreeSet<String>,
+    accepted: Option<&BTreeMap<String, String>>,
+) -> bool {
+    let name = tool.name.as_ref();
     match mode {
-        Mode::ReadOnly => reads(tool, marks),
+        Mode::ReadOnly => {
+            accepted.is_some_and(|a| a.contains_key(name))
+                || marks.contains(name) && !declared_destructive(tool)
+        }
         Mode::ReadAndSend => true,
     }
 }
@@ -72,18 +138,19 @@ pub fn listed_name(
     tool: &Tool,
     mode: Mode,
     marks: &BTreeSet<String>,
+    accepted: Option<&BTreeMap<String, String>>,
     limit: usize,
 ) -> Option<String> {
-    if !offered(tool, mode, marks) {
+    if !offered(tool, mode, marks, accepted) {
         return None;
     }
     qualified(connector, &tool.name, limit)
 }
 
-/// A tool can be marked as a read only when its server did not already say
-/// it reads or that it is destructive.
+/// A person can accept any tool as read only but one its server declares
+/// destructive.
 pub fn can_mark(tool: &Tool) -> bool {
-    !declared_read_only(tool) && !declared_destructive(tool)
+    !declared_destructive(tool)
 }
 
 #[cfg(test)]
@@ -102,6 +169,12 @@ mod tests {
 
     fn marks(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// `tools` accepted as they are.
+    fn accepted(tools: &[&Tool]) -> BTreeMap<String, String> {
+        let entry = |t: &&Tool| (t.name.to_string(), fingerprint(t));
+        tools.iter().map(entry).collect()
     }
 
     #[test]
@@ -135,16 +208,23 @@ mod tests {
     }
 
     #[test]
-    fn read_only_mode_offers_declared_and_marked_reads_only() {
+    fn read_only_mode_offers_accepted_and_marked_tools_only() {
         let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
         let query = tool("query", None);
         let drop = tool("drop", Some(ToolAnnotations::new().destructive(true)));
         let m = marks(&["query", "drop"]);
-        assert!(offered(&read, Mode::ReadOnly, &m));
-        assert!(offered(&query, Mode::ReadOnly, &m));
-        assert!(!offered(&drop, Mode::ReadOnly, &m));
+        let a = accepted(&[&query]);
+        assert!(!offered(&read, Mode::ReadOnly, &m, Some(&a)));
+        assert!(offered(
+            &read,
+            Mode::ReadOnly,
+            &m,
+            Some(&accepted(&[&read]))
+        ));
+        assert!(offered(&query, Mode::ReadOnly, &m, Some(&a)));
+        assert!(!offered(&drop, Mode::ReadOnly, &m, Some(&a)));
         for t in [&read, &query, &drop] {
-            assert!(offered(t, Mode::ReadAndSend, &m));
+            assert!(offered(t, Mode::ReadAndSend, &m, None));
         }
     }
 
@@ -155,18 +235,19 @@ mod tests {
             Some(ToolAnnotations::new().read_only(true).destructive(true)),
         );
         let m = marks(&["both"]);
-        assert!(!reads(&both, &m));
-        assert!(!offered(&both, Mode::ReadOnly, &m));
-        assert!(!offered(&both, Mode::ReadOnly, &marks(&[])));
-        assert!(offered(&both, Mode::ReadAndSend, &m));
+        let a = accepted(&[&both]);
+        assert!(!reads(&both, &fingerprint(&both), Some(&a)));
+        assert!(!offered(&both, Mode::ReadOnly, &m, None));
+        assert!(!offered(&both, Mode::ReadOnly, &marks(&[]), None));
+        assert!(offered(&both, Mode::ReadAndSend, &m, None));
         assert!(!can_mark(&both));
     }
 
     #[test]
-    fn an_unannotated_unmarked_tool_is_hidden_in_read_only_mode() {
-        let plain = tool("plain", None);
-        assert!(!reads(&plain, &marks(&[])));
-        assert!(!offered(&plain, Mode::ReadOnly, &marks(&[])));
+    fn a_tool_never_accepted_is_hidden_in_read_only_mode() {
+        let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
+        assert!(!reads(&read, &fingerprint(&read), None));
+        assert!(!offered(&read, Mode::ReadOnly, &marks(&[]), None));
     }
 
     #[test]
@@ -179,12 +260,12 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_can_be_marked_only_when_its_server_said_nothing_of_it() {
+    fn a_tool_can_be_marked_unless_it_is_destructive() {
         let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
         let query = tool("query", None);
         let drop = tool("drop", Some(ToolAnnotations::new().destructive(true)));
         assert!(can_mark(&query));
-        assert!(!can_mark(&read));
+        assert!(can_mark(&read));
         assert!(!can_mark(&drop));
     }
 
@@ -192,14 +273,48 @@ mod tests {
     fn a_listed_name_needs_the_mode_to_offer_it_and_a_valid_short_name() {
         let read = tool("read", Some(ToolAnnotations::new().read_only(true)));
         let query = tool("query", None);
-        let m = marks(&[]);
+        let (m, a) = (marks(&[]), accepted(&[&read]));
+        let name =
+            |connector, tool, mode, limit| listed_name(connector, tool, mode, &m, Some(&a), limit);
         assert_eq!(
-            listed_name("db", &read, Mode::ReadOnly, &m, 48).as_deref(),
+            name("db", &read, Mode::ReadOnly, 48).as_deref(),
             Some("db__read")
         );
-        assert_eq!(listed_name("db", &query, Mode::ReadOnly, &m, 48), None);
-        assert_eq!(listed_name("db", &read, Mode::ReadOnly, &m, 7), None);
-        assert_eq!(listed_name("DB", &read, Mode::ReadAndSend, &m, 48), None);
+        assert_eq!(name("db", &query, Mode::ReadOnly, 48), None);
+        assert_eq!(name("db", &read, Mode::ReadOnly, 7), None);
+        assert_eq!(name("DB", &read, Mode::ReadAndSend, 48), None);
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_same_whatever_the_order_of_the_keys() {
+        let of = |schema: &str| {
+            let schema = serde_json::from_str(schema).unwrap();
+            fingerprint(&Tool::new("query", "asks", Arc::new(schema)))
+        };
+        let one = of(r#"{"type":"object","properties":{"a":{"type":"string","title":"A"}}}"#);
+        let other = of(r#"{"properties":{"a":{"title":"A","type":"string"}},"type":"object"}"#);
+        assert_eq!(one, other);
+        assert!(!one.is_empty());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_each_part_a_person_is_shown() {
+        let base = Tool::new("query", "asks", Arc::new(serde_json::Map::new()));
+        let mut described = base.clone();
+        described.description = Some("writes".into());
+        let mut schema = serde_json::Map::new();
+        schema.insert("type".into(), "object".into());
+        let mut shaped = base.clone();
+        shaped.input_schema = Arc::new(schema);
+        let annotated = base
+            .clone()
+            .with_annotations(ToolAnnotations::new().read_only(true));
+        for changed in [described, shaped, annotated] {
+            assert_ne!(fingerprint(&changed), fingerprint(&base), "{changed:?}");
+        }
+        let mut titled = base.clone();
+        titled.title = Some("Query".into());
+        assert_eq!(fingerprint(&titled), fingerprint(&base));
     }
 
     #[test]

@@ -38,7 +38,7 @@ use crate::host::{secret_key, Host, SecretError, Secrets};
 use crate::preview::{Masker, MIN_CHARS};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::{query_of, RemoteAuth};
-use crate::upstream::{Connect, Credentials, Life, Session, Upstream, REPLACED};
+use crate::upstream::{Connect, Credentials, Life, Listener, Session, Upstream, REPLACED};
 
 /// How long `sign_in` waits for the browser to come back.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -713,12 +713,13 @@ impl Remote {
         config: StreamableHttpClientTransportConfig,
         credentials: Sent,
         elsewhere: &AtomicBool,
+        listener: Listener,
     ) -> Result<Session, ErrorData>
     where
         C: StreamableHttpClient + Send + Sync + 'static,
     {
         let transport = StreamableHttpClientTransport::with_client(client, config);
-        match tokio::time::timeout(self.options.start_timeout, ().serve(transport)).await {
+        match tokio::time::timeout(self.options.start_timeout, listener.serve(transport)).await {
             Err(_) => Err(self.error(format!(
                 "the server did not answer within {:?} of connecting",
                 self.options.start_timeout
@@ -768,7 +769,7 @@ impl Remote {
         self.error(why)
     }
 
-    async fn connect(&self) -> Result<Session, ErrorData> {
+    async fn connect(&self, listener: Listener) -> Result<Session, ErrorData> {
         // A connection that cannot even be made fails within the start
         // timeout. A whole request is not bounded here: the session's event
         // stream stays open; each call and start is bounded by its own timeout.
@@ -801,10 +802,13 @@ impl Remote {
             query: query.map(Into::into),
         };
         match &self.auth {
-            RemoteAuth::None => self.serve(http, self.config(), sent, &elsewhere).await,
+            RemoteAuth::None => {
+                let config = self.config();
+                self.serve(http, config, sent, &elsewhere, listener).await
+            }
             RemoteAuth::Header { name } => {
                 let config = self.config().custom_headers(self.header(name)?);
-                self.serve(http, config, sent, &elsewhere).await
+                self.serve(http, config, sent, &elsewhere, listener).await
             }
             RemoteAuth::OAuth { .. } => {
                 // Discovery happens here, before the session opens.
@@ -820,15 +824,16 @@ impl Remote {
                     ))
                 })??;
                 let client = AuthClient::new(http, manager);
-                self.serve(client, self.config(), sent, &elsewhere).await
+                let config = self.config();
+                self.serve(client, config, sent, &elsewhere, listener).await
             }
         }
     }
 }
 
 impl Connect for Remote {
-    fn open(&self) -> BoxFuture<'_, Result<Session, ErrorData>> {
-        Box::pin(self.connect())
+    fn open(&self, listener: Listener) -> BoxFuture<'_, Result<Session, ErrorData>> {
+        Box::pin(self.connect(listener))
     }
 }
 

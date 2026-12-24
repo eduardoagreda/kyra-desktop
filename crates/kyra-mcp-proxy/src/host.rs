@@ -157,8 +157,36 @@ pub struct ToolApproval {
     pub connector: String,
     pub tool: String,
     pub preview: String,
+    /// Whether this answer may be [`Decision::AllowReadOnly`].
     pub can_mark: bool,
+    /// Whether the tool was never accepted as read only, or was and changed.
+    pub standing: Standing,
 }
+
+/// What the person decided about a tool, against the tool as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Never accepted as read only.
+    NotAccepted,
+    /// Accepted as read only, and still the tool that was accepted.
+    Accepted,
+    /// Accepted as read only, and not that tool any more: with both
+    /// versions, when the one accepted is at hand.
+    Changed(Option<Box<ToolChange>>),
+}
+
+/// A tool before and after, each with its name, description, input schema and
+/// annotations, its secrets masked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolChange {
+    /// As it was when the person accepted it.
+    pub before: Tool,
+    /// As it is stored now.
+    pub after: Tool,
+}
+
+/// Only those parts are set, and each of them is `Eq`.
+impl Eq for ToolChange {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
