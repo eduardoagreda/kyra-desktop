@@ -21,6 +21,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
   al agente como `••••`, también el token de una cabecera `Bearer` o `Basic`. Uno más corto, o uno que el servidor
   disfrace (codificado, partido), todavía puede pasar. También se detecta sin los espacios que lo rodean, escapado como
   lo escribe JSON y, si es una clave de varias líneas, línea por línea.
+- Lo mismo vale para lo que un servidor dice cuando no se pueden listar sus herramientas, cuando se niega a arrancar
+  y cuando falla un inicio de sesión: ni el problema que se muestra ni el error repiten esos secretos.
 - En las aprobaciones, un valor corto después del `?` de una dirección ya no se oculta por sí solo, para no tapar texto
   común; todo lo que sigue al `?`, completo, se sigue ocultando.
 - Un secreto que un servidor repite en la descripción de sus herramientas ahora también llega al agente como `••••`, y
@@ -41,6 +43,17 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Un servidor que avisa que sus herramientas cambiaron se vuelve a consultar, como máximo una vez por minuto, y
   también el que una llamada pone en marcha. Un servidor detenido no se inicia para eso.
   Si la consulta falla, las herramientas aceptadas preguntan hasta que una funcione.
+- Cada fallo que el proxy cuenta trae ahora además una clase, así un programa que lo use puede decirlo con sus propias
+  palabras sin leer el texto.
+- Un programa puede traer un conector que ya tenías con el proxy ya en marcha, y se trata como uno encontrado al
+  arrancar: lo que su servidor declara de solo lectura se vuelve a ofrecer, y pregunta antes de ejecutarse.
+- Un programa que use el proxy puede retener un momento el arranque de los servidores locales, para que ninguno se quede
+  con una conexión que ese programa todavía está preparando.
+- Un servidor que rechaza una clave o un inicio de sesión ahora se informa como credenciales rechazadas, no como un
+  servidor inalcanzable o detenido. Un almacén de secretos que falla durante un inicio de sesión se informa como tal.
+- Un conector de antes que todavía esperaba tu aprobación sigue esperando.
+- La documentación del proxy ahora dice qué escribe en los registros una de sus bibliotecas, que puede incluir secretos,
+  y que el programa que use el proxy debe descartar esos registros.
 - Kyra todavía no usa el proxy, así que nada cambia en lo que ves.
 
 ## 0.2.7
