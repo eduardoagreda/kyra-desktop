@@ -102,7 +102,7 @@ pub struct Proxy {
     upstreams: Mutex<HashMap<String, Shared>>,
     /// Remote connectors that cannot be used until signed in or out again.
     faults: remote::Faults,
-    /// Connectors whose tools could not be listed after a sign-in.
+    /// Connectors whose tools could not be listed, and why.
     unlisted: Mutex<HashMap<String, String>>,
     /// Local connectors whose last start failed, and why.
     start_failures: local::StartFailures,
@@ -211,7 +211,8 @@ impl Proxy {
     /// left out, lists that could not be read, starts that failed, marks
     /// that could not be saved, leftovers of a removed connector that
     /// could not be deleted. A pairing that could not be saved is told
-    /// as `(program name, reason)`.
+    /// as `(program name, reason)`. A stored list that does not verify is
+    /// not one by itself: only a failure to ask its server again is.
     pub fn problems(&self) -> Vec<(String, String)> {
         let mut problems = self.listing_from(Catalog::brief).problems;
         let unlisted = self.unlisted.lock().unwrap_or_else(|e| e.into_inner());
@@ -371,21 +372,58 @@ impl Proxy {
         Ok(tools.len())
     }
 
+    /// Starts asking for the tools of every connector whose stored list does
+    /// not verify, without waiting for a client to list them: a host calls
+    /// it when it starts. A list that does not verify is not among
+    /// [`Proxy::problems`] until its server was asked and failed.
+    ///
+    /// Each connector is asked once while the proxy runs, whether this or a
+    /// client's listing asked first. Nothing is started for a list that
+    /// verifies or cannot be read, for a connector that needs a sign-in, or
+    /// for one that is refused.
+    ///
+    /// Returns at once. The handle finishes when the checks this call
+    /// started are over, and may be dropped: they run on without it. Call it
+    /// within a Tokio runtime.
+    pub fn check_unverified_lists(self: &Arc<Proxy>) -> tokio::task::JoinHandle<()> {
+        let proxy = Arc::clone(self);
+        tokio::spawn(async move {
+            // Reading the lists and the secrets may take its time.
+            let reader = Arc::clone(&proxy);
+            let read = tokio::task::spawn_blocking(move || reader.listing_from(Catalog::brief));
+            let Ok(listing) = read.await else {
+                return;
+            };
+            let checks: Vec<_> = listing
+                .untrusted
+                .into_iter()
+                .filter_map(|connector| Proxy::relist(&proxy, connector))
+                .collect();
+            futures::future::join_all(checks).await;
+        })
+    }
+
     /// Asks `connector`'s server for its tools again, once while the proxy
-    /// runs, because its stored list did not verify. A listing that fails
-    /// is among [`Proxy::problems`].
-    fn relist(proxy: &Arc<Proxy>, connector: String) {
+    /// runs, because its stored list did not verify; `None` when it was
+    /// asked before. A listing that fails is among [`Proxy::problems`].
+    fn relist(proxy: &Arc<Proxy>, connector: String) -> Option<tokio::task::JoinHandle<()>> {
         let first = proxy
             .relisted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(connector.clone());
         if !first {
-            return;
+            return None;
         }
         let proxy = Arc::clone(proxy);
-        tokio::spawn(async move {
-            if let Err(e) = proxy.refresh_tools(&connector).await {
+        Some(tokio::spawn(async move {
+            let Err(e) = proxy.refresh_tools(&connector).await else {
+                return;
+            };
+            // Nothing to tell of a connector removed or listed meanwhile.
+            let _managing = proxy.managing.lock().await;
+            let still = proxy.catalog.brief(&connector);
+            if still.is_err_and(|why| why == catalog::NOT_TRUSTED) {
                 proxy
                     .unlisted
                     .lock()
@@ -395,7 +433,7 @@ impl Proxy {
                         format!("its tool list could not be read: {}", e.message),
                     );
             }
-        });
+        }))
     }
 
     /// Signs a remote OAuth connector in, opening the person's browser, then
@@ -1008,10 +1046,12 @@ impl Proxy {
             let stored = match load(&self.catalog, name) {
                 Ok(stored) => stored,
                 Err(why) => {
+                    // Said only once its server was asked and failed.
                     if why == catalog::NOT_TRUSTED {
                         untrusted.push(name.clone());
+                    } else {
+                        problems.push((name.clone(), why));
                     }
-                    problems.push((name.clone(), why));
                     continue;
                 }
             };

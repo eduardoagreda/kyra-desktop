@@ -1074,3 +1074,141 @@ async fn signing_in_to_an_address_with_a_query_still_works() {
         "the query is put back when connecting"
     );
 }
+
+/// A connector `api` at `url` whose stored list does not verify.
+fn unverified(url: &str, auth: RemoteAuth) -> Fixture {
+    let f = fixture(
+        "api",
+        url,
+        auth,
+        Arc::new(MemorySecrets::new()),
+        Duration::from_secs(300),
+    );
+    std::fs::create_dir_all(f.dir.path().join("tools")).unwrap();
+    std::fs::write(f.dir.path().join("tools/api.json"), b"not json").unwrap();
+    f
+}
+
+/// What a check of `api` that failed with `why` is told as.
+fn check_failed(why: &str, url: &str) -> [(String, String); 1] {
+    let place = url.trim_start_matches("http://").trim_end_matches("/mcp");
+    let why = format!("its tool list could not be read: api: {why} ({place})");
+    [("api".to_string(), why)]
+}
+
+#[tokio::test]
+async fn a_check_that_fails_is_told_once_and_a_later_success_clears_it() {
+    let remote = FakeRemote::start(Check::None).await;
+    remote.break_mcp();
+    let f = unverified(&remote.url, RemoteAuth::None);
+    assert_eq!(f.proxy.problems(), []);
+
+    f.proxy.check_unverified_lists().await.unwrap();
+    let told = check_failed("the server answered HTTP 500", &remote.url);
+    assert_eq!(f.proxy.problems(), told);
+
+    // Once per run: neither the host nor a client asks again.
+    let asked = remote.queries().len();
+    f.proxy.check_unverified_lists().await.unwrap();
+    assert!(names(&connect(&f.proxy).await).await.is_empty());
+    assert_eq!(remote.queries().len(), asked);
+    assert_eq!(f.proxy.problems(), told);
+
+    remote.mend_mcp();
+    f.proxy.refresh_tools("api").await.unwrap();
+    assert_eq!(f.proxy.problems(), []);
+}
+
+/// A listener on loopback that answers nothing by itself, and its address.
+async fn holding_server() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    (listener, url)
+}
+
+/// The next connection made to `listener`.
+async fn connection(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    let next = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+    next.expect("nothing connected").unwrap().0
+}
+
+#[tokio::test]
+async fn nothing_is_told_while_a_check_runs() {
+    let (listener, url) = holding_server().await;
+    let f = unverified(&url, RemoteAuth::None);
+    let check = f.proxy.check_unverified_lists();
+    let asked = connection(&listener).await;
+    assert!(!check.is_finished());
+    assert_eq!(f.proxy.problems(), []);
+    drop(asked);
+    check.await.unwrap();
+    let told = check_failed("the server could not be reached", &url);
+    assert_eq!(f.proxy.problems(), told);
+}
+
+#[tokio::test]
+async fn a_check_a_client_started_is_not_repeated() {
+    let (listener, url) = holding_server().await;
+    let f = unverified(&url, RemoteAuth::None);
+    assert!(names(&connect(&f.proxy).await).await.is_empty());
+    let _asked = connection(&listener).await;
+    f.proxy.check_unverified_lists().await.unwrap();
+    let another = listener.into_std().unwrap().accept();
+    assert_eq!(another.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[tokio::test]
+async fn a_connector_removed_while_it_is_checked_is_not_a_problem() {
+    let (listener, url) = holding_server().await;
+    let f = unverified(&url, RemoteAuth::None);
+    let check = f.proxy.check_unverified_lists();
+    let asked = connection(&listener).await;
+    f.proxy.remove("api").await.unwrap();
+    drop(asked);
+    check.await.unwrap();
+    assert_eq!(f.proxy.problems(), []);
+}
+
+#[tokio::test]
+async fn a_connector_that_needs_sign_in_is_not_checked() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = unverified(&remote.url, RemoteAuth::OAuth { client_id: None });
+    f.proxy.check_unverified_lists().await.unwrap();
+    assert!(remote.queries().is_empty());
+    assert_eq!(f.proxy.problems(), []);
+}
+
+/// A client that says when it is told the tools changed.
+struct Told(tokio::sync::mpsc::UnboundedSender<()>);
+
+impl rmcp::ClientHandler for Told {
+    async fn on_tool_list_changed(&self, _: rmcp::service::NotificationContext<RoleClient>) {
+        let _ = self.0.send(());
+    }
+}
+
+#[tokio::test]
+async fn a_check_the_host_starts_that_works_tells_clients() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = unverified(&remote.url, RemoteAuth::None);
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = f.proxy.client(ClientIdentity {
+        name: "host".into(),
+        proof: Proof::Host,
+    });
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    let (tx, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let client = Told(tx).serve(client_io).await.unwrap();
+    // A round trip: the server has seen the client is ready.
+    client
+        .call_tool(CallToolRequestParams::new("api__none"))
+        .await
+        .unwrap_err();
+    f.proxy.check_unverified_lists().await.unwrap();
+    let told = tokio::time::timeout(Duration::from_secs(5), told.recv()).await;
+    assert_eq!(told.unwrap(), Some(()));
+}
