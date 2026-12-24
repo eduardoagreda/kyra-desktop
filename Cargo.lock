@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-desktop"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2016,7 +2016,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-gitdir"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "kyra-protocol",
  "serde",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-mcp-proxy"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "aho-corasick",
  "async-trait",
@@ -2048,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-protocol"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -2057,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-sessiond"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "anyhow",
  "kyra-gitdir",

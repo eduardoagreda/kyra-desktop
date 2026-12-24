@@ -3,7 +3,7 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
-## Unreleased
+## 0.2.8
 
 ### Addresses and variables, in the MCP proxy
 
