@@ -217,12 +217,12 @@ async fn needs_sign_in() {
 }
 
 #[tokio::test]
-async fn sign_in_failed() {
+async fn sign_in_with_a_refused_code() {
     let server = FakeRemote::start(Check::OAuth).await;
     server.refuse_codes();
     let f = Fixture::new(vec![api(&server.url, oauth())]);
     let failed = f.proxy.sign_in_kinded("api").await.unwrap_err();
-    assert_eq!(failed.kind, ProblemKind::SignInFailed);
+    assert_eq!(failed.kind, ProblemKind::CredentialsRefused);
 }
 
 #[tokio::test]

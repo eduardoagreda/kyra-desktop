@@ -53,6 +53,12 @@ pub struct RemoteState {
     stalled: AtomicBool,
     /// Refuse every authorization code at the token endpoint.
     refuse_codes: AtomicBool,
+    /// The status and body of every registration, when not its own.
+    register_with: Mutex<Option<(u16, String)>>,
+    /// The status and body of every token answer, when not its own.
+    token_with: Mutex<Option<(u16, String)>>,
+    /// The token endpoint the metadata names, when not its own.
+    token_at: Mutex<Option<String>>,
     /// code → (client id, PKCE challenge)
     codes: Mutex<HashMap<String, (String, String)>>,
     /// `tools/list` requests answered.
@@ -145,6 +151,9 @@ impl FakeRemote {
                     if let Some(at) = s3.authorize_at.lock().unwrap().clone() {
                         metadata["authorization_endpoint"] = at.into();
                     }
+                    if let Some(at) = s3.token_at.lock().unwrap().clone() {
+                        metadata["token_endpoint"] = at.into();
+                    }
                     Json(metadata)
                 }),
             )
@@ -208,6 +217,22 @@ impl FakeRemote {
     /// Refuse every authorization code at the token endpoint, from now on.
     pub fn refuse_codes(&self) {
         self.state.refuse_codes.store(true, Ordering::SeqCst);
+    }
+
+    /// Answer every registration with `status` and `body`, from now on.
+    pub fn answer_registration(&self, status: u16, body: &str) {
+        *self.state.register_with.lock().unwrap() = Some((status, body.to_string()));
+    }
+
+    /// Answer every token request with `status` and the JSON `body`, from now
+    /// on.
+    pub fn answer_token(&self, status: u16, body: &str) {
+        *self.state.token_with.lock().unwrap() = Some((status, body.to_string()));
+    }
+
+    /// Name `url` as the token endpoint from now on.
+    pub fn token_at(&self, url: &str) {
+        *self.state.token_at.lock().unwrap() = Some(url.to_string());
     }
 
     pub fn lists(&self) -> usize {
@@ -298,10 +323,21 @@ async fn stall(state: &RemoteState) {
     }
 }
 
+/// The answer a test gave an endpoint, if it gave one.
+fn told(with: &Mutex<Option<(u16, String)>>) -> Option<Response> {
+    let (status, body) = with.lock().unwrap().clone()?;
+    let status = StatusCode::from_u16(status).unwrap();
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    Some((status, json, body).into_response())
+}
+
 async fn register(
     State(state): State<Arc<RemoteState>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
+    if let Some(told) = told(&state.register_with) {
+        return told;
+    }
     let mut registered = state.registered.lock().unwrap();
     registered.push(body["client_name"].as_str().unwrap_or_default().to_string());
     Json(json!({
@@ -345,6 +381,9 @@ async fn token(
     State(state): State<Arc<RemoteState>>,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    if let Some(told) = told(&state.token_with) {
+        return told;
+    }
     let refused = || {
         (
             StatusCode::BAD_REQUEST,
