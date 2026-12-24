@@ -2,7 +2,7 @@
 //! first call or listing, is shared by every client, and closes after it sat
 //! unused.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -35,6 +35,27 @@ pub(crate) trait Credentials: Send + Sync {
         error
     }
 }
+
+/// Whether the connector something was begun for is still there. It is over
+/// once that connector is removed or replaced; one added again by its name,
+/// however alike, has another. What is begun for a connector takes this
+/// before reading its settings and looks at it after reading a secret, so a
+/// secret stored for the next one is never used: it is ended before any is.
+#[derive(Clone, Default)]
+pub(crate) struct Life(Arc<AtomicBool>);
+
+impl Life {
+    pub(crate) fn over(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn end(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Why something begun for a connector that is over goes no further.
+pub(crate) const REPLACED: &str = "the connector was removed or added again";
 
 /// One open session with a connector's server.
 pub(crate) struct Session {

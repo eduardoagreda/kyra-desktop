@@ -20,7 +20,7 @@ use crate::host::{secret_key, Host, Secrets};
 use crate::preview::{masked, Masker};
 use crate::proxy::ProxyOptions;
 use crate::settings::{EnvValue, EnvVar};
-use crate::upstream::{Connect, Session, Upstream};
+use crate::upstream::{Connect, Life, Session, Upstream, REPLACED};
 
 /// The variables a local server inherits from the proxy.
 const INHERITED: [&str; 4] = ["PATH", "HOME", "USER", "LANG"];
@@ -175,6 +175,7 @@ struct Local {
     /// Set once the connector is forgotten: a start still running then
     /// records nothing.
     retired: Arc<AtomicBool>,
+    life: Life,
 }
 
 /// The shared connection to a local connector's server. Once `retired` is
@@ -190,6 +191,7 @@ pub(crate) fn upstream(
     options: ProxyOptions,
     failures: StartFailures,
     retired: Arc<AtomicBool>,
+    life: Life,
 ) -> Upstream {
     let local = Local {
         name: name.to_string(),
@@ -200,6 +202,7 @@ pub(crate) fn upstream(
         options,
         failures,
         retired,
+        life,
     };
     Upstream::new(name, Box::new(local), catalog, options)
 }
@@ -258,6 +261,10 @@ impl Local {
             };
             env.retain(|(k, _)| k != &var.name);
             env.push((var.name.clone(), value));
+        }
+        // Looked at after reading the secrets: see `Life`.
+        if self.life.over() {
+            return Err(self.failed(REPLACED.to_string()));
         }
         Ok((env, secrets))
     }
@@ -449,6 +456,7 @@ mod tests {
             options: ProxyOptions::default(),
             failures: StartFailures::default(),
             retired: Arc::default(),
+            life: Life::default(),
         };
         let ok = local(vec![var("A")]);
         let (_, started) = ok.environment().ok().unwrap();

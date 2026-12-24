@@ -38,7 +38,7 @@ use crate::host::{secret_key, Host, SecretError, Secrets};
 use crate::preview::{Masker, MIN_CHARS};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::{query_of, RemoteAuth};
-use crate::upstream::{Connect, Credentials, Session, Upstream};
+use crate::upstream::{Connect, Credentials, Life, Session, Upstream, REPLACED};
 
 /// How long `sign_in` waits for the browser to come back.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -181,6 +181,8 @@ struct SecretStore {
     secrets: Arc<dyn Secrets>,
     key: String,
     known: Option<Known>,
+    /// Of the connector the credentials are for.
+    life: Life,
 }
 
 fn store_error(e: SecretError) -> AuthError {
@@ -197,7 +199,13 @@ fn still_known(secrets: &dyn Secrets, key: &str, known: &Known) -> Result<bool, 
 impl CredentialStore for SecretStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
         let (secrets, key) = (Arc::clone(&self.secrets), self.key.clone());
-        let stored = blocking(move || secrets.get(&key).map_err(store_error)).await?;
+        let life = self.life.clone();
+        let stored = blocking(move || {
+            let stored = secrets.get(&key).map_err(store_error)?;
+            // Looked at after reading: see `Life`.
+            Ok(stored.filter(|_| !life.over()))
+        })
+        .await?;
         if let (Some(known), Some(json)) = (&self.known, &stored) {
             let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
             known.get_or_insert_with(|| fingerprint(json));
@@ -215,8 +223,14 @@ impl CredentialStore for SecretStore {
             self.key.clone(),
             self.known.clone(),
         );
+        let life = self.life.clone();
         blocking(move || {
             locked(&key, || {
+                // Under the lock a removal takes to delete: what is put here
+                // for a connector still there, the removal deletes.
+                if life.over() {
+                    return Err(AuthError::CredentialStoreError(REPLACED.into()));
+                }
                 if let Some(known) = &known {
                     if !still_known(secrets.as_ref(), &key, known)? {
                         return Err(AuthError::CredentialStoreError(
@@ -237,8 +251,12 @@ impl CredentialStore for SecretStore {
             self.key.clone(),
             self.known.clone(),
         );
+        let life = self.life.clone();
         blocking(move || {
             locked(&key, || {
+                if life.over() {
+                    return Ok(());
+                }
                 if let Some(known) = &known {
                     if !still_known(secrets.as_ref(), &key, known)? {
                         return Ok(());
@@ -587,6 +605,7 @@ struct Remote {
     /// Set once the connector is forgotten: work still running then
     /// records no fault.
     retired: Arc<AtomicBool>,
+    life: Life,
 }
 
 /// The shared connection to a remote connector's server. Once `retired`
@@ -602,6 +621,7 @@ pub(crate) fn upstream(
     options: ProxyOptions,
     faults: Faults,
     retired: Arc<AtomicBool>,
+    life: Life,
 ) -> Upstream {
     let remote = Remote {
         name: name.to_string(),
@@ -613,6 +633,7 @@ pub(crate) fn upstream(
         options,
         faults,
         retired,
+        life,
     };
     Upstream::new(name, Box::new(remote), catalog, options)
 }
@@ -620,6 +641,15 @@ pub(crate) fn upstream(
 impl Remote {
     fn error(&self, what: impl std::fmt::Display) -> ErrorData {
         ErrorData::internal_error(format!("{}: {what}", self.name), None)
+    }
+
+    /// Called after reading a secret: one read for a connector that is over
+    /// may be the next one's, and is not sent.
+    fn still_there(&self) -> Result<(), ErrorData> {
+        if self.life.over() {
+            return Err(self.error(REPLACED));
+        }
+        Ok(())
     }
 
     fn sign_in_first(&self) -> ErrorData {
@@ -644,6 +674,7 @@ impl Remote {
             }
             Err(e) => return Err(self.error(format!("the secret store failed: {e}"))),
         };
+        self.still_there()?;
         let (header, value) = header_pair(name, &value).map_err(|why| self.error(why))?;
         Ok(HashMap::from([(header, value)]))
     }
@@ -664,6 +695,7 @@ impl Remote {
             secrets: Arc::clone(&self.secrets),
             key: oauth_key(&self.name),
             known: Some(Arc::clone(known)),
+            life: self.life.clone(),
         };
         let mut manager = oauth_manager(address, store)
             .await
@@ -748,6 +780,7 @@ impl Remote {
             self.query_secret,
         )
         .map_err(|why| self.error(why))?;
+        self.still_there()?;
         let mut address = self.url.clone();
         if let Some(query) = &query {
             address.set_query(Some(query));
@@ -815,6 +848,9 @@ struct Sent {
 fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
     let key = oauth_key(&remote.name);
     locked(&key, || {
+        if remote.life.over() {
+            return remote.error(REPLACED);
+        }
         let current = match remote.secrets.get(&key) {
             Ok(current) => current,
             Err(e) => return remote.error(format!("the secret store failed: {e}")),
@@ -968,6 +1004,7 @@ pub(crate) async fn sign_in(
     client_id: Option<&str>,
     host: &Host,
     network: Duration,
+    life: Life,
 ) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -983,6 +1020,7 @@ pub(crate) async fn sign_in(
         secrets: Arc::clone(&host.secrets),
         key: oauth_key(connector),
         known: None,
+        life,
     };
     let mut manager = step(network, oauth_manager(url, store)).await?;
     let resolution = step(network, manager.resolve_metadata()).await?;
@@ -1268,6 +1306,7 @@ mod tests {
             secrets: Arc::clone(secrets) as Arc<dyn Secrets>,
             key: "k".into(),
             known: Some(Known::default()),
+            life: Life::default(),
         }
     }
 
@@ -1300,6 +1339,21 @@ mod tests {
         assert!(store.save(credentials("refreshed")).await.is_err());
         store.clear().await.unwrap();
         assert_eq!(secrets.get("k").unwrap().as_deref(), Some(newer.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_session_of_a_replaced_connector_neither_reads_nor_writes_credentials() {
+        let secrets = Arc::new(MemorySecrets::new());
+        let stored = serde_json::to_string(&credentials("a")).unwrap();
+        secrets.put("k", &stored).unwrap();
+        let store = session_store(&secrets);
+        store.load().await.unwrap();
+        store.life.end();
+        // What the next connector stored, the very same text included.
+        assert!(store.load().await.unwrap().is_none());
+        assert!(store.save(credentials("refreshed")).await.is_err());
+        store.clear().await.unwrap();
+        assert_eq!(secrets.get("k").unwrap().as_deref(), Some(stored.as_str()));
     }
 
     #[tokio::test]
@@ -1353,6 +1407,7 @@ mod tests {
             secrets: Arc::clone(&secrets) as Arc<dyn Secrets>,
             key: oauth_key(connector),
             known: Some(Known::default()),
+            life: Life::default(),
         };
         let (a, b) = (store("a"), store("b"));
         for (connector, s) in [("a", &a), ("b", &b)] {
