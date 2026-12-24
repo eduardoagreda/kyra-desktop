@@ -219,8 +219,11 @@ A settings file that was set aside is not among them: `Proxy::start` answers
 | `Invalid` | what was asked does not fit: a name or definition, a secret it does not use, a confirmation or sign-in it takes none of |
 | `ConnectorChanged` | it was removed, added again or changed, meanwhile or since it was shown |
 | `NeedsSignIn` | it signs in with OAuth and has no credentials |
-| `SignInFailed` | the sign-in did not finish |
-| `CredentialsRefused` | the server refused what it was sent (HTTP 401 or 403, when a session starts or later), or asks for credentials there are none of |
+| `SignInFailed` | the sign-in did not finish, for none of the reasons told apart |
+| `TokenExchangeFailed` | the server answered the exchange of the sign-in code, but not with a token |
+| `BrowserNotOpened` | the person's browser could not be opened to sign in |
+| `SignInTimedOut` | the person did not finish signing in at the browser in the time allowed |
+| `CredentialsRefused` | the server refused what it was sent (HTTP 401 or 403, when a session starts or later) or the sign-in, or asks for credentials there are none of |
 | `SecretMissing` | a secret it needs is not set, or cannot be sent |
 | `SecretStore` | the secret store failed |
 | `ServerDidNotStart` | a local server's program could not be run |

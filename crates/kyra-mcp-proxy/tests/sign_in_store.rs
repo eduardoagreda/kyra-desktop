@@ -118,4 +118,29 @@ async fn with_the_secrets_unreadable_the_servers_reason_is_withheld() {
     let told = failed.to_string();
     assert!(!told.contains("said-by-the-server"), "{told}");
     assert!(told.contains("withheld"), "{told}");
+    assert_eq!(failed.kind, ProblemKind::SignInFailed);
+}
+
+#[tokio::test]
+async fn with_the_secrets_unreadable_the_kind_is_still_told() {
+    let server = FakeRemote::start(Check::OAuth).await;
+    let secrets = Arc::new(Failing::default());
+    let store = Arc::clone(&secrets);
+    let browser = Arc::new(move |url: &Url| {
+        store.gets.store(true, Ordering::SeqCst);
+        let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        let mut back = Url::parse(&query["redirect_uri"]).unwrap();
+        back.query_pairs_mut()
+            .append_pair("error", "access_denied")
+            .append_pair("state", &query["state"]);
+        follow(back);
+        Ok(())
+    });
+    let (_dir, proxy) = start(&server, secrets, browser);
+    let signing = proxy.sign_in_kinded("api");
+    let signing = tokio::time::timeout(std::time::Duration::from_secs(5), signing);
+    let failed = signing.await.expect("the sign-in hangs").unwrap_err();
+    let told = failed.to_string();
+    assert!(told.contains("withheld"), "{told}");
+    assert_eq!(failed.kind, ProblemKind::CredentialsRefused);
 }

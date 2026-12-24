@@ -1071,7 +1071,56 @@ pub(crate) fn in_words(d: Duration) -> String {
     }
 }
 
-/// Why a sign-in did not finish: the secret store's failure is told apart.
+/// What kind of failure an authorization error of a sign-in is. rmcp keeps
+/// only the text of a registration's or a token exchange's failure, so those
+/// two are told apart by the words the libraries put in front of it, never by
+/// what the server wrote after them.
+fn sign_in_kind(e: &AuthError) -> ProblemKind {
+    match e {
+        AuthError::CredentialStoreError(_) => ProblemKind::SecretStore,
+        AuthError::HttpError(e) => match e.status() {
+            Some(status) => status_kind(status.as_u16()),
+            None if e.is_timeout() => ProblemKind::ServerDidNotAnswer,
+            None => ProblemKind::ServerUnreachable,
+        },
+        AuthError::DiscoveryRequestFailed { .. } => ProblemKind::ServerUnreachable,
+        AuthError::RegistrationFailed(said) => registration_kind(said),
+        AuthError::TokenExchangeFailed(said) => exchange_kind(said),
+        _ => ProblemKind::SignInFailed,
+    }
+}
+
+/// What a failed registration is. rmcp wraps the failure's words twice.
+fn registration_kind(said: &str) -> ProblemKind {
+    let why = said.strip_prefix("Dynamic registration failed: Registration failed: ");
+    match why {
+        Some(why) if why.starts_with("HTTP request error: ") => ProblemKind::ServerUnreachable,
+        Some(why) if matches!(status_named(why), Some(401 | 403)) => {
+            ProblemKind::CredentialsRefused
+        }
+        _ => ProblemKind::SignInFailed,
+    }
+}
+
+/// What a failed exchange of the code is, from `oauth2`'s words for it.
+fn exchange_kind(said: &str) -> ProblemKind {
+    // No answer came.
+    if said == "Request failed" {
+        return ProblemKind::ServerUnreachable;
+    }
+    // An OAuth error answer begins with its code.
+    let code = said
+        .strip_prefix("Server returned error response: ")
+        .and_then(|answer| answer.split([':', ' ']).next());
+    match code {
+        Some("access_denied" | "invalid_client" | "invalid_grant" | "unauthorized_client") => {
+            ProblemKind::CredentialsRefused
+        }
+        _ => ProblemKind::TokenExchangeFailed,
+    }
+}
+
+/// Why a sign-in did not finish, when no other kind tells it.
 fn unfinished(why: impl Into<String>) -> Kinded<String> {
     Kinded::new(why.into(), ProblemKind::SignInFailed)
 }
@@ -1082,17 +1131,14 @@ async fn step<T>(
     work: impl std::future::Future<Output = Result<T, AuthError>>,
 ) -> Result<T, Kinded<String>> {
     match tokio::time::timeout(within, work).await {
-        Ok(result) => result.map_err(|e| {
-            let mut why = unfinished(describe(&e));
-            if let AuthError::CredentialStoreError(_) = e {
-                why.kind = ProblemKind::SecretStore;
-            }
-            why
-        }),
-        Err(_) => Err(unfinished(format!(
-            "the server did not answer in time (within {})",
-            in_words(within)
-        ))),
+        Ok(result) => result.map_err(|e| Kinded::new(describe(&e), sign_in_kind(&e))),
+        Err(_) => Err(Kinded::new(
+            format!(
+                "the server did not answer in time (within {})",
+                in_words(within)
+            ),
+            ProblemKind::ServerDidNotAnswer,
+        )),
     }
 }
 
@@ -1165,12 +1211,13 @@ pub(crate) async fn sign_in(
         .find(|(k, _)| k == "state")
         .map(|(_, v)| v.into_owned())
         .ok_or_else(|| unfinished("the sign-in address carries no state"))?;
-    (host.browser)(&authorize)
-        .map_err(|e| unfinished(format!("the browser could not be opened: {e}")))?;
+    (host.browser)(&authorize).map_err(|e| {
+        let why = format!("the browser could not be opened: {e}");
+        Kinded::new(why, ProblemKind::BrowserNotOpened)
+    })?;
 
-    let (callback, mut browser) = wait_for_callback(listener, &state, app_name, SIGN_IN_TIMEOUT)
-        .await
-        .map_err(unfinished)?;
+    let (callback, mut browser) =
+        wait_for_callback(listener, &state, app_name, SIGN_IN_TIMEOUT).await?;
     let exchanged = step(
         network,
         session.handle_callback_with_issuer(&callback.code, &state, callback.issuer.as_deref()),
@@ -1202,7 +1249,7 @@ enum Arrival {
     /// the outcome.
     Code(Callback, TcpStream),
     /// The real callback, saying the sign-in failed; already answered.
-    Failed(String),
+    Failed(Kinded<String>),
     /// Anything else; already answered and ignored.
     Stray,
 }
@@ -1216,7 +1263,7 @@ async fn wait_for_callback(
     state: &str,
     app_name: &str,
     within: Duration,
-) -> Result<(Callback, TcpStream), String> {
+) -> Result<(Callback, TcpStream), Kinded<String>> {
     let shared = Arc::new((state.to_string(), app_name.to_string()));
     let (tx, mut rx) = mpsc::channel::<Arrival>(1);
     let wait = async {
@@ -1244,9 +1291,10 @@ async fn wait_for_callback(
             }
         }
     };
-    tokio::time::timeout(within, wait)
-        .await
-        .map_err(|_| format!("the sign-in did not finish within {}", in_words(within)))?
+    tokio::time::timeout(within, wait).await.map_err(|_| {
+        let why = format!("the sign-in did not finish within {}", in_words(within));
+        Kinded::new(why, ProblemKind::SignInTimedOut)
+    })?
 }
 
 /// An OAuth error code is a short ASCII word; anything else is not repeated.
@@ -1289,7 +1337,13 @@ async fn serve_callback(mut stream: TcpStream, state: &str, app_name: &str) -> A
         let code = safe_error_code(&error).unwrap_or_else(|| "unknown_error".into());
         let message = format!("The server refused the sign-in ({code}). You can close this tab.");
         respond(&mut stream, "403 Forbidden", app_name, &message).await;
-        return Arrival::Failed(format!("the server refused the sign-in ({code})"));
+        // The codes that refuse, of those sent back to the browser.
+        let kind = match code.as_str() {
+            "access_denied" | "unauthorized_client" => ProblemKind::CredentialsRefused,
+            _ => ProblemKind::SignInFailed,
+        };
+        let why = format!("the server refused the sign-in ({code})");
+        return Arrival::Failed(Kinded::new(why, kind));
     }
     match param("code").filter(|code| !code.is_empty()) {
         Some(code) => Arrival::Code(
@@ -1302,7 +1356,7 @@ async fn serve_callback(mut stream: TcpStream, state: &str, app_name: &str) -> A
         None => {
             let message = "The sign-in came back without a code. Start it again from the app.";
             respond(&mut stream, "400 Bad Request", app_name, message).await;
-            Arrival::Failed("the sign-in came back without a code".to_string())
+            Arrival::Failed(unfinished("the sign-in came back without a code"))
         }
     }
 }
@@ -1353,7 +1407,11 @@ async fn respond(stream: &mut TcpStream, status: &str, app_name: &str, message: 
 mod tests {
     use super::*;
 
-    async fn wait(listener: TcpListener, state: &str, within: Duration) -> Result<String, String> {
+    async fn wait(
+        listener: TcpListener,
+        state: &str,
+        within: Duration,
+    ) -> Result<String, Kinded<String>> {
         let (callback, mut stream) = wait_for_callback(listener, state, "Test", within).await?;
         respond(&mut stream, "200 OK", "Test", "Done.").await;
         Ok(callback.code)
@@ -1617,7 +1675,9 @@ mod tests {
 
     /// Waits for a callback with state `s1` on a fresh listener; its port
     /// and the outcome, the code or the error text.
-    async fn listening(within: Duration) -> (u16, tokio::task::JoinHandle<Result<String, String>>) {
+    async fn listening(
+        within: Duration,
+    ) -> (u16, tokio::task::JoinHandle<Result<String, Kinded<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let task = tokio::spawn(async move { wait(listener, "s1", within).await });
@@ -1647,18 +1707,19 @@ mod tests {
             .await
             .contains("403"));
         let error = task.await.unwrap().unwrap_err();
-        assert!(error.contains("access_denied"), "{error}");
+        assert!(error.error.contains("access_denied"), "{error}");
 
         let (port, task) = listening(Duration::from_secs(5)).await;
         assert!(get(port, "/callback?state=s1").await.contains("400"));
         let error = task.await.unwrap().unwrap_err();
-        assert!(error.contains("without a code"), "{error}");
+        assert!(error.error.contains("without a code"), "{error}");
     }
 
     #[tokio::test]
     async fn a_sign_in_nobody_finishes_stops_at_its_timeout() {
         let (_port, task) = listening(Duration::from_millis(200)).await;
         let error = task.await.unwrap().unwrap_err();
-        assert_eq!(error, "the sign-in did not finish within 200 ms");
+        assert_eq!(error.error, "the sign-in did not finish within 200 ms");
+        assert_eq!(error.kind, ProblemKind::SignInTimedOut);
     }
 }

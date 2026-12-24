@@ -20,10 +20,18 @@ pub enum ProblemKind {
     ConnectorChanged,
     /// It signs in with OAuth and has no credentials.
     NeedsSignIn,
-    /// The sign-in did not finish.
+    /// The sign-in did not finish, for none of the reasons told apart below.
     SignInFailed,
-    /// The server refused the credentials it was sent, or asks for some the
-    /// connector has none of.
+    /// The server answered the exchange of the sign-in code, but not with a
+    /// token.
+    TokenExchangeFailed,
+    /// The person's browser could not be opened to sign in.
+    BrowserNotOpened,
+    /// The person did not finish signing in at the browser in the time
+    /// allowed.
+    SignInTimedOut,
+    /// The server refused the credentials it was sent or the sign-in, or asks
+    /// for some the connector has none of.
     CredentialsRefused,
     /// A secret it needs is not set, or cannot be sent as it is.
     SecretMissing,
