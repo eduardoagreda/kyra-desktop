@@ -158,8 +158,9 @@ A call reaches its connector's server only through the gate:
    the connector, the tool, a preview of the arguments, and whether the tool
    can be marked. The preview is pretty JSON cut at 600 characters, with every
    value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens, an address's query and each of its parameters' values) shown as
-   `••••` wherever it occurs, however short. The answer:
+   tokens, an address's query) shown as `••••` wherever it occurs, however
+   short; one parameter's value of the query is masked on its own only when it
+   has 8 characters or more. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` marks the tool as read only in the signed settings, then
      runs it; later calls do not ask. A tool its server declares destructive
@@ -171,6 +172,60 @@ A call reaches its connector's server only through the gate:
 
 Nothing is sent to a server before the person allows it, and only if the
 connector's mode still offers the tool once the person has answered.
+
+## Secrets in results
+
+Before a connector's result reaches the client, every secret of that connector
+that has 8 characters or more is replaced by `••••`: a secret variable, a
+header's value, an OAuth access or refresh token (the one before and the one
+after a refresh made during the call), the whole query of its address and each
+of its parameters' values, as written and as a server reads it. In a header
+value of a scheme and a credential (`Bearer <token>`), the credential is masked
+on its own too, and for `Basic` so are the `user:password` it encodes and the
+password. A JSON-RPC error the server answers, a refusal to start a session
+included, is masked the same way, message and data, and the whole query is
+masked there whatever its length. Results that are errors are covered too, and
+every text in them: text content, embedded text resources, the name, title,
+description and address of a resource link, structured content and `_meta`,
+keys included. A result with nothing to mask is passed on unchanged. The host's
+own `extra` tools are not a connector and are not touched.
+
+If the secrets cannot be read before the call, it is not made. If they cannot
+be read after it, the result or the error is withheld, and the error says so.
+What the secret store's own errors say is shown to the host app
+(`Proxy::state`, `Proxy::problems`) and never to a calling client, which sees
+`••••` in its place.
+
+What this does not stop:
+
+- A secret shorter than 8 characters can pass.
+- A server that disguises a secret is not stopped: encoded in any way (base64
+  included, so images, audio, blob resources and `data:…;base64,` addresses
+  are passed on as they are), split into pieces, or repeated only in part.
+
+## Secrets in tool listings
+
+A server's tool listing can repeat a secret too, so what a client is given of a
+tool (title, description, input and output schemas, annotations, `_meta`) has
+the connector's secrets masked as a result does, from 8 characters. A tool
+whose name holds one is left out, since a masked name could not be called, and
+`Proxy::problems` says so without showing the name.
+
+Masking happens before a list is stored, so the file under `tools/` holds no
+secret and listing reads none. The secrets are read before the server is asked
+and after; if they cannot be, the new list is not stored. A list stored by an
+earlier version is masked, with the secrets as they are now, the first time
+`Proxy::check_unverified_lists`, a client's listing or a call reads it, and
+stored back; no server is started for it. While its secrets cannot be read,
+that connector alone lists no tools and is told as a problem.
+`Proxy::problems` reads such a list without changing the file. A list a host
+stores itself with `Catalog::store` is treated the same way. An earlier version
+of this crate does not trust a masked list and asks the server again.
+
+Two things remain: a secret that changed since an earlier version stored the
+list (a renewed OAuth token) is not recognised in it until the tools are listed
+again (`Proxy::refresh_tools`), and a tool the person marked as read only
+before stays named in the settings.
 
 ## Local connectors
 
@@ -225,8 +280,8 @@ contacting the server, and `Proxy::sign_out` forgets the credentials.
 
 The query of an address is kept as the secret `connector/<name>/query`, not in
 the stored address, and put back when connecting and signing in. Without it the
-connector is a problem and nothing connects. A server's own error has the
-query and its parameters' values masked. A part of the path that is a key is
+connector is a problem and nothing connects. A server's own error is masked as
+its results are (see Secrets in results). A part of the path that is a key is
 not recognised and stays in the settings in plain text. Signing in with OAuth
 uses the whole address, so the query reaches the server's sign-in as part of
 the resource it names.

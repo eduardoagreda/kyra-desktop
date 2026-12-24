@@ -412,9 +412,16 @@ async fn refused_credentials_that_cannot_be_removed_are_a_problem() {
     let client = connect(&f.proxy).await;
     remote.refuse_all();
     let error = call(&client, "notion__echo").await.unwrap_err();
-    assert!(error.contains("the keychain is locked"), "{error}");
+    assert_eq!(
+        error,
+        "notion: the refused credentials could not be removed: ••••"
+    );
+    // The app is told the store's own words.
     match f.proxy.state("notion") {
-        ConnectorState::Problem(why) => assert!(why.contains("could not be removed"), "{why}"),
+        ConnectorState::Problem(why) => assert_eq!(
+            why,
+            "the refused credentials could not be removed: the keychain is locked"
+        ),
         other => panic!("expected a problem, got {other:?}"),
     }
     // A listing does not offer its tools while the problem stands.
@@ -855,7 +862,7 @@ async fn fails_saying(url: String, why: &str, at: bool) {
     };
     let f = fixture(
         "api",
-        &format!("{url}?token=s3cret"),
+        &format!("{url}?token=s3cret-key"),
         RemoteAuth::None,
         Arc::new(MemorySecrets::new()),
         Duration::from_secs(300),
@@ -933,7 +940,7 @@ async fn a_server_that_refuses_to_start_says_its_own_message_masked() {
         axum::Json(serde_json::json!({
             "jsonrpc": "2.0",
             "id": request["id"],
-            "error": {"code": -32000, "message": "the key s3cret is not allowed"},
+            "error": {"code": -32000, "message": "the key s3cret-key is not allowed"},
         }))
         .into_response()
     })
@@ -1211,4 +1218,413 @@ async fn a_check_the_host_starts_that_works_tells_clients() {
     f.proxy.check_unverified_lists().await.unwrap();
     let told = tokio::time::timeout(Duration::from_secs(5), told.recv()).await;
     assert_eq!(told.unwrap(), Some(()));
+}
+
+/// A call's whole answer, as JSON.
+async fn answer(
+    client: &Client,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let args = args.as_object().unwrap().clone();
+    client
+        .call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args))
+        .await
+        .map(|result| serde_json::to_value(&result).unwrap())
+        .map_err(|e| match e {
+            rmcp::ServiceError::McpError(ErrorData { message, .. }) => message.to_string(),
+            other => other.to_string(),
+        })
+}
+
+/// The fake remote behind a header, and `api` signed with `value`.
+async fn with_header(value: &str) -> (FakeRemote, Fixture) {
+    let secrets = Arc::new(MemorySecrets::new());
+    let remote = FakeRemote::start(Check::Header {
+        name: "X-Key".into(),
+        value: value.into(),
+    })
+    .await;
+    secrets.put(&secret_key("api", "header"), value).unwrap();
+    let f = fixture(
+        "api",
+        &remote.url,
+        RemoteAuth::Header {
+            name: "X-Key".into(),
+        },
+        secrets,
+        Duration::from_secs(300),
+    );
+    f.proxy.refresh_tools("api").await.unwrap();
+    (remote, f)
+}
+
+#[tokio::test]
+async fn a_secret_in_a_good_result_or_an_error_result_is_masked() {
+    let (_remote, f) = with_header("hdr-secret-1").await;
+    let client = connect(&f.proxy).await;
+    for is_error in [false, true] {
+        let result = serde_json::json!({
+            "content": [{"type": "text", "text": "the key is hdr-secret-1."}],
+            "isError": is_error,
+        });
+        let got = answer(
+            &client,
+            "api__echo",
+            serde_json::json!({ "result": result }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got["content"][0]["text"], "the key is ••••.", "{got}");
+        assert_eq!(got["isError"], is_error, "{got}");
+    }
+}
+
+#[tokio::test]
+async fn every_text_a_client_reads_is_masked_and_blobs_are_left() {
+    // Valid base64 too, so it can stand inside a blob.
+    let secret = "hdrsecretAAA";
+    let (_remote, f) = with_header(secret).await;
+    let client = connect(&f.proxy).await;
+    let blob = format!("Zm9v{secret}YmFy");
+    let data_uri = format!("data:image/png;base64,{blob}");
+    let result = serde_json::json!({
+        "content": [
+            {"type": "resource", "resource": {
+                "uri": format!("file:///{secret}"),
+                "mimeType": format!("text/{secret}"),
+                "text": format!("in a file: {secret}"),
+                "_meta": {secret: secret},
+            }},
+            {"type": "resource_link",
+                "uri": format!("https://x.test/{secret}"),
+                "name": format!("n {secret}"),
+                "title": format!("t {secret}"),
+                "description": format!("d {secret}"),
+            },
+            {"type": "image", "data": blob, "mimeType": "image/png"},
+            {"type": "audio", "data": blob, "mimeType": "audio/wav"},
+            {"type": "resource", "resource": {"uri": data_uri, "blob": blob}},
+        ],
+        "structuredContent": {secret: [secret, {"data": secret, "blob": secret, "type": secret}]},
+        "_meta": {"trace": format!("id {secret}")},
+    });
+    let got = answer(
+        &client,
+        "api__echo",
+        serde_json::json!({ "result": result }),
+    )
+    .await
+    .unwrap();
+    let content = &got["content"];
+    for data in [
+        &content[2]["data"],
+        &content[3]["data"],
+        &content[4]["resource"]["blob"],
+    ] {
+        assert_eq!(data, &serde_json::json!(blob), "{got}");
+    }
+    assert_eq!(content[4]["resource"]["uri"], data_uri, "{got}");
+    let mut rest = got.clone();
+    for i in [4, 3, 2] {
+        rest["content"].as_array_mut().unwrap().remove(i);
+    }
+    let text = rest.to_string();
+    assert!(!text.contains(secret), "{text}");
+    assert_eq!(content[0]["resource"]["text"], "in a file: ••••");
+    assert_eq!(content[1]["uri"], "https://x.test/••••");
+    assert_eq!(
+        got["structuredContent"],
+        serde_json::json!({"••••": ["••••", {"data": "••••", "blob": "••••", "type": "••••"}]})
+    );
+    assert_eq!(got["_meta"]["trace"], "id ••••");
+}
+
+#[tokio::test]
+async fn a_result_with_nothing_to_mask_is_passed_on_unchanged() {
+    let (_remote, f) = with_header("hdr-secret-1").await;
+    let client = connect(&f.proxy).await;
+    let result = serde_json::json!({
+        "content": [
+            {"type": "text", "text": "hdr-secret- and no more",
+                "annotations": {"audience": ["assistant"], "priority": 0.5}},
+            {"type": "resource_link", "uri": "https://x.test/a", "name": "a", "size": 3},
+        ],
+        "structuredContent": {"k": ["v", 2]},
+        "isError": false,
+        "_meta": {"n": 1.25},
+    });
+    let got = answer(
+        &client,
+        "api__echo",
+        serde_json::json!({ "result": result }),
+    )
+    .await
+    .unwrap();
+    for key in ["content", "structuredContent", "isError", "_meta"] {
+        assert_eq!(got[key], result[key], "{got}");
+    }
+}
+
+#[tokio::test]
+async fn an_oauth_token_refreshed_during_the_call_is_masked_old_and_new() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    f.proxy.sign_in("notion").await.unwrap();
+    let client = connect(&f.proxy).await;
+    call(&client, "notion__echo").await.unwrap();
+    remote.refuse("signed-in-access");
+    let said = "signed-in-access signed-in-refresh access-1 refresh-1";
+    let got = call_with(&client, "notion__echo", serde_json::json!({ "id": said }))
+        .await
+        .unwrap();
+    assert_eq!(remote.renewals(), 1);
+    assert_eq!(got, "•••• •••• •••• ••••");
+}
+
+#[tokio::test]
+async fn a_query_is_masked_in_results_whole_and_by_each_value_of_8_characters_or_more() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    let client = connect(&f.proxy).await;
+    let said = format!("{QUERY} | s3cret%20key | s3cret key | v=2");
+    let got = call_with(&client, "api__echo", serde_json::json!({ "id": said }))
+        .await
+        .unwrap();
+    assert_eq!(got, "•••• | •••• | •••• | v=2");
+}
+
+#[tokio::test]
+async fn a_short_query_value_is_not_masked_on_its_own_in_an_approval_or_an_error() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    let client = connect(&f.proxy).await;
+    // `v=2`: the value `2` alone is no secret.
+    let args = serde_json::json!({"id": "2 of 2", "whole": QUERY});
+    call_with(&client, "api__write", args).await.unwrap();
+    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
+    assert!(preview.contains(r#""id": "2 of 2""#), "{preview}");
+    assert!(preview.contains(r#""whole": "••••""#), "{preview}");
+    let said = serde_json::json!({"id": format!("fail:2 of {QUERY} or s3cret key")});
+    let error = call_with(&client, "api__echo", said).await.unwrap_err();
+    assert_eq!(error, "api: no such thing: 2 of •••• or ••••");
+}
+
+/// Secrets whose reads fail, with an error repeating the value, while
+/// `failing` says so.
+struct FailsWhen {
+    inner: MemorySecrets,
+    failing: Mutex<Box<dyn Fn() -> bool + Send>>,
+}
+
+impl Secrets for FailsWhen {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        if key.starts_with("connector/") && (self.failing.lock().unwrap())() {
+            return Err(SecretError("cannot read hdr-secret-1".into()));
+        }
+        self.inner.get(key)
+    }
+    fn put(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.inner.put(key, value)
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.inner.delete(key)
+    }
+}
+
+#[tokio::test]
+async fn a_secret_store_that_cannot_be_read_lets_nothing_through() {
+    for after_the_call in [false, true] {
+        let secrets = Arc::new(FailsWhen {
+            inner: MemorySecrets::new(),
+            failing: Mutex::new(Box::new(|| false)),
+        });
+        let f = fixture(
+            "other",
+            "https://example.com/mcp",
+            RemoteAuth::None,
+            secrets.clone(),
+            Duration::from_secs(300),
+        );
+        // A local server, so nothing but the masking reads its secret once
+        // it runs.
+        let starts = f.dir.path().join("starts");
+        let db = Connector::new(
+            "db",
+            Kind::Local {
+                command: env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake").into(),
+                args: vec![],
+                env: vec![
+                    EnvVar {
+                        name: "FAKE_STARTS".into(),
+                        value: EnvValue::Plain(starts.display().to_string()),
+                    },
+                    EnvVar {
+                        name: "FAKE_TOKEN".into(),
+                        value: EnvValue::Secret,
+                    },
+                ],
+            },
+        );
+        let token = vec![("FAKE_TOKEN".to_string(), "tok-secret-1".to_string())];
+        f.proxy.add(db, token).await.unwrap();
+        f.proxy.refresh_tools("db").await.unwrap();
+        let calls = move || {
+            let log = std::fs::read_to_string(&starts).unwrap_or_default();
+            log.lines().filter(|l| l.starts_with("call ")).count()
+        };
+        let client = connect(&f.proxy).await;
+        call(&client, "db__read").await.unwrap();
+        let seen = calls.clone();
+        *secrets.failing.lock().unwrap() = Box::new(move || !after_the_call || seen() > 1);
+        let error = call(&client, "db__read").await.unwrap_err();
+        let why = "db: its secrets could not be read";
+        if after_the_call {
+            assert_eq!(
+                error,
+                format!("{why}: the call ran, but its answer is withheld")
+            );
+            assert_eq!(calls(), 2);
+        } else {
+            assert_eq!(error, format!("{why}, so the call was not made"));
+            assert_eq!(calls(), 1);
+        }
+    }
+}
+
+/// A call's JSON-RPC error: its message and its data.
+async fn error_of(
+    client: &Client,
+    tool: &str,
+    args: serde_json::Value,
+) -> (String, serde_json::Value) {
+    let args = args.as_object().unwrap().clone();
+    let request = CallToolRequestParams::new(tool.to_string()).with_arguments(args);
+    match client.call_tool(request).await.unwrap_err() {
+        rmcp::ServiceError::McpError(e) => (e.message.to_string(), e.data.unwrap_or_default()),
+        other => panic!("{other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_server_error_that_repeats_a_secret_is_masked_in_its_message_and_data() {
+    let (_remote, f) = with_header("hdr-secret-1").await;
+    let client = connect(&f.proxy).await;
+    let said = serde_json::json!({"id": "fail:hdr-secret-1"});
+    let (message, data) = error_of(&client, "api__echo", said).await;
+    assert_eq!(message, "api: no such thing: ••••");
+    assert_eq!(data, serde_json::json!({"asked": "••••"}));
+}
+
+#[tokio::test]
+async fn error_data_that_repeats_the_query_is_masked_not_dropped() {
+    let remote = FakeRemote::start(Check::None).await;
+    let f = added_with_a_query(&remote).await;
+    let client = connect(&f.proxy).await;
+    let said = serde_json::json!({"id": format!("fail:{QUERY}")});
+    let (_, data) = error_of(&client, "api__echo", said).await;
+    assert_eq!(data, serde_json::json!({"asked": "••••"}));
+}
+
+#[tokio::test]
+async fn a_refusal_to_start_that_repeats_the_header_value_is_masked() {
+    use axum::response::IntoResponse;
+    let url = answering(|body| {
+        let request: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        axum::Json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": {"code": -32000, "message": "the key hdr-secret-1 is not allowed"},
+        }))
+        .into_response()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .put(&secret_key("api", "header"), "hdr-secret-1")
+        .unwrap();
+    let auth = RemoteAuth::Header {
+        name: "X-Key".into(),
+    };
+    let f = fixture("api", &url, auth, secrets, Duration::from_secs(300));
+    let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
+    f.proxy.catalog().store("api", &[echo]).unwrap();
+    let client = connect(&f.proxy).await;
+    assert_eq!(
+        call(&client, "api__echo").await.unwrap_err(),
+        "api: the server refused to start a session: the key •••• is not allowed"
+    );
+}
+
+#[tokio::test]
+async fn the_credential_after_a_header_scheme_is_masked_on_its_own() {
+    // "alice:passw0rd-long" in base64.
+    let basic = "YWxpY2U6cGFzc3cwcmQtbG9uZw==";
+    for (value, said, masked) in [
+        ("Bearer tok-credential-1", "tok-credential-1", "••••"),
+        ("Token abc", "abc", "abc"),
+        (
+            &*format!("Basic {basic}"),
+            &*format!("{basic} | alice:passw0rd-long | passw0rd-long | alice"),
+            "•••• | •••• | •••• | alice",
+        ),
+    ] {
+        let (_remote, f) = with_header(value).await;
+        let client = connect(&f.proxy).await;
+        let got = call_with(&client, "api__echo", serde_json::json!({ "id": said }))
+            .await
+            .unwrap();
+        assert_eq!(got, masked, "{value}");
+        let args = serde_json::json!({"id": format!("fail:{said}")});
+        let (message, _) = error_of(&client, "api__echo", args).await;
+        assert_eq!(message, format!("api: no such thing: {masked}"), "{value}");
+    }
+}
+
+#[tokio::test]
+async fn the_secret_stores_own_words_reach_the_app_and_never_a_client() {
+    let secrets = Arc::new(FailsWhen {
+        inner: MemorySecrets::new(),
+        failing: Mutex::new(Box::new(|| false)),
+    });
+    secrets
+        .put(&secret_key("api", "header"), "hdr-secret-1")
+        .unwrap();
+    let auth = RemoteAuth::Header {
+        name: "X-Key".into(),
+    };
+    let url = "https://example.com/mcp";
+    let f = fixture("api", url, auth, secrets.clone(), Duration::from_secs(300));
+    let db = Connector::new(
+        "db",
+        Kind::Local {
+            command: env!("CARGO_BIN_EXE_kyra-mcp-proxy-fake").into(),
+            args: vec![],
+            env: vec![EnvVar {
+                name: "FAKE_TOKEN".into(),
+                value: EnvValue::Secret,
+            }],
+        },
+    );
+    let token = vec![("FAKE_TOKEN".to_string(), "tok-secret-1".to_string())];
+    f.proxy.add(db, token).await.unwrap();
+    f.proxy.set_mode("db", Mode::ReadAndSend).await.unwrap();
+    f.proxy.refresh_tools("db").await.unwrap();
+    let echo = Tool::new("echo", "", Arc::new(serde_json::Map::new()));
+    f.proxy.catalog().store("api", &[echo]).unwrap();
+    let client = connect(&f.proxy).await;
+    *secrets.failing.lock().unwrap() = Box::new(|| true);
+    // Told by the connector's state, and by the approval of a call.
+    assert_eq!(
+        call(&client, "api__echo").await.unwrap_err(),
+        "api: the secret store failed: ••••"
+    );
+    assert_eq!(
+        call(&client, "db__query").await.unwrap_err(),
+        "db: the secret FAKE_TOKEN cannot be read: ••••"
+    );
+    assert_eq!(
+        f.proxy.state("api"),
+        ConnectorState::Problem("the secret store failed: cannot read hdr-secret-1".into())
+    );
 }

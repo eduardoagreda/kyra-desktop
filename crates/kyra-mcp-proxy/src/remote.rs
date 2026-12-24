@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use futures::future::BoxFuture;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::ClientJsonRpcMessage;
@@ -33,7 +35,7 @@ use url::Url;
 
 use crate::catalog::Catalog;
 use crate::host::{secret_key, Host, SecretError, Secrets};
-use crate::preview::Masker;
+use crate::preview::{Masker, MIN_CHARS};
 use crate::proxy::{ConnectorState, ProxyOptions};
 use crate::settings::{query_of, RemoteAuth};
 use crate::upstream::{Connect, Credentials, Session, Upstream};
@@ -94,10 +96,10 @@ pub(crate) fn full_address(
     Ok(full)
 }
 
-/// What of a query is secret: all of it, and each parameter's value, as
-/// written and as a server reads it.
+/// What of a query is secret: all of it, and each parameter's value of
+/// [`MIN_CHARS`] or more, as written and as a server reads it.
 fn query_values(query: &str) -> Vec<String> {
-    let mut values = vec![query.to_string()];
+    let mut values = Vec::new();
     for pair in query.split('&') {
         let (name, value) = match pair.split_once('=') {
             Some((_, value)) => (false, value),
@@ -109,7 +111,8 @@ fn query_values(query: &str) -> Vec<String> {
                 .map(|(k, v)| if name { k } else { v }.into_owned()),
         );
     }
-    values.retain(|v| !v.is_empty());
+    values.retain(|v| v.chars().count() >= MIN_CHARS);
+    values.push(query.to_string());
     values
 }
 
@@ -284,6 +287,25 @@ pub(crate) fn secret_values(
                 .collect()
         }
     })
+}
+
+/// What of a header's value is secret on its own: the credential after its
+/// scheme, as in `Bearer <token>`, and for `Basic` the `user:password` it
+/// encodes and the password. A server may repeat any of them alone.
+pub(crate) fn header_credentials(value: &str) -> Vec<String> {
+    let Some((scheme, credential)) = value.trim().split_once(' ') else {
+        return Vec::new();
+    };
+    let credential = credential.trim_start();
+    let mut values = vec![credential.to_string()];
+    if scheme.eq_ignore_ascii_case("basic") {
+        let decoded = STANDARD.decode(credential).ok();
+        if let Some(pair) = decoded.and_then(|bytes| String::from_utf8(bytes).ok()) {
+            values.extend(pair.split_once(':').map(|(_, password)| password.into()));
+            values.push(pair);
+        }
+    }
+    values
 }
 
 /// The values of the query of a connector's address, for masking: the stored
@@ -818,17 +840,11 @@ fn forget_refused_oauth(remote: &Remote, known: &Known) -> ErrorData {
 }
 
 impl Credentials for Sent {
-    fn masked(&self, mut error: ErrorData) -> ErrorData {
+    fn masked(&self, error: ErrorData) -> ErrorData {
         if self.query.is_empty() {
             return error;
         }
-        let masker = Masker::new(&self.query);
-        error.message = masker.text(&error.message).into();
-        // Data that repeats it is dropped whole.
-        error.data = error
-            .data
-            .filter(|data| masker.hits(&data.to_string()).is_empty());
-        error
+        Masker::new(&self.query).error(error)
     }
 
     fn forget_refused(&self) -> BoxFuture<'_, ErrorData> {
