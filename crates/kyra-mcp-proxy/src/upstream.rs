@@ -367,12 +367,12 @@ impl Upstream {
             .map_err(|f| inner.answer(f))
     }
 
-    /// Stores `tools` for later listings.
+    /// Stores `tools`, their secrets masked, for later listings.
     pub(crate) fn store(&self, tools: &[Tool]) -> Result<(), ErrorData> {
         let inner = &self.inner;
         inner
             .catalog
-            .store(&inner.name, tools)
+            .store_masked(&inner.name, tools)
             .map_err(|e| inner.error(format!("the tool list could not be stored: {e}")))
     }
 }

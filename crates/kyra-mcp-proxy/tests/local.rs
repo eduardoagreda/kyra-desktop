@@ -300,7 +300,8 @@ async fn a_secret_reaches_the_server_only_in_its_environment() {
     slow.env.push(("FAKE_TOKEN", EnvValue::Secret));
     let f = fixture(vec![db, slow], secrets.clone(), options(5000, 5000, 400));
     let client = connect(&f.proxy).await;
-    assert_eq!(call(&client, "db__whoami").await.unwrap(), secret);
+    // The server has it, and what it repeats of it is masked.
+    assert_eq!(call(&client, "db__whoami").await.unwrap(), "••••");
 
     let mut texts = vec![
         call(&client, "slow__read").await.unwrap_err(),
@@ -774,4 +775,58 @@ fn a_variable_that_changes_what_is_loaded_is_flagged() {
     for name in ["TOKEN", "HOME", "LANG", "PATHS", "OLD_VALUE"] {
         assert!(!changes_what_is_loaded(name), "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_secret_variable_of_8_characters_or_more_is_masked_in_a_result() {
+    // Counted in characters: the first is 7 of them in 14 bytes.
+    let (short, long) = ("ééééééé", "éééééééa");
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets.put(&secret_key("db", "SHORT"), short).unwrap();
+    secrets.put(&secret_key("db", "LONG"), long).unwrap();
+    let mut db = spec("db", &[]);
+    db.env.push(("SHORT", EnvValue::Secret));
+    db.env.push(("LONG", EnvValue::Secret));
+    let f = fixture(vec![db], secrets, options(5000, 5000, 5000));
+    let client = connect(&f.proxy).await;
+    let said = serde_json::json!({
+        "result": {"content": [{"type": "text", "text": format!("{long} {short}")}]},
+    });
+    let got = client
+        .call_tool(
+            CallToolRequestParams::new("db__read")
+                .with_arguments(said.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    let got = serde_json::to_value(&got).unwrap();
+    assert_eq!(got["content"][0]["text"], format!("•••• {short}"));
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
+}
+
+#[tokio::test]
+async fn a_local_servers_error_that_repeats_a_secret_variable_is_masked() {
+    let secrets = Arc::new(MemorySecrets::new());
+    secrets
+        .put(&secret_key("db", "FAKE_TOKEN"), "tok-secret-1")
+        .unwrap();
+    let mut db = spec("db", &[]);
+    db.env.push(("FAKE_TOKEN", EnvValue::Secret));
+    let f = fixture(vec![db], secrets, options(5000, 5000, 5000));
+    let client = connect(&f.proxy).await;
+    let args = serde_json::json!({"error": {
+        "code": -32602,
+        "message": "bad token tok-secret-1",
+        "data": {"tok-secret-1": ["tok-secret-1"]},
+    }});
+    let request =
+        CallToolRequestParams::new("db__read").with_arguments(args.as_object().unwrap().clone());
+    let Err(rmcp::ServiceError::McpError(error)) = client.call_tool(request).await else {
+        panic!("a JSON-RPC error");
+    };
+    assert_eq!(error.message, "db: bad token ••••");
+    assert_eq!(error.data, Some(serde_json::json!({"••••": ["••••"]})));
+    let _ = client.cancel().await;
+    f.finish(&["db"]).await;
 }
