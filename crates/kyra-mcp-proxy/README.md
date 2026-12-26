@@ -355,32 +355,50 @@ A call reaches its connector's server only through the gate:
    the `before` and `after` of `Standing::Changed`, where the person can
    confirm in one step (`AllowReadOnly`) that it still only reads.
 
-   The approval carries the whole call. `arguments` is all of it, as fields a
-   host can draw as rows. `preview` is the start of the same arguments as
-   pretty JSON, cut at 600 characters with `…`, and `left_out` is how many
-   characters of that text it does not show (0 when it shows them whole). A
-   host that shows `preview` alone must not offer `Allow` or `AllowReadOnly`
-   while `left_out` is not 0 and the person has not opened the rest: the proxy
-   cannot know what was seen. In both, every value of the connector's secrets
-   (secret variables, a header's value, OAuth tokens, an address's query) is
-   shown as `••••` wherever it occurs, however short; one parameter's value of
-   the query is masked on its own only when it has 8 characters or more.
-   Everything is masked before anything is cut or measured: a cut never falls
-   inside a mask, and two keys that mask to the same text are both kept, the
-   second as `•••• (2)`.
+   The approval carries the whole call in `fields`, one `Field` for each
+   argument. They come in the order the arguments map iterates: by name. A
+   program that turns on serde_json's `preserve_order` feature gets the order
+   the agent wrote. Each `Field` has:
 
-   A call whose arguments, masked and written as that pretty JSON, take more
-   than `APPROVAL_BYTES` (65,536 bytes) is not asked: the agent is answered
+   - `name`: the argument's name, masked.
+   - `value`: the whole value, masked.
+   - `kind`: `Text`, `Number`, `Flag` (yes or no), `Nothing` (`null`), `List`
+     or `Group` (an object), read from the masked value: a number that was
+     masked is a `Text`.
+   - `size`: the characters of a text, the items of a list or the entries of
+     an object; for a number, a yes/no or nothing, the characters of its JSON
+     text.
+   - `bytes`: what the field takes to travel, the bytes of the name written
+     as JSON plus those of the value written as compact JSON.
+   - `masked`: whether masking changed the name or anything in the value.
+   - `folded`: whether the content is more than 600 characters
+     (`FOLD_CHARS`). A text counts its characters; a list or an object those
+     of its compact JSON, with no indentation.
+
+   A host does not offer `Allow` or `AllowReadOnly` while a folded field has
+   not been opened. The proxy cannot check it: it cannot know what was seen.
+
+   In the fields, every value of the connector's secrets (secret variables, a
+   header's value, OAuth tokens, an address's query) is shown as `••••`
+   wherever it occurs, however short; one parameter's value of the query is
+   masked on its own only when it has 8 characters or more. Everything is
+   masked before anything is measured, and two names that mask to the same
+   text are both kept, the second as `•••• (2)`.
+
+   A call whose fields add up to more than `APPROVAL_BYTES` (65,536 bytes of
+   `bytes`) is not asked: the agent is answered
    "<connector>__<tool> was not asked: its arguments are too large to show,
    and an approval shows at most 65536 bytes.", nothing is marked and nothing
    reaches the server. The answer does not say their size: measured after
-   masking, it would tell the agent whether they held a secret. A host that carries approvals in frames with a byte
-   limit sizes them for several such approvals waiting at once, each sent as
-   text and as fields. This ceiling is on calls that ask; a tool that reads
-   runs whatever its size.
+   masking, it would tell the agent whether they held a secret. A host that
+   carries approvals in frames with a byte limit sizes them for several such
+   approvals waiting at once. This ceiling is on calls that ask; a tool that
+   reads runs whatever its size.
 
-   `ToolApproval` may gain fields: a host's tests build one with
-   `ToolApproval::new`, not by naming every field. The answer:
+   `ToolApproval` and `Field` may gain fields: a host's tests build an
+   approval with `ToolApproval::new(client, connector, tool, arguments)`, not
+   by naming every field. It makes the fields as the proxy would for arguments
+   that hold no secret, with no ceiling. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` accepts the tool as it was shown as read only in the
      signed settings, then runs it; later calls do not ask until it changes. A
@@ -615,7 +633,7 @@ receives the browser's callback.
 ## Credentials
 
 Credentials live only behind `Secrets`. The proxy never puts them in a file,
-an argument list, an error message or an approval preview, and writes no log
+an argument list, an error message or an approval, and writes no log
 of its own.
 
 Its dependency rmcp does log, and what it logs can hold them. **A host that

@@ -10,7 +10,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, JsonObject, 
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::preview::{shown_whole, PREVIEW_CHARS};
+use crate::preview::fields;
 
 /// A failure reading or writing a secret. The message never holds the secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,12 +152,51 @@ pub struct ClientIdentity {
     pub proof: Proof,
 }
 
+/// What kind of value a [`Field`] holds, read after masking: a number or a
+/// yes/no that held a secret is [`FieldKind::Text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FieldKind {
+    Text,
+    Number,
+    /// Yes or no.
+    Flag,
+    /// `null`.
+    Nothing,
+    List,
+    /// An object.
+    Group,
+}
+
+/// One argument of a call, its secrets masked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Field {
+    /// The argument's name. Two that mask to the same text are both kept, the
+    /// second with ` (2)` after it.
+    pub name: String,
+    /// The whole value.
+    pub value: serde_json::Value,
+    pub kind: FieldKind,
+    /// The characters of a text, the items of a list or the entries of an
+    /// object; for a number, a yes/no or nothing, the characters of its JSON
+    /// text.
+    pub size: usize,
+    /// What the field takes to travel: the bytes of the name written as JSON
+    /// and of the value written as compact JSON.
+    pub bytes: usize,
+    /// Whether masking changed the name or anything in the value.
+    pub masked: bool,
+    /// Whether the content is more than [`FOLD_CHARS`](crate::preview::FOLD_CHARS)
+    /// characters: those of a text, or of the compact JSON of anything else.
+    pub folded: bool,
+}
+
 /// A request to let a client call one tool.
 ///
-/// It carries the whole call: `arguments` is all of it, and `preview` only
-/// its start. A host that shows `preview` alone must not offer
-/// [`Decision::Allow`] or [`Decision::AllowReadOnly`] while `left_out` is not
-/// 0 and the person has not opened the rest: the proxy cannot know what was
+/// It carries the whole call in `fields`. A host does not offer
+/// [`Decision::Allow`] or [`Decision::AllowReadOnly`] while a folded field has
+/// not been opened: the proxy cannot check it, since it cannot know what was
 /// seen.
 ///
 /// More fields may come: build one with [`ToolApproval::new`].
@@ -167,15 +206,10 @@ pub struct ToolApproval {
     pub client: String,
     pub connector: String,
     pub tool: String,
-    /// The start of the arguments as indented JSON, their secrets masked: at
-    /// most [`PREVIEW_CHARS`] characters, then `…` when there are more.
-    pub preview: String,
-    /// All the arguments, their secrets masked. Two keys that mask to the
-    /// same text are both here, the second with ` (2)` after it.
-    pub arguments: JsonObject,
-    /// How many characters of the arguments as indented JSON `preview` does
-    /// not show; 0 when it shows them whole.
-    pub left_out: usize,
+    /// One for each argument, in the order the arguments map iterates: by
+    /// name, unless the program turns on serde_json's `preserve_order`, and
+    /// then as the agent wrote them.
+    pub fields: Vec<Field>,
     /// Whether this answer may be [`Decision::AllowReadOnly`].
     pub can_mark: bool,
     /// Whether the tool was never accepted as read only, or was and changed.
@@ -193,15 +227,11 @@ impl ToolApproval {
         arguments: JsonObject,
     ) -> Self {
         // No ceiling here: a host's test may want an approval of any size.
-        let shown = shown_whole(&arguments, &[], PREVIEW_CHARS);
-        let (preview, left_out) = (shown.preview, shown.left_out);
         Self {
             client: client.into(),
             connector: connector.into(),
             tool: tool.into(),
-            preview,
-            arguments,
-            left_out,
+            fields: fields(&arguments, &[]),
             can_mark: false,
             standing: Standing::NotAccepted,
         }

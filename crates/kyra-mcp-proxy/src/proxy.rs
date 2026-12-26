@@ -27,7 +27,7 @@ use crate::host::{
 };
 pub use crate::kind::{Kinded, Problem, ProblemKind};
 use crate::local;
-use crate::preview::{shown, Masker, APPROVAL_BYTES, MASK, PREVIEW_CHARS};
+use crate::preview::{fields, Masker, APPROVAL_BYTES, MASK};
 use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
@@ -1781,23 +1781,22 @@ impl Proxy {
         // Too large to show whole: not asked, so not allowed and not marked.
         // The agent is not told the size, which is measured after masking
         // and would tell it whether its arguments held a secret.
-        let call = shown(arguments, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).map_err(|_| {
-            ErrorData::invalid_request(
+        let fields = fields(arguments, &secrets);
+        if fields.iter().map(|f| f.bytes).sum::<usize>() > APPROVAL_BYTES {
+            return Err(ErrorData::invalid_request(
                 format!(
                     "{name} was not asked: its arguments are too large to show, and an \
-                         approval shows at most {APPROVAL_BYTES} bytes."
+                     approval shows at most {APPROVAL_BYTES} bytes."
                 ),
                 None,
-            )
-        })?;
+            ));
+        }
         let markable = can_mark(stored);
         let ask = ToolApproval {
             client: who.name.clone(),
             connector: connector.to_string(),
             tool: stored.name.to_string(),
-            preview: call.preview,
-            arguments: call.arguments,
-            left_out: call.left_out,
+            fields,
             can_mark: markable,
             standing: standing(&self.catalog, found, stored, listed),
         };

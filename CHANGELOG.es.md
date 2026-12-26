@@ -7,15 +7,15 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 
 ### Aprobaciones, en el proxy MCP
 
-- Una aprobación lleva ahora la llamada completa: todos los argumentos como campos, junto al texto corto, que indica
-  cuántos caracteres deja fuera. Un programa que muestra solo el texto corto puede retener "Permitir" hasta que se abra
-  el resto.
-- Un secreto se oculta en toda la llamada, también después de los primeros 600 caracteres, y un corte nunca cae dentro
-  de una máscara.
+- Una aprobación lleva ahora la llamada completa, un campo por cada argumento: su nombre, su valor completo, qué tipo
+  de valor es, su tamaño y si tiene un secreto oculto. Los largos, de más de 600 caracteres, llegan plegados, y una
+  aplicación puede retener "Permitir" hasta que los abras.
+- El texto corto de 600 caracteres ya no existe. Un programa que lo mostraba muestra ahora los campos.
+- Un secreto se oculta en toda la llamada, por más adentro de un valor que esté.
 - Dos nombres de argumento que se ocultan con el mismo texto se muestran ambos, el segundo como `•••• (2)`. Antes se
   perdía uno.
-- Una llamada cuyos argumentos ocupan más de 65.536 bytes al mostrarse se rechaza sin preguntar, porque nadie podría
-  verla entera. Las herramientas que solo leen no cambian.
+- Una llamada cuyos argumentos ocupan más de 65.536 bytes se rechaza sin preguntar, porque nadie podría verla entera.
+  Las herramientas que solo leen no cambian.
 
 ### Emparejamiento, en el proxy MCP
 
