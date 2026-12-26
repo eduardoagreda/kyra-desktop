@@ -14,6 +14,7 @@ since the version you last opened, once. A change of the last number alone shows
 - A secret is masked in all of it, however far into a value it is.
 - Two argument names that mask to the same text are both shown, the second as `•••• (2)`. One of them used to be lost.
 - A call whose arguments take more than 65,536 bytes is refused without asking, since nobody could see all of it.
+  Each argument counts 96 bytes besides its own, so a call of thousands of tiny arguments is refused as well.
   Tools that only read are not affected.
 
 ### Pairing, in the MCP proxy

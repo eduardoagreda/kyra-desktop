@@ -19,9 +19,15 @@ pub const MASK: &str = "••••";
 /// [`Field`] arrives folded.
 pub const FOLD_CHARS: usize = 600;
 
-/// The most bytes the fields of a call may take, all their
-/// [`Field::bytes`] added, for the person to be asked about it. A call over
-/// it is refused: nobody can allow what cannot be shown whole.
+/// What each field counts against [`APPROVAL_BYTES`] beside its own
+/// [`Field::bytes`]: its kind, sizes and marks travel with it too, so many
+/// tiny arguments take far more than their names and values.
+pub const FIELD_BYTES: usize = 96;
+
+/// The most bytes the fields of a call may take for the person to be asked
+/// about it: all their [`Field::bytes`] added, and [`FIELD_BYTES`] more for
+/// each. A call over it is refused: nobody can allow what cannot be shown
+/// whole.
 pub const APPROVAL_BYTES: usize = 64 * 1024;
 
 /// The fewest characters of a secret that is masked in a tool's result, and

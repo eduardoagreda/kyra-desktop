@@ -11,6 +11,7 @@ use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::FieldKind;
 use kyra_mcp_proxy::host::*;
+use kyra_mcp_proxy::preview::FIELD_BYTES;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
 use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
@@ -510,10 +511,12 @@ async fn a_secret_is_masked_in_the_fields() {
 const TOO_LARGE: &str = "db__query was not asked: its arguments are too large to show, and an \
                          approval shows at most 65536 bytes.";
 
-/// Two arguments whose fields take `bytes`: `"a"` or `"b"` and the quotes of
-/// its text add 5 to each.
+/// Two arguments that count `bytes` against the ceiling: `"a"` or `"b"` and
+/// the quotes of its text add 5 to each, and each field counts `FIELD_BYTES`
+/// more for what travels beside its name and value.
 fn taking(bytes: usize) -> serde_json::Value {
-    serde_json::json!({"a": "x".repeat(30_000), "b": "x".repeat(bytes - 30_000 - 10)})
+    let rest = bytes - 30_000 - 10 - 2 * FIELD_BYTES;
+    serde_json::json!({"a": "x".repeat(30_000), "b": "x".repeat(rest)})
 }
 
 #[tokio::test]
@@ -546,8 +549,30 @@ async fn a_call_at_the_ceiling_is_asked() {
     assert_eq!(values(&asks[0]), args);
     assert_eq!(
         asks[0].fields.iter().map(|f| f.bytes).sum::<usize>(),
-        65_536
+        65_536 - 2 * FIELD_BYTES
     );
+    let _ = client.cancel().await;
+}
+
+/// Each field travels with more than its name and value, so many tiny
+/// arguments are too large to show though their own bytes are few.
+#[tokio::test]
+async fn many_tiny_arguments_over_the_ceiling_are_refused() {
+    let f = fixture(Mode::ReadAndSend, scripted(&[]));
+    let client = connect(&f.proxy).await;
+    let tiny: serde_json::Map<String, serde_json::Value> =
+        (0..700).map(|i| (format!("a{i:03}"), 1.into())).collect();
+    // `"a000"` and `1`: 7 bytes each, far under the ceiling by themselves.
+    const { assert!(700 * 7 < 65_536 && 700 * (7 + FIELD_BYTES) > 65_536) };
+    assert_eq!(
+        call_with(&client, "db__query", tiny.into())
+            .await
+            .unwrap_err(),
+        TOO_LARGE
+    );
+    assert!(f.approver.asks().is_empty());
+    assert_eq!(f.calls(), 0);
+    assert!(f.saved_marks().is_empty());
     let _ = client.cancel().await;
 }
 

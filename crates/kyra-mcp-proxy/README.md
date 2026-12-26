@@ -386,8 +386,10 @@ A call reaches its connector's server only through the gate:
    masked before anything is measured, and two names that mask to the same
    text are both kept, the second as `•••• (2)`.
 
-   A call whose fields add up to more than `APPROVAL_BYTES` (65,536 bytes of
-   `bytes`) is not asked: the agent is answered
+   A call whose fields add up to more than `APPROVAL_BYTES` (65,536 bytes) is
+   not asked. Each field counts its `bytes` and `FIELD_BYTES` (96) more, for
+   the kind, sizes and marks that travel with it, so a call of very many tiny
+   arguments is over it too. Such a call is refused: the agent is answered
    "<connector>__<tool> was not asked: its arguments are too large to show,
    and an approval shows at most 65536 bytes.", nothing is marked and nothing
    reaches the server. The answer does not say their size: measured after
