@@ -21,7 +21,7 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 
 - Un emparejamiento que nadie respondió ya no se guarda como rechazo. El programa no sigue preguntando por su cuenta:
   vuelve a preguntar cuando la aplicación puede hacerlo y se le avisa que busque sus herramientas otra vez. No hace
-  falta reconectarlo. Un rechazo tuyo se mantiene como antes.
+  falta reconectarlo. A los programas ya emparejados no se les avisa nada. Un rechazo tuyo se mantiene como antes.
 - Los programas que todavía esperan tu respuesta se conservan, para que la aplicación pueda mostrarlos como pendientes
   hasta que decidas.
 - Un programa que la aplicación puede identificar pregunta una sola vez a la vez, aunque tenga varias conexiones

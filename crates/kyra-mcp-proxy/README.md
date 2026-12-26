@@ -56,8 +56,9 @@ no. A closed app answers `Unavailable` at once, showing nothing.
 those with an open connection waiting, not paired now, each once, in the
 order they were first left. The host shows them as pending for as long as
 they are listed, and calls `Proxy::someone_can_be_asked()` when the person
-opens one or the app can ask again (such as when it connects): every client
-is told to list its tools again, and the ones waiting to be paired ask then.
+opens one or the app can ask again (such as when it connects): the connections
+waiting to be paired are told to list their tools again, and ask then. No
+other client is told, since nothing changed for it.
 There is no event for the list: the host reads it when it answers
 `Unavailable` and when it shows its screen. A connection is listed once that
 answer has reached the proxy, so a read made while answering does not have it
