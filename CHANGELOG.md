@@ -14,6 +14,12 @@ since the version you last opened, once. A change of the last number alone shows
 - A call whose arguments take more than 65,536 bytes to show is refused without asking, since nobody could see all of
   it. Tools that only read are not affected.
 
+### Pairing, in the MCP proxy
+
+- A pairing nobody answered is no longer kept as a refusal: the program asks again, and as soon as the app can ask, it
+  is told to look for its tools again. No need to reconnect it. A refusal of yours is kept as before.
+- A program the app can identify asks once at a time, however many connections it has open.
+
 ## 0.2.8
 
 ### Addresses and variables, in the MCP proxy

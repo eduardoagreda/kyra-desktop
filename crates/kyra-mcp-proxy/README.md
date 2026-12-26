@@ -29,7 +29,8 @@ Only programs the person allowed use the proxy. A client connects with a
   requirement, naming the program as well as its team, so pairing one
   program never pairs another of the same team; the host derives it.
 - Any other program, on its connection's first `list_tools` or
-  `call_tool`, waits for `Approver::pairing`, asked once per connection:
+  `call_tool`, waits for `Approver::pairing`, asked once per connection
+  until it is answered:
   - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
     A pairing that cannot be saved lets that connection through and is
     among `Proxy::problems` as `(program name, reason)`, kept by the
@@ -39,7 +40,21 @@ Only programs the person allowed use the proxy. A client connects with a
     the same unsigned program) clears the problem.
   - `Refuse`: the connection lists no tools, and its calls answer
     "<name> is not paired with {app_name}."
-  - `Unavailable`: the same, answering "Open {app_name} to pair <name>."
+  - `Unavailable`, nobody answered (there was nobody to ask, or the question
+    expired or was withdrawn): the same for that request, answering "Open
+    {app_name} to pair <name>.", but nothing is remembered and the
+    connection's next request asks again.
+
+`Unavailable` and `Refuse` differ: answer `Refuse` only for the person's own
+no. A closed app answers `Unavailable` at once, showing nothing, and calls
+`Proxy::someone_can_be_asked()` when it connects: every client is told to
+list its tools again, and the ones waiting to be paired ask then.
+
+A verified program (signed or unsigned) has one pairing question at a time:
+its connections that are waiting share it and its answer. For an unsigned
+program that is one per path and file hash. An unverified one is asked for
+each connection, so a host that queues those questions de-duplicates them by
+program.
 
 An unsigned program (`Proof::Unsigned`) is paired by its path and file
 hash: once the file changes it is asked again, and allowing it replaces the

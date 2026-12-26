@@ -15,19 +15,24 @@ use kyra_mcp_proxy::gate::Mode;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
-use rmcp::model::{CallToolRequestParams, ErrorData, Tool, ToolAnnotations};
-use rmcp::service::RunningService;
-use rmcp::{RoleClient, ServiceExt};
+use rmcp::model::{
+    CallToolRequestParams, ClientRequest, ErrorData, ListToolsRequest, ServerResult, Tool,
+    ToolAnnotations,
+};
+use rmcp::service::{NotificationContext, PeerRequestOptions, RequestHandle, RunningService};
+use rmcp::{ClientHandler, RoleClient, ServiceExt};
+use tokio::sync::{mpsc, Semaphore};
 
 use faulty::Faulty;
 
 /// Records every pairing ask and answers with the scripted decisions, in
-/// order, after `delay`.
+/// order, after `delay` and, when held, once a permit lets one through.
 #[derive(Default)]
 struct Scripted {
     asked: Mutex<Vec<ClientIdentity>>,
     decisions: Mutex<VecDeque<Decision>>,
     delay: Duration,
+    held: Option<Arc<Semaphore>>,
 }
 
 impl Scripted {
@@ -40,7 +45,20 @@ impl Scripted {
             asked: Mutex::default(),
             decisions: Mutex::new(decisions.iter().copied().collect()),
             delay,
+            held: None,
         })
+    }
+
+    /// Answers one question for each permit added to what is returned.
+    fn holding(decisions: &[Decision]) -> (Arc<Self>, Arc<Semaphore>) {
+        let held = Arc::new(Semaphore::new(0));
+        let approver = Arc::new(Self {
+            asked: Mutex::default(),
+            decisions: Mutex::new(decisions.iter().copied().collect()),
+            delay: Duration::ZERO,
+            held: Some(held.clone()),
+        });
+        (approver, held)
     }
 
     fn asked(&self) -> Vec<ClientIdentity> {
@@ -61,7 +79,11 @@ impl Approver for Scripted {
             .pop_front()
             .expect("a pairing nobody scripted");
         let delay = self.delay;
+        let held = self.held.clone();
         Box::pin(async move {
+            if let Some(held) = held {
+                held.acquire().await.unwrap().forget();
+            }
             tokio::time::sleep(delay).await;
             decision
         })
@@ -209,9 +231,74 @@ async fn a_new_program_is_asked_once_and_remembered() {
     assert_eq!(none.asked().len(), 1);
 }
 
+/// Hears when the proxy says the tools changed.
+struct Listener(mpsc::UnboundedSender<()>);
+
+impl ClientHandler for Listener {
+    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
+        let _ = self.0.send(());
+    }
+}
+
+type Listening = (
+    RunningService<RoleClient, Listener>,
+    mpsc::UnboundedReceiver<()>,
+);
+
+async fn connect_listening(proxy: &Arc<Proxy>, who: ClientIdentity) -> Listening {
+    let (server_io, client_io) = tokio::io::duplex(65536);
+    let handler = proxy.client(who);
+    tokio::spawn(async move {
+        if let Ok(service) = handler.serve(server_io).await {
+            let _ = service.waiting().await;
+        }
+    });
+    let (sender, heard) = mpsc::unbounded_channel();
+    (Listener(sender).serve(client_io).await.unwrap(), heard)
+}
+
+async fn told(heard: &mut mpsc::UnboundedReceiver<()>) {
+    tokio::time::timeout(Duration::from_secs(5), heard.recv())
+        .await
+        .expect("told to list again")
+        .unwrap();
+}
+
+/// Asks for the tools without waiting for them. On return the proxy has the
+/// request: it has since answered another one of this connection.
+async fn asking(client: &Client) -> RequestHandle<RoleClient> {
+    let request = ClientRequest::ListToolsRequest(ListToolsRequest::default());
+    let handle = client
+        .send_cancellable_request(request, PeerRequestOptions::no_options())
+        .await
+        .unwrap();
+    client
+        .send_request(ClientRequest::PingRequest(Default::default()))
+        .await
+        .unwrap();
+    handle
+}
+
+async fn answered(handle: RequestHandle<RoleClient>) -> Vec<String> {
+    let response = tokio::time::timeout(Duration::from_secs(5), handle.await_response())
+        .await
+        .expect("an answer")
+        .unwrap();
+    match response {
+        ServerResult::ListToolsResult(list) => {
+            list.tools.into_iter().map(|t| t.name.to_string()).collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_refused_program_sees_no_tools() {
-    let approver = Scripted::answering(&[Decision::Refuse, Decision::Unavailable]);
+    let approver = Scripted::answering(&[
+        Decision::Refuse,
+        Decision::Unavailable,
+        Decision::Unavailable,
+    ]);
     let f = fixture(approver.clone());
     let refused = connect(&f.proxy, signed("Editor")).await;
     assert!(names(&refused).await.is_empty());
@@ -228,7 +315,7 @@ async fn a_refused_program_sees_no_tools() {
         "Open Test to pair Editor."
     );
     assert!(names(&closed).await.is_empty());
-    assert_eq!(approver.asked().len(), 2);
+    assert_eq!(approver.asked().len(), 3);
     assert!(f.proxy.settings().paired.is_empty());
 }
 
@@ -484,4 +571,136 @@ async fn unpairing_a_changed_unsigned_program_settles_its_unsaved_pairing() {
         .await
         .unwrap();
     assert!(f.proxy.problems().is_empty(), "{:?}", f.proxy.problems());
+}
+
+#[tokio::test]
+async fn a_pairing_nobody_could_answer_is_asked_again_on_the_next_request() {
+    let approver = Scripted::answering(&[
+        Decision::Unavailable,
+        Decision::Unavailable,
+        Decision::Allow,
+    ]);
+    let f = fixture(approver.clone());
+    let client = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&client).await.is_empty());
+    assert_eq!(approver.asked().len(), 1);
+    assert_eq!(
+        call_error(&client, "db__read").await,
+        "Open Test to pair Editor."
+    );
+    assert_eq!(approver.asked().len(), 2);
+    assert!(f.proxy.settings().paired.is_empty());
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 3);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+}
+
+#[tokio::test]
+async fn a_refusal_by_the_person_is_still_remembered() {
+    let approver = Scripted::answering(&[Decision::Refuse]);
+    let f = fixture(approver.clone());
+    let client = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&client).await.is_empty());
+    f.proxy.someone_can_be_asked();
+    assert!(names(&client).await.is_empty());
+    assert_eq!(
+        call_error(&client, "db__read").await,
+        "Editor is not paired with Test."
+    );
+    assert_eq!(approver.asked().len(), 1);
+    assert!(f.proxy.settings().paired.is_empty());
+}
+
+#[tokio::test]
+async fn clients_are_told_to_list_again_when_someone_can_be_asked() {
+    let approver = Scripted::answering(&[Decision::Unavailable, Decision::Unavailable]);
+    let f = fixture(approver.clone());
+    let (editor, mut editor_heard) = connect_listening(&f.proxy, signed("Editor")).await;
+    let (other, mut other_heard) = connect_listening(&f.proxy, signed("Other")).await;
+    assert!(editor.list_all_tools().await.unwrap().is_empty());
+    assert!(other.list_all_tools().await.unwrap().is_empty());
+    assert!(editor_heard.try_recv().is_err());
+    assert!(other_heard.try_recv().is_err());
+    f.proxy.someone_can_be_asked();
+    told(&mut editor_heard).await;
+    told(&mut other_heard).await;
+    // Telling them asks nobody: their next request does.
+    assert_eq!(approver.asked().len(), 2);
+}
+
+#[tokio::test]
+async fn a_client_told_to_list_again_gets_its_tools_after_allow() {
+    let approver = Scripted::answering(&[Decision::Unavailable, Decision::Allow]);
+    let f = fixture(approver.clone());
+    let (client, mut heard) = connect_listening(&f.proxy, signed("Editor")).await;
+    assert!(client.list_all_tools().await.unwrap().is_empty());
+    f.proxy.someone_can_be_asked();
+    told(&mut heard).await;
+    let tools = client.list_all_tools().await.unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "db__read");
+    assert_eq!(approver.asked().len(), 2);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+}
+
+#[tokio::test]
+async fn connections_of_one_program_share_one_pairing_question() {
+    let (approver, held) = Scripted::holding(&[Decision::Allow]);
+    let f = fixture(approver.clone());
+    let first = connect(&f.proxy, signed("Editor")).await;
+    let second = connect(&f.proxy, signed("Editor")).await;
+    let a = asking(&first).await;
+    let b = asking(&second).await;
+    assert_eq!(approver.asked(), [signed("Editor")]);
+    held.add_permits(1);
+    assert_eq!(answered(a).await, ["db__read"]);
+    assert_eq!(answered(b).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 1);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+}
+
+/// An unsigned program is paired by its file's hash too: the answer for one
+/// file never lets another in.
+#[tokio::test]
+async fn a_changed_unsigned_file_does_not_share_the_question_of_the_old_one() {
+    let (approver, held) = Scripted::holding(&[Decision::Allow, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    let old = connect(&f.proxy, unsigned("script", "aaaa")).await;
+    let new = connect(&f.proxy, unsigned("script", "bbbb")).await;
+    let a = asking(&old).await;
+    let b = asking(&new).await;
+    assert_eq!(approver.asked().len(), 2);
+    held.add_permits(2);
+    assert_eq!(answered(a).await, ["db__read"]);
+    assert!(answered(b).await.is_empty());
+}
+
+#[tokio::test]
+async fn unverified_connections_are_asked_one_by_one() {
+    let (approver, held) = Scripted::holding(&[Decision::Allow, Decision::Refuse]);
+    let f = fixture(approver.clone());
+    let first = connect(&f.proxy, unverified("script")).await;
+    let second = connect(&f.proxy, unverified("script")).await;
+    let a = asking(&first).await;
+    let b = asking(&second).await;
+    assert_eq!(approver.asked().len(), 2);
+    held.add_permits(2);
+    assert_eq!(answered(a).await, ["db__read"]);
+    assert!(answered(b).await.is_empty());
+    assert!(f.proxy.settings().paired.is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_that_leaves_does_not_strand_the_others() {
+    let (approver, held) = Scripted::holding(&[Decision::Allow]);
+    let f = fixture(approver.clone());
+    let first = connect(&f.proxy, signed("Editor")).await;
+    let second = connect(&f.proxy, signed("Editor")).await;
+    let _gone = asking(&first).await;
+    let b = asking(&second).await;
+    first.cancel().await.unwrap();
+    held.add_permits(1);
+    assert_eq!(answered(b).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 1);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
 }

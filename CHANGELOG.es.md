@@ -17,6 +17,14 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Una llamada cuyos argumentos ocupan más de 65.536 bytes al mostrarse se rechaza sin preguntar, porque nadie podría
   verla entera. Las herramientas que solo leen no cambian.
 
+### Emparejamiento, en el proxy MCP
+
+- Un emparejamiento que nadie respondió ya no se guarda como rechazo: el programa vuelve a preguntar y, en cuanto la
+  aplicación puede preguntar, se le avisa que busque sus herramientas otra vez. No hace falta reconectarlo. Un rechazo
+  tuyo se mantiene como antes.
+- Un programa que la aplicación puede identificar pregunta una sola vez a la vez, aunque tenga varias conexiones
+  abiertas.
+
 ## 0.2.8
 
 ### Direcciones y variables, en el proxy MCP
