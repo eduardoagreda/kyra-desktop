@@ -322,14 +322,36 @@ A call reaches its connector's server only through the gate:
    it read only is a suggestion and never enough (see What runs without
    asking).
 5. Any other tool waits for `Approver::tool`, which gets the client's name,
-   the connector, the tool, a preview of the arguments, whether the tool can
-   be marked, and its `standing`. For one that changed since it was accepted
-   the host shows the `before` and `after` of `Standing::Changed`, where the
-   person can confirm in one step (`AllowReadOnly`) that it still only reads. The preview is pretty JSON cut at 600 characters, with every
-   value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens, an address's query) shown as `••••` wherever it occurs, however
-   short; one parameter's value of the query is masked on its own only when it
-   has 8 characters or more. The answer:
+   the connector, the tool, the arguments, whether the tool can be marked, and
+   its `standing`. For one that changed since it was accepted the host shows
+   the `before` and `after` of `Standing::Changed`, where the person can
+   confirm in one step (`AllowReadOnly`) that it still only reads.
+
+   The approval carries the whole call. `arguments` is all of it, as fields a
+   host can draw as rows. `preview` is the start of the same arguments as
+   pretty JSON, cut at 600 characters with `…`, and `left_out` is how many
+   characters of that text it does not show (0 when it shows them whole). A
+   host that shows `preview` alone must not offer `Allow` or `AllowReadOnly`
+   while `left_out` is not 0 and the person has not opened the rest: the proxy
+   cannot know what was seen. In both, every value of the connector's secrets
+   (secret variables, a header's value, OAuth tokens, an address's query) is
+   shown as `••••` wherever it occurs, however short; one parameter's value of
+   the query is masked on its own only when it has 8 characters or more.
+   Everything is masked before anything is cut or measured: a cut never falls
+   inside a mask, and two keys that mask to the same text are both kept, the
+   second as `•••• (2)`.
+
+   A call whose arguments, masked and written as that pretty JSON, take more
+   than `APPROVAL_BYTES` (65,536 bytes) is not asked: the agent is answered
+   "<connector>__<tool> was not asked: its arguments take <n> bytes to show,
+   and an approval shows at most 65536.", nothing is marked and nothing
+   reaches the server. A host that carries approvals in frames with a byte
+   limit sizes them for several such approvals waiting at once, each sent as
+   text and as fields. This ceiling is on calls that ask; a tool that reads
+   runs whatever its size.
+
+   `ToolApproval` may gain fields: a host's tests build one with
+   `ToolApproval::new`, not by naming every field. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` accepts the tool as it was shown as read only in the
      signed settings, then runs it; later calls do not ask until it changes. A

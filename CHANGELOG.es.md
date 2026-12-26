@@ -3,6 +3,20 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## Unreleased
+
+### Aprobaciones, en el proxy MCP
+
+- Una aprobación lleva ahora la llamada completa: todos los argumentos como campos, junto al texto corto, que indica
+  cuántos caracteres deja fuera. Un programa que muestra solo el texto corto puede retener "Permitir" hasta que se abra
+  el resto.
+- Un secreto se oculta en toda la llamada, también después de los primeros 600 caracteres, y un corte nunca cae dentro
+  de una máscara.
+- Dos nombres de argumento que se ocultan con el mismo texto se muestran ambos, el segundo como `•••• (2)`. Antes se
+  perdía uno.
+- Una llamada cuyos argumentos ocupan más de 65.536 bytes al mostrarse se rechaza sin preguntar, porque nadie podría
+  verla entera. Las herramientas que solo leen no cambian.
+
 ## 0.2.8
 
 ### Direcciones y variables, en el proxy MCP
