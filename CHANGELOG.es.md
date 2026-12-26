@@ -15,6 +15,8 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 - Dos nombres de argumento que se ocultan con el mismo texto se muestran ambos, el segundo como `•••• (2)`. Antes se
   perdía uno.
 - Una llamada cuyos argumentos ocupan más de 65.536 bytes se rechaza sin preguntar, porque nadie podría verla entera.
+  Cada argumento cuenta 96 bytes además de los suyos, así que una llamada con miles de argumentos mínimos también
+  se rechaza.
   Las herramientas que solo leen no cambian.
 
 ### Emparejamiento, en el proxy MCP

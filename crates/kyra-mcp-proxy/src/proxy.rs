@@ -27,7 +27,7 @@ use crate::host::{
 };
 pub use crate::kind::{Kinded, Problem, ProblemKind};
 use crate::local;
-use crate::preview::{fields, Masker, APPROVAL_BYTES, MASK};
+use crate::preview::{fields, Masker, APPROVAL_BYTES, FIELD_BYTES, MASK};
 use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
@@ -1788,7 +1788,9 @@ impl Proxy {
         // The agent is not told the size, which is measured after masking
         // and would tell it whether its arguments held a secret.
         let fields = fields(arguments, &secrets);
-        if fields.iter().map(|f| f.bytes).sum::<usize>() > APPROVAL_BYTES {
+        // Each field counts what travels beside its name and value too.
+        let taken: usize = fields.iter().map(|f| f.bytes + FIELD_BYTES).sum();
+        if taken > APPROVAL_BYTES {
             return Err(ErrorData::invalid_request(
                 format!(
                     "{name} was not asked: its arguments are too large to show, and an \
