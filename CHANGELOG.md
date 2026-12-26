@@ -16,8 +16,10 @@ since the version you last opened, once. A change of the last number alone shows
 
 ### Pairing, in the MCP proxy
 
-- A pairing nobody answered is no longer kept as a refusal: the program asks again, and as soon as the app can ask, it
-  is told to look for its tools again. No need to reconnect it. A refusal of yours is kept as before.
+- A pairing nobody answered is no longer kept as a refusal. The program does not keep asking on its own: it asks again
+  once the app can ask, when it is told to look for its tools again. No need to reconnect it. A refusal of yours is kept
+  as before.
+- The programs still waiting for your answer are kept, so the app can show them as pending until you decide.
 - A program the app can identify asks once at a time, however many connections it has open.
 
 ## 0.2.8

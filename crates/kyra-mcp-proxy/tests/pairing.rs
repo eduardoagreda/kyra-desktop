@@ -294,11 +294,7 @@ async fn answered(handle: RequestHandle<RoleClient>) -> Vec<String> {
 
 #[tokio::test]
 async fn a_refused_program_sees_no_tools() {
-    let approver = Scripted::answering(&[
-        Decision::Refuse,
-        Decision::Unavailable,
-        Decision::Unavailable,
-    ]);
+    let approver = Scripted::answering(&[Decision::Refuse, Decision::Unavailable]);
     let f = fixture(approver.clone());
     let refused = connect(&f.proxy, signed("Editor")).await;
     assert!(names(&refused).await.is_empty());
@@ -315,7 +311,7 @@ async fn a_refused_program_sees_no_tools() {
         "Open Test to pair Editor."
     );
     assert!(names(&closed).await.is_empty());
-    assert_eq!(approver.asked().len(), 3);
+    assert_eq!(approver.asked().len(), 2);
     assert!(f.proxy.settings().paired.is_empty());
 }
 
@@ -574,25 +570,112 @@ async fn unpairing_a_changed_unsigned_program_settles_its_unsaved_pairing() {
 }
 
 #[tokio::test]
-async fn a_pairing_nobody_could_answer_is_asked_again_on_the_next_request() {
-    let approver = Scripted::answering(&[
-        Decision::Unavailable,
-        Decision::Unavailable,
-        Decision::Allow,
-    ]);
+async fn a_pairing_nobody_answered_waits_for_the_host_to_ask_again() {
+    let approver = Scripted::answering(&[Decision::Unavailable, Decision::Allow]);
     let f = fixture(approver.clone());
     let client = connect(&f.proxy, signed("Editor")).await;
     assert!(names(&client).await.is_empty());
-    assert_eq!(approver.asked().len(), 1);
     assert_eq!(
         call_error(&client, "db__read").await,
         "Open Test to pair Editor."
     );
+    assert!(names(&client).await.is_empty());
+    assert_eq!(approver.asked(), [signed("Editor")]);
+    assert_eq!(f.proxy.unanswered_pairings(), [signed("Editor")]);
+    assert!(f.proxy.settings().paired.is_empty());
+    f.proxy.someone_can_be_asked();
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 2);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+}
+
+#[tokio::test]
+async fn programs_nobody_answered_are_listed_until_they_are_answered() {
+    let approver = Scripted::answering(&[
+        Decision::Unavailable,
+        Decision::Unavailable,
+        Decision::Unavailable,
+        Decision::Allow,
+        Decision::Refuse,
+    ]);
+    let f = fixture(approver.clone());
+    assert!(f.proxy.unanswered_pairings().is_empty());
+    let editor = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&editor).await.is_empty());
+    assert_eq!(f.proxy.unanswered_pairings(), [signed("Editor")]);
+    let other = connect(&f.proxy, signed("Other")).await;
+    assert!(names(&other).await.is_empty());
+    // Two connections of one program are one entry, where it first was.
+    let again = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&again).await.is_empty());
+    assert_eq!(
+        f.proxy.unanswered_pairings(),
+        [signed("Editor"), signed("Other")]
+    );
+    assert_eq!(approver.asked().len(), 3);
+    assert!(f.proxy.settings().paired.is_empty());
+    f.proxy.someone_can_be_asked();
+    assert_eq!(names(&editor).await, ["db__read"]);
+    assert_eq!(f.proxy.unanswered_pairings(), [signed("Other")]);
+    // A refusal is an answer too.
+    assert!(names(&other).await.is_empty());
+    assert!(f.proxy.unanswered_pairings().is_empty());
+    // Paired now, its other connection passes without a question.
+    assert_eq!(names(&again).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 5);
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+}
+
+#[tokio::test]
+async fn a_connection_that_ended_is_not_listed_as_waiting() {
+    let approver = Scripted::answering(&[Decision::Unavailable]);
+    let f = fixture(approver.clone());
+    let client = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&client).await.is_empty());
+    assert_eq!(f.proxy.unanswered_pairings(), [signed("Editor")]);
+    client.cancel().await.unwrap();
+    // The proxy's side of the connection ends a moment after the client's.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !f.proxy.unanswered_pairings().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("no longer listed");
+    assert_eq!(approver.asked().len(), 1);
+    assert!(f.proxy.settings().paired.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_connection_asks_though_an_earlier_one_was_not_answered() {
+    let approver = Scripted::answering(&[Decision::Unavailable, Decision::Allow]);
+    let f = fixture(approver.clone());
+    let first = connect(&f.proxy, signed("Editor")).await;
+    assert!(names(&first).await.is_empty());
+    let second = connect(&f.proxy, signed("Editor")).await;
+    assert_eq!(names(&second).await, ["db__read"]);
+    assert_eq!(approver.asked().len(), 2);
+    assert!(f.proxy.unanswered_pairings().is_empty());
+    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
+}
+
+#[tokio::test]
+async fn an_unverified_program_nobody_answered_is_listed_too() {
+    let approver = Scripted::answering(&[Decision::Unavailable, Decision::Allow]);
+    let f = fixture(approver.clone());
+    let client = connect(&f.proxy, unverified("script")).await;
+    assert!(names(&client).await.is_empty());
+    assert_eq!(
+        call_error(&client, "db__read").await,
+        "Open Test to pair script."
+    );
+    assert_eq!(f.proxy.unanswered_pairings(), [unverified("script")]);
+    assert_eq!(approver.asked().len(), 1);
+    f.proxy.someone_can_be_asked();
+    assert_eq!(names(&client).await, ["db__read"]);
+    assert!(f.proxy.unanswered_pairings().is_empty());
     assert_eq!(approver.asked().len(), 2);
     assert!(f.proxy.settings().paired.is_empty());
-    assert_eq!(names(&client).await, ["db__read"]);
-    assert_eq!(approver.asked().len(), 3);
-    assert_eq!(f.proxy.settings().paired, [signed("Editor")]);
 }
 
 #[tokio::test]

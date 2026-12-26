@@ -42,14 +42,26 @@ Only programs the person allowed use the proxy. A client connects with a
   - `Refuse`: the connection lists no tools, and its calls answer
     "<name> is not paired with {app_name}."
   - `Unavailable`, nobody answered (there was nobody to ask, or the question
-    expired or was withdrawn): the same for that request, answering "Open
-    {app_name} to pair <name>.", but nothing is remembered and the
-    connection's next request asks again.
+    expired or was withdrawn): the connection lists no tools, and its calls
+    answer "Open {app_name} to pair <name>.". Nothing is saved. The
+    connection does not ask again by itself: its later requests get that
+    answer without reaching the host, until the host calls
+    `Proxy::someone_can_be_asked()`; its first request after that asks. A new
+    connection asks on its first request.
 
 `Unavailable` and `Refuse` differ: answer `Refuse` only for the person's own
-no. A closed app answers `Unavailable` at once, showing nothing, and calls
-`Proxy::someone_can_be_asked()` when it connects: every client is told to
-list its tools again, and the ones waiting to be paired ask then.
+no. A closed app answers `Unavailable` at once, showing nothing.
+
+`Proxy::unanswered_pairings()` gives the programs left without an answer:
+those with an open connection waiting, not paired now, each once, in the
+order they were first left. The host shows them as pending for as long as
+they are listed, and calls `Proxy::someone_can_be_asked()` when the person
+opens one or the app can ask again (such as when it connects): every client
+is told to list its tools again, and the ones waiting to be paired ask then.
+There is no event for the list: the host reads it when it answers
+`Unavailable` and when it shows its screen. A connection is listed once that
+answer has reached the proxy, so a read made while answering does not have it
+yet.
 
 A verified program (signed or unsigned) has one pairing question at a time:
 its connections that are waiting share it and its answer. For an unsigned
