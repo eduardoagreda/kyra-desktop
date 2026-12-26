@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, JsonObject, Tool};
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+use crate::preview::{shown, PREVIEW_CHARS};
 
 /// A failure reading or writing a secret. The message never holds the secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,16 +153,61 @@ pub struct ClientIdentity {
 }
 
 /// A request to let a client call one tool.
+///
+/// It carries the whole call: `arguments` is all of it, and `preview` only
+/// its start. A host that shows `preview` alone must not offer
+/// [`Decision::Allow`] or [`Decision::AllowReadOnly`] while `left_out` is not
+/// 0 and the person has not opened the rest: the proxy cannot know what was
+/// seen.
+///
+/// More fields may come: build one with [`ToolApproval::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToolApproval {
     pub client: String,
     pub connector: String,
     pub tool: String,
+    /// The start of the arguments as indented JSON, their secrets masked: at
+    /// most [`PREVIEW_CHARS`] characters, then `…` when there are more.
     pub preview: String,
+    /// All the arguments, their secrets masked. Two keys that mask to the
+    /// same text are both here, the second with ` (2)` after it.
+    pub arguments: JsonObject,
+    /// How many characters of the arguments as indented JSON `preview` does
+    /// not show; 0 when it shows them whole.
+    pub left_out: usize,
     /// Whether this answer may be [`Decision::AllowReadOnly`].
     pub can_mark: bool,
     /// Whether the tool was never accepted as read only, or was and changed.
     pub standing: Standing,
+}
+
+impl ToolApproval {
+    /// An approval as the proxy would ask it for `arguments`, which hold no
+    /// secret: for a host's own tests. The answer may not mark the tool, and
+    /// the tool was never accepted; set the fields that should differ.
+    pub fn new(
+        client: impl Into<String>,
+        connector: impl Into<String>,
+        tool: impl Into<String>,
+        arguments: JsonObject,
+    ) -> Self {
+        // No ceiling here: a host's test may want an approval of any size.
+        let (preview, left_out) = match shown(&arguments, &[], PREVIEW_CHARS, usize::MAX) {
+            Ok(shown) => (shown.preview, shown.left_out),
+            Err(_) => (String::new(), 0),
+        };
+        Self {
+            client: client.into(),
+            connector: connector.into(),
+            tool: tool.into(),
+            preview,
+            arguments,
+            left_out,
+            can_mark: false,
+            standing: Standing::NotAccepted,
+        }
+    }
 }
 
 /// What the person decided about a tool, against the tool as it is now.

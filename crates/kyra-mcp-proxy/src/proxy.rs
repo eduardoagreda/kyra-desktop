@@ -26,7 +26,7 @@ use crate::host::{
 };
 pub use crate::kind::{Kinded, Problem, ProblemKind};
 use crate::local;
-use crate::preview::{preview, Masker, MASK, PREVIEW_CHARS};
+use crate::preview::{Masker, APPROVAL_BYTES, MASK, PREVIEW_CHARS};
 use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
@@ -1750,12 +1750,26 @@ impl Proxy {
             .await
             .map_err(|why| ErrorData::internal_error(format!("{connector}: {why}"), None))?;
         let empty = rmcp::model::JsonObject::new();
+        let arguments = arguments.unwrap_or(&empty);
+        // Too large to show whole: not asked, so not allowed and not marked.
+        let call = crate::preview::shown(arguments, &secrets, PREVIEW_CHARS, APPROVAL_BYTES)
+            .map_err(|bytes| {
+                ErrorData::invalid_request(
+                    format!(
+                        "{name} was not asked: its arguments take {bytes} bytes to show, and an \
+                         approval shows at most {APPROVAL_BYTES}."
+                    ),
+                    None,
+                )
+            })?;
         let markable = can_mark(stored);
         let ask = ToolApproval {
             client: who.name.clone(),
             connector: connector.to_string(),
             tool: stored.name.to_string(),
-            preview: preview(arguments.unwrap_or(&empty), &secrets, PREVIEW_CHARS),
+            preview: call.preview,
+            arguments: call.arguments,
+            left_out: call.left_out,
             can_mark: markable,
             standing: standing(&self.catalog, found, stored, shown),
         };

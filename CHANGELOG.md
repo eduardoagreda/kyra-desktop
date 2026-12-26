@@ -3,6 +3,17 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## Unreleased
+
+### Approvals, in the MCP proxy
+
+- An approval now carries the whole call: all the arguments as fields, beside the short text, which says how many
+  characters it leaves out. A program that shows only the short text can hold back "Allow" until the rest was opened.
+- A secret is masked in all of it, also past the first 600 characters, and a cut never falls inside a mask.
+- Two argument names that mask to the same text are both shown, the second as `•••• (2)`. One of them used to be lost.
+- A call whose arguments take more than 65,536 bytes to show is refused without asking, since nobody could see all of
+  it. Tools that only read are not affected.
+
 ## 0.2.8
 
 ### Addresses and variables, in the MCP proxy
