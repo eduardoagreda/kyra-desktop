@@ -3,6 +3,32 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## Unreleased
+
+### Aprobaciones, en el proxy MCP
+
+- Una aprobación lleva ahora la llamada completa, un campo por cada argumento: su nombre, su valor completo, qué tipo
+  de valor es, su tamaño y si tiene un secreto oculto. Los largos, de más de 600 caracteres, llegan plegados, y una
+  aplicación puede retener "Permitir" hasta que los abras.
+- El texto corto de 600 caracteres ya no existe. Un programa que lo mostraba muestra ahora los campos.
+- Un secreto se oculta en toda la llamada, por más adentro de un valor que esté.
+- Dos nombres de argumento que se ocultan con el mismo texto se muestran ambos, el segundo como `•••• (2)`. Antes se
+  perdía uno.
+- Una llamada cuyos argumentos ocupan más de 65.536 bytes se rechaza sin preguntar, porque nadie podría verla entera.
+  Cada argumento cuenta 96 bytes además de los suyos, así que una llamada con miles de argumentos mínimos también
+  se rechaza.
+  Las herramientas que solo leen no cambian.
+
+### Emparejamiento, en el proxy MCP
+
+- Un emparejamiento que nadie respondió ya no se guarda como rechazo. El programa no sigue preguntando por su cuenta:
+  vuelve a preguntar cuando la aplicación puede hacerlo y se le avisa que busque sus herramientas otra vez. No hace
+  falta reconectarlo. A los programas ya emparejados no se les avisa nada. Un rechazo tuyo se mantiene como antes.
+- Los programas que todavía esperan tu respuesta se conservan, para que la aplicación pueda mostrarlos como pendientes
+  hasta que decidas.
+- Un programa que la aplicación puede identificar pregunta una sola vez a la vez, aunque tenga varias conexiones
+  abiertas.
+
 ## 0.2.8
 
 ### Direcciones y variables, en el proxy MCP

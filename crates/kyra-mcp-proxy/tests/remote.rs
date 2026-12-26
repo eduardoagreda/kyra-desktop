@@ -528,6 +528,12 @@ async fn a_server_whose_sign_in_details_never_come_fails_the_call_within_the_sta
     );
 }
 
+/// The arguments of an approval, as the object its fields make.
+fn values(ask: &ToolApproval) -> serde_json::Value {
+    let fields = ask.fields.iter();
+    serde_json::Value::Object(fields.map(|f| (f.name.clone(), f.value.clone())).collect())
+}
+
 #[tokio::test]
 async fn a_header_value_and_an_oauth_token_in_the_arguments_are_masked_in_the_approval() {
     let remote = FakeRemote::start(Check::Header {
@@ -540,9 +546,11 @@ async fn a_header_value_and_an_oauth_token_in_the_arguments_are_masked_in_the_ap
     let client = connect(&f.proxy).await;
     let args = serde_json::json!({"id": "k-123456", "note": "key k-123456 here"});
     call_with(&client, "api__write", args).await.unwrap();
-    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
-    assert!(!preview.contains("k-123456"), "{preview}");
-    assert!(preview.contains(r#""id": "••••""#), "{preview}");
+    let shown = values(&f.approver.asks.lock().unwrap()[0]);
+    assert_eq!(
+        shown,
+        serde_json::json!({"id": "••••", "note": "key •••• here"})
+    );
 
     let remote = FakeRemote::start(Check::OAuth).await;
     let f = oauth(&remote, None);
@@ -560,9 +568,11 @@ async fn a_header_value_and_an_oauth_token_in_the_arguments_are_masked_in_the_ap
     let client = connect(&f.proxy).await;
     let args = serde_json::json!({"id": access, "header": format!("Bearer {access}")});
     call_with(&client, "notion__write", args).await.unwrap();
-    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
-    assert!(!preview.contains(&access), "{preview}");
-    assert!(preview.contains(r#""id": "••••""#), "{preview}");
+    let shown = values(&f.approver.asks.lock().unwrap()[0]);
+    assert_eq!(
+        shown,
+        serde_json::json!({"id": "••••", "header": "Bearer ••••"})
+    );
 }
 
 #[tokio::test]
@@ -1015,9 +1025,11 @@ async fn a_query_secret_is_masked_in_what_the_person_is_shown() {
         "read": "key s3cret key",
     });
     call_with(&client, "api__write", args).await.unwrap();
-    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
-    assert!(!preview.contains("s3cret"), "{preview}");
-    assert!(preview.contains(r#""id": "••••""#), "{preview}");
+    let shown = values(&f.approver.asks.lock().unwrap()[0]);
+    assert_eq!(
+        shown,
+        serde_json::json!({"id": "••••", "written": "key ••••", "read": "key ••••"})
+    );
 }
 
 #[tokio::test]
@@ -1407,9 +1419,8 @@ async fn a_short_query_value_is_not_masked_on_its_own_in_an_approval_or_an_error
     // `v=2`: the value `2` alone is no secret.
     let args = serde_json::json!({"id": "2 of 2", "whole": QUERY});
     call_with(&client, "api__write", args).await.unwrap();
-    let preview = f.approver.asks.lock().unwrap()[0].preview.clone();
-    assert!(preview.contains(r#""id": "2 of 2""#), "{preview}");
-    assert!(preview.contains(r#""whole": "••••""#), "{preview}");
+    let shown = values(&f.approver.asks.lock().unwrap()[0]);
+    assert_eq!(shown, serde_json::json!({"id": "2 of 2", "whole": "••••"}));
     let said = serde_json::json!({"id": format!("fail:2 of {QUERY} or s3cret key")});
     let error = call_with(&client, "api__echo", said).await.unwrap_err();
     assert_eq!(error, "api: no such thing: 2 of •••• or ••••");

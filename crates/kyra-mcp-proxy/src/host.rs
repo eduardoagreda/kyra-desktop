@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, JsonObject, Tool};
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+use crate::preview::fields;
 
 /// A failure reading or writing a secret. The message never holds the secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,17 +152,90 @@ pub struct ClientIdentity {
     pub proof: Proof,
 }
 
-/// A request to let a client call one tool.
+/// What kind of value a [`Field`] holds, read after masking: a number or a
+/// yes/no that held a secret is [`FieldKind::Text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FieldKind {
+    Text,
+    Number,
+    /// Yes or no.
+    Flag,
+    /// `null`.
+    Nothing,
+    List,
+    /// An object.
+    Group,
+}
+
+/// One argument of a call, its secrets masked.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Field {
+    /// The argument's name. Two that mask to the same text are both kept, the
+    /// second with ` (2)` after it.
+    pub name: String,
+    /// The whole value.
+    pub value: serde_json::Value,
+    pub kind: FieldKind,
+    /// The characters of a text, the items of a list or the entries of an
+    /// object; for a number, a yes/no or nothing, the characters of its JSON
+    /// text.
+    pub size: usize,
+    /// What the field takes to travel: the bytes of the name written as JSON
+    /// and of the value written as compact JSON.
+    pub bytes: usize,
+    /// Whether masking changed the name or anything in the value.
+    pub masked: bool,
+    /// Whether the content is more than [`FOLD_CHARS`](crate::preview::FOLD_CHARS)
+    /// characters: those of a text, or of the compact JSON of anything else.
+    pub folded: bool,
+}
+
+/// A request to let a client call one tool.
+///
+/// It carries the whole call in `fields`. A host does not offer
+/// [`Decision::Allow`] or [`Decision::AllowReadOnly`] while a folded field has
+/// not been opened: the proxy cannot check it, since it cannot know what was
+/// seen.
+///
+/// More fields may come: build one with [`ToolApproval::new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToolApproval {
     pub client: String,
     pub connector: String,
     pub tool: String,
-    pub preview: String,
+    /// One for each argument, in the order the arguments map iterates: by
+    /// name, unless the program turns on serde_json's `preserve_order`, and
+    /// then as the agent wrote them.
+    pub fields: Vec<Field>,
     /// Whether this answer may be [`Decision::AllowReadOnly`].
     pub can_mark: bool,
     /// Whether the tool was never accepted as read only, or was and changed.
     pub standing: Standing,
+}
+
+impl ToolApproval {
+    /// An approval as the proxy would ask it for `arguments`, which hold no
+    /// secret: for a host's own tests. The answer may not mark the tool, and
+    /// the tool was never accepted; set the fields that should differ.
+    pub fn new(
+        client: impl Into<String>,
+        connector: impl Into<String>,
+        tool: impl Into<String>,
+        arguments: JsonObject,
+    ) -> Self {
+        // No ceiling here: a host's test may want an approval of any size.
+        Self {
+            client: client.into(),
+            connector: connector.into(),
+            tool: tool.into(),
+            fields: fields(&arguments, &[]),
+            can_mark: false,
+            standing: Standing::NotAccepted,
+        }
+    }
 }
 
 /// What the person decided about a tool, against the tool as it is now.
@@ -197,6 +272,18 @@ pub enum Decision {
 }
 
 /// Asks the person. Only the host knows how.
+///
+/// [`Decision::Unavailable`] means nobody answered: there was nobody to ask,
+/// or the question expired or was withdrawn. [`Decision::Refuse`] is only the
+/// person's own no. A pairing refused is remembered for the connection; after
+/// one nobody answered, the connection does not ask again by itself: it does on
+/// its first request after the host calls
+/// [`Proxy::someone_can_be_asked`](crate::proxy::Proxy::someone_can_be_asked),
+/// and meanwhile is among
+/// [`Proxy::unanswered_pairings`](crate::proxy::Proxy::unanswered_pairings).
+/// A host that cannot ask right now answers `Unavailable` at once, showing
+/// nothing. A verified program has one pairing question at a time; a host
+/// that queues the questions of unverified ones de-duplicates them itself.
 pub trait Approver: Send + Sync {
     fn tool(&self, ask: ToolApproval) -> BoxFuture<'static, Decision>;
     fn pairing(&self, who: ClientIdentity) -> BoxFuture<'static, Decision>;
