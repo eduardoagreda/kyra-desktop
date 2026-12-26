@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use futures::future::{BoxFuture, FutureExt, WeakShared};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ErrorData, ListToolsResult, PaginatedRequestParams,
     ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
@@ -205,6 +206,9 @@ impl From<SettingsError> for ProxyError {
     }
 }
 
+/// A pairing question its connections share.
+type Question = WeakShared<BoxFuture<'static, Decision>>;
+
 pub struct Proxy {
     host: Host,
     /// What the secret store's errors said, which no client is told.
@@ -244,6 +248,9 @@ pub struct Proxy {
     /// or change was saved, or whose query could not be moved to the secrets
     /// at start, and why.
     leftovers: Mutex<HashMap<String, Kinded<String>>>,
+    /// The pairing questions waiting for an answer, held weakly: one that no
+    /// connection waits on any more is dropped, and the next one asks anew.
+    asking: Mutex<Vec<(Proof, Question)>>,
     /// Programs whose last pairing could not be saved: their proof, the
     /// name they gave, and why.
     pairing_failures: Mutex<Vec<(Proof, String, String)>>,
@@ -362,6 +369,7 @@ impl Proxy {
                     .collect(),
             ),
             pairing_failures: Mutex::new(Vec::new()),
+            asking: Mutex::new(Vec::new()),
             unpairs: AtomicU64::new(0),
             unsaved: AtomicBool::new(unsaved),
             tools_changed: watch::Sender::new(()),
@@ -403,6 +411,13 @@ impl Proxy {
     #[doc(hidden)]
     pub fn list_again_at_most_every(&self, interval: Duration) {
         *self.relist_every.lock().unwrap_or_else(|e| e.into_inner()) = interval;
+    }
+
+    /// The host calls this once it can ask the person again, such as when
+    /// its app connects: every client is told to list its tools again, and
+    /// one whose pairing nobody answered asks for it then.
+    pub fn someone_can_be_asked(&self) {
+        self.tools_changed.send_replace(());
     }
 
     pub fn options(&self) -> &ProxyOptions {
@@ -1845,6 +1860,48 @@ impl Proxy {
         }
     }
 
+    /// Asks to pair `who` and records the answer. A verified program has one
+    /// question at a time, and every connection of it waiting gets that
+    /// answer. An unverified one is asked for each connection.
+    async fn ask_to_pair(self: &Arc<Self>, who: &ClientIdentity) -> Decision {
+        if let Proof::Unverified { .. } = who.proof {
+            return self.put_pairing(who).await;
+        }
+        let question = {
+            let mut asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+            asking.retain(|(_, q)| q.upgrade().is_some_and(|q| q.peek().is_none()));
+            // The whole proof, not `same_program`: an unsigned program whose
+            // file changed must not be let in by the answer for the old file.
+            let waiting = asking
+                .iter()
+                .find(|(proof, _)| *proof == who.proof)
+                .and_then(|(_, q)| q.upgrade());
+            waiting.unwrap_or_else(|| {
+                let (proxy, asker) = (Arc::clone(self), who.clone());
+                let question = async move { proxy.put_pairing(&asker).await };
+                let question = question.boxed().shared();
+                if let Some(weak) = question.downgrade() {
+                    asking.push((who.proof.clone(), weak));
+                }
+                question
+            })
+        };
+        question.await
+    }
+
+    /// Asks the person once. No answer records nothing.
+    async fn put_pairing(&self, who: &ClientIdentity) -> Decision {
+        let decision = self.host.approver.pairing(who.clone()).await;
+        match decision {
+            // A pairing that cannot be saved still lets this connection
+            // through and is shown to the app; the next one asks again.
+            Decision::Allow | Decision::AllowReadOnly => self.pair(who).await,
+            Decision::Refuse => self.refused(who),
+            Decision::Unavailable => {}
+        }
+        decision
+    }
+
     /// The person refused `who`: a pairing of it that could not be saved
     /// is settled.
     fn refused(&self, who: &ClientIdentity) {
@@ -2416,8 +2473,9 @@ impl Drop for Telling {
 impl ProxyClient {
     /// Lets a paired program through. Any other is asked about once per
     /// connection; allowed, it is remembered in the settings, unless it is
-    /// unverified, which only this connection lets through. Refused, or
-    /// with nobody to ask, the error its calls answer.
+    /// unverified, which only this connection lets through. Refused, the
+    /// error its calls answer. With nobody answering, an error too, but
+    /// nothing is remembered: the next request asks again.
     async fn admit(&self) -> Result<(), String> {
         let proxy = &self.proxy;
         if proxy.is_paired(&self.who) {
@@ -2432,18 +2490,10 @@ impl ProxyClient {
             _ => {}
         }
         let (name, app) = (&self.who.name, &proxy.host.app_name);
-        let answer = match proxy.host.approver.pairing(self.who.clone()).await {
-            Decision::Allow | Decision::AllowReadOnly => {
-                // A pairing that cannot be saved still lets this connection
-                // through and is shown to the app; the next one asks again.
-                proxy.pair(&self.who).await;
-                Pairing::Allowed { unpairs }
-            }
-            Decision::Refuse => {
-                proxy.refused(&self.who);
-                Pairing::Refused(format!("{name} is not paired with {app}."))
-            }
-            Decision::Unavailable => Pairing::Refused(format!("Open {app} to pair {name}.")),
+        let answer = match proxy.ask_to_pair(&self.who).await {
+            Decision::Allow | Decision::AllowReadOnly => Pairing::Allowed { unpairs },
+            Decision::Refuse => Pairing::Refused(format!("{name} is not paired with {app}.")),
+            Decision::Unavailable => return Err(format!("Open {app} to pair {name}.")),
         };
         let admitted = match &answer {
             Pairing::Allowed { .. } => Ok(()),

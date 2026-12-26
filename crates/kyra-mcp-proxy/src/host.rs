@@ -244,6 +244,15 @@ pub enum Decision {
 }
 
 /// Asks the person. Only the host knows how.
+///
+/// [`Decision::Unavailable`] means nobody answered: there was nobody to ask,
+/// or the question expired or was withdrawn. [`Decision::Refuse`] is only the
+/// person's own no. A pairing refused is remembered for the connection; one
+/// nobody answered is asked again on its next request. A host that cannot ask
+/// right now answers `Unavailable` at once, showing nothing, and calls
+/// [`Proxy::someone_can_be_asked`](crate::proxy::Proxy::someone_can_be_asked)
+/// once it can. A verified program has one pairing question at a time; a host
+/// that queues the questions of unverified ones de-duplicates them itself.
 pub trait Approver: Send + Sync {
     fn tool(&self, ask: ToolApproval) -> BoxFuture<'static, Decision>;
     fn pairing(&self, who: ClientIdentity) -> BoxFuture<'static, Decision>;
