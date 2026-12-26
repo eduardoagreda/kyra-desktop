@@ -10,15 +10,18 @@ use aho_corasick::AhoCorasick;
 use rmcp::model::{CallToolResult, ErrorData, JsonObject, Tool};
 use serde_json::Value;
 
+use crate::host::{Field, FieldKind};
+
 /// What a secret's value is replaced with.
 pub const MASK: &str = "••••";
 
-/// How many characters of the arguments an approval's short text shows.
-pub const PREVIEW_CHARS: usize = 600;
+/// How many characters an argument's content may have before its
+/// [`Field`] arrives folded.
+pub const FOLD_CHARS: usize = 600;
 
-/// The most bytes the arguments of a call may take, masked and written as the
-/// indented JSON an approval shows, for the person to be asked about it. A
-/// call over it is refused: nobody can allow what cannot be shown whole.
+/// The most bytes the fields of a call may take, all their
+/// [`Field::bytes`] added, for the person to be asked about it. A call over
+/// it is refused: nobody can allow what cannot be shown whole.
 pub const APPROVAL_BYTES: usize = 64 * 1024;
 
 /// The fewest characters of a secret that is masked in a tool's result, and
@@ -113,7 +116,7 @@ fn base64_start(text: &str) -> Option<usize> {
     base64.then(|| text.len() - data.len())
 }
 
-/// Replaces secrets with [`MASK`]: the approval preview, a tool's result and
+/// Replaces secrets with [`MASK`]: an approval's fields, a tool's result and
 /// a server's errors all mask through it. Every secret it is given is masked
 /// wherever it occurs, however short: a short one may mask more than it
 /// needs to, never less. Which short ones it is given is the caller's choice.
@@ -342,77 +345,64 @@ pub(crate) fn masked(text: &str, hits: &[Range<usize>]) -> String {
     out
 }
 
-/// The arguments as pretty JSON, every secret replaced by `"••••"`, cut at
-/// `max` characters with `…`.
+/// The arguments of a call as the fields an approval carries, one for each,
+/// in the order the map iterates, every secret masked.
 ///
-/// A string equal to a secret becomes the mask; a secret inside a longer
-/// string or a key is masked there too, and the finished text is masked once
-/// more so a secret never shows in any form, however short it is.
-pub fn preview(arguments: &JsonObject, secrets: &[String], max: usize) -> String {
-    let (_, text) = masked_whole(&Masker::new(secrets), arguments);
-    cut(&text, max).0
-}
-
-/// What an approval shows of a call's arguments, every secret masked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shown {
-    /// The start of the arguments as indented JSON, cut with `…`.
-    pub preview: String,
-    /// All the arguments.
-    pub arguments: JsonObject,
-    /// How many characters of that text `preview` leaves out.
-    pub left_out: usize,
-}
-
-/// The arguments for an approval: all of them as fields, and the first
-/// `max_chars` characters of their text. Fails with the bytes that text takes
-/// when they are more than `max_bytes`.
-///
-/// Everything is masked before anything is cut or measured, so no secret is
-/// cut in two and what is counted is what a host would show.
-pub fn shown(
-    arguments: &JsonObject,
-    secrets: &[String],
-    max_chars: usize,
-    max_bytes: usize,
-) -> Result<Shown, usize> {
+/// Everything is masked before anything is measured, so what is counted is
+/// what a host would show.
+pub(crate) fn fields(arguments: &JsonObject, secrets: &[String]) -> Vec<Field> {
     let masker = Masker::new(secrets);
-    let (fields, text) = masked_whole(&masker, arguments);
-    if text.len() > max_bytes {
-        return Err(text.len());
+    let mut digits = String::new();
+    // The names given out so far, so two that mask alike both stay.
+    let mut names = serde_json::Map::new();
+    let mut last = HashMap::new();
+    let mut fields = Vec::with_capacity(arguments.len());
+    for (key, value) in arguments {
+        // Masked as an object of one entry, so its name is masked the way
+        // every key inside a value is.
+        let mut one = Value::Object(JsonObject::from_iter([(key.clone(), value.clone())]));
+        masker.mask_value(&mut one, &mut digits);
+        mask_as_written(&masker, &mut one);
+        // Masking leaves an object of one entry an object of one entry.
+        let Value::Object(one) = one else { continue };
+        for (name, hidden) in one {
+            let name = free_key(&names, &mut last, name);
+            names.insert(name.clone(), Value::Null);
+            let masked = name != *key || hidden != *value;
+            fields.push(Field::of(name, hidden, masked));
+        }
     }
-    Ok(finished(&masker, fields, &text, max_chars))
+    fields
 }
 
-/// [`shown`] with no limit in bytes.
-pub(crate) fn shown_whole(arguments: &JsonObject, secrets: &[String], max_chars: usize) -> Shown {
-    let masker = Masker::new(secrets);
-    let (fields, text) = masked_whole(&masker, arguments);
-    finished(&masker, fields, &text, max_chars)
-}
-
-/// The arguments with every secret masked, and their text as indented JSON.
-fn masked_whole(masker: &Masker, arguments: &JsonObject) -> (Value, String) {
-    let mut fields = Value::Object(arguments.clone());
-    masker.mask_value(&mut fields, &mut String::new());
-    let text = masker.text(&serde_json::to_string_pretty(&fields).unwrap_or_default());
-    (fields, text)
-}
-
-/// What is shown of masked `fields` whose text is `text`.
-fn finished(masker: &Masker, mut fields: Value, text: &str, max_chars: usize) -> Shown {
-    // The fields hide what the text hides.
-    mask_as_written(masker, &mut fields);
-    let (preview, left_out) = cut(text, max_chars);
-    let arguments = match fields {
-        Value::Object(fields) => fields,
-        // Masking leaves an object an object.
-        _ => JsonObject::new(),
-    };
-    Shown {
-        preview,
-        arguments,
-        left_out,
+impl Field {
+    /// What a host is told about one masked argument.
+    fn of(name: String, value: Value, masked: bool) -> Self {
+        let written = |v: &Value| serde_json::to_string(v).unwrap_or_default();
+        let text = written(&value);
+        // The characters of the content: what folding is decided by.
+        let characters = match &value {
+            Value::String(s) => s.chars().count(),
+            _ => text.chars().count(),
+        };
+        let (kind, size) = match &value {
+            Value::String(_) => (FieldKind::Text, characters),
+            Value::Number(_) => (FieldKind::Number, characters),
+            Value::Bool(_) => (FieldKind::Flag, characters),
+            Value::Null => (FieldKind::Nothing, characters),
+            Value::Array(items) => (FieldKind::List, items.len()),
+            Value::Object(entries) => (FieldKind::Group, entries.len()),
+        };
+        let bytes = written(&Value::String(name.clone())).len() + text.len();
+        Self {
+            name,
+            value,
+            kind,
+            size,
+            bytes,
+            masked,
+            folded: characters > FOLD_CHARS,
+        }
     }
 }
 
@@ -459,21 +449,6 @@ fn as_written(masker: &Masker, leaf: &Value) -> Option<Value> {
     Some(Value::String(hidden))
 }
 
-/// The first `max` characters of `text` with `…` when there are more, and how
-/// many characters are left out. A cut that would fall inside a mask is made
-/// before it, so a mask shows whole or not at all.
-fn cut(text: &str, max: usize) -> (String, usize) {
-    let Some((mut at, _)) = text.char_indices().nth(max) else {
-        return (text.to_string(), 0);
-    };
-    let dot = MASK.chars().next().unwrap_or('•');
-    if text[at..].starts_with(dot) {
-        at = text[..at].trim_end_matches(dot).len();
-    }
-    let left_out = text[at..].chars().count();
-    (format!("{}…", &text[..at]), left_out)
-}
-
 /// `key`, or `key (2)`, `key (3)` and so on: the first that `taken` does not
 /// hold, so two keys that mask to the same text both stay.
 ///
@@ -506,68 +481,155 @@ mod tests {
         v.as_object().unwrap().clone()
     }
 
+    fn built(args: Value, secrets: &[&str]) -> Vec<Field> {
+        let secrets: Vec<String> = secrets.iter().map(|s| s.to_string()).collect();
+        fields(&object(args), &secrets)
+    }
+
+    /// The masked arguments, as the object the fields make.
+    fn values(args: Value, secrets: &[&str]) -> Value {
+        let fields = built(args, secrets);
+        Value::Object(fields.into_iter().map(|f| (f.name, f.value)).collect())
+    }
+
     #[test]
-    fn the_preview_is_pretty_json() {
-        let args = object(json!({"k": "v"}));
-        assert_eq!(preview(&args, &[], 600), "{\n  \"k\": \"v\"\n}");
+    fn a_field_per_argument_with_its_name_and_whole_value() {
+        let long = "é".repeat(5000);
+        let args = json!({"to": "a", "body": long, "more": {"list": [1, "two", null]}});
+        let got: Vec<(String, Value)> = built(args.clone(), &[])
+            .into_iter()
+            .map(|f| (f.name, f.value))
+            .collect();
+        let sent: Vec<(String, Value)> = object(args).into_iter().collect();
+        assert_eq!(got, sent);
+        assert!(built(json!({}), &[]).is_empty());
+    }
+
+    #[test]
+    fn each_field_says_its_kind_and_size() {
+        let cases = [
+            (json!("ééé"), FieldKind::Text, 3),
+            (json!(-12.5), FieldKind::Number, 5),
+            (json!(true), FieldKind::Flag, 4),
+            (json!(null), FieldKind::Nothing, 4),
+            (json!([1, [2, 3], "four"]), FieldKind::List, 3),
+            (json!({"a": {"b": 1, "c": 2}, "d": 3}), FieldKind::Group, 2),
+        ];
+        for (value, kind, size) in cases {
+            let field = &built(json!({ "k": value.clone() }), &[])[0];
+            assert_eq!((field.kind, field.size), (kind, size), "{value}");
+        }
+    }
+
+    #[test]
+    fn the_kind_and_size_are_of_the_masked_value() {
+        let fields = built(json!({"n": 4242, "t": true}), &["4242", "true"]);
+        for field in fields {
+            assert_eq!(field.value, json!(MASK));
+            assert_eq!(
+                (field.kind, field.size),
+                (FieldKind::Text, 4),
+                "{}",
+                field.name
+            );
+            assert!(field.masked);
+        }
+    }
+
+    #[test]
+    fn bytes_are_the_name_and_the_value_written_as_compact_json() {
+        // `"é\n"` is 6 bytes and `"a\"b"` is 6; `"l"` is 3 and `[1,2]` is 5.
+        let fields = built(json!({"é\n": "a\"b", "l": [1, 2]}), &[]);
+        let got: Vec<(&str, usize)> = fields.iter().map(|f| (f.name.as_str(), f.bytes)).collect();
+        assert_eq!(got, [("l", 8), ("é\n", 12)]);
+        // Measured after masking: `"k"` and `"••••"`, whose dots take 3 bytes.
+        let secret = "s".repeat(200);
+        assert_eq!(built(json!({ "k": secret }), &[&secret])[0].bytes, 3 + 14);
+    }
+
+    #[test]
+    fn a_field_says_masked_only_where_masking_changed_it() {
+        let args = json!({
+            "dots": "•••• written by the agent",
+            "name s3cret": 1,
+            "nested": {"list": ["plain", "Bearer s3cret"]},
+            "plain": {"a": [1, true, null]},
+            "under": {"s3cret": 1},
+        });
+        let got: Vec<(String, bool)> = built(args, &["s3cret"])
+            .into_iter()
+            .map(|f| (f.name, f.masked))
+            .collect();
+        let expected = [
+            ("dots", false),
+            ("name ••••", true),
+            ("nested", true),
+            ("plain", false),
+            ("under", true),
+        ];
+        assert_eq!(got, expected.map(|(n, m)| (n.to_string(), m)));
+    }
+
+    #[test]
+    fn a_field_is_folded_over_600_characters() {
+        // Characters, not bytes: "é" takes two. A list and an object count
+        // their compact JSON: `["…"]` adds 4 and `{"a":"…"}` adds 8.
+        let e = |n: usize| "é".repeat(n);
+        for (at_the_limit, over) in [
+            (json!(e(600)), json!(e(601))),
+            (json!([e(596)]), json!([e(597)])),
+            (json!({"a": e(592)}), json!({"a": e(593)})),
+        ] {
+            assert!(!built(json!({ "k": at_the_limit }), &[])[0].folded);
+            assert!(built(json!({ "k": over }), &[])[0].folded);
+        }
+        // What is counted is what is shown: the masked value.
+        let secret = "s".repeat(700);
+        assert!(!built(json!({ "k": secret }), &[&secret])[0].folded);
     }
 
     #[test]
     fn a_string_equal_to_a_secret_is_masked_wherever_it_is() {
-        let args = object(json!({"a": "s3cret", "b": [{"c": "s3cret"}], "d": "ok"}));
-        let text = preview(&args, &["s3cret".to_string()], 600);
-        assert!(!text.contains("s3cret"), "{text}");
-        assert_eq!(text.matches("\"••••\"").count(), 2, "{text}");
-        assert!(text.contains("\"ok\""));
+        let args = json!({"a": "s3cret", "b": [{"c": "s3cret"}], "d": "ok"});
+        assert_eq!(
+            values(args, &["s3cret"]),
+            json!({"a": MASK, "b": [{"c": MASK}], "d": "ok"})
+        );
     }
 
     #[test]
     fn a_secret_inside_a_string_a_key_or_a_number_is_masked() {
-        let secrets = ["4242".to_string(), "a\"b".to_string()];
-        let args = object(json!({"x": "Bearer 4242", "4242": 1, "n": 4242, "q": "a\"b"}));
-        let text = preview(&args, &secrets, 600);
-        assert!(!text.contains("4242"), "{text}");
-        assert!(!text.contains("a\\\"b"), "{text}");
+        let args = json!({"x": "Bearer 4242", "4242": 1, "n": 4242, "q": "a\"b"});
+        assert_eq!(
+            values(args, &["4242", "a\"b"]),
+            json!({"x": "Bearer ••••", "••••": 1, "n": MASK, "q": MASK})
+        );
     }
 
     #[test]
     fn a_secret_holding_another_is_masked_whole() {
-        let secrets = ["abc".to_string(), "abcdef".to_string()];
-        let text = preview(&object(json!({"k": "abcdef"})), &secrets, 600);
-        assert!(text.contains("\"k\": \"••••\""), "{text}");
+        assert_eq!(
+            values(json!({"k": "abcdef"}), &["abc", "abcdef"]),
+            json!({"k": MASK})
+        );
     }
 
     #[test]
     fn a_very_short_secret_is_masked_wherever_it_occurs() {
-        let secrets = ["ab".to_string()];
-        let args = object(json!({"x": "ab", "y": "abc", "ab": 1}));
-        let text = preview(&args, &secrets, 600);
-        assert!(!text.contains("ab"), "{text}");
-        assert!(text.contains(r#""x": "••••""#), "{text}");
-        assert!(text.contains(r#""y": "••••c""#), "{text}");
-        let text = preview(
-            &object(json!({"n": 12, "m": 3120})),
-            &["12".to_string()],
-            600,
+        assert_eq!(
+            values(json!({"x": "ab", "y": "abc", "ab": 1}), &["ab"]),
+            json!({"x": MASK, "y": "••••c", "••••": 1})
         );
-        assert!(text.contains(r#""n": "••••""#), "{text}");
-        assert!(text.contains(r#""m": "3••••0""#), "{text}");
+        assert_eq!(
+            values(json!({"n": 12, "m": 3120}), &["12"]),
+            json!({"n": MASK, "m": "3••••0"})
+        );
     }
 
     #[test]
     fn an_empty_secret_masks_nothing() {
-        let text = preview(&object(json!({"k": "v"})), &[String::new()], 600);
-        assert!(text.contains("\"v\""), "{text}");
-    }
-
-    #[test]
-    fn a_long_preview_is_cut_at_max_characters() {
-        let args = object(json!({"k": "é".repeat(1000)}));
-        let text = preview(&args, &[], 600);
-        assert_eq!(text.chars().count(), 601);
-        assert!(text.ends_with('…'));
-        let short = preview(&object(json!({"k": "v"})), &[], 14);
-        assert!(!short.ends_with('…'), "{short}");
+        let field = &built(json!({"k": "v"}), &[""])[0];
+        assert_eq!((&field.value, field.masked), (&json!("v"), false));
     }
 
     #[test]
@@ -672,148 +734,26 @@ mod tests {
         }
     }
 
-    /// The whole text of `args` as an approval writes it, nothing masked.
-    fn whole(args: &JsonObject) -> String {
-        serde_json::to_string_pretty(args).unwrap()
-    }
-
     #[test]
-    fn a_long_argument_is_carried_whole_up_to_the_limit() {
-        let long = "é".repeat(5000);
-        let args = object(json!({"body": long, "to": "someone"}));
-        let shown = shown(&args, &[], PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-        assert_eq!(shown.arguments, args);
-        assert_eq!(shown.preview.chars().count(), PREVIEW_CHARS + 1);
-        assert!(shown.preview.ends_with('…'));
-    }
-
-    #[test]
-    fn what_is_left_out_is_counted_exactly() {
-        let args = object(json!({"body": "é".repeat(5000)}));
-        let shown_long = shown(&args, &[], PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-        assert_eq!(
-            shown_long.left_out,
-            whole(&args).chars().count() - PREVIEW_CHARS
-        );
-        let short = object(json!({"k": "v"}));
-        let shown_short = shown(&short, &[], PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-        assert_eq!(shown_short.left_out, 0);
-        assert_eq!(shown_short.preview, whole(&short));
-    }
-
-    #[test]
-    fn a_secret_past_the_old_cut_is_still_masked() {
-        let secrets = ["s3cr3t-value".to_string()];
+    fn a_secret_far_into_a_value_is_masked() {
         let body = format!("{}s3cr3t-value tail", "x".repeat(5000));
-        let args = object(json!({"body": body}));
-        let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-        let body = shown.arguments["body"].as_str().unwrap();
+        let field = &built(json!({ "body": body }), &["s3cr3t-value"])[0];
+        let body = field.value.as_str().unwrap();
         assert!(!body.contains("s3cr3t-value"), "{body}");
         assert!(body.ends_with("x•••• tail"), "{body}");
-        assert!(!shown.preview.contains("s3cr3t"));
+        assert!(field.masked);
     }
 
-    #[test]
-    fn a_secret_across_the_limit_is_never_half_shown() {
-        let secrets = ["s3cr3t-value".to_string()];
-        // `{\n  "k": "` is 10 characters: the mask takes 598 to 601.
-        let args = object(json!({"k": format!("{}s3cr3t-value tail", "x".repeat(588))}));
-        let shown = shown(&args, &secrets, 600, APPROVAL_BYTES).unwrap();
-        assert!(!shown.preview.contains('•'), "{}", shown.preview);
-        assert!(shown.preview.ends_with("x…"), "{}", shown.preview);
-        // What the mask took is counted as left out, whole.
-        let text = whole(&shown.arguments);
-        assert_eq!(shown.left_out, text.chars().count() - 598);
-    }
-
-    #[test]
-    fn two_keys_that_mask_alike_are_both_kept() {
-        let secrets = ["aaa".to_string(), "bbb".to_string()];
-        let args = object(json!({"aaa": 1, "bbb": 2, "c": {"aaa": 3, "bbb": 4, "••••": 5}}));
-        let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-        assert_eq!(
-            Value::Object(shown.arguments),
-            json!({
-                "••••": 1,
-                "•••• (2)": 2,
-                "c": {"••••": 3, "•••• (2)": 4, "•••• (3)": 5},
-            })
-        );
-    }
-
-    #[test]
-    fn arguments_over_the_ceiling_are_not_shown_and_say_their_size() {
-        let args = object(json!({"k": "x".repeat(100)}));
-        let bytes = whole(&args).len();
-        assert_eq!(
-            shown(&args, &[], PREVIEW_CHARS, bytes - 1).unwrap_err(),
-            bytes
-        );
-        assert!(shown(&args, &[], PREVIEW_CHARS, bytes).is_ok());
-    }
-
-    #[test]
-    fn the_ceiling_is_measured_after_masking() {
-        let secret = "s".repeat(200);
-        let args = object(json!({"k": secret}));
-        // Whole it is 213 bytes; masked, `{\n  "k": "••••"\n}` is 25.
-        assert_eq!(shown(&args, &[secret], PREVIEW_CHARS, 24).unwrap_err(), 25);
-    }
-    #[test]
-    fn the_fields_hide_what_the_text_hides() {
-        // A secret that shows only once the arguments are written as JSON:
-        // an escaped newline, and the word a boolean is written with.
-        let secrets = [r"-----KEY\nabcdefgh\n-----".to_string(), "true".to_string()];
-        let args = json!({"k": "-----KEY\nabcdefgh\n-----", "on": true, "n": 7});
-        let Value::Object(args) = args else {
-            unreachable!()
-        };
-        let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-        assert!(!shown.preview.contains("abcdefgh"), "{}", shown.preview);
-        assert_eq!(
-            Value::Object(shown.arguments),
-            json!({"k": MASK, "on": MASK, "n": 7})
-        );
-    }
     #[test]
     fn many_keys_that_mask_alike_are_numbered_in_order() {
         let secrets: Vec<String> = (0..50).map(|n| format!("secret-number-{n:02}")).collect();
         let args: JsonObject = secrets.iter().map(|s| (s.clone(), json!(1))).collect();
-        let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
+        let names: Vec<String> = fields(&args, &secrets)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
         let mut expected = vec![MASK.to_string()];
         expected.extend((2..=50).map(|n| format!("{MASK} ({n})")));
-        let mut keys: Vec<String> = shown.arguments.keys().cloned().collect();
-        keys.sort();
-        expected.sort();
-        assert_eq!(keys, expected);
-    }
-
-    #[test]
-    fn dots_the_agent_wrote_at_the_limit_only_move_the_cut_back() {
-        // Not a mask, but nothing tells them apart: the cut goes before them.
-        let args = object(json!({"a": format!("{}{}", "x".repeat(580), "•".repeat(40))}));
-        let text = whole(&args);
-        let shown = shown(&args, &[], PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-        assert!(shown.preview.ends_with("x…"), "{}", shown.preview);
-        let kept = shown.preview.chars().count() - 1;
-        assert!(kept < PREVIEW_CHARS);
-        assert_eq!(shown.left_out, text.chars().count() - kept);
-    }
-
-    #[test]
-    fn masks_near_the_limit_show_whole_or_not_at_all() {
-        let secrets = ["first-secret".to_string(), "second-secret".to_string()];
-        for pad in 570..600 {
-            // Two masks a space apart, then two that touch and are one mask.
-            let value = format!(
-                "{}first-secret second-secret first-secretsecond-secret tail",
-                "x".repeat(pad)
-            );
-            let args = object(json!({ "a": value }));
-            let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
-            let dots = shown.preview.chars().filter(|c| *c == '•').count();
-            assert_eq!(dots % MASK.chars().count(), 0, "{pad}: {}", shown.preview);
-            assert!(!shown.preview.contains("secret"), "{pad}");
-        }
+        assert_eq!(names, expected);
     }
 }

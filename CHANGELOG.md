@@ -7,12 +7,14 @@ since the version you last opened, once. A change of the last number alone shows
 
 ### Approvals, in the MCP proxy
 
-- An approval now carries the whole call: all the arguments as fields, beside the short text, which says how many
-  characters it leaves out. A program that shows only the short text can hold back "Allow" until the rest was opened.
-- A secret is masked in all of it, also past the first 600 characters, and a cut never falls inside a mask.
+- An approval now carries the whole call, one field for each argument: its name, its whole value, what kind of value
+  it is, its size and whether a secret is hidden in it. Long ones, over 600 characters, arrive folded, and an app can
+  hold back "Allow" until you have opened them.
+- The short text of 600 characters is gone. A program that showed it shows the fields instead.
+- A secret is masked in all of it, however far into a value it is.
 - Two argument names that mask to the same text are both shown, the second as `•••• (2)`. One of them used to be lost.
-- A call whose arguments take more than 65,536 bytes to show is refused without asking, since nobody could see all of
-  it. Tools that only read are not affected.
+- A call whose arguments take more than 65,536 bytes is refused without asking, since nobody could see all of it.
+  Tools that only read are not affected.
 
 ### Pairing, in the MCP proxy
 

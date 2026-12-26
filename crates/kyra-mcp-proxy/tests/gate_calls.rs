@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
+use kyra_mcp_proxy::host::FieldKind;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
 use kyra_mcp_proxy::settings::*;
@@ -252,11 +253,7 @@ async fn a_write_waits_for_the_approver_and_runs_when_allowed() {
     assert_eq!(asks[0].connector, "db");
     assert_eq!(asks[0].tool, "query");
     assert!(asks[0].can_mark);
-    assert!(
-        asks[0].preview.contains(r#""k": "v""#),
-        "{}",
-        asks[0].preview
-    );
+    assert_eq!(values(&asks[0]), serde_json::json!({"k": "v"}));
     // Allow runs it once: the next call asks again.
     f.approver
         .decisions
@@ -338,23 +335,6 @@ async fn unavailable_says_open_the_app() {
         "Open Test to approve this."
     );
     assert_eq!(f.calls(), 0);
-    let _ = client.cancel().await;
-}
-
-#[tokio::test]
-async fn a_secret_in_the_arguments_is_masked_in_the_preview() {
-    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Refuse]));
-    let client = connect(&f.proxy).await;
-    let args = serde_json::json!({
-        "token": SECRET,
-        "nested": {"list": [SECRET, "plain"]},
-        "note": format!("Bearer {SECRET}"),
-    });
-    call_with(&client, "db__query", args).await.unwrap_err();
-    let preview = &f.approver.asks()[0].preview;
-    assert!(!preview.contains(SECRET), "{preview}");
-    assert!(preview.contains(r#""token": "••••""#), "{preview}");
-    assert!(preview.contains("plain"), "{preview}");
     let _ = client.cancel().await;
 }
 
@@ -468,52 +448,34 @@ async fn the_listing_never_waits_for_a_mark_being_saved() {
     assert_eq!(f.saved_marks(), ["query"]);
 }
 
-/// The arguments an approval would show whole, as its text.
-fn whole(args: &serde_json::Value) -> String {
-    serde_json::to_string_pretty(args).unwrap()
+/// The arguments of an approval, as the object its fields make.
+fn values(ask: &ToolApproval) -> serde_json::Value {
+    let fields = ask.fields.iter();
+    serde_json::Value::Object(fields.map(|f| (f.name.clone(), f.value.clone())).collect())
 }
 
 #[tokio::test]
-async fn a_long_argument_reaches_the_approver_whole() {
+async fn a_long_argument_reaches_the_approver_whole_and_folded() {
     let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Allow]));
     let client = connect(&f.proxy).await;
     let args = serde_json::json!({"body": "x".repeat(5000), "to": "someone"});
     call_with(&client, "db__query", args.clone()).await.unwrap();
     let asks = f.approver.asks();
     assert_eq!(asks.len(), 1);
-    assert_eq!(serde_json::Value::Object(asks[0].arguments.clone()), args);
-    assert_eq!(asks[0].preview.chars().count(), 601);
-    assert_eq!(asks[0].left_out, whole(&args).chars().count() - 600);
+    assert_eq!(values(&asks[0]), args);
+    let got: Vec<_> = asks[0]
+        .fields
+        .iter()
+        .map(|f| (f.kind, f.size, f.bytes, f.masked, f.folded))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (FieldKind::Text, 5000, 6 + 5002, false, true),
+            (FieldKind::Text, 7, 4 + 9, false, false),
+        ]
+    );
     assert_eq!(f.calls(), 1);
-    let _ = client.cancel().await;
-}
-
-#[tokio::test]
-async fn the_approval_carries_the_arguments_as_fields_too() {
-    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Refuse]));
-    let client = connect(&f.proxy).await;
-    let args = serde_json::json!({"to": "a", "n": 3, "more": {"list": [1, "two", null]}});
-    call_with(&client, "db__query", args.clone())
-        .await
-        .unwrap_err();
-    let asks = f.approver.asks();
-    assert_eq!(serde_json::Value::Object(asks[0].arguments.clone()), args);
-    assert_eq!(asks[0].preview, whole(&args));
-    assert_eq!(asks[0].left_out, 0);
-    let _ = client.cancel().await;
-}
-
-#[tokio::test]
-async fn a_secret_past_the_old_cut_is_masked_in_the_approval() {
-    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Refuse]));
-    let client = connect(&f.proxy).await;
-    let args = serde_json::json!({"body": format!("{}{SECRET} tail", "x".repeat(5000))});
-    call_with(&client, "db__query", args).await.unwrap_err();
-    let ask = &f.approver.asks()[0];
-    let body = ask.arguments["body"].as_str().unwrap();
-    assert!(!body.contains(SECRET), "{body}");
-    assert!(body.ends_with("x•••• tail"), "{body}");
-    assert!(!ask.preview.contains(SECRET));
     let _ = client.cancel().await;
 }
 
@@ -523,20 +485,35 @@ async fn a_secret_is_masked_in_the_fields() {
     let client = connect(&f.proxy).await;
     let args = serde_json::json!({
         "token": SECRET,
-        "nested": {"x": [format!("Bearer {SECRET}")]},
+        "nested": {"x": [format!("Bearer {SECRET}"), "plain"]},
+        "body": format!("{}{SECRET} tail", "x".repeat(5000)),
         SECRET: "under a key",
     });
     call_with(&client, "db__query", args).await.unwrap_err();
     let ask = &f.approver.asks()[0];
     assert_eq!(
-        serde_json::Value::Object(ask.arguments.clone()),
+        values(ask),
         serde_json::json!({
             "token": "••••",
-            "nested": {"x": ["Bearer ••••"]},
+            "nested": {"x": ["Bearer ••••", "plain"]},
+            "body": format!("{}•••• tail", "x".repeat(5000)),
             "••••": "under a key",
         })
     );
+    assert!(ask.fields.iter().all(|f| f.masked), "{:?}", ask.fields);
     let _ = client.cancel().await;
+}
+
+/// The refusal of a call whose arguments are over the ceiling. It gives no
+/// size of its own: one measured after masking would tell the agent whether
+/// what it sent held a secret.
+const TOO_LARGE: &str = "db__query was not asked: its arguments are too large to show, and an \
+                         approval shows at most 65536 bytes.";
+
+/// Two arguments whose fields take `bytes`: `"a"` or `"b"` and the quotes of
+/// its text add 5 to each.
+fn taking(bytes: usize) -> serde_json::Value {
+    serde_json::json!({"a": "x".repeat(30_000), "b": "x".repeat(bytes - 30_000 - 10)})
 }
 
 #[tokio::test]
@@ -544,14 +521,11 @@ async fn a_call_over_the_ceiling_is_refused_and_marks_nothing() {
     // Nothing scripted: an ask would fail the test.
     let f = fixture(Mode::ReadAndSend, scripted(&[]));
     let client = connect(&f.proxy).await;
-    let args = serde_json::json!({"k": "x".repeat(70_000)});
-    assert!(whole(&args).len() > 65536);
-    // No size of its own: one measured after masking would tell the agent
-    // whether what it sent held a secret.
     assert_eq!(
-        call_with(&client, "db__query", args).await.unwrap_err(),
-        "db__query was not asked: its arguments are too large to show, and an approval shows at \
-         most 65536 bytes."
+        call_with(&client, "db__query", taking(65_537))
+            .await
+            .unwrap_err(),
+        TOO_LARGE
     );
     assert!(f.approver.asks().is_empty());
     assert_eq!(f.calls(), 0);
@@ -563,14 +537,38 @@ async fn a_call_over_the_ceiling_is_refused_and_marks_nothing() {
 async fn a_call_at_the_ceiling_is_asked() {
     let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Refuse]));
     let client = connect(&f.proxy).await;
-    // `{\n  "k": "` and `"\n}` take 13 bytes.
-    let args = serde_json::json!({"k": "x".repeat(65_536 - 13)});
-    assert_eq!(whole(&args).len(), 65_536);
+    let args = taking(65_536);
     call_with(&client, "db__query", args.clone())
         .await
         .unwrap_err();
     let asks = f.approver.asks();
-    assert_eq!(serde_json::Value::Object(asks[0].arguments.clone()), args);
+    assert_eq!(asks.len(), 1);
+    assert_eq!(values(&asks[0]), args);
+    assert_eq!(
+        asks[0].fields.iter().map(|f| f.bytes).sum::<usize>(),
+        65_536
+    );
+    let _ = client.cancel().await;
+}
+
+/// Indented, this list took more than the ceiling; what counts now is its
+/// compact JSON.
+#[tokio::test]
+async fn a_long_list_of_short_numbers_is_asked() {
+    let f = fixture(Mode::ReadAndSend, scripted(&[Decision::Allow]));
+    let client = connect(&f.proxy).await;
+    let args = serde_json::json!({"ids": vec![1; 15_000]});
+    assert!(serde_json::to_string_pretty(&args).unwrap().len() > 65_536);
+    call_with(&client, "db__query", args.clone()).await.unwrap();
+    let asks = f.approver.asks();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(values(&asks[0]), args);
+    let ids = &asks[0].fields[0];
+    assert_eq!(
+        (ids.size, ids.bytes, ids.folded),
+        (15_000, 5 + 30_001, true)
+    );
+    assert_eq!(f.calls(), 1);
     let _ = client.cancel().await;
 }
 
@@ -588,7 +586,8 @@ async fn a_read_over_the_ceiling_still_runs_without_asking() {
 
 #[test]
 fn a_host_can_build_an_approval_for_its_own_tests() {
-    let args = serde_json::json!({"body": "x".repeat(5000)});
+    // Over the ceiling: a host's test may want an approval of any size.
+    let args = serde_json::json!({"body": "x".repeat(70_000), "n": 3});
     let ask = ToolApproval::new("agent", "db", "query", args.as_object().unwrap().clone());
     assert_eq!(
         (
@@ -598,9 +597,19 @@ fn a_host_can_build_an_approval_for_its_own_tests() {
         ),
         ("agent", "db", "query")
     );
-    assert_eq!(serde_json::Value::Object(ask.arguments.clone()), args);
-    assert_eq!(ask.preview.chars().count(), 601);
-    assert_eq!(ask.left_out, whole(&args).chars().count() - 600);
+    assert_eq!(values(&ask), args);
+    let got: Vec<_> = ask
+        .fields
+        .iter()
+        .map(|f| (f.kind, f.size, f.bytes, f.masked, f.folded))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (FieldKind::Text, 70_000, 6 + 70_002, false, true),
+            (FieldKind::Number, 1, 3 + 1, false, false),
+        ]
+    );
     assert!(!ask.can_mark);
     assert_eq!(ask.standing, Standing::NotAccepted);
 }
