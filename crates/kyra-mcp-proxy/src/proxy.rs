@@ -1767,11 +1767,13 @@ impl Proxy {
         let empty = rmcp::model::JsonObject::new();
         let arguments = arguments.unwrap_or(&empty);
         // Too large to show whole: not asked, so not allowed and not marked.
-        let call = shown(arguments, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).map_err(|bytes| {
+        // The agent is not told the size, which is measured after masking
+        // and would tell it whether its arguments held a secret.
+        let call = shown(arguments, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).map_err(|_| {
             ErrorData::invalid_request(
                 format!(
-                    "{name} was not asked: its arguments take {bytes} bytes to show, and an \
-                         approval shows at most {APPROVAL_BYTES}."
+                    "{name} was not asked: its arguments are too large to show, and an \
+                         approval shows at most {APPROVAL_BYTES} bytes."
                 ),
                 None,
             )

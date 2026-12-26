@@ -359,9 +359,10 @@ A call reaches its connector's server only through the gate:
 
    A call whose arguments, masked and written as that pretty JSON, take more
    than `APPROVAL_BYTES` (65,536 bytes) is not asked: the agent is answered
-   "<connector>__<tool> was not asked: its arguments take <n> bytes to show,
-   and an approval shows at most 65536.", nothing is marked and nothing
-   reaches the server. A host that carries approvals in frames with a byte
+   "<connector>__<tool> was not asked: its arguments are too large to show,
+   and an approval shows at most 65536 bytes.", nothing is marked and nothing
+   reaches the server. The answer does not say their size: measured after
+   masking, it would tell the agent whether they held a secret. A host that carries approvals in frames with a byte
    limit sizes them for several such approvals waiting at once, each sent as
    text and as fields. This ceiling is on calls that ask; a tool that reads
    runs whatever its size.

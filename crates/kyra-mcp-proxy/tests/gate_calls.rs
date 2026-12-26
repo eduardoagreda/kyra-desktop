@@ -545,13 +545,13 @@ async fn a_call_over_the_ceiling_is_refused_and_marks_nothing() {
     let f = fixture(Mode::ReadAndSend, scripted(&[]));
     let client = connect(&f.proxy).await;
     let args = serde_json::json!({"k": "x".repeat(70_000)});
-    let bytes = whole(&args).len();
+    assert!(whole(&args).len() > 65536);
+    // No size of its own: one measured after masking would tell the agent
+    // whether what it sent held a secret.
     assert_eq!(
         call_with(&client, "db__query", args).await.unwrap_err(),
-        format!(
-            "db__query was not asked: its arguments take {bytes} bytes to show, and an approval \
-             shows at most 65536."
-        )
+        "db__query was not asked: its arguments are too large to show, and an approval shows at \
+         most 65536 bytes."
     );
     assert!(f.approver.asks().is_empty());
     assert_eq!(f.calls(), 0);
