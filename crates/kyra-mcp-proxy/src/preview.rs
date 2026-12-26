@@ -392,11 +392,55 @@ fn masked_whole(arguments: &JsonObject, secrets: &[String]) -> (JsonObject, Stri
     let mut masked = Value::Object(arguments.clone());
     masker.mask_value(&mut masked, &mut String::new());
     let text = masker.text(&serde_json::to_string_pretty(&masked).unwrap_or_default());
+    // The fields hide what the text hides.
+    mask_as_written(&masker, &mut masked);
     match masked {
         Value::Object(masked) => (masked, text),
         // Masking leaves an object an object.
         _ => (JsonObject::new(), text),
     }
+}
+
+/// Masks in `value` what is a secret only once written as JSON: a string
+/// with a character JSON escapes, or a word such as `true`.
+fn mask_as_written(masker: &Masker, value: &mut Value) {
+    match value {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| mask_as_written(masker, item)),
+        Value::Object(object) => {
+            let mut anew = serde_json::Map::new();
+            for (key, mut value) in std::mem::take(object) {
+                mask_as_written(masker, &mut value);
+                let key = match as_written(masker, &Value::String(key.clone())) {
+                    Some(Value::String(masked)) => masked,
+                    _ => key,
+                };
+                anew.insert(free_key(&anew, key), value);
+            }
+            *object = anew;
+        }
+        leaf => {
+            if let Some(hidden) = as_written(masker, leaf) {
+                *leaf = hidden;
+            }
+        }
+    }
+}
+
+/// `leaf` as a string masked the way its JSON text is, when that text holds
+/// a secret. What is left that is not a JSON string becomes the mask alone.
+fn as_written(masker: &Masker, leaf: &Value) -> Option<Value> {
+    let text = serde_json::to_string(leaf).ok()?;
+    let hits = masker.hits(&text);
+    if hits.is_empty() {
+        return None;
+    }
+    let hidden = match serde_json::from_str(&masked(&text, &hits)) {
+        Ok(Value::String(hidden)) => hidden,
+        _ => MASK.to_string(),
+    };
+    Some(Value::String(hidden))
 }
 
 /// The first `max` characters of `text` with `…` when there are more, and how
@@ -687,5 +731,21 @@ mod tests {
         let args = object(json!({"k": secret}));
         // Whole it is 213 bytes; masked, `{\n  "k": "••••"\n}` is 25.
         assert_eq!(shown(&args, &[secret], PREVIEW_CHARS, 24).unwrap_err(), 25);
+    }
+    #[test]
+    fn the_fields_hide_what_the_text_hides() {
+        // A secret that shows only once the arguments are written as JSON:
+        // an escaped newline, and the word a boolean is written with.
+        let secrets = [r"-----KEY\nabcdefgh\n-----".to_string(), "true".to_string()];
+        let args = json!({"k": "-----KEY\nabcdefgh\n-----", "on": true, "n": 7});
+        let Value::Object(args) = args else {
+            unreachable!()
+        };
+        let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
+        assert!(!shown.preview.contains("abcdefgh"), "{}", shown.preview);
+        assert_eq!(
+            Value::Object(shown.arguments),
+            json!({"k": MASK, "on": MASK, "n": 7})
+        );
     }
 }
