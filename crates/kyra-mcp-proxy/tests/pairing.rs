@@ -651,6 +651,14 @@ async fn connections_of_one_program_share_one_pairing_question() {
     let second = connect(&f.proxy, signed("Editor")).await;
     let a = asking(&first).await;
     let b = asking(&second).await;
+    // The proxy has both requests; the question may not be put yet.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while approver.asked().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the pairing is asked");
     assert_eq!(approver.asked(), [signed("Editor")]);
     held.add_permits(1);
     assert_eq!(answered(a).await, ["db__read"]);

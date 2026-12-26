@@ -10,7 +10,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, JsonObject, 
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::preview::{shown, PREVIEW_CHARS};
+use crate::preview::{shown_whole, PREVIEW_CHARS};
 
 /// A failure reading or writing a secret. The message never holds the secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,10 +193,8 @@ impl ToolApproval {
         arguments: JsonObject,
     ) -> Self {
         // No ceiling here: a host's test may want an approval of any size.
-        let (preview, left_out) = match shown(&arguments, &[], PREVIEW_CHARS, usize::MAX) {
-            Ok(shown) => (shown.preview, shown.left_out),
-            Err(_) => (String::new(), 0),
-        };
+        let shown = shown_whole(&arguments, &[], PREVIEW_CHARS);
+        let (preview, left_out) = (shown.preview, shown.left_out);
         Self {
             client: client.into(),
             connector: connector.into(),

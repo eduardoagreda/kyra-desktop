@@ -32,7 +32,8 @@ Only programs the person allowed use the proxy. A client connects with a
   `call_tool`, waits for `Approver::pairing`, asked once per connection
   until it is answered:
   - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
-    A pairing that cannot be saved lets that connection through and is
+    A pairing that cannot be saved lets that connection through, with any
+    other of the same proof that was waiting for the answer, and is
     among `Proxy::problems` as `(program name, reason)`, kept by the
     program's proof; `Proxy::unsaved_pairings()` gives those programs'
     identities, proof included. The next connection asks again, and a
