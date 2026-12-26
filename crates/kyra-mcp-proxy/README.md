@@ -29,9 +29,11 @@ Only programs the person allowed use the proxy. A client connects with a
   requirement, naming the program as well as its team, so pairing one
   program never pairs another of the same team; the host derives it.
 - Any other program, on its connection's first `list_tools` or
-  `call_tool`, waits for `Approver::pairing`, asked once per connection:
+  `call_tool`, waits for `Approver::pairing`, asked once per connection
+  until it is answered:
   - `Allow` (or `AllowReadOnly`) adds it to `paired` in the signed settings.
-    A pairing that cannot be saved lets that connection through and is
+    A pairing that cannot be saved lets that connection through, with any
+    other of the same proof that was waiting for the answer, and is
     among `Proxy::problems` as `(program name, reason)`, kept by the
     program's proof; `Proxy::unsaved_pairings()` gives those programs'
     identities, proof included. The next connection asks again, and a
@@ -39,7 +41,34 @@ Only programs the person allowed use the proxy. A client connects with a
     the same unsigned program) clears the problem.
   - `Refuse`: the connection lists no tools, and its calls answer
     "<name> is not paired with {app_name}."
-  - `Unavailable`: the same, answering "Open {app_name} to pair <name>."
+  - `Unavailable`, nobody answered (there was nobody to ask, or the question
+    expired or was withdrawn): the connection lists no tools, and its calls
+    answer "Open {app_name} to pair <name>.". Nothing is saved. The
+    connection does not ask again by itself: its later requests get that
+    answer without reaching the host, until the host calls
+    `Proxy::someone_can_be_asked()`; its first request after that asks. A new
+    connection asks on its first request.
+
+`Unavailable` and `Refuse` differ: answer `Refuse` only for the person's own
+no. A closed app answers `Unavailable` at once, showing nothing.
+
+`Proxy::unanswered_pairings()` gives the programs left without an answer:
+those with an open connection waiting, not paired now, each once, in the
+order they were first left. The host shows them as pending for as long as
+they are listed, and calls `Proxy::someone_can_be_asked()` when the person
+opens one or the app can ask again (such as when it connects): the connections
+waiting to be paired are told to list their tools again, and ask then. No
+other client is told, since nothing changed for it.
+There is no event for the list: the host reads it when it answers
+`Unavailable` and when it shows its screen. A connection is listed once that
+answer has reached the proxy, so a read made while answering does not have it
+yet.
+
+A verified program (signed or unsigned) has one pairing question at a time:
+its connections that are waiting share it and its answer. For an unsigned
+program that is one per path and file hash. An unverified one is asked for
+each connection, so a host that queues those questions de-duplicates them by
+program.
 
 An unsigned program (`Proof::Unsigned`) is paired by its path and file
 hash: once the file changes it is asked again, and allowing it replaces the
@@ -322,14 +351,57 @@ A call reaches its connector's server only through the gate:
    it read only is a suggestion and never enough (see What runs without
    asking).
 5. Any other tool waits for `Approver::tool`, which gets the client's name,
-   the connector, the tool, a preview of the arguments, whether the tool can
-   be marked, and its `standing`. For one that changed since it was accepted
-   the host shows the `before` and `after` of `Standing::Changed`, where the
-   person can confirm in one step (`AllowReadOnly`) that it still only reads. The preview is pretty JSON cut at 600 characters, with every
-   value of the connector's secrets (secret variables, a header's value, OAuth
-   tokens, an address's query) shown as `••••` wherever it occurs, however
-   short; one parameter's value of the query is masked on its own only when it
-   has 8 characters or more. The answer:
+   the connector, the tool, the arguments, whether the tool can be marked, and
+   its `standing`. For one that changed since it was accepted the host shows
+   the `before` and `after` of `Standing::Changed`, where the person can
+   confirm in one step (`AllowReadOnly`) that it still only reads.
+
+   The approval carries the whole call in `fields`, one `Field` for each
+   argument. They come in the order the arguments map iterates: by name. A
+   program that turns on serde_json's `preserve_order` feature gets the order
+   the agent wrote. Each `Field` has:
+
+   - `name`: the argument's name, masked.
+   - `value`: the whole value, masked.
+   - `kind`: `Text`, `Number`, `Flag` (yes or no), `Nothing` (`null`), `List`
+     or `Group` (an object), read from the masked value: a number that was
+     masked is a `Text`.
+   - `size`: the characters of a text, the items of a list or the entries of
+     an object; for a number, a yes/no or nothing, the characters of its JSON
+     text.
+   - `bytes`: what the field takes to travel, the bytes of the name written
+     as JSON plus those of the value written as compact JSON.
+   - `masked`: whether masking changed the name or anything in the value.
+   - `folded`: whether the content is more than 600 characters
+     (`FOLD_CHARS`). A text counts its characters; a list or an object those
+     of its compact JSON, with no indentation.
+
+   A host does not offer `Allow` or `AllowReadOnly` while a folded field has
+   not been opened. The proxy cannot check it: it cannot know what was seen.
+
+   In the fields, every value of the connector's secrets (secret variables, a
+   header's value, OAuth tokens, an address's query) is shown as `••••`
+   wherever it occurs, however short; one parameter's value of the query is
+   masked on its own only when it has 8 characters or more. Everything is
+   masked before anything is measured, and two names that mask to the same
+   text are both kept, the second as `•••• (2)`.
+
+   A call whose fields add up to more than `APPROVAL_BYTES` (65,536 bytes) is
+   not asked. Each field counts its `bytes` and `FIELD_BYTES` (96) more, for
+   the kind, sizes and marks that travel with it, so a call of very many tiny
+   arguments is over it too. Such a call is refused: the agent is answered
+   "<connector>__<tool> was not asked: its arguments are too large to show,
+   and an approval shows at most 65536 bytes.", nothing is marked and nothing
+   reaches the server. The answer does not say their size: measured after
+   masking, it would tell the agent whether they held a secret. A host that
+   carries approvals in frames with a byte limit sizes them for several such
+   approvals waiting at once. This ceiling is on calls that ask; a tool that
+   reads runs whatever its size.
+
+   `ToolApproval` and `Field` may gain fields: a host's tests build an
+   approval with `ToolApproval::new(client, connector, tool, arguments)`, not
+   by naming every field. It makes the fields as the proxy would for arguments
+   that hold no secret, with no ceiling. The answer:
    - `Allow` runs this call only.
    - `AllowReadOnly` accepts the tool as it was shown as read only in the
      signed settings, then runs it; later calls do not ask until it changes. A
@@ -564,7 +636,7 @@ receives the browser's callback.
 ## Credentials
 
 Credentials live only behind `Secrets`. The proxy never puts them in a file,
-an argument list, an error message or an approval preview, and writes no log
+an argument list, an error message or an approval, and writes no log
 of its own.
 
 Its dependency rmcp does log, and what it logs can hold them. **A host that

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use futures::future::{BoxFuture, FutureExt, WeakShared};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ErrorData, ListToolsResult, PaginatedRequestParams,
     ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
@@ -26,7 +27,7 @@ use crate::host::{
 };
 pub use crate::kind::{Kinded, Problem, ProblemKind};
 use crate::local;
-use crate::preview::{preview, Masker, MASK, PREVIEW_CHARS};
+use crate::preview::{fields, Masker, APPROVAL_BYTES, FIELD_BYTES, MASK};
 use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
@@ -205,6 +206,9 @@ impl From<SettingsError> for ProxyError {
     }
 }
 
+/// A pairing question its connections share.
+type Question = WeakShared<BoxFuture<'static, Decision>>;
+
 pub struct Proxy {
     host: Host,
     /// What the secret store's errors said, which no client is told.
@@ -244,11 +248,20 @@ pub struct Proxy {
     /// or change was saved, or whose query could not be moved to the secrets
     /// at start, and why.
     leftovers: Mutex<HashMap<String, Kinded<String>>>,
+    /// The pairing questions waiting for an answer, held weakly: one that no
+    /// connection waits on any more is dropped, and the next one asks anew.
+    asking: Mutex<Vec<(Proof, Question)>>,
     /// Programs whose last pairing could not be saved: their proof, the
     /// name they gave, and why.
     pairing_failures: Mutex<Vec<(Proof, String, String)>>,
     /// Counts unpairings, so a connection allowed before one asks again.
     unpairs: AtomicU64,
+    /// Counts the host's notices that the person can be asked, so a
+    /// connection nobody answered asks again only after a new one.
+    notices: AtomicU64,
+    /// The connections whose pairing nobody answered, in the order they were
+    /// left, each with a weak hold of its token: one that ended is dead.
+    unanswered: Mutex<Vec<(ClientIdentity, Weak<Again>)>>,
     /// A baseline is in use that the file does not hold yet: no list takes
     /// the place of the one it came from until it is saved.
     unsaved: AtomicBool,
@@ -362,7 +375,10 @@ impl Proxy {
                     .collect(),
             ),
             pairing_failures: Mutex::new(Vec::new()),
+            asking: Mutex::new(Vec::new()),
             unpairs: AtomicU64::new(0),
+            notices: AtomicU64::new(0),
+            unanswered: Mutex::new(Vec::new()),
             unsaved: AtomicBool::new(unsaved),
             tools_changed: watch::Sender::new(()),
             relist_every: Mutex::new(RELIST_EVERY),
@@ -405,6 +421,22 @@ impl Proxy {
         *self.relist_every.lock().unwrap_or_else(|e| e.into_inner()) = interval;
     }
 
+    /// The host calls this once it can ask the person again, such as when
+    /// its app connects or the person opens a pending program: each connection
+    /// whose pairing nobody answered is told to list its tools again, and
+    /// asks for it on its next request. No other client is told.
+    pub fn someone_can_be_asked(&self) {
+        // Counted first, so a client told of it already finds it counted.
+        self.notices.fetch_add(1, Ordering::SeqCst);
+        // Only those that wait are told: nothing changed for the others.
+        let unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, token) in unanswered.iter() {
+            if let Some(again) = token.upgrade() {
+                again.send_replace(());
+            }
+        }
+    }
+
     pub fn options(&self) -> &ProxyOptions {
         &self.options
     }
@@ -414,6 +446,7 @@ impl Proxy {
             proxy: Arc::clone(self),
             who,
             pairing: tokio::sync::Mutex::new(None),
+            token: Arc::new(watch::channel(()).0),
             changes: self.tools_changed.subscribe(),
             telling: Mutex::new(None),
         }
@@ -1738,7 +1771,7 @@ impl Proxy {
         name: &str,
         found: &Connector,
         stored: &Tool,
-        shown: &str,
+        listed: &str,
         arguments: Option<&rmcp::model::JsonObject>,
     ) -> Result<bool, ErrorData> {
         // Taken before asking: what is answered for a connector that was
@@ -1750,19 +1783,35 @@ impl Proxy {
             .await
             .map_err(|why| ErrorData::internal_error(format!("{connector}: {why}"), None))?;
         let empty = rmcp::model::JsonObject::new();
+        let arguments = arguments.unwrap_or(&empty);
+        // Too large to show whole: not asked, so not allowed and not marked.
+        // The agent is not told the size, which is measured after masking
+        // and would tell it whether its arguments held a secret.
+        let fields = fields(arguments, &secrets);
+        // Each field counts what travels beside its name and value too.
+        let taken: usize = fields.iter().map(|f| f.bytes + FIELD_BYTES).sum();
+        if taken > APPROVAL_BYTES {
+            return Err(ErrorData::invalid_request(
+                format!(
+                    "{name} was not asked: its arguments are too large to show, and an \
+                     approval shows at most {APPROVAL_BYTES} bytes."
+                ),
+                None,
+            ));
+        }
         let markable = can_mark(stored);
         let ask = ToolApproval {
             client: who.name.clone(),
             connector: connector.to_string(),
             tool: stored.name.to_string(),
-            preview: preview(arguments.unwrap_or(&empty), &secrets, PREVIEW_CHARS),
+            fields,
             can_mark: markable,
-            standing: standing(&self.catalog, found, stored, shown),
+            standing: standing(&self.catalog, found, stored, listed),
         };
         match self.host.approver.tool(ask).await {
             Decision::Allow => Ok(false),
             Decision::AllowReadOnly if markable && !life.over() => {
-                Ok(self.mark_allowed(connector, stored, shown).await)
+                Ok(self.mark_allowed(connector, stored, listed).await)
             }
             Decision::AllowReadOnly => Ok(false),
             Decision::Refuse => Err(ErrorData::invalid_request(
@@ -1791,6 +1840,45 @@ impl Proxy {
                 proof: proof.clone(),
             })
             .collect()
+    }
+
+    /// Programs with an open connection whose pairing nobody answered, as
+    /// they connected, each once, in the order they were first left: what the
+    /// host shows as pending. A program paired since is not among them.
+    pub fn unanswered_pairings(&self) -> Vec<ClientIdentity> {
+        let waiting: Vec<ClientIdentity> = {
+            let mut unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+            unanswered.retain(|(_, token)| token.strong_count() > 0);
+            unanswered.iter().map(|(who, _)| who.clone()).collect()
+        };
+        let mut listed = Vec::new();
+        for who in waiting {
+            if !self.is_paired(&who) && !listed.contains(&who) {
+                listed.push(who);
+            }
+        }
+        listed
+    }
+
+    /// Lists the connection holding `token` as left without an answer, where
+    /// it already was if it is there.
+    fn left_unanswered(&self, who: &ClientIdentity, token: &Arc<Again>) {
+        let token = Arc::downgrade(token);
+        let mut unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+        // Those that ended are dropped here too, for a host that never reads.
+        unanswered.retain(|(_, other)| other.strong_count() > 0);
+        if !unanswered.iter().any(|(_, other)| other.ptr_eq(&token)) {
+            unanswered.push((who.clone(), token));
+        }
+    }
+
+    /// The person answered the connection holding `token`: it waits no more.
+    fn answered(&self, token: &Arc<Again>) {
+        let token = Arc::downgrade(token);
+        self.unanswered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(_, other)| !other.ptr_eq(&token));
     }
 
     /// The host itself, or a program paired by the same proof: a program
@@ -1829,6 +1917,48 @@ impl Proxy {
             let why = format!("the pairing of {} could not be saved: {why}", who.name);
             failures.push((who.proof.clone(), who.name.clone(), why));
         }
+    }
+
+    /// Asks to pair `who` and records the answer. A verified program has one
+    /// question at a time, and every connection of it waiting gets that
+    /// answer. An unverified one is asked for each connection.
+    async fn ask_to_pair(self: &Arc<Self>, who: &ClientIdentity) -> Decision {
+        if let Proof::Unverified { .. } = who.proof {
+            return self.put_pairing(who).await;
+        }
+        let question = {
+            let mut asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+            asking.retain(|(_, q)| q.upgrade().is_some_and(|q| q.peek().is_none()));
+            // The whole proof, not `same_program`: an unsigned program whose
+            // file changed must not be let in by the answer for the old file.
+            let waiting = asking
+                .iter()
+                .find(|(proof, _)| *proof == who.proof)
+                .and_then(|(_, q)| q.upgrade());
+            waiting.unwrap_or_else(|| {
+                let (proxy, asker) = (Arc::clone(self), who.clone());
+                let question = async move { proxy.put_pairing(&asker).await };
+                let question = question.boxed().shared();
+                if let Some(weak) = question.downgrade() {
+                    asking.push((who.proof.clone(), weak));
+                }
+                question
+            })
+        };
+        question.await
+    }
+
+    /// Asks the person once. No answer records nothing.
+    async fn put_pairing(&self, who: &ClientIdentity) -> Decision {
+        let decision = self.host.approver.pairing(who.clone()).await;
+        match decision {
+            // A pairing that cannot be saved still lets this connection
+            // through and is shown to the app; the next one asks again.
+            Decision::Allow | Decision::AllowReadOnly => self.pair(who).await,
+            Decision::Refuse => self.refused(who),
+            Decision::Unavailable => {}
+        }
+        decision
     }
 
     /// The person refused `who`: a pairing of it that could not be saved
@@ -2376,6 +2506,8 @@ enum Pairing {
     Allowed { unpairs: u64 },
     /// Not allowed: the error its calls answer.
     Refused(String),
+    /// Nobody answered, before the host's notice numbered here.
+    Unanswered { notices: u64 },
 }
 
 /// One connected program's view of the proxy.
@@ -2384,11 +2516,16 @@ pub struct ProxyClient {
     who: ClientIdentity,
     /// Held while the person is asked, so a connection asks once.
     pairing: tokio::sync::Mutex<Option<Pairing>>,
+    /// Lives as long as the connection: what lists it as unanswered.
+    token: Arc<Again>,
     /// The changes of the tools since this connection was made.
     changes: watch::Receiver<()>,
     /// Tells the client of those changes while the connection is open.
     telling: Mutex<Option<Telling>>,
 }
+
+/// Tells one connection to list its tools again, and nobody else.
+type Again = watch::Sender<()>;
 
 /// A task that ends with its connection.
 struct Telling(tokio::task::JoinHandle<()>);
@@ -2402,38 +2539,50 @@ impl Drop for Telling {
 impl ProxyClient {
     /// Lets a paired program through. Any other is asked about once per
     /// connection; allowed, it is remembered in the settings, unless it is
-    /// unverified, which only this connection lets through. Refused, or
-    /// with nobody to ask, the error its calls answer.
+    /// unverified, which only this connection lets through. Refused, the
+    /// error its calls answer. With nobody answering, an error too, and the
+    /// connection is listed as waiting: it asks again only after
+    /// [`Proxy::someone_can_be_asked`], and nothing is saved.
     async fn admit(&self) -> Result<(), String> {
         let proxy = &self.proxy;
         if proxy.is_paired(&self.who) {
             return Ok(());
         }
         let mut pairing = self.pairing.lock().await;
+        // Both read before asking: what happens while the question waits
+        // counts as after it.
         let unpairs = proxy.unpairs.load(Ordering::SeqCst);
+        let notices = proxy.notices.load(Ordering::SeqCst);
+        let (name, app) = (&self.who.name, &proxy.host.app_name);
+        let unanswered = || format!("Open {app} to pair {name}.");
         match &*pairing {
             _ if proxy.is_paired(&self.who) => return Ok(()),
             Some(Pairing::Refused(why)) => return Err(why.clone()),
             Some(Pairing::Allowed { unpairs: then }) if *then == unpairs => return Ok(()),
+            Some(Pairing::Unanswered { notices: then }) if *then == notices => {
+                return Err(unanswered())
+            }
             _ => {}
         }
-        let (name, app) = (&self.who.name, &proxy.host.app_name);
-        let answer = match proxy.host.approver.pairing(self.who.clone()).await {
+        let (answer, admitted) = match proxy.ask_to_pair(&self.who).await {
             Decision::Allow | Decision::AllowReadOnly => {
-                // A pairing that cannot be saved still lets this connection
-                // through and is shown to the app; the next one asks again.
-                proxy.pair(&self.who).await;
-                Pairing::Allowed { unpairs }
+                proxy.answered(&self.token);
+                (Pairing::Allowed { unpairs }, Ok(()))
             }
             Decision::Refuse => {
-                proxy.refused(&self.who);
-                Pairing::Refused(format!("{name} is not paired with {app}."))
+                proxy.answered(&self.token);
+                let why = format!("{name} is not paired with {app}.");
+                (Pairing::Refused(why.clone()), Err(why))
             }
-            Decision::Unavailable => Pairing::Refused(format!("Open {app} to pair {name}.")),
-        };
-        let admitted = match &answer {
-            Pairing::Allowed { .. } => Ok(()),
-            Pairing::Refused(why) => Err(why.clone()),
+            Decision::Unavailable => {
+                proxy.left_unanswered(&self.who, &self.token);
+                // A notice that came while the question waited found this
+                // connection not listed yet: it is told now, not left out.
+                if proxy.notices.load(Ordering::SeqCst) != notices {
+                    self.token.send_replace(());
+                }
+                (Pairing::Unanswered { notices }, Err(unanswered()))
+            }
         };
         *pairing = Some(answer);
         admitted
@@ -2454,9 +2603,14 @@ impl ServerHandler for ProxyClient {
     /// session that stays open lists them again.
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
         let mut changes = self.changes.clone();
+        let mut again = self.token.subscribe();
         let task = tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
-                if context.peer.notify_tool_list_changed().await.is_err() {
+            loop {
+                let open = tokio::select! {
+                    changed = changes.changed() => changed.is_ok(),
+                    asked = again.changed() => asked.is_ok(),
+                };
+                if !open || context.peer.notify_tool_list_changed().await.is_err() {
                     return;
                 }
             }
@@ -2474,14 +2628,15 @@ impl ServerHandler for ProxyClient {
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
         let mut changes = self.changes.clone();
+        let mut again = self.token.subscribe();
         loop {
-            tokio::select! {
+            let open = tokio::select! {
                 () = context.cancelled() => return Ok(()),
-                changed = changes.changed() => {
-                    if changed.is_err() || context.sink().notify_tool_list_changed().await.is_err() {
-                        return Ok(());
-                    }
-                }
+                changed = changes.changed() => changed.is_ok(),
+                asked = again.changed() => asked.is_ok(),
+            };
+            if !open || context.sink().notify_tool_list_changed().await.is_err() {
+                return Ok(());
             }
         }
     }
@@ -3124,5 +3279,82 @@ mod tests {
         assert!(!list.exists());
         let token = secrets.get(&secret_key("new", "TOKEN")).unwrap();
         assert_eq!(token.as_deref(), Some("earlier"));
+    }
+    /// Answers each pairing with the next scripted decision, once let through.
+    struct Held {
+        asked: AtomicU64,
+        answers: Mutex<Vec<Decision>>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl Approver for Held {
+        fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+            panic!("no tool is called")
+        }
+        fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let answer = self.answers.lock().unwrap().remove(0);
+            let gate = Arc::clone(&self.gate);
+            Box::pin(async move {
+                gate.acquire().await.unwrap().forget();
+                answer
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shared_pairing_question_gives_its_answer_once_and_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = Arc::new(Held {
+            asked: AtomicU64::new(0),
+            answers: Mutex::new(vec![
+                Decision::Unavailable,
+                Decision::Refuse,
+                Decision::Allow,
+                Decision::Allow,
+            ]),
+            gate: Arc::new(tokio::sync::Semaphore::new(0)),
+        });
+        let host = Host {
+            secrets: Arc::new(MemorySecrets::new()),
+            approver: held.clone(),
+            browser: Arc::new(|_| Ok(())),
+            dir: dir.path().to_path_buf(),
+            extra: None,
+            name_limit: 48,
+            app_name: "Test".into(),
+        };
+        let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+        let who = ClientIdentity {
+            name: "Editor".into(),
+            proof: Proof::Signed {
+                requirement: "identifier \"editor\"".into(),
+            },
+        };
+        let asked = || held.asked.load(Ordering::SeqCst);
+        // Nobody answers, then the person refuses: both waiters get each.
+        for _ in 0..2 {
+            let before = asked();
+            let mut a = Box::pin(proxy.ask_to_pair(&who));
+            let mut b = Box::pin(proxy.ask_to_pair(&who));
+            assert!(futures::poll!(&mut a).is_pending());
+            assert!(futures::poll!(&mut b).is_pending());
+            assert_eq!(asked(), before + 1);
+            held.gate.add_permits(1);
+            let (a, b) = (a.await, b.await);
+            assert!(matches!(a, Decision::Unavailable | Decision::Refuse));
+            assert_eq!(a, b);
+            assert_eq!(asked(), before + 1);
+            assert!(!proxy.is_paired(&who));
+        }
+        // Every waiter gone: the question goes with them, and the next asks.
+        let mut gone = Box::pin(proxy.ask_to_pair(&who));
+        assert!(futures::poll!(&mut gone).is_pending());
+        drop(gone);
+        assert_eq!(asked(), 3);
+        held.gate.add_permits(1);
+        assert!(matches!(proxy.ask_to_pair(&who).await, Decision::Allow));
+        assert_eq!(asked(), 4);
+        assert!(proxy.is_paired(&who));
     }
 }

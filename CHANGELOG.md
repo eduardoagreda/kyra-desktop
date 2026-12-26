@@ -3,6 +3,28 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## Unreleased
+
+### Approvals, in the MCP proxy
+
+- An approval now carries the whole call, one field for each argument: its name, its whole value, what kind of value
+  it is, its size and whether a secret is hidden in it. Long ones, over 600 characters, arrive folded, and an app can
+  hold back "Allow" until you have opened them.
+- The short text of 600 characters is gone. A program that showed it shows the fields instead.
+- A secret is masked in all of it, however far into a value it is.
+- Two argument names that mask to the same text are both shown, the second as `•••• (2)`. One of them used to be lost.
+- A call whose arguments take more than 65,536 bytes is refused without asking, since nobody could see all of it.
+  Each argument counts 96 bytes besides its own, so a call of thousands of tiny arguments is refused as well.
+  Tools that only read are not affected.
+
+### Pairing, in the MCP proxy
+
+- A pairing nobody answered is no longer kept as a refusal. The program does not keep asking on its own: it asks again
+  once the app can ask, when it is told to look for its tools again. No need to reconnect it. Programs already paired
+  are not told anything. A refusal of yours is kept as before.
+- The programs still waiting for your answer are kept, so the app can show them as pending until you decide.
+- A program the app can identify asks once at a time, however many connections it has open.
+
 ## 0.2.8
 
 ### Addresses and variables, in the MCP proxy
