@@ -369,8 +369,12 @@ pub(crate) fn fields(arguments: &JsonObject, secrets: &[String]) -> Vec<Field> {
         let mut one = Value::Object(JsonObject::from_iter([(key.clone(), value.clone())]));
         masker.mask_value(&mut one, &mut digits);
         mask_as_written(&masker, &mut one);
-        // Masking leaves an object of one entry an object of one entry.
-        let Value::Object(one) = one else { continue };
+        // Masking leaves an object an object. Were that ever to change, the
+        // call fails here: an argument must never go missing from what the
+        // person is shown.
+        let Value::Object(one) = one else {
+            unreachable!("masking an object left something else")
+        };
         for (name, hidden) in one {
             let name = free_key(&names, &mut last, name);
             names.insert(name.clone(), Value::Null);
@@ -761,5 +765,33 @@ mod tests {
         let mut expected = vec![MASK.to_string()];
         expected.extend((2..=50).map(|n| format!("{MASK} ({n})")));
         assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn keys_that_mask_alike_inside_a_value_are_numbered_too() {
+        let secrets = ["secret-number-01", "secret-number-02"];
+        let args = json!({"headers": {
+            "secret-number-01": 1,
+            "secret-number-02": 2,
+            MASK: 3,
+            "plain": 4,
+        }});
+        let one = format!("{MASK} (2)");
+        let two = format!("{MASK} (3)");
+        // The key the agent wrote as the mask itself is kept as one more.
+        let inside = &values(args, &secrets)["headers"];
+        let mut kept: Vec<(String, Value)> = inside
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        kept.sort_by_key(|(_, v)| v.as_i64());
+        let names: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(kept.len(), 4);
+        assert_eq!(names[3], "plain");
+        let mut masks = names[..3].to_vec();
+        masks.sort();
+        assert_eq!(masks, [MASK, one.as_str(), two.as_str()]);
     }
 }

@@ -258,7 +258,7 @@ pub struct Proxy {
     unpairs: AtomicU64,
     /// Counts the host's notices that the person can be asked, so a
     /// connection nobody answered asks again only after a new one.
-    asks: AtomicU64,
+    notices: AtomicU64,
     /// The connections whose pairing nobody answered, in the order they were
     /// left, each with a weak hold of its token: one that ended is dead.
     unanswered: Mutex<Vec<(ClientIdentity, Weak<Again>)>>,
@@ -377,7 +377,7 @@ impl Proxy {
             pairing_failures: Mutex::new(Vec::new()),
             asking: Mutex::new(Vec::new()),
             unpairs: AtomicU64::new(0),
-            asks: AtomicU64::new(0),
+            notices: AtomicU64::new(0),
             unanswered: Mutex::new(Vec::new()),
             unsaved: AtomicBool::new(unsaved),
             tools_changed: watch::Sender::new(()),
@@ -427,7 +427,7 @@ impl Proxy {
     /// asks for it on its next request. No other client is told.
     pub fn someone_can_be_asked(&self) {
         // Counted first, so a client told of it already finds it counted.
-        self.asks.fetch_add(1, Ordering::SeqCst);
+        self.notices.fetch_add(1, Ordering::SeqCst);
         // Only those that wait are told: nothing changed for the others.
         let unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
         for (_, token) in unanswered.iter() {
@@ -2507,7 +2507,7 @@ enum Pairing {
     /// Not allowed: the error its calls answer.
     Refused(String),
     /// Nobody answered, before the host's notice numbered here.
-    Unanswered { asks: u64 },
+    Unanswered { notices: u64 },
 }
 
 /// One connected program's view of the proxy.
@@ -2552,14 +2552,16 @@ impl ProxyClient {
         // Both read before asking: what happens while the question waits
         // counts as after it.
         let unpairs = proxy.unpairs.load(Ordering::SeqCst);
-        let asks = proxy.asks.load(Ordering::SeqCst);
+        let notices = proxy.notices.load(Ordering::SeqCst);
         let (name, app) = (&self.who.name, &proxy.host.app_name);
         let unanswered = || format!("Open {app} to pair {name}.");
         match &*pairing {
             _ if proxy.is_paired(&self.who) => return Ok(()),
             Some(Pairing::Refused(why)) => return Err(why.clone()),
             Some(Pairing::Allowed { unpairs: then }) if *then == unpairs => return Ok(()),
-            Some(Pairing::Unanswered { asks: then }) if *then == asks => return Err(unanswered()),
+            Some(Pairing::Unanswered { notices: then }) if *then == notices => {
+                return Err(unanswered())
+            }
             _ => {}
         }
         let (answer, admitted) = match proxy.ask_to_pair(&self.who).await {
@@ -2576,10 +2578,10 @@ impl ProxyClient {
                 proxy.left_unanswered(&self.who, &self.token);
                 // A notice that came while the question waited found this
                 // connection not listed yet: it is told now, not left out.
-                if proxy.asks.load(Ordering::SeqCst) != asks {
+                if proxy.notices.load(Ordering::SeqCst) != notices {
                     self.token.send_replace(());
                 }
-                (Pairing::Unanswered { asks }, Err(unanswered()))
+                (Pairing::Unanswered { notices }, Err(unanswered()))
             }
         };
         *pairing = Some(answer);
