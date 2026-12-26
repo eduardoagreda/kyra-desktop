@@ -728,6 +728,32 @@ async fn a_paired_client_is_not_told_when_someone_can_be_asked() {
     assert_eq!(approver.asked().len(), 2);
 }
 
+/// The notice may come while the question still waits: it is not lost.
+#[tokio::test]
+async fn a_notice_during_a_question_nobody_then_answers_still_tells_the_client() {
+    let (approver, held) = Scripted::holding(&[Decision::Unavailable, Decision::Allow]);
+    let f = fixture(approver.clone());
+    let (client, mut heard) = connect_listening(&f.proxy, signed("Editor")).await;
+    let peer = client.peer().clone();
+    let listing = tokio::spawn(async move { peer.list_all_tools().await.unwrap() });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while approver.asked().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the pairing is asked");
+    assert!(f.proxy.unanswered_pairings().is_empty());
+    f.proxy.someone_can_be_asked();
+    held.add_permits(1);
+    assert!(listing.await.unwrap().is_empty());
+    assert_eq!(f.proxy.unanswered_pairings(), [signed("Editor")]);
+    told(&mut heard).await;
+    held.add_permits(1);
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 1);
+    assert_eq!(approver.asked().len(), 2);
+}
+
 #[tokio::test]
 async fn a_client_told_to_list_again_gets_its_tools_after_allow() {
     let approver = Scripted::answering(&[Decision::Unavailable, Decision::Allow]);

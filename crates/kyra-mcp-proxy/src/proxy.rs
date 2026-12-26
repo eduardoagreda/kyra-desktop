@@ -2572,6 +2572,11 @@ impl ProxyClient {
             }
             Decision::Unavailable => {
                 proxy.left_unanswered(&self.who, &self.token);
+                // A notice that came while the question waited found this
+                // connection not listed yet: it is told now, not left out.
+                if proxy.asks.load(Ordering::SeqCst) != asks {
+                    self.token.send_replace(());
+                }
                 (Pairing::Unanswered { asks }, Err(unanswered()))
             }
         };
