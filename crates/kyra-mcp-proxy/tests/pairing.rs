@@ -721,10 +721,11 @@ async fn a_paired_client_is_not_told_when_someone_can_be_asked() {
     assert!(editor.list_all_tools().await.unwrap().is_empty());
     f.proxy.someone_can_be_asked();
     told(&mut editor_heard).await;
-    // Nothing changed for a program that waits for no answer. Its request
-    // is answered after anything sent before it, so a notice would be here.
+    // Nothing changed for a program that waits for no answer: no notice
+    // comes, however long the task that would send it takes.
     assert_eq!(paired.list_all_tools().await.unwrap().len(), 1);
-    assert!(paired_heard.try_recv().is_err());
+    let quiet = tokio::time::timeout(Duration::from_millis(300), paired_heard.recv()).await;
+    assert!(quiet.is_err(), "a paired client was told");
     assert_eq!(approver.asked().len(), 2);
 }
 

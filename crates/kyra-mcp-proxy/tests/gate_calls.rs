@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use kyra_mcp_proxy::catalog::Catalog;
 use kyra_mcp_proxy::gate::Mode;
-use kyra_mcp_proxy::host::FieldKind;
 use kyra_mcp_proxy::host::*;
 use kyra_mcp_proxy::preview::FIELD_BYTES;
 use kyra_mcp_proxy::proxy::{Proxy, ProxyOptions};
