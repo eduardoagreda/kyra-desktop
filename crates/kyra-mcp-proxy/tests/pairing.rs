@@ -712,6 +712,23 @@ async fn clients_are_told_to_list_again_when_someone_can_be_asked() {
 }
 
 #[tokio::test]
+async fn a_paired_client_is_not_told_when_someone_can_be_asked() {
+    let approver = Scripted::answering(&[Decision::Allow, Decision::Unavailable]);
+    let f = fixture(approver.clone());
+    let (paired, mut paired_heard) = connect_listening(&f.proxy, signed("Paired")).await;
+    assert_eq!(paired.list_all_tools().await.unwrap().len(), 1);
+    let (editor, mut editor_heard) = connect_listening(&f.proxy, signed("Editor")).await;
+    assert!(editor.list_all_tools().await.unwrap().is_empty());
+    f.proxy.someone_can_be_asked();
+    told(&mut editor_heard).await;
+    // Nothing changed for a program that waits for no answer. Its request
+    // is answered after anything sent before it, so a notice would be here.
+    assert_eq!(paired.list_all_tools().await.unwrap().len(), 1);
+    assert!(paired_heard.try_recv().is_err());
+    assert_eq!(approver.asked().len(), 2);
+}
+
+#[tokio::test]
 async fn a_client_told_to_list_again_gets_its_tools_after_allow() {
     let approver = Scripted::answering(&[Decision::Unavailable, Decision::Allow]);
     let f = fixture(approver.clone());

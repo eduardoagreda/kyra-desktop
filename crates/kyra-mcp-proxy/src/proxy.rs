@@ -261,7 +261,7 @@ pub struct Proxy {
     asks: AtomicU64,
     /// The connections whose pairing nobody answered, in the order they were
     /// left, each with a weak hold of its token: one that ended is dead.
-    unanswered: Mutex<Vec<(ClientIdentity, Weak<()>)>>,
+    unanswered: Mutex<Vec<(ClientIdentity, Weak<Again>)>>,
     /// A baseline is in use that the file does not hold yet: no list takes
     /// the place of the one it came from until it is saved.
     unsaved: AtomicBool,
@@ -422,13 +422,19 @@ impl Proxy {
     }
 
     /// The host calls this once it can ask the person again, such as when
-    /// its app connects or the person opens a pending program: every client
-    /// is told to list its tools again, and one whose pairing nobody answered
-    /// asks for it on its next request.
+    /// its app connects or the person opens a pending program: each connection
+    /// whose pairing nobody answered is told to list its tools again, and
+    /// asks for it on its next request. No other client is told.
     pub fn someone_can_be_asked(&self) {
         // Counted first, so a client told of it already finds it counted.
         self.asks.fetch_add(1, Ordering::SeqCst);
-        self.tools_changed.send_replace(());
+        // Only those that wait are told: nothing changed for the others.
+        let unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, token) in unanswered.iter() {
+            if let Some(again) = token.upgrade() {
+                again.send_replace(());
+            }
+        }
     }
 
     pub fn options(&self) -> &ProxyOptions {
@@ -440,7 +446,7 @@ impl Proxy {
             proxy: Arc::clone(self),
             who,
             pairing: tokio::sync::Mutex::new(None),
-            token: Arc::new(()),
+            token: Arc::new(watch::channel(()).0),
             changes: self.tools_changed.subscribe(),
             telling: Mutex::new(None),
         }
@@ -1854,7 +1860,7 @@ impl Proxy {
 
     /// Lists the connection holding `token` as left without an answer, where
     /// it already was if it is there.
-    fn left_unanswered(&self, who: &ClientIdentity, token: &Arc<()>) {
+    fn left_unanswered(&self, who: &ClientIdentity, token: &Arc<Again>) {
         let token = Arc::downgrade(token);
         let mut unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
         // Those that ended are dropped here too, for a host that never reads.
@@ -1865,7 +1871,7 @@ impl Proxy {
     }
 
     /// The person answered the connection holding `token`: it waits no more.
-    fn answered(&self, token: &Arc<()>) {
+    fn answered(&self, token: &Arc<Again>) {
         let token = Arc::downgrade(token);
         self.unanswered
             .lock()
@@ -2509,12 +2515,15 @@ pub struct ProxyClient {
     /// Held while the person is asked, so a connection asks once.
     pairing: tokio::sync::Mutex<Option<Pairing>>,
     /// Lives as long as the connection: what lists it as unanswered.
-    token: Arc<()>,
+    token: Arc<Again>,
     /// The changes of the tools since this connection was made.
     changes: watch::Receiver<()>,
     /// Tells the client of those changes while the connection is open.
     telling: Mutex<Option<Telling>>,
 }
+
+/// Tells one connection to list its tools again, and nobody else.
+type Again = watch::Sender<()>;
 
 /// A task that ends with its connection.
 struct Telling(tokio::task::JoinHandle<()>);
@@ -2585,9 +2594,14 @@ impl ServerHandler for ProxyClient {
     /// session that stays open lists them again.
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
         let mut changes = self.changes.clone();
+        let mut again = self.token.subscribe();
         let task = tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
-                if context.peer.notify_tool_list_changed().await.is_err() {
+            loop {
+                let open = tokio::select! {
+                    changed = changes.changed() => changed.is_ok(),
+                    asked = again.changed() => asked.is_ok(),
+                };
+                if !open || context.peer.notify_tool_list_changed().await.is_err() {
                     return;
                 }
             }
@@ -2605,14 +2619,15 @@ impl ServerHandler for ProxyClient {
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
         let mut changes = self.changes.clone();
+        let mut again = self.token.subscribe();
         loop {
-            tokio::select! {
+            let open = tokio::select! {
                 () = context.cancelled() => return Ok(()),
-                changed = changes.changed() => {
-                    if changed.is_err() || context.sink().notify_tool_list_changed().await.is_err() {
-                        return Ok(());
-                    }
-                }
+                changed = changes.changed() => changed.is_ok(),
+                asked = again.changed() => asked.is_ok(),
+            };
+            if !open || context.sink().notify_tool_list_changed().await.is_err() {
+                return Ok(());
             }
         }
     }
