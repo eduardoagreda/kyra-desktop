@@ -27,7 +27,7 @@ use crate::host::{
 };
 pub use crate::kind::{Kinded, Problem, ProblemKind};
 use crate::local;
-use crate::preview::{Masker, APPROVAL_BYTES, MASK, PREVIEW_CHARS};
+use crate::preview::{shown, Masker, APPROVAL_BYTES, MASK, PREVIEW_CHARS};
 use crate::remote;
 use crate::settings::{
     self, Connector, EnvValue, Kind, Loaded, RemoteAuth, Settings, SettingsError,
@@ -1753,7 +1753,7 @@ impl Proxy {
         name: &str,
         found: &Connector,
         stored: &Tool,
-        shown: &str,
+        listed: &str,
         arguments: Option<&rmcp::model::JsonObject>,
     ) -> Result<bool, ErrorData> {
         // Taken before asking: what is answered for a connector that was
@@ -1767,16 +1767,15 @@ impl Proxy {
         let empty = rmcp::model::JsonObject::new();
         let arguments = arguments.unwrap_or(&empty);
         // Too large to show whole: not asked, so not allowed and not marked.
-        let call = crate::preview::shown(arguments, &secrets, PREVIEW_CHARS, APPROVAL_BYTES)
-            .map_err(|bytes| {
-                ErrorData::invalid_request(
-                    format!(
-                        "{name} was not asked: its arguments take {bytes} bytes to show, and an \
+        let call = shown(arguments, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).map_err(|bytes| {
+            ErrorData::invalid_request(
+                format!(
+                    "{name} was not asked: its arguments take {bytes} bytes to show, and an \
                          approval shows at most {APPROVAL_BYTES}."
-                    ),
-                    None,
-                )
-            })?;
+                ),
+                None,
+            )
+        })?;
         let markable = can_mark(stored);
         let ask = ToolApproval {
             client: who.name.clone(),
@@ -1786,12 +1785,12 @@ impl Proxy {
             arguments: call.arguments,
             left_out: call.left_out,
             can_mark: markable,
-            standing: standing(&self.catalog, found, stored, shown),
+            standing: standing(&self.catalog, found, stored, listed),
         };
         match self.host.approver.tool(ask).await {
             Decision::Allow => Ok(false),
             Decision::AllowReadOnly if markable && !life.over() => {
-                Ok(self.mark_allowed(connector, stored, shown).await)
+                Ok(self.mark_allowed(connector, stored, listed).await)
             }
             Decision::AllowReadOnly => Ok(false),
             Decision::Refuse => Err(ErrorData::invalid_request(
@@ -3188,5 +3187,82 @@ mod tests {
         assert!(!list.exists());
         let token = secrets.get(&secret_key("new", "TOKEN")).unwrap();
         assert_eq!(token.as_deref(), Some("earlier"));
+    }
+    /// Answers each pairing with the next scripted decision, once let through.
+    struct Held {
+        asked: AtomicU64,
+        answers: Mutex<Vec<Decision>>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl Approver for Held {
+        fn tool(&self, _: ToolApproval) -> BoxFuture<'static, Decision> {
+            panic!("no tool is called")
+        }
+        fn pairing(&self, _: ClientIdentity) -> BoxFuture<'static, Decision> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let answer = self.answers.lock().unwrap().remove(0);
+            let gate = Arc::clone(&self.gate);
+            Box::pin(async move {
+                gate.acquire().await.unwrap().forget();
+                answer
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shared_pairing_question_gives_its_answer_once_and_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = Arc::new(Held {
+            asked: AtomicU64::new(0),
+            answers: Mutex::new(vec![
+                Decision::Unavailable,
+                Decision::Refuse,
+                Decision::Allow,
+                Decision::Allow,
+            ]),
+            gate: Arc::new(tokio::sync::Semaphore::new(0)),
+        });
+        let host = Host {
+            secrets: Arc::new(MemorySecrets::new()),
+            approver: held.clone(),
+            browser: Arc::new(|_| Ok(())),
+            dir: dir.path().to_path_buf(),
+            extra: None,
+            name_limit: 48,
+            app_name: "Test".into(),
+        };
+        let (proxy, _) = Proxy::start(host, ProxyOptions::default()).unwrap();
+        let who = ClientIdentity {
+            name: "Editor".into(),
+            proof: Proof::Signed {
+                requirement: "identifier \"editor\"".into(),
+            },
+        };
+        let asked = || held.asked.load(Ordering::SeqCst);
+        // Nobody answers, then the person refuses: both waiters get each.
+        for _ in 0..2 {
+            let before = asked();
+            let mut a = Box::pin(proxy.ask_to_pair(&who));
+            let mut b = Box::pin(proxy.ask_to_pair(&who));
+            assert!(futures::poll!(&mut a).is_pending());
+            assert!(futures::poll!(&mut b).is_pending());
+            assert_eq!(asked(), before + 1);
+            held.gate.add_permits(1);
+            let (a, b) = (a.await, b.await);
+            assert!(matches!(a, Decision::Unavailable | Decision::Refuse));
+            assert_eq!(a, b);
+            assert_eq!(asked(), before + 1);
+            assert!(!proxy.is_paired(&who));
+        }
+        // Every waiter gone: the question goes with them, and the next asks.
+        let mut gone = Box::pin(proxy.ask_to_pair(&who));
+        assert!(futures::poll!(&mut gone).is_pending());
+        drop(gone);
+        assert_eq!(asked(), 3);
+        held.gate.add_permits(1);
+        assert!(matches!(proxy.ask_to_pair(&who).await, Decision::Allow));
+        assert_eq!(asked(), 4);
+        assert!(proxy.is_paired(&who));
     }
 }

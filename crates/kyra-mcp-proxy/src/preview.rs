@@ -1,6 +1,7 @@
 //! Masking secrets: in what an approval shows of a call's arguments, and in
 //! what a tool answers.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -301,9 +302,10 @@ impl Masker {
             // An object is made anew only when a key of it changes.
             Value::Object(object) if object.keys().any(|k| !self.hits(k).is_empty()) => {
                 let mut anew = serde_json::Map::new();
+                let mut last = HashMap::new();
                 for (key, mut value) in std::mem::take(object) {
                     self.mask_value(&mut value, digits);
-                    anew.insert(free_key(&anew, self.text(&key)), value);
+                    anew.insert(free_key(&anew, &mut last, self.text(&key)), value);
                 }
                 *object = anew;
                 true
@@ -347,7 +349,7 @@ pub(crate) fn masked(text: &str, hits: &[Range<usize>]) -> String {
 /// string or a key is masked there too, and the finished text is masked once
 /// more so a secret never shows in any form, however short it is.
 pub fn preview(arguments: &JsonObject, secrets: &[String], max: usize) -> String {
-    let (_, text) = masked_whole(arguments, secrets);
+    let (_, text) = masked_whole(&Masker::new(secrets), arguments);
     cut(&text, max).0
 }
 
@@ -374,30 +376,43 @@ pub fn shown(
     max_chars: usize,
     max_bytes: usize,
 ) -> Result<Shown, usize> {
-    let (arguments, text) = masked_whole(arguments, secrets);
+    let masker = Masker::new(secrets);
+    let (fields, text) = masked_whole(&masker, arguments);
     if text.len() > max_bytes {
         return Err(text.len());
     }
-    let (preview, left_out) = cut(&text, max_chars);
-    Ok(Shown {
-        preview,
-        arguments,
-        left_out,
-    })
+    Ok(finished(&masker, fields, &text, max_chars))
+}
+
+/// [`shown`] with no limit in bytes.
+pub(crate) fn shown_whole(arguments: &JsonObject, secrets: &[String], max_chars: usize) -> Shown {
+    let masker = Masker::new(secrets);
+    let (fields, text) = masked_whole(&masker, arguments);
+    finished(&masker, fields, &text, max_chars)
 }
 
 /// The arguments with every secret masked, and their text as indented JSON.
-fn masked_whole(arguments: &JsonObject, secrets: &[String]) -> (JsonObject, String) {
-    let masker = Masker::new(secrets);
-    let mut masked = Value::Object(arguments.clone());
-    masker.mask_value(&mut masked, &mut String::new());
-    let text = masker.text(&serde_json::to_string_pretty(&masked).unwrap_or_default());
+fn masked_whole(masker: &Masker, arguments: &JsonObject) -> (Value, String) {
+    let mut fields = Value::Object(arguments.clone());
+    masker.mask_value(&mut fields, &mut String::new());
+    let text = masker.text(&serde_json::to_string_pretty(&fields).unwrap_or_default());
+    (fields, text)
+}
+
+/// What is shown of masked `fields` whose text is `text`.
+fn finished(masker: &Masker, mut fields: Value, text: &str, max_chars: usize) -> Shown {
     // The fields hide what the text hides.
-    mask_as_written(&masker, &mut masked);
-    match masked {
-        Value::Object(masked) => (masked, text),
+    mask_as_written(masker, &mut fields);
+    let (preview, left_out) = cut(text, max_chars);
+    let arguments = match fields {
+        Value::Object(fields) => fields,
         // Masking leaves an object an object.
-        _ => (JsonObject::new(), text),
+        _ => JsonObject::new(),
+    };
+    Shown {
+        preview,
+        arguments,
+        left_out,
     }
 }
 
@@ -410,13 +425,14 @@ fn mask_as_written(masker: &Masker, value: &mut Value) {
             .for_each(|item| mask_as_written(masker, item)),
         Value::Object(object) => {
             let mut anew = serde_json::Map::new();
+            let mut last = HashMap::new();
             for (key, mut value) in std::mem::take(object) {
                 mask_as_written(masker, &mut value);
                 let key = match as_written(masker, &Value::String(key.clone())) {
                     Some(Value::String(masked)) => masked,
                     _ => key,
                 };
-                anew.insert(free_key(&anew, key), value);
+                anew.insert(free_key(&anew, &mut last, key), value);
             }
             *object = anew;
         }
@@ -460,14 +476,25 @@ fn cut(text: &str, max: usize) -> (String, usize) {
 
 /// `key`, or `key (2)`, `key (3)` and so on: the first that `taken` does not
 /// hold, so two keys that mask to the same text both stay.
-fn free_key(taken: &serde_json::Map<String, Value>, key: String) -> String {
+///
+/// `last` remembers the last number given to each key, so many keys that
+/// mask alike are not each counted from 2.
+fn free_key(
+    taken: &serde_json::Map<String, Value>,
+    last: &mut HashMap<String, usize>,
+    key: String,
+) -> String {
     if !taken.contains_key(&key) {
         return key;
     }
-    (2..)
-        .map(|n| format!("{key} ({n})"))
-        .find(|numbered| !taken.contains_key(numbered))
-        .unwrap_or(key)
+    let n = last.entry(key.clone()).or_insert(1);
+    loop {
+        *n += 1;
+        let numbered = format!("{key} ({n})");
+        if !taken.contains_key(&numbered) {
+            return numbered;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -747,5 +774,46 @@ mod tests {
             Value::Object(shown.arguments),
             json!({"k": MASK, "on": MASK, "n": 7})
         );
+    }
+    #[test]
+    fn many_keys_that_mask_alike_are_numbered_in_order() {
+        let secrets: Vec<String> = (0..50).map(|n| format!("secret-number-{n:02}")).collect();
+        let args: JsonObject = secrets.iter().map(|s| (s.clone(), json!(1))).collect();
+        let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
+        let mut expected = vec![MASK.to_string()];
+        expected.extend((2..=50).map(|n| format!("{MASK} ({n})")));
+        let mut keys: Vec<String> = shown.arguments.keys().cloned().collect();
+        keys.sort();
+        expected.sort();
+        assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn dots_the_agent_wrote_at_the_limit_only_move_the_cut_back() {
+        // Not a mask, but nothing tells them apart: the cut goes before them.
+        let args = object(json!({"a": format!("{}{}", "x".repeat(580), "•".repeat(40))}));
+        let text = whole(&args);
+        let shown = shown(&args, &[], PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
+        assert!(shown.preview.ends_with("x…"), "{}", shown.preview);
+        let kept = shown.preview.chars().count() - 1;
+        assert!(kept < PREVIEW_CHARS);
+        assert_eq!(shown.left_out, text.chars().count() - kept);
+    }
+
+    #[test]
+    fn masks_near_the_limit_show_whole_or_not_at_all() {
+        let secrets = ["first-secret".to_string(), "second-secret".to_string()];
+        for pad in 570..600 {
+            // Two masks a space apart, then two that touch and are one mask.
+            let value = format!(
+                "{}first-secret second-secret first-secretsecond-secret tail",
+                "x".repeat(pad)
+            );
+            let args = object(json!({ "a": value }));
+            let shown = shown(&args, &secrets, PREVIEW_CHARS, APPROVAL_BYTES).unwrap();
+            let dots = shown.preview.chars().filter(|c| *c == '•').count();
+            assert_eq!(dots % MASK.chars().count(), 0, "{pad}: {}", shown.preview);
+            assert!(!shown.preview.contains("secret"), "{pad}");
+        }
     }
 }
