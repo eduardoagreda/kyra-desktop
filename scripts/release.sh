@@ -2,7 +2,8 @@
 # Publishes the version the files say, with its section of CHANGELOG.md: its tag and its release on GitHub.
 #   scripts/release.sh                 publishes it when this push changed it; CI runs it on each push to main, with
 #                                      the commit pushed in GITHUB_SHA and the one main was at before in BEFORE
-#   scripts/release.sh --assets <dir>  the same, and attaches to the release every file in <dir>
+#   scripts/release.sh --assets <dir>  the same, and attaches to the release every file in <dir>; when the release of
+#                                      this commit is there already, as after a failed upload, it uploads them again
 #   scripts/release.sh --changed       exits 0 when this push changed the version, 1 when it did not and 2 when it
 #                                      cannot tell; it reads BEFORE
 #   scripts/release.sh --notes         prints the text it would publish, and fails when the version has none
@@ -71,22 +72,30 @@ if [ "$was" = "$version" ]; then
   exit 0
 fi
 
+# Uploads the files of --assets to the release, over any of the same name.
+upload() {
+  if ! gh release upload "$tag" "$assets"/* --clobber; then
+    echo "release: $tag is published without its files: run this job again" >&2
+    exit 1
+  fi
+}
+
 # Asked as a list, so that GitHub not answering is a failure and never "not published yet".
 released="$(gh release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')"
-if grep -qxF -- "$tag" <<<"$released"; then
+published=
+! grep -qxF -- "$tag" <<<"$released" || published=yes
+# GitHub publishes a tag it already has wherever it is, whatever commit it is given.
+tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
+if [ -n "$published" ]; then
+  # Only the release of this same commit takes its files: another one holds another build.
+  [ -z "$assets" ] || [ "$tagged" != "$GITHUB_SHA" ] || upload
   echo "release: $tag is published already"
   exit 0
 fi
-# GitHub publishes a tag it already has wherever it is, whatever commit it is given.
-tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
 if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
   echo "release: the tag $tag is already on another commit, $tagged" >&2
   exit 1
 fi
 notes | gh release create "$tag" --target "$GITHUB_SHA" --title "Kyra $version" --notes-file -
-if [ -n "$assets" ] && ! gh release upload "$tag" "$assets"/*; then
-  # A release that is there is left alone when the job runs again, so it has to go first.
-  echo "release: $tag is published without its files: delete that release, keep the tag, and run this job again" >&2
-  exit 1
-fi
+[ -z "$assets" ] || upload
 echo "release: $tag published"

@@ -89,8 +89,17 @@ public key, set the new secrets and tell people to build from source once.
 ## When the upload fails
 
 `release.sh` fails and names the tag when the release was created and its files were not uploaded.
-Running the job again does not add them, because a published version is left alone. Delete that
-release on GitHub, keep its tag, and run the job again.
+Run the failed job again: it uploads the files to the release that is there, replacing any that
+arrived. There is nothing to delete. It does so only when the tag of the release is on the commit
+of that run.
+
+## Not confirmed yet
+
+Check both in the first real key and release:
+
+- that `tauri signer generate -w <path>` writes the public key to `<path>.pub`;
+- how the content of the `.sig` file (and of the `.pub` file) is encoded: minisign's text as it
+  is, or that text in base64. Whatever verifies a package has to decode it.
 
 ## Read back of a real release
 
