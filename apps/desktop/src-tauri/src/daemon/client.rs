@@ -163,8 +163,14 @@ impl DaemonClient {
 
     /// Ends the running service, and with it every terminal, then starts this client's own.
     pub fn restart(&self) -> Result<()> {
+        // The service this call was asked to end, read before waiting for the gate.
+        let asked = self.serving_pid();
         // Held throughout: a request that cannot connect meanwhile waits here and starts nothing.
         let _gate = relock(&self.respawn);
+        if self.serving_pid() != asked {
+            // It is gone already: ending its successor would take that one's terminals.
+            return Ok(());
+        }
         let pid = self
             .serving_pid()
             .filter(|&pid| pid > 1)

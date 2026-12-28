@@ -58,7 +58,10 @@ extern "C" fn note_term(_: libc::c_int) {
 #[test]
 #[ignore = "helper process: a service that does not end at once on SIGTERM"]
 fn helper_stand_in_service() {
-    let home = PathBuf::from(std::env::var("KYRA_TEST_HOME").expect("KYRA_TEST_HOME"));
+    // Run by hand with `--ignored`, there is no home to serve.
+    let Some(home) = std::env::var_os("KYRA_TEST_HOME").map(PathBuf::from) else {
+        return;
+    };
     let ignore = std::env::var(ON_TERM).expect("mode") == "ignore";
     let handler = if ignore {
         libc::SIG_IGN
@@ -215,10 +218,6 @@ fn a_request_arriving_mid_restart_starts_no_second_service() {
 
     restarting.join().expect("thread").expect("restart");
     cleanup.pids.retain(|&pid| pid != old);
-    // Whoever answers is one this test caused to start, even when the client counts it as not its own.
-    cleanup
-        .pids
-        .extend(client.serving_pid().map(|pid| pid as u32));
     assert_eq!(reply.expect("list"), Message::Sessions(vec![]));
     assert!(!alive(old));
     assert_eq!(starts(&log), 1);
@@ -247,4 +246,54 @@ fn restart_signals_nothing_when_another_service_took_its_place() {
     assert_eq!(starts(&log), 1);
     assert_eq!(reported.load(Ordering::SeqCst), 1);
     assert_eq!(client.serving_pid(), i32::try_from(second).ok());
+}
+
+#[test]
+fn two_restarts_racing_start_exactly_one_new_service() {
+    let mut cleanup = Cleanup::new();
+    let old = stand_in(&mut cleanup, "linger");
+    let (bin, log) = recording_bin(cleanup.home.parent().expect("parent"));
+    let client = DaemonClient::connect_or_spawn(&cleanup.home, &bin).expect("connect");
+    let (client, reported) = counting(client);
+    let client = Arc::new(client);
+    let restart = || {
+        let client = Arc::clone(&client);
+        thread::spawn(move || client.restart())
+    };
+
+    let first = restart();
+    let socket = cleanup.home.join("sessiond.sock");
+    wait_for("the old service to stop accepting", || {
+        UnixStream::connect(&socket).is_err()
+    });
+    // Asked while the first one is still under way.
+    let second = restart();
+
+    first.join().expect("thread").expect("first");
+    second.join().expect("thread").expect("second");
+    cleanup.pids.retain(|&pid| pid != old);
+    assert_eq!(starts(&log), 1);
+    assert_eq!(reported.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cleanup_ends_a_service_nobody_listed() {
+    let cleanup = Cleanup::new();
+    let pid = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin())
+        .expect("spawn")
+        .spawned_pid()
+        .expect("started by us");
+
+    drop(cleanup);
+
+    let start = std::time::Instant::now();
+    while alive(pid) && start.elapsed() < Duration::from_secs(5) {
+        sleep(Duration::from_millis(20));
+    }
+    let left = alive(pid);
+    if left {
+        // SAFETY: SIGKILL to the service this test started.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    assert!(!left, "the service outlived the test's cleanup");
 }

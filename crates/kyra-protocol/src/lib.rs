@@ -491,6 +491,21 @@ mod tests {
         );
     }
 
+    /// A service and an app of different builds meet on these bytes.
+    #[test]
+    fn the_version_messages_keep_their_wire_bytes() {
+        let request = r#""Version""#;
+        assert_eq!(serde_json::to_string(&Request::Version).unwrap(), request);
+        assert_eq!(
+            serde_json::from_str::<Request>(request).unwrap(),
+            Request::Version
+        );
+        let reply = r#"{"Version":{"service":1}}"#;
+        let version = Message::Version { service: 1 };
+        assert_eq!(serde_json::to_string(&version).unwrap(), reply);
+        assert_eq!(serde_json::from_str::<Message>(reply).unwrap(), version);
+    }
+
     #[test]
     fn an_empty_stream_is_eof() {
         assert!(matches!(

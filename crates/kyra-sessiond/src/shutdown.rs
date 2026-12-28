@@ -3,6 +3,7 @@
 use std::io::{self, Read};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
 
@@ -15,6 +16,7 @@ extern "C" fn wake(_: libc::c_int) {
 }
 
 /// Runs `last` on a thread of its own when SIGTERM arrives, then lets the signal end the process.
+/// The signal ends it too when `last` panics, and a second one does while `last` is stuck.
 ///
 /// A handler rather than a blocked mask: programs started from here get the default back.
 pub fn on_sigterm(last: impl FnOnce() + Send + 'static) -> io::Result<()> {
@@ -24,7 +26,8 @@ pub fn on_sigterm(last: impl FnOnce() + Send + 'static) -> io::Result<()> {
         .name("kyra-term".into())
         .spawn(move || {
             if woken.read_exact(&mut [0]).is_ok() {
-                last();
+                // A panic is already reported by the hook; the process still has to end.
+                let _ = catch_unwind(AssertUnwindSafe(last));
             }
             // SAFETY: plain syscalls: the default action comes back and the signal is raised again.
             unsafe {
@@ -36,7 +39,8 @@ pub fn on_sigterm(last: impl FnOnce() + Send + 'static) -> io::Result<()> {
     let installed = unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = wake as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        action.sa_flags = libc::SA_RESTART;
+        // The default action is back after the first delivery, so a second signal cannot be held.
+        action.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND;
         libc::sigemptyset(&mut action.sa_mask);
         libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut())
     };
