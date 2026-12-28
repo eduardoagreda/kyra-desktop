@@ -59,10 +59,12 @@ agents work, an update must not cost the person what those agents learned.
   package was 7.2 MB. `codesign` ships with macOS. Measured on 2026-12-28: that copy of 0.2.9,
   opened from a scratch folder with data and a session service of its own beside an installed
   0.2.8 signed with the same identity, starts, runs a terminal and an agent in it, and macOS asks
-  for no permission. The same build signed ad hoc and opened the same way is asked by macOS for
-  access to the Documents folder about seven times while a terminal goes into a repository under
-  it, and again after access was given. Not yet tried:
-  opening a copy signed with a self-signed identity instead of an Apple Development one.
+  for no permission. Not measured yet for a copy signed ad hoc or with a self-signed identity: opened
+  beside the installed app, each was asked for the Documents folder again and again, but that
+  came from the test, not from the signature. macOS keeps one permission record per bundle
+  identifier, with the signature it was given to; two apps with the same identifier and different
+  signatures, both in use, each replace the other's record, so each is asked again. A fair trial
+  gives the copy an identifier of its own.
 - Kyra knows, for each lane, the program in front and, for `claude` and `codex`, what it says it is
   doing: idle, working, done, error, or blocked on a permission, a question or a sign-in.
 - Kyra can write input to a lane's terminal. It can also stop an agent, which ends its process:
@@ -236,4 +238,5 @@ Kyra, its state and its terminals as they were. Nothing is retried without the p
   counts as having opened well.
 - Where the copy of Kyra's state is kept and when it is deleted.
 - The exact daily timing of the check.
-- Trying the thing not yet measured: opening a copy signed with a self-signed identity.
+- Trying the thing not yet measured: opening a copy signed ad hoc, and one signed with a
+  self-signed identity, each under a bundle identifier of its own.

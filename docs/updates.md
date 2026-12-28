@@ -130,12 +130,17 @@ With 0.2.9, on a Mac whose installed Kyra (0.2.8) is signed with an Apple Develo
 - That copy, opened from a scratch folder with data and a session service of its own, starts,
   runs a terminal and an agent in it, and macOS asks for no permission again.
 
-- The same build signed ad hoc and opened the same way is asked by macOS for access to the
-  Documents folder about seven times while a terminal goes into a repository under it, and again
-  after access was given. An ad hoc signature names the app by the hash of its code, which every
-  version changes; why the question repeats within one run was not looked into.
+- A copy signed ad hoc, and one signed with a self-signed identity, each opened beside the
+  installed app, were asked for the Documents folder again and again, after access was given too.
+  That says nothing about those signatures: macOS keeps one permission record per bundle
+  identifier together with the signature it was given to, and its log shows the record of
+  `dev.kyra.desktop` failing to match in both directions (`-67050`), the installed app against
+  the copy's certificate and the copy against the installed app's. Two apps with one identifier
+  and different signatures, both in use, undo each other's permission. Never run a test copy
+  signed differently under the installed app's identifier.
 
-Not measured yet: opening a copy signed with a self-signed identity.
+Not measured yet: a copy signed ad hoc, and one with a self-signed identity, each under a bundle
+identifier of its own.
 
 ## Read back of a real release
 
