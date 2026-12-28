@@ -1,6 +1,7 @@
 // Asking for a new version, by itself and from Settings, and when its dialog opens.
 
-import { announce, onOffer, type Offer } from "./offer";
+import type { ReviewTimers } from "../review/review";
+import { announce, CHECK_RETRY_MS, onOffer, type Offer } from "./offer";
 
 export type UpdatesDeps = {
   check: (force: boolean) => Promise<Offer | null>;
@@ -11,26 +12,47 @@ export type UpdatesDeps = {
   pend: (offer: Offer) => void;
   /** Whether the dialog of the pending version is wanted on screen. */
   open: (open: boolean) => void;
+  /** For the retries of a check of its own that failed. */
+  timers: ReviewTimers;
 };
 
 export function createUpdates(deps: UpdatesDeps) {
-  /** The newer version there is now, kept as pending; finding none takes nothing away. */
+  let waiting: unknown = null;
+  /** Counts the rounds of retries: a check that fails after its round ended asks for no more. */
+  let round = 0;
+  function stopRetries() {
+    round++;
+    if (waiting !== null) deps.timers.clearTimer(waiting);
+    waiting = null;
+  }
+
+  /** The newer version there is now, kept as pending; finding none takes nothing away. An answer ends the retries. */
   async function look(force: boolean): Promise<Offer | null> {
     const offer = await deps.check(force);
+    stopRetries();
     if (offer) deps.pend(offer);
     return offer;
   }
 
+  /** Kyra asking by itself; `retry` is how many times in a row it has asked again after a failure. */
+  async function check(retry: number) {
+    stopRetries();
+    const mine = round;
+    try {
+      const offer = await look(false);
+      if (onOffer(offer, deps.announced(), false).show) deps.open(true);
+    } catch (cause) {
+      console.error("update_check failed", cause);
+      const wait = CHECK_RETRY_MS[retry];
+      if (mine === round && wait !== undefined) waiting = deps.timers.setTimer(() => void check(retry + 1), wait);
+    }
+  }
+
   return {
-    /** Kyra asking by itself, at start and daily: a failure is not the person's to hear about. */
-    async auto() {
-      try {
-        const offer = await look(false);
-        if (onOffer(offer, deps.announced(), false).show) deps.open(true);
-      } catch (cause) {
-        console.error("update_check failed", cause);
-      }
-    },
+    /** Kyra asking by itself, at start and daily: a failure is not the person's to hear about, and is tried again. */
+    auto: () => check(0),
+    /** No retry that waits, or that a running check would ask for, is made. */
+    stopRetries,
     /** The person checking: whether there is a newer version; rejects with why it could not be checked. */
     ask: async () => (await look(true)) !== null,
     /** The person asking to see what a pending version changed. */

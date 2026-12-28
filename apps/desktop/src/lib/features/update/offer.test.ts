@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { announce, CHECK_EVERY_MS, checkStatus, mayOpenSettings, mayShowOffer, onOffer, type Offer } from "./offer";
+import { announce, CHECK_EVERY_MS, CHECK_RETRY_MS, checkStatus, mayOpenSettings, mayShowOffer, onOffer, type Offer } from "./offer";
 
 const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], restartsService: false, canInstall: true });
 
@@ -27,6 +27,10 @@ test("closing the dialog records the version it announced", () => {
 
 test("Kyra asks again once a day", () => {
   expect(CHECK_EVERY_MS).toBe(86_400_000);
+});
+
+test("a check that failed is tried again at 1, 5 and 30 minutes", () => {
+  expect(CHECK_RETRY_MS).toEqual([60_000, 300_000, 1_800_000]);
 });
 
 const NONE = { news: false, settings: false, quit: false, close: false, restart: false };

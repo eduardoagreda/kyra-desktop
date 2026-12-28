@@ -1,8 +1,14 @@
-import { expect, test, vi } from "vitest";
-import type { Offer } from "./offer";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { CHECK_RETRY_MS, type Offer } from "./offer";
 import { createUpdates } from "./updates";
 
 const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], restartsService: false, canInstall: true });
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 function make(found: Offer | null, announced: string | null = null) {
   const deps = {
@@ -11,6 +17,10 @@ function make(found: Offer | null, announced: string | null = null) {
     save: vi.fn(),
     pend: vi.fn(),
     open: vi.fn(),
+    timers: {
+      setTimer: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),
+      clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    },
   };
   return { deps, updates: createUpdates(deps) };
 }
@@ -72,4 +82,75 @@ test("closing the dialog records the version as announced and leaves it pending"
   expect(deps.save).toHaveBeenCalledWith({ announcedVersion: "0.3.0" });
   expect(deps.open).toHaveBeenCalledWith(false);
   expect(deps.pend).not.toHaveBeenCalled();
+});
+
+/** A check that fails every time it is asked, and nothing logged on screen. */
+function failing() {
+  const made = make(null);
+  made.deps.check.mockRejectedValue(new Error("no network"));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  return made;
+}
+
+test("a failed check of its own is tried again after each wait, then left to the daily one", async () => {
+  const { deps, updates } = failing();
+  await updates.auto();
+  let asked = 1;
+  for (const wait of CHECK_RETRY_MS) {
+    await vi.advanceTimersByTimeAsync(wait - 1);
+    expect(deps.check).toHaveBeenCalledTimes(asked);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(deps.check).toHaveBeenCalledTimes(++asked);
+    expect(deps.check).toHaveBeenLastCalledWith(false);
+  }
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(deps.check).toHaveBeenCalledTimes(asked);
+  expect(deps.open).not.toHaveBeenCalled();
+});
+
+test("a retry that answers, with a new version or none, ends the retries", async () => {
+  for (const answer of [null, offer("0.3.0")]) {
+    const { deps, updates } = failing();
+    await updates.auto();
+    deps.check.mockResolvedValue(answer);
+    await vi.advanceTimersByTimeAsync(CHECK_RETRY_MS[0]);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(deps.check).toHaveBeenCalledTimes(2);
+    expect(deps.open).toHaveBeenCalledTimes(answer ? 1 : 0);
+  }
+});
+
+test("an answer to the person's own check ends the retries too", async () => {
+  const { deps, updates } = failing();
+  await updates.auto();
+  deps.check.mockResolvedValueOnce(null);
+  await updates.ask();
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(deps.check).toHaveBeenCalledTimes(2);
+});
+
+test("a check started again while one waits keeps a single round of retries", async () => {
+  const { deps, updates } = failing();
+  await updates.auto();
+  await updates.auto();
+  await vi.advanceTimersByTimeAsync(CHECK_RETRY_MS[0]);
+  expect(deps.check).toHaveBeenCalledTimes(3);
+});
+
+test("stopping cancels the retry that waits, and the one a running check would ask for", async () => {
+  const waiting = failing();
+  await waiting.updates.auto();
+  waiting.updates.stopRetries();
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(waiting.deps.check).toHaveBeenCalledTimes(1);
+
+  const running = failing();
+  let fail = (_cause: Error) => {};
+  running.deps.check.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+  const check = running.updates.auto();
+  running.updates.stopRetries();
+  fail(new Error("no network"));
+  await check;
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(running.deps.check).toHaveBeenCalledTimes(1);
 });

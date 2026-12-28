@@ -7,8 +7,8 @@ use crate::update::{self, Offer, MANIFEST_URL};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime, State};
 
-/// The newer version there is, if any. `force` is the person asking: it asks with the check off too, and
-/// says why it failed.
+/// The newer version there is, if any. `force` is the person asking: it asks with the check off too. A
+/// failure says why; the interface keeps one of its own checks from the person and tries again.
 #[tauri::command]
 pub async fn update_check<R: Runtime>(
     app: AppHandle<R>,

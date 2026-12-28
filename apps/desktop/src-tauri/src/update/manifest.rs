@@ -44,6 +44,11 @@ pub struct Offer {
     pub can_install: bool,
 }
 
+/// Whether `text` is a version a release may carry.
+pub fn is_release_version(text: &str) -> bool {
+    version(text).is_ok()
+}
+
 fn version(text: &str) -> Result<Version> {
     ensure!(text.len() <= MAX_VERSION, "a version is too long");
     Version::parse(text).context("a version is not semver")

@@ -281,6 +281,7 @@
   function changePreferences(patch: Partial<Preferences>) {
     prefs = { ...prefs, ...patch };
     if (patch.language) setLanguage(patch.language);
+    if (patch.checkUpdates === false) updates.stopRetries();
     preferences.update(patch).catch((cause) => toasts.push(t("workspace.error.saveSettings", { error: cause instanceof Error ? cause.message : String(cause) })));
   }
   /** Counts the documents picked in the tree of the left column. */
@@ -349,6 +350,7 @@
     save: changePreferences,
     pend: (found) => (offer = found),
     open: (open) => (offerOpen = open),
+    timers: realTimers,
   });
   /** "See what changed" in Settings: Settings closes to make room for the dialog. */
   function seeUpdate() {
@@ -572,6 +574,7 @@
       following.visible(false);
       stopAutoRefresh();
       clearInterval(checkingForUpdates);
+      updates.stopRetries();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
     };

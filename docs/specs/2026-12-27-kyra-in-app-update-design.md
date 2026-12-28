@@ -83,6 +83,9 @@ agents work, an update must not cost the person what those agents learned.
 
 - Kyra asks the public repository for its latest release when it opens, and once a day while it
   stays open. One request, no credentials, nothing about the person in it.
+- When a check Kyra makes by itself fails, it says nothing and asks again after 1, 5 and 30
+  minutes, then leaves it to the daily check, so that an app opened with no network learns of a
+  release soon after the network is back; turning the switch off cancels those tries.
 - Settings has a switch for the check, on by default, and a "Check for updates" button. With the
   switch off Kyra never asks by itself; asking from Settings still works.
 - A version is offered when it is newer than the running one and its release has a build for this
@@ -210,6 +213,6 @@ Kyra, its state and its terminals as they were. Nothing is retried without the p
 - What watches the first opening of the new version and puts the earlier one back, and what
   counts as having opened well.
 - Where the copy of Kyra's state is kept and when it is deleted.
-- The exact daily timing of the check and what happens to a check that fails (it is silent).
+- The exact daily timing of the check.
 - Trying the two things not yet measured: launching a re-signed copy, and re-signing with a
   self-signed identity.

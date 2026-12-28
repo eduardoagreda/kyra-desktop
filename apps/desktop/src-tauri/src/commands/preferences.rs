@@ -2,6 +2,7 @@
 
 use super::private_file::write_atomic;
 use super::session::CommandError;
+use crate::update::is_release_version;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -133,7 +134,8 @@ impl<'de> Deserialize<'de> for Preferences {
             seen_version: field::<String>(&map, "seenVersion").filter(|v| is_version(v)),
             language: field(&map, "language").unwrap_or(default.language),
             check_updates: field(&map, "checkUpdates").unwrap_or(default.check_updates),
-            announced_version: field::<String>(&map, "announcedVersion").filter(|v| is_version(v)),
+            announced_version: field::<String>(&map, "announcedVersion")
+                .filter(|v| is_release_version(v)),
         })
     }
 }
@@ -308,6 +310,24 @@ mod tests {
         save(dir.path(), &chosen).expect("save");
         let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
         assert!(text.contains(r#""language": "en""#), "{text}");
+    }
+
+    #[test]
+    fn any_version_a_release_may_carry_is_kept_as_announced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for version in ["0.4.0-rc.1", "0.4.0+build.7", "0.4.0-beta.2+001"] {
+            let chosen = Preferences {
+                announced_version: Some(version.into()),
+                ..Preferences::default()
+            };
+            save(dir.path(), &chosen).expect("save");
+            assert_eq!(load(dir.path()), chosen);
+        }
+        let too_long = format!("0.4.0+{}", "b".repeat(59));
+        for damaged in ["0.4", "latest", "04.0.0", too_long.as_str()] {
+            let loaded = load_from(&format!(r#"{{"announcedVersion":"{damaged}"}}"#));
+            assert_eq!(loaded.announced_version, None, "{damaged}");
+        }
     }
 
     #[test]

@@ -8,6 +8,9 @@ export type { Offer };
 /** How often Kyra asks again while it stays open. */
 export const CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 
+/** The waits before asking again when Kyra's own check failed; after the last one the daily check is next. */
+export const CHECK_RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000];
+
 /** Whether to open the dialog. `announced` is the last version whose dialog was closed; `asked`, that the person asked
  * to see it. */
 export function onOffer(offer: Offer | null, announced: string | null, asked: boolean): { show: boolean } {

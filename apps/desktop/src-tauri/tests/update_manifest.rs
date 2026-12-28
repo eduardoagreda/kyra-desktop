@@ -1,6 +1,8 @@
 //! What Kyra learns from its latest release, and when it asks. Every server here is a local one.
 
-use kyra_desktop_lib::update::{check, offer, parse, Manifest, Note, MANIFEST_URL};
+use kyra_desktop_lib::update::{
+    check, check_within, offer, parse, Manifest, Note, MANIFEST_URL, TIMEOUT,
+};
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
@@ -263,7 +265,7 @@ fn with_the_check_off_no_connection_is_made_unless_the_person_asks() {
 }
 
 #[test]
-fn a_failure_is_silent_unless_the_person_asked() {
+fn a_failure_says_why_whoever_asked() {
     let too_long = "x".repeat(64 * 1024 + 1);
     let mut absurd = release("0.3.0");
     absurd["signature"] = Value::from(too_long);
@@ -274,9 +276,10 @@ fn a_failure_is_silent_unless_the_person_asked() {
         ok(&absurd),
     ] {
         let (url, _) = serve(vec![failure.clone(), failure]);
-        assert_eq!(check(&url, true, false, "0.2.9", || 1), Ok(None));
-        let reason = check(&url, true, true, "0.2.9", || 1).expect_err("a reason");
-        assert!(!reason.is_empty());
+        for force in [false, true] {
+            let reason = check(&url, true, force, "0.2.9", || 1).expect_err("a reason");
+            assert!(!reason.is_empty());
+        }
     }
 }
 
@@ -305,7 +308,9 @@ fn plain_http_is_refused_for_anything_but_the_local_test_address() {
 }
 
 #[test]
-fn a_server_that_never_answers_is_given_up_on_after_ten_seconds() {
+fn a_server_that_never_answers_is_given_up_on_after_the_wait_which_is_ten_seconds() {
+    assert_eq!(TIMEOUT, Duration::from_secs(10));
+    let wait = Duration::from_millis(300);
     // Bound and never accepted: the system takes the connection and nothing comes back.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!(
@@ -313,10 +318,7 @@ fn a_server_that_never_answers_is_given_up_on_after_ten_seconds() {
         listener.local_addr().expect("addr")
     );
     let started = Instant::now();
-    assert!(check(&url, true, true, "0.2.9", || 1).is_err());
+    assert!(check_within(wait, &url, true, true, "0.2.9", || 1).is_err());
     let waited = started.elapsed();
-    assert!(
-        waited >= Duration::from_secs(9) && waited < Duration::from_secs(20),
-        "{waited:?}"
-    );
+    assert!(waited >= wait && waited < wait * 10, "{waited:?}");
 }
