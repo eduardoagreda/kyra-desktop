@@ -32,7 +32,8 @@ steps change only where it is sent.
 
 - Nothing leaves the computer until the person sends the issue in the browser.
 - No credential of the project is in the app.
-- The name of the person's user is not published: the home folder in a path is written as `~`.
+- The name of the person's user is not published: the home folder in a path is written as `~`, and
+  the name is taken out wherever else the program printed it.
 
 ## Constraints
 
@@ -67,7 +68,11 @@ the text the later service will receive.
 - Body, in English: a line asking the person to add what they were doing, then the installed
   version, the version being installed, the macOS version when Kyra knows it, the step, the code,
   and what the program said in a code block.
-- Before the address is built, every `/Users/<name>` in what the program said becomes `~`.
+- Before the address is built, every `/Users/<name>` and `/home/<name>` in what the program said
+  becomes `~`, the person's user name becomes `<user>` wherever it stands alone, and the name of an
+  Apple signing identity is left out. A folder name may hold blanks, so the words after a home
+  folder go with it, except when they cannot be part of the name.
+- The other fields are cut to a fixed length, so that the address stays short whatever they hold.
 - The dialog of a failed update gains a second button, "Report this failure" / "Reportar este
   fallo", beside "Close", and a line under the sentences: "It opens a GitHub issue already
   written, for you to read and send." / "Abre un issue de GitHub ya escrito, para que lo leas y

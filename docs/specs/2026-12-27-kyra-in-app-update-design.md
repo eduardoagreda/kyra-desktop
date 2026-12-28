@@ -1,6 +1,7 @@
 # Kyra updates itself from inside the app
 
-Design, 2026-12-27. Not built yet.
+Design, 2026-12-27. Built. Installing works on macOS on Apple Silicon, in a build that carries the
+project's public key; see [how an update is checked and installed](../updates.md).
 
 ## Intent and why
 
@@ -171,8 +172,8 @@ of this is kept on disk: after Kyra closes, the offer starts over.
 waits and Enter does nothing. "Keep waiting" hides the dialog, which comes back once no agent is
 late. While the dialog is hidden, "Update" brings it back.
 
-Until the install is built, these steps exist only in a development build: the "Update" button,
-the text in Settings, and a last step that says it was saved.
+When every agent has saved, the list closes and the install starts. When the lanes cannot be listed
+as these steps begin, the update ends with that failure and "Update" starts it over.
 
 ### Before installing: Kyra's own state
 

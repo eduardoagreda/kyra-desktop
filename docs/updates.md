@@ -136,6 +136,27 @@ agents in the lanes (see the design), and then signs, swaps and ends. A dialog s
 can be hidden; a failure of any of them brings it back, says why and leaves Kyra as it was. One
 download or install runs at a time.
 
+## What the person sees
+
+- **A newer version.** Kyra asks for one when it starts and once a day, unless the check is off in
+  Settings, where it can also be asked for. The dialog shows both versions and the notes of every
+  version in between; closing it decides nothing, and the version stays named in Settings and at
+  the foot of the lane list.
+- **Update**, offered only on a computer Kyra can install on (macOS on Apple Silicon). Elsewhere the
+  dialog says Kyra cannot install the version by itself.
+- **The progress** of four steps: download, check, sign and install. Hiding it leaves a notice that
+  brings it back; the update goes on.
+- **The agents.** While some are working, the person chooses to wait for them or to stop them. Then
+  each recognized agent is asked to save what it learned, with a request that can be edited in
+  Settings. The install starts once they have.
+- **A failure** says which step ended and why, in a sentence, and that Kyra is as it was. "Update"
+  starts over.
+- **Report this failure** opens a new issue of the repository in the browser, already written; the
+  person reads it and sends it. Nothing is sent from Kyra. What the program said goes in it without
+  the home folder's name (written `~`), without the person's user name and without the name of a
+  signing identity.
+- **An update that was undone** is said once by the version put back.
+
 ## What was measured about signing on the Mac
 
 With 0.2.9, on a Mac whose installed Kyra (0.2.8) is signed with an Apple Development identity:
