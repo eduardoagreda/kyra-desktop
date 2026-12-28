@@ -144,7 +144,8 @@ With 0.2.9, on a Mac whose installed Kyra (0.2.8) is signed with an Apple Develo
 An update is signed on the Mac with the identity that signed the installed app: an identity of an
 Apple account of the person's own (an Apple Development certificate, for example). Nothing is
 tied to one shared developer account. A Mac with no such identity, whose Kyra is signed ad hoc,
-gets a self-signed identity that Kyra makes on that Mac, and its updates are signed with it.
+gets a self-signed identity that Kyra makes on that Mac, kept in a keychain of Kyra's own and not
+in the person's, and its updates are signed with it.
 
 Measured: the 0.2.9 build under a bundle identifier of its own, signed with a
 self-signed identity, opens; macOS asks for the Documents folder once and not again in that run.

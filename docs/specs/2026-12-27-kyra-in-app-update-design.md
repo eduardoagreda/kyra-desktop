@@ -189,7 +189,9 @@ worktrees and what was marked as reviewed. If the install fails the copy is put 
   permission again.
 - An installed app signed for this computer only (ad hoc, as the README's build command does) has
   no certificate, and signed the same way macOS would take each version for another app. For it
-  Kyra makes a self-signed identity on that Mac and signs the new version with it. macOS asks for
+  Kyra makes a self-signed identity on that Mac and signs the new version with it. The identity
+  lives in a keychain of Kyra's own, a file in its data folder that is not among the keychains
+  macOS searches: the person's own keychain is not written to. macOS asks for
   its permissions once more, for that first version, and not for the ones after; the dialog says
   so before the person chooses.
 - When it ends well, Kyra opens again by itself in the new version.
@@ -238,5 +240,6 @@ Kyra, its state and its terminals as they were. Nothing is retried without the p
 - What watches the first opening of the new version and puts the earlier one back, and what
   counts as having opened well.
 - Where the copy of Kyra's state is kept and when it is deleted.
-- Where the self-signed identity is kept, what protects its key, and what happens when it is lost.
+- What protects the key of the self-signed identity (where the password of Kyra's keychain is
+  kept), and what happens when that keychain is lost.
 - The exact daily timing of the check.
