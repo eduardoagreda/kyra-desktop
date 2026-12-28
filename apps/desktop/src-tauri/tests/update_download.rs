@@ -4,7 +4,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use kyra_desktop_lib::update::{
     download, download_version, download_with, Manifest, Package, Progress, Source, Step,
-    UpdateError, MAX_PACKAGE_BYTES,
+    UpdateError, MAX_PACKAGE_BYTES, PROJECT_KEY,
 };
 use minisign::{KeyAlgorithm, KeyPair};
 use serde_json::json;
@@ -338,10 +338,8 @@ fn a_version_is_downloaded_as_its_own_release_describes_it() {
     let public = key.public();
     let data = content();
     let folder = Folder::new();
-    let (url, requests) = serve(vec![
-        release("1.1.0", &key.sign(&data, "1.1.0")),
-        whole(&data),
-    ]);
+    let signature = key.sign(&data, "1.1.0");
+    let (url, requests) = serve(vec![release("1.1.0", &signature), whole(&data)]);
 
     let package = download_version("1.1.0", &folder.source(&url, &public), |_| {}).expect("here");
 
@@ -351,6 +349,7 @@ fn a_version_is_downloaded_as_its_own_release_describes_it() {
             version: "1.1.0".into(),
             path: folder.files().remove(0),
             service: 7,
+            signature: signature.clone(),
         }
     );
     assert_eq!(
@@ -389,4 +388,313 @@ fn a_build_with_no_key_and_a_version_that_is_none_ask_for_nothing() {
     assert!(matches!(error, UpdateError::NotVerified), "{error}");
     assert!(listener.accept().is_err(), "a request was made");
     assert_eq!(folder.files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_package_is_not_under_its_name_until_it_verified() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let (url, _requests) = serve(vec![whole(&data)]);
+    let last = folder.path().join("download").join(NAME);
+    let mut early = 0;
+
+    let path = download(
+        &manifest("1.1.0", NAME, &key.sign(&data, "1.1.0")),
+        &folder.source(&url, &public),
+        |_| early += u32::from(last.exists()),
+    )
+    .expect("downloaded");
+
+    assert_eq!(early, 0, "bytes not verified yet were under the final name");
+    assert_eq!(path, last);
+    assert_eq!(folder.files(), [last]);
+}
+
+#[test]
+fn a_download_that_fails_keeps_the_package_that_was_already_there() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let signed = manifest("1.1.0", NAME, &key.sign(&data, "1.1.0"));
+    let (url, _requests) = serve(vec![whole(&data)]);
+    let path = download(&signed, &folder.source(&url, &public), |_| {}).expect("downloaded");
+
+    let (url, _requests) = serve(vec![
+        b"HTTP/1.1 500 Oh\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        reply(data.len(), &data[..100]),
+        whole(b"not it"),
+    ]);
+    for expected in ["network", "network", "not verified"] {
+        let error = fail(download(&signed, &folder.source(&url, &public), |_| {}));
+        match expected {
+            "network" => assert!(matches!(error, UpdateError::Network(_)), "{error}"),
+            _ => assert!(matches!(error, UpdateError::NotVerified), "{error}"),
+        }
+        assert_eq!(folder.files(), std::slice::from_ref(&path));
+        assert_eq!(fs::read(&path).expect("the package"), data);
+    }
+}
+
+#[test]
+fn a_package_replaces_what_an_earlier_or_a_killed_download_left() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let downloads = folder.path().join("download");
+    fs::create_dir_all(&downloads).expect("the folder");
+    fs::write(downloads.join("Kyra-1.0.5.app.tar.gz"), "earlier").expect("written");
+    fs::write(downloads.join("~partial"), "killed").expect("written");
+    let (url, _requests) = serve(vec![whole(&data)]);
+
+    let path = download(
+        &manifest("1.1.0", NAME, &key.sign(&data, "1.1.0")),
+        &folder.source(&url, &public),
+        |_| {},
+    )
+    .expect("downloaded");
+
+    assert_eq!(folder.files(), [path]);
+}
+
+/// Says every byte was written, and puts other ones in the file.
+struct Lying(fs::File);
+
+impl Write for Lying {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write_all(&vec![0; bytes.len()])?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+#[test]
+fn what_is_verified_is_what_reached_the_disk() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let (url, _requests) = serve(vec![whole(&data)]);
+
+    let error = fail(download_with(
+        &manifest("1.1.0", NAME, &key.sign(&data, "1.1.0")),
+        &folder.source(&url, &public),
+        |path| Ok(Lying(fs::File::create(path)?)),
+        |_| {},
+    ));
+
+    assert!(matches!(error, UpdateError::NotVerified), "{error}");
+    assert_eq!(folder.files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_package_signed_under_another_file_name_is_refused() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let (url, _requests) = serve(vec![whole(&data)]);
+
+    let error = fail(download(
+        &manifest(
+            "1.1.0",
+            "Kyra-1.1.0-macos-x86_64.app.tar.gz",
+            &key.sign(&data, "1.1.0"),
+        ),
+        &folder.source(&url, &public),
+        |_| {},
+    ));
+
+    assert!(matches!(error, UpdateError::NotVerified), "{error}");
+    assert_eq!(folder.files(), Vec::<PathBuf>::new());
+}
+
+/// Written by the release's signer, `tauri signer sign --app-version 1.1.0` (@tauri-apps/cli 2.13.1), over
+/// `SIGNED_BY_TAURI`, with a key made for this and thrown away.
+const TAURI_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVEMDE0QkFDMDEzNEI1RDgKUldUWXRUUUJyRXNCWGV2dVZKOWZSSjV3aE43RVM0b1M2Q0NZUHpMbEsyUjFRWDdHTjRkNnlQMHgK";
+const TAURI_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWXRUUUJyRXNCWFFYZ0xsQmhRL21iblAyeUpxd0dHWVhBcjFxTXVjMFlOZTM1N3VwRUdOb1RvZ2owSnMzSVlGSlBEdmxYTXpVSENQYkFCd3RyRFpmQ1JVaU5aT0hnbUFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDg3OTI4CWZpbGU6S3lyYS0xLjEuMC1tYWNvcy1hYXJjaDY0LmFwcC50YXIuZ3oJdmVyc2lvbjoxLjEuMAo0djZqM1dWT0ozbmYyOUM0ZEhHV3I0LytUVXBER2d6dkdVQWhCbDJkaHdSNlRDa0JlWCswTk1kalhUZ0NuTDJZSTBxdFU0cHJOeFIwQnVSR0Y2TFVEUT09Cg==";
+const SIGNED_BY_TAURI: &[u8] = b"a package of a throwaway release\n";
+
+#[test]
+fn a_signature_written_by_the_release_signer_is_accepted() {
+    let folder = Folder::new();
+    let (url, _requests) = serve(vec![whole(SIGNED_BY_TAURI)]);
+
+    let path = download(
+        &manifest("1.1.0", NAME, TAURI_SIGNATURE),
+        &folder.source(&url, TAURI_PUBLIC_KEY),
+        |_| {},
+    )
+    .expect("accepted");
+
+    assert_eq!(fs::read(path).expect("the package"), SIGNED_BY_TAURI);
+}
+
+#[test]
+fn the_build_carries_the_projects_key_and_refuses_what_another_one_signed() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let url = format!("http://{}/releases", listener.local_addr().expect("addr"));
+    let folder = Folder::new();
+    let source = Source {
+        key: PROJECT_KEY,
+        ..folder.source(&url, "")
+    };
+
+    let signature = Key::new().sign(b"x", "1.1.0");
+    let error = fail(download(
+        &manifest("1.1.0", NAME, &signature),
+        &source,
+        |_| {},
+    ));
+
+    assert!(matches!(error, UpdateError::NotVerified), "{error}");
+    assert!(listener.accept().is_err(), "a request was made");
+}
+
+/// `signature` with the bytes of its signature line changed: two of the algorithm, eight of the key's id, then
+/// the signature itself.
+fn patched(signature: &str, change: impl FnOnce(&mut Vec<u8>)) -> String {
+    let text = String::from_utf8(STANDARD.decode(signature).expect("base64")).expect("text");
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut bytes = STANDARD.decode(&lines[1]).expect("base64");
+    change(&mut bytes);
+    lines[1] = STANDARD.encode(bytes);
+    STANDARD.encode(lines.join("\n") + "\n")
+}
+
+#[test]
+fn a_key_or_a_signature_that_cannot_check_the_package_asks_for_nothing() {
+    let key = Key::new();
+    let good = key.sign(b"x", "1.1.0");
+    // A legacy signature is one over the file, not over its hash.
+    let legacy = patched(&good, |bytes| bytes[1] = b'd');
+    for signature in ["", "not base64 !", "bm90IGEgc2lnbmF0dXJl", legacy.as_str()] {
+        let error = asks_nothing(&key, &manifest("1.1.0", NAME, signature), "1.0.0");
+        assert!(
+            matches!(error, UpdateError::NotVerified),
+            "{signature}: {error}"
+        );
+    }
+
+    let folder = Folder::new();
+    for public in ["", "not base64 !", "bm90IGEga2V5"] {
+        let error = fail(download(
+            &manifest("1.1.0", NAME, &good),
+            &folder.source("http://127.0.0.1:1", public),
+            |_| {},
+        ));
+        assert!(
+            matches!(error, UpdateError::NotVerified),
+            "{public}: {error}"
+        );
+    }
+    assert_eq!(folder.files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_signature_that_only_claims_the_projects_key_is_refused_and_the_package_deleted() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let ours = STANDARD.decode(key.sign(&data, "1.1.0")).expect("base64");
+    let ours = String::from_utf8(ours).expect("text");
+    let ours = STANDARD
+        .decode(ours.lines().nth(1).expect("a line"))
+        .expect("base64");
+    let forged = patched(&Key::new().sign(&data, "1.1.0"), |bytes| {
+        bytes[2..10].copy_from_slice(&ours[2..10]);
+    });
+    let folder = Folder::new();
+    let (url, requests) = serve(vec![whole(&data)]);
+
+    let error = fail(download(
+        &manifest("1.1.0", NAME, &forged),
+        &folder.source(&url, &public),
+        |_| {},
+    ));
+
+    assert!(matches!(error, UpdateError::NotVerified), "{error}");
+    assert!(requests.try_recv().is_ok(), "it was downloaded");
+    assert_eq!(folder.files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_package_whose_length_is_not_said_is_downloaded() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let response = [
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".as_slice(),
+        &data,
+    ]
+    .concat();
+    let (url, _requests) = serve(vec![response]);
+    let mut totals = Vec::new();
+
+    let path = download(
+        &manifest("1.1.0", NAME, &key.sign(&data, "1.1.0")),
+        &folder.source(&url, &public),
+        |progress| totals.push(progress.total),
+    )
+    .expect("downloaded");
+
+    assert_eq!(fs::read(path).expect("the package"), data);
+    assert!(totals.iter().all(|total| *total == 0));
+}
+
+#[test]
+fn an_answer_that_is_an_error_and_a_folder_not_to_be_written_are_named() {
+    let key = Key::new();
+    let public = key.public();
+    let signed = manifest("1.1.0", NAME, &key.sign(b"x", "1.1.0"));
+    let folder = Folder::new();
+    let missing = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (url, _requests) = serve(vec![missing.to_vec(), whole(b"x")]);
+
+    let error = fail(download(&signed, &folder.source(&url, &public), |_| {}));
+    assert!(matches!(error, UpdateError::Network(_)), "{error}");
+
+    let error = fail(download_with(
+        &signed,
+        &folder.source(&url, &public),
+        |_| Err::<fs::File, _>(io::Error::from(io::ErrorKind::PermissionDenied)),
+        |_| {},
+    ));
+    assert!(matches!(error, UpdateError::NoPermission(_)), "{error}");
+    assert_eq!(folder.files(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_package_is_verified_again_as_it_is_on_disk() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let (url, _requests) = serve(vec![
+        release("1.1.0", &key.sign(&data, "1.1.0")),
+        whole(&data),
+    ]);
+    let package = download_version("1.1.0", &folder.source(&url, &public), |_| {}).expect("here");
+    package.verify(Some(&public)).expect("as it was downloaded");
+
+    let other = Package {
+        version: "1.2.0".into(),
+        ..package.clone()
+    };
+    let changed =
+        |package: &Package| matches!(package.verify(Some(&public)), Err(UpdateError::NotVerified));
+    assert!(changed(&other), "another version");
+    assert!(matches!(package.verify(None), Err(UpdateError::NoKey)));
+    let mut bytes = data.clone();
+    bytes[10] ^= 1;
+    fs::write(&package.path, bytes).expect("changed");
+    assert!(changed(&package), "other bytes");
 }

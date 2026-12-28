@@ -17,7 +17,9 @@ pub use error::UpdateError;
 pub use first_open::{
     apply, install, opened, recover, Apply, Install, Opened, Pending, Undone, Watcher,
 };
-pub use manifest::{is_release_version, offer, parse, Manifest, Note, Offer};
+pub use manifest::{
+    is_release_version, offer, parse, restarts_service, Manifest, Note, Offer, CAN_INSTALL,
+};
 pub use own_identity::{own_identity, signing_dir, OwnIdentity};
 pub use sign::{installed_identity, next_identity, sign, Identity};
 pub use state::{keep_state, put_state_back, Dir, STATE_FILES};

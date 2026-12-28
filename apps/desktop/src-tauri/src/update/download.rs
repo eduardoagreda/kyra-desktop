@@ -14,15 +14,17 @@ use std::time::Duration;
 pub const RELEASES: &str = "https://github.com/eduardoagreda/kyra-desktop/releases/download";
 
 /// The project's public key, as `tauri signer generate` writes its `.pub` file. This is the one place where the
-/// real key is embedded: `Some(include_str!("../../update.pub"))`. Without it nothing is downloaded.
-pub const PROJECT_KEY: Option<&str> = None;
+/// real key is embedded. A build without one downloads nothing.
+pub const PROJECT_KEY: Option<&str> = Some(include_str!("../../update.pub"));
 
 /// Far beyond any real package: a longer one is damage or abuse.
 pub const MAX_PACKAGE_BYTES: u64 = 200 * 1024 * 1024;
-/// What a package may take to arrive: a connection that stalls ends here.
+/// The whole request: a connection that stalls, or that is this slow, ends here.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// In the folder of the update: the one package that is here.
 const DOWNLOADS: &str = "download";
+/// The name of a package that is not verified yet. No package is called this: see [`is_bare_name`].
+const PARTIAL: &str = "~partial";
 
 /// The steps of installing an update, in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -59,11 +61,31 @@ pub struct Source<'a> {
 pub struct Package {
     pub version: String,
     pub path: PathBuf,
-    /// The version of the session service it carries.
+    /// The version of the session service it carries, as `update.json` says it: nothing signed covers it.
     pub service: u32,
+    /// The signature the package verified against, as `update.json` carries it.
+    pub signature: String,
 }
 
-/// Downloads the package `manifest` names and checks it; answers where it is. A failure leaves no file.
+impl Package {
+    /// Checks again what is on disk, for whoever is about to use it by its path.
+    pub fn verify(&self, key: Option<&str>) -> Result<(), UpdateError> {
+        let key = public_key(key.ok_or(UpdateError::NoKey)?)?;
+        let name = self.path.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or_else(|| not_verified("the package has no name"))?;
+        check(
+            &self.path,
+            &key,
+            &decoded(&self.signature)?,
+            name,
+            &self.version,
+        )
+    }
+}
+
+/// Downloads the package `manifest` names and checks it; answers where it is. The package has another name
+/// until what reached the disk has verified, and a failure removes it. What an earlier download left stays until
+/// a new package has verified.
 pub fn download(
     manifest: &Manifest,
     from: &Source<'_>,
@@ -81,16 +103,18 @@ pub fn download_with<W: Write>(
 ) -> Result<PathBuf, UpdateError> {
     let key = public_key(from.key.ok_or(UpdateError::NoKey)?)?;
     // The manifest is not signed: nothing of it is taken for granted.
-    if !is_bare_name(&manifest.package) || offer(manifest, from.current, 0).is_none() {
-        return Err(UpdateError::NotVerified);
+    if !is_bare_name(&manifest.package) {
+        return Err(not_verified("the package's name is not a bare file name"));
     }
-    let signature = text_of(&manifest.signature)
-        .and_then(|text| Signature::decode(&text).map_err(|_| UpdateError::NotVerified))?;
-    let mut verifier = key
-        .verify_stream(&signature)
-        .map_err(|_| UpdateError::NotVerified)?;
+    if offer(manifest, from.current, 0).is_none() {
+        return Err(not_verified("the release is not newer than this Kyra"));
+    }
+    let signature = decoded(&manifest.signature)?;
+    // Another key's signature, or a legacy one, is refused before anything is asked for.
+    key.verify_stream(&signature)
+        .map_err(|error| not_verified(&format!("the signature cannot be checked: {error}")))?;
 
-    let folder = emptied(from.folder)?;
+    let folder = downloads(from.folder)?;
     let url = format!(
         "{}/v{}/{}",
         from.releases, manifest.version, manifest.package
@@ -104,10 +128,11 @@ pub fn download_with<W: Write>(
     if total > from.max_bytes {
         return Err(too_long());
     }
+    let partial = folder.join(PARTIAL);
     let path = folder.join(&manifest.package);
     let unwritten = |error| refused(&folder, "cannot write the package", error);
     let fetch_into = || {
-        let mut file = create(&path).map_err(unwritten)?;
+        let mut file = create(&partial).map_err(unwritten)?;
         let mut body = response.into_body().into_reader();
         let mut piece = vec![0; 64 * 1024];
         let mut done = 0;
@@ -123,7 +148,6 @@ pub fn download_with<W: Write>(
                 return Err(too_long());
             }
             file.write_all(&piece[..read]).map_err(unwritten)?;
-            verifier.update(&piece[..read]);
             on(Progress {
                 step: Step::Download,
                 done,
@@ -131,29 +155,83 @@ pub fn download_with<W: Write>(
             });
         }
         file.flush().map_err(unwritten)?;
-        if total != 0 && done != total {
-            return Err(UpdateError::Network("the download was cut short".into()));
-        }
+        drop(file);
+        check_length(done, total)?;
+        File::open(&partial)
+            .and_then(|file| file.sync_all())
+            .map_err(unwritten)?;
         on(Progress {
             step: Step::Check,
             done,
             total,
         });
-        verifier.finalize().map_err(|_| UpdateError::NotVerified)?;
-        // The version is inside what was signed: another release's package is not this one.
-        let bound = format!("version:{}", manifest.version);
-        if !signature.trusted_comment().split('\t').any(|f| f == bound) {
-            return Err(UpdateError::NotVerified);
-        }
-        Ok(())
+        check(
+            &partial,
+            &key,
+            &signature,
+            &manifest.package,
+            &manifest.version,
+        )?;
+        remove_all_but(&folder, PARTIAL)?;
+        fs::rename(&partial, &path)
+            .and_then(|()| File::open(&folder)?.sync_all())
+            .map_err(unwritten)
     };
     match fetch_into() {
         Ok(()) => Ok(path),
         Err(error) => {
-            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(&partial);
             Err(error)
         }
     }
+}
+
+/// A server that says a length and sends another one did not send the package.
+fn check_length(done: u64, total: u64) -> Result<(), UpdateError> {
+    if total != 0 && done != total {
+        return Err(UpdateError::Network("the download was cut short".into()));
+    }
+    Ok(())
+}
+
+/// Whether the file at `path` is the package `name` of the release of `version`, signed with `key`.
+fn check(
+    path: &Path,
+    key: &PublicKey,
+    signature: &Signature,
+    name: &str,
+    version: &str,
+) -> Result<(), UpdateError> {
+    let unread = |error| refused(path, "cannot read the package", error);
+    let mut verifier = key
+        .verify_stream(signature)
+        .map_err(|error| not_verified(&format!("the signature cannot be checked: {error}")))?;
+    let mut file = File::open(path).map_err(unread)?;
+    let mut piece = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut piece).map_err(unread)?;
+        if read == 0 {
+            break;
+        }
+        verifier.update(&piece[..read]);
+    }
+    verifier
+        .finalize()
+        .map_err(|_| not_verified("the signature is not of these bytes"))?;
+    // The version and the file's name are inside what was signed: another release's package, or another one of
+    // the same release, is not this one.
+    for bound in [format!("version:{version}"), format!("file:{name}")] {
+        if !signature.trusted_comment().split('\t').any(|f| f == bound) {
+            return Err(not_verified(&format!("what was signed is not {bound}")));
+        }
+    }
+    Ok(())
+}
+
+/// The interface has one sentence for all of these: the log says which it was.
+fn not_verified(why: &str) -> UpdateError {
+    eprintln!("kyra: the package is not verified: {why}");
+    UpdateError::NotVerified
 }
 
 /// Downloads the package of the release of `version`, as that release's own `update.json` describes it.
@@ -166,19 +244,20 @@ pub fn download_version(
         return Err(UpdateError::NoKey);
     }
     if !is_release_version(version) {
-        return Err(UpdateError::NotVerified);
+        return Err(not_verified("what was asked for is not a version"));
     }
     let url = format!("{}/v{version}/update.json", from.releases);
     let manifest =
         fetch(&url, TIMEOUT).map_err(|error| UpdateError::Network(format!("{error:#}")))?;
     if manifest.version != version {
-        return Err(UpdateError::NotVerified);
+        return Err(not_verified("the release describes another version"));
     }
     let path = download(&manifest, from, on)?;
     Ok(Package {
         version: manifest.version,
         path,
         service: manifest.service,
+        signature: manifest.signature,
     })
 }
 
@@ -188,11 +267,16 @@ fn text_of(base64: &str) -> Result<String, UpdateError> {
         .decode(base64.trim())
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or(UpdateError::NotVerified)
+        .ok_or_else(|| not_verified("a key or a signature is not base64 text"))
 }
 
 fn public_key(base64: &str) -> Result<PublicKey, UpdateError> {
-    PublicKey::decode(&text_of(base64)?).map_err(|_| UpdateError::NotVerified)
+    PublicKey::decode(&text_of(base64)?).map_err(|_| not_verified("the key is not a public key"))
+}
+
+fn decoded(signature: &str) -> Result<Signature, UpdateError> {
+    Signature::decode(&text_of(signature)?)
+        .map_err(|_| not_verified("the signature is not a signature"))
 }
 
 /// A file name that is only that: no folder, no way up and nothing an address reads as more than a name.
@@ -215,18 +299,54 @@ fn refused(folder: &Path, what: &str, error: io::Error) -> UpdateError {
     }
 }
 
-/// The folder of the downloads inside `update`, with nothing of an earlier one in it.
-fn emptied(update: &Path) -> Result<PathBuf, UpdateError> {
+/// The folder of the downloads inside `update`, with nothing unverified in it.
+fn downloads(update: &Path) -> Result<PathBuf, UpdateError> {
     let folder = update.join(DOWNLOADS);
-    let failed = |error| refused(&folder, "cannot empty the folder of the download", error);
-    match fs::remove_dir_all(&folder) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
-        _ => {}
-    }
+    let failed = |error| refused(&folder, "cannot make the folder of the download", error);
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&folder)
         .map_err(failed)?;
-    Ok(folder)
+    match fs::remove_file(folder.join(PARTIAL)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(error)),
+        _ => Ok(folder),
+    }
+}
+
+/// Removes every entry of `folder` but the one called `kept`: one package is here at a time.
+fn remove_all_but(folder: &Path, kept: &str) -> Result<(), UpdateError> {
+    let failed = |error| refused(folder, "cannot empty the folder of the download", error);
+    for entry in fs::read_dir(folder).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        if entry.file_name() == kept {
+            continue;
+        }
+        let removed = if entry.file_type().map_err(failed)?.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+        removed.map_err(failed)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_body_that_is_not_as_long_as_it_said_was_cut_short() {
+        for (done, total) in [(99, 100), (101, 100), (0, 1)] {
+            let cut = check_length(done, total);
+            assert!(
+                matches!(cut, Err(UpdateError::Network(_))),
+                "{done} of {total}: {cut:?}"
+            );
+        }
+        // A length that was not said says nothing.
+        assert!(check_length(100, 100).is_ok());
+        assert!(check_length(99, 0).is_ok());
+    }
 }
