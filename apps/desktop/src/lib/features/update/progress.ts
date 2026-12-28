@@ -45,13 +45,13 @@ export function reported(p: Progress, event: UpdateProgressEvent): Progress {
 }
 
 /** `update_download` resolved: the package is here and checked. */
-export const downloaded = (p: Progress): Progress => (over(p) ? p : { ...p, completed: Math.max(p.completed, 2), running: null });
+export const downloaded = (p: Progress): Progress => (over(p) ? p : { ...p, completed: Math.max(p.completed, UPDATE_STEPS.indexOf("sign")), running: null });
 
 /** `update_install` resolved. */
 export const installed = (p: Progress): Progress => (over(p) ? p : { ...p, completed: UPDATE_STEPS.length, running: null });
 
-/** A failure is always told: a hidden dialog comes back. */
-export const failed = (p: Progress, failure: Failure): Progress => ({ ...p, running: null, failure, hidden: false });
+/** A failure is always told: a hidden dialog comes back. The first one stays, and what finished cannot fail. */
+export const failed = (p: Progress, failure: Failure): Progress => (over(p) ? p : { ...p, running: null, failure, hidden: false });
 
 export const steps = (p: Progress): { step: UpdateStep; state: StepState }[] =>
   UPDATE_STEPS.map((step, i) => {

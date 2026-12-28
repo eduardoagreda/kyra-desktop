@@ -169,3 +169,26 @@ test("an update that runs has no report button", () => {
   const { buttons } = open(downloading());
   expect(buttons().map((b) => b.textContent)).toEqual(["Hide"]);
 });
+
+test("a report that fails at once is told as one that could not be opened", async () => {
+  const { dialog, buttons } = openFailed("en", () => {
+    throw new Error("no browser");
+  });
+  buttons()[0].click();
+  await new Promise((resolve) => setTimeout(resolve));
+  flushSync();
+  expect(dialog.textContent).toContain(REPORT.en.failed);
+});
+
+test("pressing again while the issue is being opened opens no second one", async () => {
+  let opened!: () => void;
+  const onReport = vi.fn(() => new Promise<void>((resolve) => (opened = resolve)));
+  const { buttons } = openFailed("en", onReport);
+  buttons()[0].click();
+  buttons()[0].click();
+  expect(onReport).toHaveBeenCalledTimes(1);
+  opened();
+  await new Promise((resolve) => setTimeout(resolve));
+  buttons()[0].click();
+  expect(onReport).toHaveBeenCalledTimes(2);
+});

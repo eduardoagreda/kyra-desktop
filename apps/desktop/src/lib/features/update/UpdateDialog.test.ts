@@ -25,11 +25,11 @@ afterEach(() => {
   setLanguage("en");
 });
 
-function open(lang: Lang = "en", offer: Partial<Offer> = {}, installs = false, identity: UpdateIdentity | null = null) {
+function open(lang: Lang = "en", offer: Partial<Offer> = {}, identity: UpdateIdentity | null = null) {
   setLanguage(lang);
   const onClose = vi.fn();
   const onUpdate = vi.fn();
-  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, installs, identity, onClose, onUpdate } });
+  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, identity, onClose, onUpdate } });
   flushSync();
   const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
   return { onClose, onUpdate, dialog, buttons: [...dialog.querySelectorAll("button")] };
@@ -42,7 +42,7 @@ test("it names both versions and shows the notes of each one, newest first", () 
   expect(dialog.querySelector("h2")!.textContent).toBe("Kyra 0.3.1 is available");
   expect(dialog.textContent).toContain("You have 0.2.9.");
   expect(versions(dialog)).toEqual(["0.3.1 The newer fix.", "0.3.0 The older change."]);
-  expect(buttons.map((b) => b.textContent)).toEqual(["Later"]);
+  expect(buttons.map((b) => b.textContent)).toEqual(["Later", "Update"]);
 });
 
 test("it does so in Spanish", () => {
@@ -50,7 +50,7 @@ test("it does so in Spanish", () => {
   expect(dialog.querySelector("h2")!.textContent).toBe("Kyra 0.3.1 está disponible");
   expect(dialog.textContent).toContain("Tienes la 0.2.9.");
   expect(versions(dialog)).toEqual(["0.3.1 El arreglo nuevo.", "0.3.0 El cambio anterior."]);
-  expect(buttons.map((b) => b.textContent)).toEqual(["Más tarde"]);
+  expect(buttons.map((b) => b.textContent)).toEqual(["Más tarde", "Actualizar"]);
 });
 
 for (const [lang, warning, noInstall] of [
@@ -99,10 +99,8 @@ for (const [lang, written, update, later] of [
   ["en", "Every agent in a lane will be written to, to save what it learned.", "Update", "Later"],
   ["es", "Se le escribirá a cada agente en un carril para que guarde lo aprendido.", "Actualizar", "Más tarde"],
 ] as const) {
-  test(`where the steps before installing exist, it says agents will be written to and Update starts them (${lang})`, () => {
-    expect(open(lang).dialog.textContent).not.toContain(written);
-    unmount(app!);
-    const { dialog, buttons, onUpdate, onClose } = open(lang, {}, true);
+  test(`it says agents will be written to, and Update starts it (${lang})`, () => {
+    const { dialog, buttons, onUpdate, onClose } = open(lang);
     expect(dialog.textContent).toContain(written);
     expect(buttons.map((b) => b.textContent)).toEqual([later, update]);
     dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -114,7 +112,7 @@ for (const [lang, written, update, later] of [
 }
 
 test("where Kyra cannot install there is no Update and no line about the agents", () => {
-  const { dialog, buttons } = open("en", { canInstall: false }, true);
+  const { dialog, buttons } = open("en", { canInstall: false });
   expect(buttons.map((b) => b.textContent)).toEqual(["Later"]);
   expect(dialog.textContent).not.toContain("written to");
 });
@@ -125,20 +123,15 @@ for (const [lang, asksAgain] of [
 ] as const) {
   test(`it says macOS will ask again only for an identity it has not seen for Kyra (${lang})`, () => {
     for (const identity of [null, "named", "own"] as const) {
-      expect(open(lang, {}, true, identity).dialog.textContent).not.toContain(asksAgain);
+      expect(open(lang, {}, identity).dialog.textContent).not.toContain(asksAgain);
       unmount(app!);
       app = undefined;
       document.body.innerHTML = "";
     }
-    expect(open(lang, {}, true, "new").dialog.textContent).toContain(asksAgain);
+    expect(open(lang, {}, "new").dialog.textContent).toContain(asksAgain);
   });
 }
 
-test("without the steps to install, nothing is said about permissions", () => {
-  const line = "ask for Kyra's permissions";
-  expect(open("en", {}, false, "new").dialog.textContent).not.toContain(line);
-  unmount(app!);
-  app = undefined;
-  document.body.innerHTML = "";
-  expect(open("en", { canInstall: false }, true, "new").dialog.textContent).not.toContain(line);
+test("where Kyra cannot install, nothing is said about permissions", () => {
+  expect(open("en", { canInstall: false }, "new").dialog.textContent).not.toContain("ask for Kyra's permissions");
 });

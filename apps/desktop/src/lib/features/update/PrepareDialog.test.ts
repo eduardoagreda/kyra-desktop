@@ -125,9 +125,6 @@ test("with only lanes not asked there is Go on, and nothing to keep waiting for"
 
 test("once everything is saved, or while it waits, there is no dialog: the install has its own", () => {
   for (const step of [{ at: "ready" }, { at: "waiting", until: 1, kept: KEPT }] as Step[]) {
-    if (app) unmount(app);
-    app = mount(PrepareDialog, { target: document.body, props: { view: { step, agents: AGENTS, needs: [], shown: true }, onWait: vi.fn(), onStop: vi.fn(), onAskToo: vi.fn(), onGoOn: vi.fn(), onKeepWaiting: vi.fn() } });
-    flushSync();
-    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(open(step).dialog).toBeNull();
   }
 });

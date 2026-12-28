@@ -91,16 +91,17 @@
   import Toasts from "../toasts/Toasts.svelte";
   import RestartDialog from "../service/RestartDialog.svelte";
   import PrepareDialog from "../update/PrepareDialog.svelte";
-  import { createPreparing, type Preparation } from "../update/preparing";
-  import { createInstalling, progressOnScreen } from "../update/installing";
+  import type { Preparation } from "../update/preparing";
+  import { createUpdateFlow } from "../update/flow";
+  import { progressOnScreen } from "../update/installing";
   import type { Progress } from "../update/progress";
   import ProgressDialog from "../update/ProgressDialog.svelte";
-  import { failureReport, reportOf } from "../update/report";
+  import { sendReport } from "../update/report";
   import UpdateDialog from "../update/UpdateDialog.svelte";
   import UpdateMark from "../update/UpdateMark.svelte";
   import { CHECK_EVERY_MS, mayOpenSettings, mayShowOffer } from "../update/offer";
   import { createUpdates } from "../update/updates";
-  import { sayOpened, undoneMessage } from "../update/opened";
+  import { afterOpening, sayOpened, undoneMessage } from "../update/opened";
   import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
   import Stage from "./Stage.svelte";
@@ -362,32 +363,20 @@
   let progress = $state.raw<Progress | null>(null);
   const progressShown = $derived(progressOnScreen(progress, preparation) && mayShowOffer(inTheWay));
   const offerShown = $derived(offerOpen && offer !== null && !prepareShown && !progressShown && mayShowOffer(inTheWay));
-  const preparing = createPreparing({
+  const { preparing, installing } = createUpdateFlow({
     sessions: sessionList,
     laneName: (session) => titleOf(session.id),
     input: sessionInput,
     request: () => prefs.saveRequest ?? "",
     now: Date.now,
     timers: realTimers,
-    show: (next) => {
-      preparation = next;
-      installing.prepared(next);
-    },
     notify: toasts.push,
-  });
-  /** Opens the issue of a failed update, already written, for the person to read and send. */
-  async function reportFailure(view: Progress | null) {
-    const report = view && reportOf(view, await appVersion());
-    if (report) await openUrl(failureReport(report));
-  }
-
-  const installing = createInstalling({
     download: updateDownload,
     install: updateInstall,
-    preparing: { start: () => preparing.start(), close: () => preparing.close() },
-    show: (next) => (progress = next),
     toast: toasts.push,
     dismiss: toasts.dismiss,
+    showPreparation: (next) => (preparation = next),
+    showProgress: (next) => (progress = next),
   });
   function startUpdate(found: Offer) {
     updates.close(found);
@@ -561,21 +550,22 @@
     const restored = workspace.restore();
     // Once the language is known and the lanes are up. A new version restarts the session service here, when it
     // says to; the version put back is not offered by itself again.
-    const opened = Promise.all([started, restored]).then(() =>
-      sayOpened({
-        list: sessionList,
-        drawn: tick,
-        opened: updateOpened,
-        undone: (undone) => {
-          changePreferences({ announcedVersion: undone.version });
-          toasts.push(undoneMessage(undone), { sticky: true });
-        },
-        timers: realTimers,
-      }),
+    void afterOpening(
+      [started, restored],
+      () =>
+        sayOpened({
+          list: sessionList,
+          drawn: tick,
+          opened: updateOpened,
+          undone: (undone) => {
+            changePreferences({ announcedVersion: undone.version });
+            toasts.push(undoneMessage(undone), { sticky: true });
+          },
+          timers: realTimers,
+        }),
+      // Once the language is known, so the notice speaks it, and after a restart of the service there may be.
+      [() => serviceMismatch.check(), () => updates.auto()],
     );
-    // Once the language is known, so the notice speaks it, and after a restart of the service there may be.
-    void opened.then(() => serviceMismatch.check());
-    void opened.then(() => updates.auto());
     const refresh = () => {
       workspace.attend(true);
       return workspace.refresh();
@@ -800,7 +790,7 @@
 
 {#if offer && offerShown}
   {@const found = offer}
-  <UpdateDialog offer={found} lang={language()} installs {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} />
+  <UpdateDialog offer={found} lang={language()} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} />
 {/if}
 
 {#if preparation && prepareShown}
@@ -819,7 +809,7 @@
     view={progress}
     onHide={() => putAway(installing.hide())}
     onClose={() => putAway(installing.close())}
-    onReport={() => reportFailure(progress)}
+    onReport={() => sendReport(progress, { installed: appVersion, home, open: openUrl })}
   />
 {/if}
 

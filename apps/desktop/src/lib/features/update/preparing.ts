@@ -178,20 +178,23 @@ export function createPreparing(deps: PreparingDeps) {
         listFailed(cause);
         return;
       }
+      // That look may have ended the steps, and closed them: the press is then about nothing.
+      if (step === null || step.at === "ready") return;
       await apply(event());
     });
 
   return {
-    /** "Update": starts the steps, or brings their dialog back. */
+    /** "Update": starts the steps, or brings their dialog back. Rejects when they cannot start: nothing is under way
+     * then, and the caller says why. */
     start: () =>
       serial(async () => {
+        if (step === null) {
+          seen = await look();
+          counted = deps.now();
+          await apply({ kind: "packageReady", agents: seen.agents, now: counted });
+          return;
+        }
         try {
-          if (step === null) {
-            seen = await look();
-            counted = deps.now();
-            await apply({ kind: "packageReady", agents: seen.agents, now: counted });
-            return;
-          }
           // Asked for early: the wait ends now, at the time it is.
           if (step.at === "waiting") await tick("back");
           shown = true;

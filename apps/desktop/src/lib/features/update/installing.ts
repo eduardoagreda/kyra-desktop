@@ -1,6 +1,5 @@
 // "Update" to the installed version: the download, then the look at the agents, then the install. One at a time.
 
-import type { UpdateProgressEvent } from "../../platform/tauri";
 import type { ToastOptions } from "../toasts/toasts";
 import type { Preparation } from "./preparing";
 import { createProgress, type Progress } from "./progress";
@@ -9,7 +8,7 @@ export type InstallingDeps = {
   download: (version: string) => Promise<void>;
   /** Kyra ends when it succeeds. */
   install: (version: string) => Promise<void>;
-  /** The steps with the agents: `start` begins them or brings their dialog back. */
+  /** The steps with the agents: `start` begins them or brings their dialog back, and rejects when they cannot begin. */
   preparing: { start: () => Promise<void>; close: () => void };
   show: (progress: Progress | null) => void;
   toast: (message: string, options: ToastOptions) => number;
@@ -30,9 +29,21 @@ export function createInstalling(deps: InstallingDeps) {
     dismiss: deps.dismiss,
     // While the agents are looked at, what the person wants to see is their dialog.
     shown: () => {
-      if (phase === "preparing") void deps.preparing.start();
+      if (phase === "preparing") void lookAtAgents();
     },
   });
+
+  /** A look that fails ends the update with its failure, so that "Update" starts it over. */
+  async function lookAtAgents() {
+    try {
+      await deps.preparing.start();
+    } catch (cause) {
+      console.error("the steps with the agents could not start", cause);
+      if (phase !== "preparing") return;
+      phase = "idle";
+      progress.fail(cause);
+    }
+  }
 
   async function download() {
     phase = "downloading";
@@ -46,15 +57,16 @@ export function createInstalling(deps: InstallingDeps) {
     }
     progress.downloaded();
     phase = "preparing";
-    await deps.preparing.start();
+    await lookAtAgents();
   }
 
   async function install() {
     phase = "installing";
-    // The look that said "ready" is still being told.
-    await Promise.resolve();
-    deps.preparing.close();
     try {
+      // `prepared` is told from inside the preparation's `show`, in the middle of the step that said "ready"
+      // (`apply` in preparing.ts): closing waits for that step to be through, or it would go on with nothing.
+      await Promise.resolve();
+      deps.preparing.close();
       await deps.install(version);
       progress.installed();
     } catch (cause) {

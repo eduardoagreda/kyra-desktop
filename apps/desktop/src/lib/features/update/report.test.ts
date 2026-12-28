@@ -1,6 +1,6 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { downloaded, failed, reported, startProgress } from "./progress";
-import { failureReport, reportOf } from "./report";
+import { failureReport, reportOf, sendReport } from "./report";
 
 const failure = {
   installed: "0.2.9",
@@ -83,4 +83,55 @@ test("a user whose name has a blank is not in the report", () => {
   expect(body).not.toContain("John");
   expect(body).not.toContain("Smith");
   expect(body).toContain("~/Library/x: denied");
+});
+
+test("the name of the person's user is not in the report, wherever the program prints it", () => {
+  const detail = "no keychain for Maria; maria.keychain-db of MARIA is locked; mariana stays";
+  const { body } = parts(failureReport({ ...failure, detail, user: "maria" }));
+  expect(body).toContain("no keychain for <user>; <user>.keychain-db of <user> is locked; mariana stays");
+});
+
+test("the name of a signing identity is not in the report", () => {
+  const detail = "Apple Development: Some One (AB12CD34EF): ambiguous; Developer ID Application: some@one.example";
+  const { body } = parts(failureReport({ ...failure, detail }));
+  expect(body).not.toMatch(/some/i);
+  expect(body).toContain("Apple Development: … (AB12CD34EF): ambiguous");
+});
+
+test("words between the person's home folder and a second path are kept", () => {
+  const detail = "cannot move /Users/maria to /Volumes/x";
+  expect(parts(failureReport({ ...failure, detail, user: "maria" })).body).toContain("cannot move ~ to /Volumes/x");
+  // Without knowing the name there is no telling where it ends: the words go with it.
+  expect(parts(failureReport({ ...failure, detail })).body).toContain("cannot move ~/Volumes/x");
+});
+
+test("a longer name that starts as the person's does is not left in part", () => {
+  const detail = "cannot open /Users/maria del Carmen/x and /Users/maria Lopez";
+  const { body } = parts(failureReport({ ...failure, detail, user: "maria" }));
+  expect(body).toContain("cannot open ~/x and ~");
+  expect(body).not.toMatch(/Carmen|Lopez/);
+});
+
+test("the address stays short whatever the fields hold", () => {
+  const long = "ñ".repeat(20_000);
+  const address = failureReport({ installed: long, version: long, step: long, code: long, os: long, detail: long });
+  expect(address.length).toBeLessThan(6000);
+  expect(parts(address).body).toContain("What the program said:");
+});
+
+test("sending opens the address of the report, with the user taken from the home folder", async () => {
+  const open = vi.fn(async (_url: string) => {});
+  const view = failed(startProgress("0.3.0"), { message: "update.failed.other", code: "other", detail: "maria is not allowed" });
+  await sendReport(view, { installed: async () => "0.2.9", home: "/Users/maria", open });
+  expect(parts(open.mock.calls[0][0]).body).toContain("<user> is not allowed");
+});
+
+test("sending opens nothing for an update that did not fail, and rejects when the address cannot be opened", async () => {
+  const open = vi.fn(() => Promise.reject(new Error("no browser")));
+  const deps = { installed: async () => "0.2.9", home: "", open };
+  await sendReport(startProgress("0.3.0"), deps);
+  await sendReport(null, deps);
+  expect(open).not.toHaveBeenCalled();
+  const view = failed(startProgress("0.3.0"), { message: "update.failed.other", code: "other", detail: null });
+  await expect(sendReport(view, deps)).rejects.toThrow("no browser");
 });

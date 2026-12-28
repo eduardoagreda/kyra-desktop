@@ -18,10 +18,20 @@
   } = $props();
 
   let notOpened = $state(false);
-  const report = () => {
+  /** A press while the issue is being opened opens no second one. */
+  let opening = false;
+  async function report() {
+    if (opening) return;
+    opening = true;
     notOpened = false;
-    onReport?.().catch(() => (notOpened = true));
-  };
+    try {
+      await onReport?.();
+    } catch {
+      notOpened = true;
+    } finally {
+      opening = false;
+    }
+  }
 
   const title = $derived(view.failure ? t("update.progress.failedTitle") : t("update.progress.title", { version: view.version }));
   const megabytes = (bytes: number) =>
@@ -34,7 +44,7 @@
     <ul>
       {#each steps(view) as { step, state } (step)}
         <li class={state}>
-          <span>{t(`update.progress.${step}`)} · {t(`update.progress.${state}`)}</span>
+          <span>{t(`update.step.${step}`)} · {t(`update.stepState.${state}`)}</span>
           {#if step === "download" && state === "running"}
             <progress max={view.total || undefined} value={view.total ? view.done : undefined}></progress>
             {#if view.total}<span class="bytes">{t("update.progress.bytes", { done: megabytes(view.done), total: megabytes(view.total) })}</span>{/if}

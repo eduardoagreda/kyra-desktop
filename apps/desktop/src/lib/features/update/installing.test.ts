@@ -21,7 +21,7 @@ function held() {
 
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve));
 
-function controller() {
+function controller(over: Partial<Parameters<typeof createInstalling>[0]["preparing"]> = {}) {
   const calls: string[] = [];
   const downloads: ReturnType<typeof held>[] = [];
   const installs: ReturnType<typeof held>[] = [];
@@ -41,6 +41,7 @@ function controller() {
     preparing: {
       start: async () => void calls.push("prepare"),
       close: () => void calls.push("close preparation"),
+      ...over,
     },
     show: (progress) => shown.push(progress),
     toast: (_message, options) => toasts.push(options),
@@ -147,4 +148,52 @@ test("the dialog of the progress is never on screen with the one of the agents",
   for (const step of ["choose", "saving", "waiting", "ready"] as const) expect(progressOnScreen(running, at(step))).toBe(false);
   // A failure is told whatever else was going on.
   expect(progressOnScreen({ ...running, failure: { message: "update.failed.sign", code: "sign", detail: null } }, at("waiting"))).toBe(true);
+});
+
+test("a look at the agents that fails is told, and Update starts over", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const start = vi.fn().mockRejectedValue(new Error("no service"));
+  const c = controller({ start });
+  void c.installing.update("0.3.1");
+  c.downloads[0].resolve();
+  await settled();
+  expect(c.last()).toMatchObject({ hidden: false, failure: { message: "update.failed.other", detail: "no service" } });
+  void c.installing.update("0.3.1");
+  expect(c.calls).toEqual(["download 0.3.1", "download 0.3.1"]);
+});
+
+test("a look that fails as the dialog is brought back is told too", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const start = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error("no service"));
+  const c = controller({ start });
+  void c.installing.update("0.3.1");
+  c.downloads[0].resolve();
+  await settled();
+  void c.installing.update("0.3.1");
+  await settled();
+  expect(c.last()).toMatchObject({ failure: { message: "update.failed.other" } });
+});
+
+test("a preparation that cannot be closed is told, and Update starts over", async () => {
+  const close = vi.fn(() => {
+    throw new Error("stuck");
+  });
+  const c = controller({ close });
+  void c.installing.update("0.3.1");
+  c.downloads[0].resolve();
+  await settled();
+  c.installing.prepared(at("ready"));
+  await settled();
+  expect(c.last()).toMatchObject({ failure: { detail: "stuck" } });
+  void c.installing.update("0.3.1");
+  expect(c.calls.at(-1)).toBe("download 0.3.1");
+});
+
+test("nothing is installed for steps that say ready while no update is at them", async () => {
+  const c = controller();
+  c.installing.prepared(at("ready"));
+  void c.installing.update("0.3.1");
+  c.installing.prepared(at("ready"));
+  await settled();
+  expect(c.calls).toEqual(["download 0.3.1"]);
 });

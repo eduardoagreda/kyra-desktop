@@ -19,44 +19,90 @@ export type FailedUpdate = {
   code: string;
   /** What the program said, if anything. */
   detail: string | null;
-  /** The macOS version, when it is known. */
+  /** The macOS version. Nothing in the app reads it yet, so no report carries the line. */
   os?: string;
+  /** The name of the person's user, to leave it out of `detail`. */
+  user?: string;
 };
 
-/** What to report of the update `view` shows, on a Kyra of version `installed`; `null` when it did not fail. */
-export function reportOf(view: Progress, installed: string): FailedUpdate | null {
+/** What to report of the update `view` shows, on a Kyra of version `installed`; `null` when it did not fail.
+ * `home` is the person's home folder, empty while it is not known. */
+export function reportOf(view: Progress, installed: string, home = ""): FailedUpdate | null {
   const step = steps(view).find(({ state }) => state === "failed")?.step;
   if (!view.failure || !step) return null;
-  return { installed, version: view.version, step, code: view.failure.code, detail: view.failure.detail };
+  const user = home.split("/").filter(Boolean).at(-1);
+  return { installed, version: view.version, step, code: view.failure.code, detail: view.failure.detail, ...(user && { user }) };
 }
 
-/** A home folder is written as `~`: the repository is public, and the folder is named after the person's user,
- * which may hold blanks. */
-const withoutUser = (text: string) => text.replace(/\/(?:Users|home)\/[^/\n"'():]+/g, "~");
+export type ReportDeps = {
+  /** The version of this Kyra. */
+  installed: () => Promise<string>;
+  home: string;
+  open: (address: string) => Promise<void>;
+};
 
-/** The first `length` characters of `text`, never half of one, marked when some are left out. */
+/** Opens the issue of the failure `view` shows, for the person to read and send; rejects when it cannot be opened. */
+export async function sendReport(view: Progress | null, deps: ReportDeps): Promise<void> {
+  const report = view && reportOf(view, await deps.installed(), deps.home);
+  if (report) await deps.open(failureReport(report));
+}
+
+/** A home folder, up to the next slash or delimiter: the name it is after may hold blanks. */
+const HOME = /\/(?:Users|home)\/([^/\n"'():]+)/g;
+/** The certificates of Apple are named after a person or their address. */
+const IDENTITY = /((?:Apple (?:Development|Distribution)|Developer ID Application|Mac Developer|iPhone Developer): )[^\n"'():]*[^\n"'():\s]/g;
+
+/** The repository is public: a home folder is written as `~`, and neither the person's user name nor the name of a
+ * signing identity stays. */
+function withoutNames(text: string, user: string | undefined): string {
+  const name = user?.normalize("NFC");
+  const paths = text.normalize("NFC").replace(HOME, (found: string, folder: string, at: number, all: string) => {
+    // Words after the name are kept only where they cannot be the rest of it: a folder's name does not end in a blank,
+    // so "name words /..." is this person's home and then another path.
+    const another = /\s$/.test(folder) && all[at + found.length] === "/";
+    return name && another && folder.toLowerCase().startsWith(`${name.toLowerCase()} `) ? `~${folder.slice(name.length)}` : "~";
+  });
+  const unsigned = paths.replace(IDENTITY, "$1…");
+  if (!name) return unsigned;
+  const alone = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "giu");
+  return unsigned.replace(alone, "<user>");
+}
+
+/** The first `length` of `characters`, marked when some are left out. */
 const cut = (characters: string[], length: number) =>
   length < characters.length ? `${characters.slice(0, length).join("")}\n… (cut)` : characters.join("");
+
+/** The most of what the program said that is tried: enough for the errors of the tools, and halved from here while
+ * the address does not fit. */
+const SAID_LIMIT = 1500;
+/** The most of each of the other fields. They are short by nature; this is what keeps the address under its limit
+ * whatever they hold. By code point, so that none is left in half. */
+const FIELD_LIMIT = 40;
+const field = (value: string) => Array.from(value).slice(0, FIELD_LIMIT).join("");
 
 /** The address that opens the issue of `failure`, in English as the repository is. What the program said is cut
  * until the address, as it is sent, is short enough. */
 export function failureReport(failure: FailedUpdate): string {
-  const title = `Update to ${failure.version} failed at ${failure.step}: ${failure.code}`;
-  const said = failure.detail ? Array.from(withoutUser(failure.detail)) : [];
+  const version = field(failure.version);
+  const step = field(failure.step);
+  const code = field(failure.code);
+  const title = `Update to ${version} failed at ${step}: ${code}`;
+  // Split by code point here: `cut` never leaves half of one, which `encodeURIComponent` refuses.
+  const said = failure.detail ? Array.from(withoutNames(failure.detail, failure.user)) : [];
   const address = (length: number) => {
     const lines = [
       "<!-- Please add what you were doing when the update failed. -->",
       "",
-      `Installed version: ${failure.installed}`,
-      `Version being installed: ${failure.version}`,
-      ...(failure.os ? [`macOS: ${failure.os}`] : []),
-      `Step: ${failure.step}`,
-      `Failure: ${failure.code}`,
+      `Installed version: ${field(failure.installed)}`,
+      `Version being installed: ${version}`,
+      ...(failure.os ? [`macOS: ${field(failure.os)}`] : []),
+      `Step: ${step}`,
+      `Failure: ${code}`,
       ...(said.length ? ["", "What the program said:", "", "```", cut(said, length), "```"] : []),
     ];
     return `${NEW_ISSUE}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(lines.join("\n"))}`;
   };
-  let length = Math.min(said.length, 1500);
+  let length = Math.min(said.length, SAID_LIMIT);
   while (length > 0 && address(length).length >= ADDRESS_LIMIT) length = Math.floor(length / 2);
   return address(length);
 }

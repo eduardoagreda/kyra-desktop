@@ -9,15 +9,12 @@
   let {
     offer,
     lang,
-    installs = false,
     identity = null,
     onClose,
     onUpdate,
   }: {
     offer: Offer;
     lang: Lang;
-    /** Whether the steps before installing exist in this build. */
-    installs?: boolean;
     /** What will sign the new version; null while it is not known. */
     identity?: UpdateIdentity | null;
     onClose: () => void;
@@ -34,14 +31,14 @@
   {#snippet outro()}
     {#if offer.restartsService}<p class="warning">{t("update.restartsService")}</p>{/if}
     {#if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
-    {#if installs && offer.canInstall}
+    {#if offer.canInstall}
       <p>{t("update.agentsWritten")}</p>
       {#if identity === "new"}<p>{t("update.permissionsAgain")}</p>{/if}
     {/if}
   {/snippet}
   {#snippet buttons()}
     <button type="button" class="primary" onclick={onClose}>{t("update.later")}</button>
-    {#if installs && offer.canInstall}<button type="button" onclick={onUpdate}>{t("update.install")}</button>{/if}
+    {#if offer.canInstall}<button type="button" onclick={onUpdate}>{t("update.install")}</button>{/if}
   {/snippet}
 </NotesDialog>
 

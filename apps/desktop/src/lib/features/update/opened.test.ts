@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
-import { OPENED_RETRY_MS, OPENED_TRIES, sayOpened, undoneMessage, type OpenedDeps } from "./opened";
+import { afterOpening, OPENED_RETRY_MS, OPENED_TRIES, sayOpened, undoneMessage, type OpenedDeps } from "./opened";
 
 const report = { version: "0.3.0", reason: "did-not-open" };
 
@@ -50,12 +50,21 @@ describe("sayOpened", () => {
   it("never says it opened while the lanes cannot be listed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const list = vi.fn().mockRejectedValue("no service");
-    const { made } = deps({ list });
+    const { made, waits } = deps({ list });
     await sayOpened(made);
     expect(list).toHaveBeenCalledTimes(OPENED_TRIES);
     expect(made.opened).not.toHaveBeenCalled();
-    // As long as the watcher waits.
-    expect(OPENED_TRIES * OPENED_RETRY_MS).toBeGreaterThanOrEqual(60_000);
+    // A wait between each try and the next, none after the last: together as long as the watcher waits.
+    expect(waits).toHaveLength(OPENED_TRIES - 1);
+    expect(waits.reduce((sum, ms) => sum + ms, 0)).toBe(60_000);
+  });
+
+  it("does not say it opened when the window is not drawn, and names that as the cause", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { made } = deps({ drawn: () => Promise.reject("no frame") });
+    await expect(sayOpened(made)).resolves.toBeUndefined();
+    expect(made.opened).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledExactlyOnceWith("the window was not drawn", "no frame");
   });
 
   it("keeps a failure to say it opened to itself", async () => {
@@ -93,7 +102,42 @@ describe("undoneMessage", () => {
     );
   });
 
-  it("shows a reason it does not know as it is", () => {
-    expect(say("en", "something else")).toBe("The update to Kyra 0.3.0 was undone: something else. Your Kyra is as it was.");
+  it.each(["something else", "toString", "constructor"])("shows a reason it does not know as it is (%s)", (reason) => {
+    expect(say("en", reason)).toBe(`The update to Kyra 0.3.0 was undone: ${reason}. Your Kyra is as it was.`);
+  });
+});
+
+describe("afterOpening", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const settled = () => new Promise((resolve) => setTimeout(resolve));
+  const run = async (before: Promise<unknown>[], say: () => Promise<void>) => {
+    const calls: string[] = [];
+    void afterOpening(before, () => (calls.push("say"), say()), [() => calls.push("mismatch"), () => calls.push("check")]);
+    await settled();
+    return calls;
+  };
+
+  it("says it opened once all before it settled, and only then runs what follows", async () => {
+    expect(await run([Promise.resolve(), Promise.resolve()], async () => {})).toEqual(["say", "mismatch", "check"]);
+  });
+
+  it("runs what follows when saying it opened rejects", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await run([], () => Promise.reject("x"))).toEqual(["say", "mismatch", "check"]);
+  });
+
+  it("runs what follows, without saying it opened, when what comes before rejects", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await run([Promise.reject("no lanes"), Promise.resolve()], async () => {})).toEqual(["mismatch", "check"]);
+  });
+
+  it("runs each of what follows even when one fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const second = vi.fn();
+    void afterOpening([], async () => {}, [() => Promise.reject("x"), second]);
+    await settled();
+    expect(second).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith("a start step failed", "x");
   });
 });

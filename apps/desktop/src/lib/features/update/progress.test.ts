@@ -127,3 +127,10 @@ test("starting again takes away what the last one left", () => {
   expect(dismiss).toHaveBeenCalledExactlyOnceWith(1);
   expect(last()).toMatchObject({ version: "0.3.2", hidden: false, completed: 0 });
 });
+
+test("what ended is not failed again: the first cause stays, and a finished one has none", () => {
+  const first = failed(startProgress("0.3.1"), failure);
+  expect(failed(first, { message: "update.failed.other", code: "other", detail: null })).toEqual(first);
+  const done = installed(startProgress("0.3.1"));
+  expect(failed(done, failure)).toEqual(done);
+});
