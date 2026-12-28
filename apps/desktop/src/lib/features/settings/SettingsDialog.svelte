@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import type { Preferences } from "../../platform/protocol";
   import { dialogKeydown } from "../dialog/keys";
+  import { checkStatus, type Check } from "../update/offer";
   import { t } from "../../i18n/language.svelte";
   import { CommandFailed } from "../../platform/errors";
 
@@ -25,17 +26,16 @@
     onSee: () => void;
   } = $props();
 
-  let checking = $state(false);
-  let answer = $state<{ upToDate: true } | { reason: string } | null>(null);
+  let asked = $state.raw<Check>("none");
+  const status = $derived(checkStatus(asked, pending));
   async function check() {
-    checking = true;
-    answer = null;
+    asked = "checking";
     try {
-      if (!(await onCheck())) answer = { upToDate: true };
+      await onCheck();
+      asked = "done";
     } catch (cause) {
-      answer = { reason: cause instanceof CommandFailed ? cause.detail : String(cause) };
+      asked = { reason: cause instanceof CommandFailed ? cause.detail : String(cause) };
     }
-    checking = false;
   }
 
   let dialog: HTMLDivElement;
@@ -130,22 +130,21 @@
       {t("settings.checkUpdates")}
     </label>
     <div class="check">
-      <button type="button" disabled={checking} onclick={check}>{t("settings.checkNow")}</button>
+      <button type="button" disabled={asked === "checking"} onclick={check}>{t("settings.checkNow")}</button>
       <!-- Always there: a screen reader only tells what changes in it. -->
       <span role="status">
-        {#if answer && "reason" in answer}
-          {t("settings.checkFailed", { reason: answer.reason })}
-        {:else if answer && pending === null}
+        {#if status.say === "available"}
+          {t("update.title", { version: status.version })}
+        {:else if status.say === "upToDate"}
           {t("settings.upToDate")}
+        {:else if status.say === "failed"}
+          {t("settings.checkFailed", { reason: status.reason })}
         {/if}
       </span>
-    </div>
-    {#if pending !== null}
-      <div class="check">
-        <span>{t("update.title", { version: pending })}</span>
+      {#if pending !== null}
         <button type="button" onclick={onSee}>{t("settings.seeUpdate")}</button>
-      </div>
-    {/if}
+      {/if}
+    </div>
     <div class="buttons">
       <button type="button" class="primary" onclick={onClose}>{t("dialog.done")}</button>
     </div>
@@ -195,11 +194,9 @@
   }
   .check {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-  }
-  .check + .check {
-    margin-top: 8px;
   }
   .check button {
     flex: none;

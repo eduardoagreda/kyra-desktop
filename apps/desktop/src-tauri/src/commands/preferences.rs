@@ -78,7 +78,8 @@ pub struct Preferences {
     pub language: Language,
     /// Whether Kyra asks for its latest release; off, it never asks by itself.
     pub check_updates: bool,
-    /// The version the person chose "Later" for, `x.y.z`: it is not offered again by itself.
+    /// The last version whose dialog was shown and closed, `x.y.z`: it does not open by itself again. That version
+    /// stays pending.
     pub announced_version: Option<String>,
 }
 
@@ -334,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_without_the_update_fields_checks_for_updates_and_skips_nothing() {
+    fn a_file_without_the_update_fields_checks_for_updates_and_has_announced_none() {
         let loaded = load_from(r#"{"confirmQuit":false,"seenVersion":"0.2.9"}"#);
         assert_eq!(
             loaded,

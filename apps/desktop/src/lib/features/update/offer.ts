@@ -28,3 +28,20 @@ export function mayShowOffer(others: { news: boolean; settings: boolean; quit: b
 export function mayOpenSettings(questions: { quit: boolean; close: boolean; restart: boolean }): boolean {
   return !Object.values(questions).some(Boolean);
 }
+
+/** Where a check asked from Settings is: not asked, running, answered, or failed. */
+export type Check = "none" | "checking" | "done" | { reason: string };
+
+export type CheckStatus =
+  | { say: "nothing" }
+  | { say: "available"; version: string }
+  | { say: "upToDate" }
+  | { say: "failed"; reason: string };
+
+/** What Settings says of new versions: a pending one however the check ended, else the answer of the check. */
+export function checkStatus(check: Check, pending: string | null): CheckStatus {
+  if (check === "checking") return { say: "nothing" };
+  if (pending !== null) return { say: "available", version: pending };
+  if (check === "none") return { say: "nothing" };
+  return check === "done" ? { say: "upToDate" } : { say: "failed", reason: check.reason };
+}

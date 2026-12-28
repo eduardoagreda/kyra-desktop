@@ -91,7 +91,7 @@ export type Preferences = {
   language: LanguageChoice;
   /** Whether Kyra asks for its latest release; off, it never asks by itself. */
   checkUpdates: boolean;
-  /** The version the person chose "Later" for; it is not offered again by itself. */
+  /** The last version whose dialog was shown and closed: it does not open by itself again. That version stays pending. */
   announcedVersion: string | null;
 };
 

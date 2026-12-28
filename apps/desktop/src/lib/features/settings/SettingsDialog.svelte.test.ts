@@ -142,26 +142,36 @@ test("a version the check finds appears as a line, and Settings stays open", asy
   });
   button("Check for updates").click();
   await settled();
-  expect(said()).toBe("");
-  expect(document.body.textContent).toContain("Kyra 0.3.0 is available");
+  expect(said()).toBe("Kyra 0.3.0 is available");
+  // Said once, not repeated under the answer.
+  expect(document.body.textContent!.split("Kyra 0.3.0 is available")).toHaveLength(2);
   expect(closed).toBe(0);
   expect(onSee).not.toHaveBeenCalled();
   button("See what changed").click();
   expect(onSee).toHaveBeenCalledTimes(1);
 });
 
-test("a pending version is never called up to date", async () => {
+test("with a version already pending, a check answers with it again, whether it finds it or fails", async () => {
   pending = "0.3.0";
-  button("Check for updates").click();
-  await settled();
-  expect(said()).toBe("");
+  flushSync();
+  expect(said()).toBe("Kyra 0.3.0 is available");
+  // Made when they are asked for: a rejection made earlier would have nobody to hear it yet.
+  for (const answer of [async () => false, async () => Promise.reject(new CommandFailed("update_check", "no network"))]) {
+    onCheck.mockImplementation(answer);
+    button("Check for updates").click();
+    flushSync();
+    expect(said()).toBe("");
+    expect(button("See what changed")).toBeDefined();
+    await settled();
+    expect(said()).toBe("Kyra 0.3.0 is available");
+  }
 });
 
 test("the line of a pending version is in Spanish too", () => {
   setLanguage("es");
   pending = "0.3.0";
   flushSync();
-  expect(document.body.textContent).toContain("Kyra 0.3.0 está disponible");
+  expect(said()).toBe("Kyra 0.3.0 está disponible");
   expect(button("Ver los cambios")).toBeDefined();
 });
 
