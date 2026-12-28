@@ -1,20 +1,23 @@
 #!/bin/sh
 # Tests scripts/update-manifest.sh on a small copy of the files it reads.
-#   bash scripts/update-manifest.test.sh
+#   sh scripts/update-manifest.test.sh
 set -eu
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 failures=0
 check() { # name, condition...
   name="$1"; shift
-  if "$@"; then echo "ok   $name"; else echo "FAIL $name"; failures=$((failures + 1)); fi
+  if "$@"; then echo "ok   $name"; return; fi
+  echo "FAIL $name"; failures=$((failures + 1))
+  # What the script last said, which is why most of these fail.
+  [ ! -s "$dir/err" ] || sed 's/^/     stderr: /' "$dir/err"
 }
 not() { ! "$@"; }
 
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/scripts" "$dir/crates/kyra-protocol/src" "$dir/dist"
-cp "$repo/scripts/update-manifest.sh" "$dir/scripts/" 2>/dev/null || true
+cp "$repo/scripts/update-manifest.sh" "$dir/scripts/"
 lib="$dir/crates/kyra-protocol/src/lib.rs"
 echo 'pub const PROTOCOL: u32 = 7;' > "$lib"
 package=Kyra-1.2.10-macos-aarch64.app.tar.gz
@@ -63,7 +66,14 @@ without() { # file, version: drops that version's section
   mv "$1.new" "$1"
 }
 # Run from dist, with the files named as a caller there would.
-run() { (cd "$dir/dist" && sh ../scripts/update-manifest.sh 1.2.10 "$package" "$package.sig") > "$dir/out" 2> "$dir/err"; }
+run() { # [version]
+  (cd "$dir/dist" && sh ../scripts/update-manifest.sh "${1:-1.2.10}" "$package" "$package.sig") > "$dir/out" 2> "$dir/err"
+}
+# The run is refused with exit 1, says why in these words and prints no manifest.
+refused() { # words, [version]
+  status=0; run "${2:-}" || status=$?
+  [ "$status" -eq 1 ] && says err "$1" && [ ! -s "$dir/out" ]
+}
 json() { # python expression over the manifest, as m
   python3 -c 'import json,sys; m = json.load(sys.stdin); sys.exit(0 if eval(sys.argv[1]) else 1)' "$1" < "$dir/out"
 }
@@ -96,5 +106,34 @@ changelogs
 without "$dir/CHANGELOG.md" 1.2.0
 check "a version missing in English is refused" not run
 check "and named too" says err "CHANGELOG.md has no '## 1.2.0'"
+
+changelogs
+check "a version that is in no changelog is refused" refused "no '## 9.9.9' section" 9.9.9
+
+for file in CHANGELOG.md CHANGELOG.es.md; do
+  changelogs
+  printf '\n## Unreleased\n\n- Soon.\n' >> "$dir/$file"
+  check "a heading that is no version is refused in $file" refused "$file has '## Unreleased', which is not a version"
+
+  changelogs
+  printf '\n## 1.2.1\n\n- Again.\n' >> "$dir/$file"
+  check "a repeated version is refused in $file" refused "$file has '## 1.2.1' more than once"
+
+  changelogs
+  without "$dir/$file" 1.2.0
+  printf '\n## 1.2.0\n\n  \n' >> "$dir/$file"
+  check "a version with no text is refused in $file" refused "$file has no text under '## 1.2.0'"
+done
+
+changelogs
+: > "$dir/dist/$package.sig"
+check "an empty signature is refused" refused "the signature file $package.sig is empty"
+echo '   ' > "$dir/dist/$package.sig"
+check "a blank signature is refused" refused "the signature file $package.sig is empty"
+rm "$dir/dist/$package.sig"
+check "a missing signature is refused" refused "there is no signature file $package.sig"
+echo 'c2lnbmF0dXJl+/=' > "$dir/dist/$package.sig"
+rm "$dir/dist/$package"
+check "a missing package is refused" refused "there is no package file $package"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }

@@ -13,21 +13,45 @@ import json, os, re, sys
 root, version, package, signature = sys.argv[1:]
 
 
+def fail(reason):
+    sys.exit(f"update-manifest: {reason}")
+
+
 def read(path):
     with open(path, encoding="utf-8") as file:
         return file.read()
 
 
 def sections(name):
-    """The text under each '## ' heading of a changelog, by version, in the order of the file."""
+    """The text under each '## X.Y.Z' heading of a changelog, by version, in the order of the file."""
     parts = re.split(r"^## (.*)$", read(os.path.join(root, name)), flags=re.MULTILINE)
-    return {heading.strip(): body.strip() for heading, body in zip(parts[1::2], parts[2::2])}
+    found = {}
+    for heading, body in zip(parts[1::2], parts[2::2]):
+        v, body = heading.strip(), body.strip()
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v):
+            fail(f"{name} has '## {v}', which is not a version")
+        if v in found:
+            fail(f"{name} has '## {v}' more than once")
+        if not body:
+            fail(f"{name} has no text under '## {v}'")
+        found[v] = body
+    return found
 
 
 english, spanish = sections("CHANGELOG.md"), sections("CHANGELOG.es.md")
 for name, has, other in (("CHANGELOG.es.md", spanish, english), ("CHANGELOG.md", english, spanish)):
     for missing in (v for v in other if v not in has):
-        sys.exit(f"update-manifest: {name} has no '## {missing}' section")
+        fail(f"{name} has no '## {missing}' section")
+if version not in english:
+    fail(f"the changelogs have no '## {version}' section")
+
+if not os.path.isfile(package):
+    fail(f"there is no package file {package}")
+if not os.path.isfile(signature):
+    fail(f"there is no signature file {signature}")
+signed = read(signature).strip()
+if not signed:
+    fail(f"the signature file {signature} is empty")
 
 # 0 until the session service has a version of its own.
 service = re.search(
@@ -39,7 +63,7 @@ manifest = {
     "version": version,
     "service": int(service[1]) if service else 0,
     "package": os.path.basename(package),
-    "signature": read(signature).strip(),
+    "signature": signed,
     "notes": [{"version": v, "en": text, "es": spanish[v]} for v, text in english.items()],
 }
 print(json.dumps(manifest, separators=(",", ":")))
