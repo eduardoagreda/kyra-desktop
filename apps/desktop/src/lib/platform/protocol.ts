@@ -60,8 +60,7 @@ export type AttachEvent =
   | { event: "Message"; data: WireMessage }
   | { event: "Ended"; data: { reason: string } };
 
-/** `canInstall` is whether this build can install an update, known with no version offered. */
-export type Defaults = { shell: string; home: string; canInstall?: boolean };
+export type Defaults = { shell: string; home: string };
 
 export type ReviewLayout = "side-by-side" | "one-at-a-time";
 

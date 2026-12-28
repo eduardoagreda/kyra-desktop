@@ -10,6 +10,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// The tests that sign, one at a time: each changes the keychains macOS searches while it does.
 static ONE_TEST: Mutex<()> = Mutex::new(());
@@ -147,10 +149,27 @@ impl Drop for Mac {
         let _ = self.old.kill();
         let _ = self.old.wait();
         // A watcher holds the lock until it ends: none is left acting on a folder that is removed.
-        if let Ok(lock) = fs::File::open(self.root.join("home/update/lock")) {
-            let _ = lock.lock();
+        let ended = freed(&self.root.join("home/update/lock"), Duration::from_secs(30));
+        // A second panic while one unwinds would end the whole run, and hide the first.
+        if !thread::panicking() {
+            assert!(ended, "the watcher never ended");
         }
     }
+}
+
+/// Whether nothing holds the lock at `path` within `wait`; one that is not there is held by nothing.
+fn freed(path: &Path, wait: Duration) -> bool {
+    let Ok(lock) = fs::File::open(path) else {
+        return true;
+    };
+    let start = Instant::now();
+    while lock.try_lock().is_err() {
+        if start.elapsed() >= wait {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 fn steps(said: &[Progress]) -> Vec<Step> {
@@ -239,6 +258,7 @@ fn a_failure_at_the_swap_or_before_it_leaves_the_installed_app_and_the_preferenc
         matches!(error, UpdateError::Swap(_) | UpdateError::NoPermission(_)),
         "{error:?}"
     );
+    assert_eq!(fs::read_to_string(&preferences).expect("read"), "before");
 
     // The watcher cannot be started: a folder is where its script goes.
     let script = update.join("watch.sh");
@@ -248,17 +268,19 @@ fn a_failure_at_the_swap_or_before_it_leaves_the_installed_app_and_the_preferenc
     fs::remove_dir(&script).expect("out of the way");
     let error = failed(result, said);
     assert!(matches!(error, UpdateError::Swap(_)), "{error:?}");
+    assert_eq!(fs::read_to_string(&preferences).expect("read"), "before");
 
     // The state cannot be copied: a folder is where the preferences are.
     fs::remove_file(&preferences).expect("removed");
     fs::create_dir(&preferences).expect("in the way");
     let (result, said) = mac.apply(&package);
-    fs::remove_dir(&preferences).expect("out of the way");
+    // What stood there is as it was: the empty folder, which only that removes.
+    fs::remove_dir(&preferences).expect("still the folder, and empty");
     fs::write(&preferences, "before").expect("preferences");
     let error = failed(result, said);
     assert!(matches!(error, UpdateError::State(_)), "{error:?}");
 
-    // Nothing stayed in the way of an install, and none of them touched the preferences.
+    // Nothing stayed in the way of an install, which leaves the preferences too.
     let (result, _) = mac.apply(&package);
     result.expect("installed");
     assert_eq!(fs::read_to_string(&preferences).expect("read"), "before");

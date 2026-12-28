@@ -49,6 +49,7 @@
     updateDownload,
     updateIdentity,
     updateInstall,
+    updateInstallable,
     onUpdateProgress,
     updateOpened,
     worktreeMemoryLoad,
@@ -531,8 +532,12 @@
       shell = defaults.shell;
       folder = defaults.home;
       home = defaults.home;
-      canInstall = defaults.canInstall ?? false;
     });
+    // Asked for by itself: Settings must know it even where the shell or home cannot be read.
+    updateInstallable().then(
+      (can) => (canInstall = can),
+      (cause) => console.error("update_installable failed", cause),
+    );
     let seen: { version: string | null } | null = null;
     const started = inOrder([
       () =>

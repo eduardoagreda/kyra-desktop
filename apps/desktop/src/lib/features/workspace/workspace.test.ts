@@ -1,8 +1,19 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+import { flushSync, mount, unmount } from "svelte";
+import { describe, expect, it, vi } from "vitest";
 import { CommandFailed, CommandRefused } from "../../platform/errors";
+import * as tauri from "../../platform/tauri";
 import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
 import { mountedSessions } from "./view";
 import { createWorkspace, type WorkspaceBackend, type WorkspaceState } from "./workspace";
+import Workspace from "./Workspace.svelte";
+
+// The whole window is mounted by one test: nothing it asks the app for is answered unless that test says so.
+vi.mock("../../platform/tauri", async (original) => {
+  const real = await original<Record<string, unknown>>();
+  const unanswered = () => new Promise(() => {});
+  return Object.fromEntries(Object.entries(real).map(([name, value]) => [name, typeof value === "function" ? vi.fn(unanswered) : value]));
+});
 
 const info = (id: string, running = true): SessionInfo => ({
   id,
@@ -459,5 +470,26 @@ describe("what an agent finished", () => {
     workspace.attend(true);
     await workspace.restore();
     expect(seen(calls)).toEqual([]);
+  });
+});
+
+describe("Settings in the window", () => {
+  it("offers what installing needs on a build that can install, though the shell and home cannot be read", async () => {
+    let openSettings = () => {};
+    vi.mocked(tauri.onOpenSettings).mockImplementation(async (handler) => {
+      openSettings = handler;
+      return () => {};
+    });
+    vi.mocked(tauri.appDefaults).mockRejectedValue(new CommandFailed("app_defaults", "SHELL is not set"));
+    vi.mocked(tauri.updateInstallable).mockResolvedValue(true);
+    const app = mount(Workspace, { target: document.body });
+    flushSync();
+    await new Promise((resolve) => setTimeout(resolve));
+    openSettings();
+    flushSync();
+
+    expect(document.querySelector("[role=dialog]")).not.toBeNull();
+    expect(document.querySelector("#save-request")).not.toBeNull();
+    unmount(app);
   });
 });

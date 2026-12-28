@@ -6,20 +6,14 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
+use super::{restarts_service, CAN_INSTALL};
+
 /// Far beyond any real release: a longer field, or more notes, is damage or abuse.
 const MAX_VERSION: usize = 64;
 const MAX_PACKAGE: usize = 255;
 const MAX_SIGNATURE: usize = 4096;
 const MAX_NOTES: usize = 1000;
 const MAX_NOTE: usize = 64 * 1024;
-
-/// Whether this build can install an update, or only say that there is one.
-pub const CAN_INSTALL: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-
-/// Whether a release with session service `service` restarts the one that says `running`.
-pub fn restarts_service(service: u32, running: u32) -> bool {
-    service != running
-}
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct Manifest {

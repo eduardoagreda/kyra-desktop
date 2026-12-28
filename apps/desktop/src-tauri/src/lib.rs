@@ -71,6 +71,7 @@ pub fn run() {
             service::service_version,
             service::service_restart,
             update_commands::update_check,
+            update_commands::update_installable,
             update_commands::update_identity,
             update_commands::update_opened,
             update_commands::update_download,

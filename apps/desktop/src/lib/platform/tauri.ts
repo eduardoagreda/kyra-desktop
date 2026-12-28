@@ -43,6 +43,8 @@ export const lostDismiss = (id: string) => call<void>("lost_dismiss", { id });
 export const serviceVersion = () => call<{ running: number; expected: number }>("service_version");
 /** Ends the session service, with every terminal, and starts this build's; `daemon-restarted` follows. */
 export const serviceRestart = () => call<void>("service_restart");
+/** Whether this build can install an update, known with no version offered. */
+export const updateInstallable = () => call<boolean>("update_installable");
 /** An update that was put back: the version, and why. */
 export type Undone = { version: string; reason: string };
 /** The window is drawn and the lanes listed; answers the update that was undone, once. */

@@ -38,6 +38,12 @@ pub async fn update_check<R: Runtime>(
     .map_err(|error| format!("a background task panicked: {error}"))?
 }
 
+/// Whether this build can install an update, known with none offered. Apart from anything that can fail.
+#[tauri::command]
+pub fn update_installable() -> bool {
+    CAN_INSTALL
+}
+
 /// The interface drew its window and listed the lanes: a new version has opened well. Answers the update
 /// that was undone, once, for the version put back.
 #[tauri::command]
@@ -86,9 +92,7 @@ pub async fn update_download<R: Runtime>(
     let held = Arc::clone(&updating.0);
     tauri::async_runtime::spawn_blocking(move || {
         let mut held = alone(&held)?;
-        // A download that fails leaves what was held, and its file.
-        *held = Some(downloaded(&app, &version, &current)?);
-        Ok(())
+        hold(&mut held, || downloaded(&app, &version, &current))
     })
     .await
     .map_err(|error| CommandError::Failed(format!("a background task panicked: {error}")))?
@@ -155,6 +159,15 @@ fn alone(held: &Mutex<Option<Package>>) -> Result<MutexGuard<'_, Option<Package>
     }
 }
 
+/// Holds what `download` brings. One that fails leaves what was held, and its file.
+fn hold(
+    held: &mut Option<Package>,
+    download: impl FnOnce() -> Result<Package, UpdateError>,
+) -> Result<(), UpdateError> {
+    *held = Some(download()?);
+    Ok(())
+}
+
 /// The package of `version`: the one held, while its file still verifies against `key`, else what `download`
 /// brings, which was verified as it arrived.
 fn package_of(
@@ -180,21 +193,26 @@ fn downloaded<R: Runtime>(
     version: &str,
     current: &str,
 ) -> Result<Package, UpdateError> {
-    installable(CAN_INSTALL)?;
-    let folder = update::update_dir()?;
-    let source = Source {
-        releases: RELEASES,
-        key: PROJECT_KEY,
-        current,
-        folder: &folder,
-        max_bytes: MAX_PACKAGE_BYTES,
-    };
-    update::download_version(version, &source, |progress| tell(app, progress))
+    installable(CAN_INSTALL, || {
+        let folder = update::update_dir()?;
+        let source = Source {
+            releases: RELEASES,
+            key: PROJECT_KEY,
+            current,
+            folder: &folder,
+            max_bytes: MAX_PACKAGE_BYTES,
+        };
+        update::download_version(version, &source, |progress| tell(app, progress))
+    })
 }
 
-fn installable(can: bool) -> Result<(), UpdateError> {
+/// What `ask` answers, on a computer that `can` install; on another nothing is asked.
+fn installable<T>(
+    can: bool,
+    ask: impl FnOnce() -> Result<T, UpdateError>,
+) -> Result<T, UpdateError> {
     if can {
-        return Ok(());
+        return ask();
     }
     Err(UpdateError::Swap(
         "this computer cannot install an update".into(),
@@ -227,7 +245,9 @@ fn refusal(error: UpdateError) -> CommandError {
 }
 
 /// Restarts the session service when this opening asks for it, and answers what there is to say of an update
-/// that was put back. That is told once, so a restart that fails does not take its place.
+/// that was put back. A restart that fails is the answer's error, except beside such a report: the report is
+/// told once, so it is answered and the failure is only printed. [`update::opened`] never answers both: an
+/// opening that tells a report asks for no restart, and leaves it to the next one.
 fn settle_opening(
     opened: Opened,
     restart: impl FnOnce() -> anyhow::Result<()>,
@@ -320,18 +340,36 @@ mod tests {
     }
 
     #[test]
-    fn installing_restarts_the_service_only_for_another_version_of_it() {
-        assert!(!restarts_service(3, 3));
-        assert!(restarts_service(3, 2));
-        assert!(restarts_service(2, 3));
-        // One that cannot be reached.
-        assert!(restarts_service(3, 0));
+    fn a_computer_that_cannot_install_is_refused_before_anything_is_asked() {
+        assert!(matches!(installable(true, || Ok(7)), Ok(7)));
+        let refused: Result<(), _> = installable(false, || panic!("asked"));
+        assert!(matches!(refused, Err(UpdateError::Swap(_))));
     }
 
     #[test]
-    fn a_computer_that_cannot_install_is_refused_before_anything_is_asked() {
-        assert!(installable(true).is_ok());
-        assert!(matches!(installable(false), Err(UpdateError::Swap(_))));
+    fn whether_this_build_can_install_an_update_is_said_with_no_offer() {
+        assert_eq!(
+            update_installable(),
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
+    }
+
+    #[test]
+    fn a_download_that_fails_leaves_the_package_that_was_held() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (earlier, _) = signed(folder.path(), "1.1.0");
+        let mut held = Some(earlier.clone());
+
+        let failed = hold(&mut held, || Err(UpdateError::NotVerified));
+
+        assert!(matches!(failed, Err(UpdateError::NotVerified)));
+        assert_eq!(held, Some(earlier.clone()));
+        let newer = Package {
+            version: "1.2.0".into(),
+            ..earlier
+        };
+        hold(&mut held, || Ok(newer.clone())).expect("downloaded");
+        assert_eq!(held, Some(newer));
     }
 
     #[test]

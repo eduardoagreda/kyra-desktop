@@ -17,9 +17,7 @@ pub use error::UpdateError;
 pub use first_open::{
     apply, install, opened, recover, Apply, Install, Opened, Pending, Undone, Watcher,
 };
-pub use manifest::{
-    is_release_version, offer, parse, restarts_service, Manifest, Note, Offer, CAN_INSTALL,
-};
+pub use manifest::{is_release_version, offer, parse, Manifest, Note, Offer};
 pub use own_identity::{own_identity, signing_dir, OwnIdentity};
 pub use sign::{installed_identity, next_identity, sign, Identity};
 pub use state::{keep_state, put_state_back, Dir, STATE_FILES};
@@ -129,8 +127,26 @@ fn fetch(url: &str, timeout: Duration) -> Result<Manifest> {
     parse(&body)
 }
 
+/// Whether this build can install an update, or only say that there is one.
+pub const CAN_INSTALL: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+/// Whether a release with session service `service` restarts the one that says `running`. A service that
+/// cannot be reached is told as 0, which no release carries, so it is restarted.
+pub fn restarts_service(service: u32, running: u32) -> bool {
+    service != running
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installing_restarts_the_service_only_for_another_version_of_it() {
+        assert!(!super::restarts_service(3, 3));
+        assert!(super::restarts_service(3, 2));
+        assert!(super::restarts_service(2, 3));
+        // One that cannot be reached is told as 0.
+        assert!(super::restarts_service(3, 0));
+    }
+
     use super::*;
 
     #[test]
