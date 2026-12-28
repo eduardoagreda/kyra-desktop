@@ -61,8 +61,8 @@ agents work, an update must not cost the person what those agents learned.
   0.2.8 signed with the same identity, starts, runs a terminal and an agent in it, and macOS asks
   for no permission. That is the way an update is installed on a Mac: with the identity of an Apple
   account of the person's own, the one that signed the installed app. A self-signed identity is
-  not used; measured once, under an identifier of its own, it is asked for the Documents folder
-  once and not again in that run.
+  not used; measured under an identifier of its own, it is asked for the Documents folder once,
+  and not again in that run nor after another version signed with it took its place.
 - Kyra knows, for each lane, the program in front and, for `claude` and `codex`, what it says it is
   doing: idle, working, done, error, or blocked on a permission, a question or a sign-in.
 - Kyra can write input to a lane's terminal. It can also stop an agent, which ends its process:

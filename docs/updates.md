@@ -145,10 +145,11 @@ An update is signed on the Mac with the identity that signed the installed app: 
 Apple account of the person's own (an Apple Development certificate, for example). Nothing is
 tied to one shared developer account, and Kyra never makes a self-signed identity.
 
-Measured once, for the record: the 0.2.9 build under a bundle identifier of its own, signed with a
+Measured, for the record: the 0.2.9 build under a bundle identifier of its own, signed with a
 self-signed identity, opens; macOS asks for the Documents folder once and not again in that run.
-Whether the permission holds across a later version signed with the same identity was not
-measured.
+Replaced in place by another version (0.2.8) with the same identifier and the same identity, it
+opens and is not asked again: the permission follows the identifier and the certificate, not the
+code.
 
 None of this applies to Linux or Windows: how an update is installed there is decided and tried
 apart.
