@@ -168,8 +168,8 @@ download or install runs at a time.
 - **Report this failure** opens a new issue of the repository in the browser, already written; the
   person reads it and sends it. Nothing is sent from Kyra. In what the program said, a home folder
   is written `~`, so the user name in its path never shows, and the name of a signing identity is
-  left out. Elsewhere the person's user name is replaced by `<user>`, unless it is very short (one
-  or two characters) or a common word such as `admin` or `user`.
+  left out. Elsewhere the person's user name is replaced by `<user>`, however short it is,
+  unless it is a common word such as `admin` or `user`.
 - **An update that was undone** is said once by the version put back.
 
 ## What was measured about signing on the Mac
@@ -256,7 +256,7 @@ link leaves it, or an entry is neither a file, a folder nor a link. The swap is 
 be written, nothing is moved; when the second rename fails, the first is undone. A leftover
 `Kyra.app.previous` is removed only when `update/pending.json` does not exist, and then the swap
 also clears the other things earlier updates left beside the app: `Kyra.app.undone`, the
-`.kyra-discard-*` entries (those of another process that is still running stay) and the
+`.kyra-discard-*` entries (those of another Kyra or watcher that is still running stay) and the
 `.kyra-unpack-*` folders of processes that are gone.
 
 ## The first opening, and going back
@@ -270,7 +270,7 @@ new version does once it has listed the lanes and drawn them.
 | --- | --- |
 | the new version said it opened | removes `Kyra.app.previous`, the copy of the state and `pending.json` |
 | it did not, after 60 seconds | ends the new app, puts the earlier one and its state back, writes `undone.json` and opens it |
-| the swap was never made, or was cut between its two renames (a new app that is gone from where it was unpacked proves no swap without `Kyra.app.previous`) | puts the earlier app where it belongs, leaves the state alone, writes `undone.json` and opens it |
+| the swap was never made, or was cut between its two renames (a new app that is gone from where it was unpacked proves no swap unless the app that was installed is at `Kyra.app.previous`) | puts the earlier app where it belongs, leaves the state alone, writes `undone.json` and opens it. When the new app is gone and nothing proves the swap, the copy of the state is kept as `update/state.unrestored-<n>` |
 
 When an app cannot be moved while undoing, the watcher opens what is installed, keeps the earlier
 app and the copy of the state, and says why in `update/watch.log`. The log is added to; past 1 MiB
@@ -300,7 +300,7 @@ A state that cannot be put back leaves the update pending: the cause is written 
 `update/restore-failed` and `update/watch.log`, it is said once and it is tried again at each start
 of the earlier version. A late restore replaces what was written since, so the files that differ
 from the kept copy are first copied to `update/replaced-<n>`: one folder for that update, however
-often it is tried. While it is pending this way, the new version, put there
+often it is tried, and each file once, so the first copy is the one kept. While it is pending this way, the new version, put there
 again, restarts nothing and removes nothing.
 
 So after a power cut, open Kyra. If it does not open and `Kyra.app.previous` is beside it, the new
