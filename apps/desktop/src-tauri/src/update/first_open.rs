@@ -284,8 +284,9 @@ fn set_copy_aside(folder: &Path) -> Result<(), UpdateError> {
 }
 
 /// Copies what a late putting back is about to replace: each state file that was written since. There is one
-/// folder for the update, however often it is tried, and the first copy of a file is the one kept: nothing is
-/// copied over it. Nothing is copied when the kept copy is not whole: then nothing would be replaced.
+/// folder for the update, however often it is tried, and nothing is copied over what is kept there: what a
+/// file holds by a later try is kept beside it. Nothing is copied when the kept copy is not whole: then
+/// nothing would be replaced.
 fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), UpdateError> {
     let kept = folder.join(STATE);
     if !kept.join("config").is_dir() || !kept.join("home").is_dir() {
@@ -307,16 +308,29 @@ fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), Update
         if fs::read(kept.join(side).join(name)).is_ok_and(|then| then == now) {
             continue;
         }
+        // Nothing is copied over what was kept: what the file holds by a later try is kept beside it, as
+        // `name.2`, `name.3`, and what is already kept is not kept twice.
         let to = into.join(side);
-        let copy = to.join(name);
-        if copy.try_exists().map_err(failed)? {
+        let mut copy = to.join(name);
+        let mut nth = 1;
+        let already = loop {
+            match fs::read(&copy) {
+                Ok(kept) if kept == now => break true,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break false,
+                Err(error) => return Err(failed(error)),
+            }
+            nth += 1;
+            copy = to.join(format!("{name}.{nth}"));
+        };
+        if already {
             continue;
         }
         // Under another name until it is whole: a copy that was cut would be taken for the one kept.
         let part = to.join(format!("{name}.part"));
         fs::create_dir_all(&to)
-            .and_then(|()| fs::copy(live.join(name), &part))
-            .and_then(|_| fs::rename(&part, &copy))
+            .and_then(|()| fs::write(&part, &now))
+            .and_then(|()| fs::rename(&part, &copy))
             .map_err(failed)?;
     }
     Ok(())

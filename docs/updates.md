@@ -300,7 +300,8 @@ A state that cannot be put back leaves the update pending: the cause is written 
 `update/restore-failed` and `update/watch.log`, it is said once and it is tried again at each start
 of the earlier version. A late restore replaces what was written since, so the files that differ
 from the kept copy are first copied to `update/replaced-<n>`: one folder for that update, however
-often it is tried, and each file once, so the first copy is the one kept. While it is pending this way, the new version, put there
+often it is tried, and nothing is copied over what is kept there: what a file holds by a later try is
+kept beside it, as `<name>.2`, `<name>.3`. While it is pending this way, the new version, put there
 again, restarts nothing and removes nothing.
 
 So after a power cut, open Kyra. If it does not open and `Kyra.app.previous` is beside it, the new

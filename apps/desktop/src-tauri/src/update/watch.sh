@@ -96,9 +96,16 @@ moved_aside() {
   [ -n "$recorded" ] && [ "$(/usr/bin/stat -f %i "$previous" 2>/dev/null)" = "$recorded" ]
 }
 
-# Keeps the copy of the state where nothing replaces or removes it.
+# Keeps the copy of the state where nothing replaces or removes it, and says where. One that cannot be moved
+# stays where it is, and the update ends all the same.
 keep_copy() {
-  [ ! -e "$state" ] || mv "$state" "$update/state.unrestored-$(date +%s)-$$"
+  [ -e "$state" ] || return 0
+  aside="$update/state.unrestored-$(date +%s)-$$"
+  if mv "$state" "$aside"; then
+    echo "nothing tells whether the new version was put in place: the copy of the state is kept in $aside"
+  else
+    echo "the copy of the state could not be kept aside: it stays in $state"
+  fi
 }
 
 # The new version was never where the installed app is: Kyra's state is the earlier one's still. The arguments

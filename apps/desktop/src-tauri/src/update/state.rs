@@ -179,9 +179,14 @@ fn drop_copy(old: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
-/// Whether `error` is that of a volume that does not support syncing a folder.
+/// Whether `error` is that of a volume that does not support syncing a folder, in any of the words volumes
+/// say it with. An error of the disk itself is not one.
 pub(super) fn refuses_folder_sync(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL | libc::ENOTTY | libc::ENOTSUP)
+        )
 }
 
 /// Waits until what is at `path`, a file or the list of a folder, is on the disk.
@@ -365,6 +370,22 @@ mod tests {
             fs::read(into.join("config/preferences.json")).expect("there"),
             b"{}"
         );
+    }
+
+    #[test]
+    fn a_volume_that_refuses_to_sync_a_folder_in_its_other_words_does_not_refuse_the_copy() {
+        for refusal in [libc::EINVAL, libc::ENOTTY, libc::ENOTSUP] {
+            let (scratch, config, into) = one_state_file();
+
+            let kept = copy_state(&config, scratch.path(), &into, |path| {
+                if path.is_dir() {
+                    return Err(io::Error::from_raw_os_error(refusal));
+                }
+                Ok(())
+            });
+
+            kept.unwrap_or_else(|error| panic!("{refusal}: {error}"));
+        }
     }
 
     #[test]

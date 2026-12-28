@@ -69,7 +69,7 @@ function withoutNames(text: string, user: string | undefined): string {
     return name && another && folder.toLowerCase().startsWith(`${name.toLowerCase()} `) ? `~${folder.slice(name.length)}` : "~";
   });
   const unsigned = paths.replace(IDENTITY, "$1…");
-  if (!name || !tellsWho(name)) return unsigned;
+  if (!name?.trim() || !tellsWho(name)) return unsigned;
   const alone = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "giu");
   return unsigned.replace(alone, "<user>");
 }
