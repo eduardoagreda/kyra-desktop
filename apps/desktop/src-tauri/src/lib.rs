@@ -6,12 +6,13 @@ pub mod lifecycle;
 pub mod lost;
 pub mod menu;
 pub mod review;
+pub mod update;
 pub mod worktree_memory;
 
 use commands::session::{self, AppState};
 use commands::{
     agents, defaults, preferences, quit, review as review_commands, service, suggest,
-    worktree_memory as worktree_memory_commands,
+    update as update_commands, worktree_memory as worktree_memory_commands,
 };
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
@@ -64,6 +65,7 @@ pub fn run() {
             agents::agent_stop,
             service::service_version,
             service::service_restart,
+            update_commands::update_check,
             preferences::preferences_load,
             preferences::preferences_save,
             worktree_memory_commands::worktree_memory_load,
