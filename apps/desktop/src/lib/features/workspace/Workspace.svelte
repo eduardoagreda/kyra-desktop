@@ -44,13 +44,14 @@
     sessionList,
     sessionRestore,
     sessionSeen,
+    updateCheck,
     worktreeMemoryLoad,
     worktreeMemorySave,
     glassWindow,
     menuLanguage,
   } from "../../platform/tauri";
   import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
-  import type { Preferences } from "../../platform/protocol";
+  import type { Offer, Preferences } from "../../platform/protocol";
   import { t } from "../../i18n/language.svelte";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
@@ -83,6 +84,9 @@
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import RestartDialog from "../service/RestartDialog.svelte";
+  import UpdateDialog from "../update/UpdateDialog.svelte";
+  import { CHECK_EVERY_MS, mayShowOffer } from "../update/offer";
+  import { createUpdates } from "../update/updates";
   import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
   import Stage from "./Stage.svelte";
@@ -107,7 +111,7 @@
     dismiss: toasts.dismiss,
     busy: toasts.busy,
     asking: (open) => (restartDialog = open),
-    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null,
+    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown,
   });
   function answerRestart(yes: boolean) {
     if (yes) void serviceMismatch.confirm();
@@ -328,6 +332,28 @@
     void recoverTerminalFocus();
   }
   let quitDialog = $state<QuitDialogState | null>(null);
+  /** The newer version found; its dialog waits until no other is on screen. */
+  let offer = $state.raw<Offer | null>(null);
+  const offerShown = $derived(
+    offer !== null &&
+      mayShowOffer({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog }),
+  );
+  const updates = createUpdates({
+    check: updateCheck,
+    skipped: () => prefs.skippedVersion,
+    save: changePreferences,
+    show: (found) => (offer = found),
+  });
+  /** "Check for updates" in Settings: Settings closes to make room for what was found. */
+  async function checkForUpdates() {
+    const found = await updates.ask();
+    if (found) closeSettings();
+    return found;
+  }
+  function putOffUpdate(found: Offer) {
+    updates.later(found);
+    void recoverTerminalFocus();
+  }
   const quit = createQuitFlow({
     agents: agentSummary,
     stop: agentStop,
@@ -407,7 +433,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -437,7 +463,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -452,12 +478,15 @@
       (loaded) => {
         prefs = loaded;
         setLanguage(loaded.language);
-        void showNews(loaded.seenVersion);
+        // Returned, so that the first check for a new version comes after "What's new" is up.
+        return showNews(loaded.seenVersion);
       },
       (cause) => toasts.push(t("workspace.error.readSettings", { error: cause instanceof Error ? cause.message : String(cause) })),
     );
     // Once the language is known, so the notice speaks it.
     void preferencesRead.then(() => serviceMismatch.check());
+    void preferencesRead.then(() => updates.auto());
+    const checkingForUpdates = setInterval(() => void updates.auto(), CHECK_EVERY_MS);
     void following.start();
     workspace.restore();
     const refresh = () => {
@@ -480,7 +509,7 @@
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => {
       // Not behind the dialog the user is in.
-      if (!settingsOpen && !restartDialog) void closeLane(id);
+      if (!settingsOpen && !restartDialog && !offerShown) void closeLane(id);
     });
     const stopQuitListening = onQuitRequested(() => {
       settingsOpen = false;
@@ -532,6 +561,7 @@
       onScreen.visible(false);
       following.visible(false);
       stopAutoRefresh();
+      clearInterval(checkingForUpdates);
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
     };
@@ -668,8 +698,14 @@
   <WhatsNewDialog version={news.version} notes={newsNotes} onClose={closeNews} />
 {/if}
 
+{#if offer && offerShown}
+  {@const found = offer}
+  <!-- Installing is not built yet, so `onUpdate` has nothing to do. -->
+  <UpdateDialog offer={found} lang={language()} onLater={() => putOffUpdate(found)} onUpdate={() => {}} />
+{/if}
+
 {#if settingsOpen}
-  <SettingsDialog preferences={prefs} onChange={changePreferences} onClose={closeSettings} />
+  <SettingsDialog preferences={prefs} onChange={changePreferences} onClose={closeSettings} onCheck={checkForUpdates} />
 {/if}
 
 <Toasts toasts={toastList} onDismiss={toasts.dismiss} onHover={toasts.hover} />

@@ -41,6 +41,7 @@ const {
   serviceRestart,
   serviceVersion,
   sessionCreate,
+  updateCheck,
   worktreeMemoryLoad,
   worktreeMemorySave,
 } = await import("./tauri");
@@ -299,5 +300,17 @@ describe("the session service", () => {
     await serviceVersion();
     await serviceRestart();
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(["service_version", "service_restart"]);
+  });
+});
+
+describe("update wiring", () => {
+  it("asks update_check, saying whether the person asked", async () => {
+    invoke.mockReset().mockResolvedValue(null);
+    await expect(updateCheck(true)).resolves.toBeNull();
+    await updateCheck(false);
+    expect(invoke.mock.calls).toEqual([
+      ["update_check", { force: true }],
+      ["update_check", { force: false }],
+    ]);
   });
 });

@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
+import { CommandFailed } from "../../platform/errors";
 import { DEFAULT_PREFERENCES } from "../../platform/preferences";
 import type { Preferences } from "../../platform/protocol";
 import SettingsDialog from "./SettingsDialog.svelte";
@@ -9,7 +11,10 @@ let preferences = $state.raw<Preferences>(DEFAULT_PREFERENCES);
 let patches: Partial<Preferences>[];
 let closed: number;
 let app: Record<string, unknown>;
+/** What "Check for updates" asks: whether there is a version to offer. */
+const onCheck = vi.fn<() => Promise<boolean>>();
 beforeEach(() => {
+  onCheck.mockReset().mockResolvedValue(false);
   preferences = DEFAULT_PREFERENCES;
   patches = [];
   closed = 0;
@@ -21,11 +26,15 @@ beforeEach(() => {
       },
       onChange: (patch: Partial<Preferences>) => patches.push(patch),
       onClose: () => closed++,
+      onCheck,
     },
   });
   flushSync();
 });
-afterEach(() => unmount(app));
+afterEach(() => {
+  unmount(app);
+  setLanguage("en");
+});
 
 const field = (label: string) =>
   [...document.querySelectorAll("label")].find((l) => l.textContent?.trim() === label)!.querySelector("input")!;
@@ -89,4 +98,56 @@ test("a lane says what it shows with icons unless a line is chosen", () => {
   preferences = { ...DEFAULT_PREFERENCES, laneShows: "line" };
   flushSync();
   expect(field("A line with icons and names").checked).toBe(true);
+});
+
+const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text)!;
+const said = () => document.querySelector("[role=status]")!.textContent;
+const settled = async () => {
+  await new Promise((resolve) => setTimeout(resolve));
+  flushSync();
+};
+
+test("the check for new versions is on, and turning it off saves only that", () => {
+  expect(field("Check for new versions").checked).toBe(true);
+  field("Check for new versions").click();
+  expect(patches).toEqual([{ checkUpdates: false }]);
+});
+
+test("'Check for updates' asks, and says Kyra is up to date when there is nothing", async () => {
+  expect(said()).toBe("");
+  button("Check for updates").click();
+  flushSync();
+  expect(onCheck).toHaveBeenCalledTimes(1);
+  // One question at a time.
+  expect(button("Check for updates").disabled).toBe(true);
+  await settled();
+  expect(said()).toBe("Kyra is up to date.");
+  expect(button("Check for updates").disabled).toBe(false);
+});
+
+test("it says nothing of its own when there is a version to offer", async () => {
+  onCheck.mockResolvedValue(true);
+  button("Check for updates").click();
+  await settled();
+  expect(said()).toBe("");
+});
+
+test("it says why the check failed", async () => {
+  onCheck.mockRejectedValue(new CommandFailed("update_check", "no network"));
+  button("Check for updates").click();
+  await settled();
+  expect(said()).toBe("Could not check: no network");
+});
+
+test("the check and its answers are in Spanish too", async () => {
+  setLanguage("es");
+  flushSync();
+  expect(field("Buscar versiones nuevas").checked).toBe(true);
+  button("Buscar actualizaciones").click();
+  await settled();
+  expect(said()).toBe("Kyra está al día.");
+  onCheck.mockRejectedValue(new CommandFailed("update_check", "sin red"));
+  button("Buscar actualizaciones").click();
+  await settled();
+  expect(said()).toBe("No se pudo consultar: sin red");
 });

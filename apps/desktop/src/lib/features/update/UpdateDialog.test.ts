@@ -1,0 +1,89 @@
+// @vitest-environment happy-dom
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, expect, test, vi } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
+import type { Lang } from "../../i18n/i18n";
+import type { Offer } from "./offer";
+import UpdateDialog from "./UpdateDialog.svelte";
+
+const OFFER: Offer = {
+  version: "0.3.1",
+  current: "0.2.9",
+  notes: [
+    { version: "0.3.1", en: "- The newer fix.", es: "- El arreglo nuevo." },
+    { version: "0.3.0", en: "- The older change.", es: "- El cambio anterior." },
+  ],
+  restartsService: false,
+  canInstall: true,
+};
+
+let app: Record<string, unknown> | undefined;
+afterEach(() => {
+  if (app) unmount(app);
+  app = undefined;
+  setLanguage("en");
+});
+
+function open(lang: Lang = "en", offer: Partial<Offer> = {}) {
+  setLanguage(lang);
+  const onLater = vi.fn();
+  const onUpdate = vi.fn();
+  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, onLater, onUpdate } });
+  flushSync();
+  const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+  return { onLater, onUpdate, dialog, buttons: [...dialog.querySelectorAll("button")] };
+}
+
+const versions = (dialog: HTMLElement) => [...dialog.querySelectorAll("section")].map((s) => s.textContent!.replace(/\s+/g, " ").trim());
+
+test("it names both versions and shows the notes of each one, newest first", () => {
+  const { dialog, buttons } = open();
+  expect(dialog.querySelector("h2")!.textContent).toBe("Kyra 0.3.1 is available");
+  expect(dialog.textContent).toContain("You have 0.2.9.");
+  expect(versions(dialog)).toEqual(["0.3.1 The newer fix.", "0.3.0 The older change."]);
+  expect(buttons.map((b) => b.textContent)).toEqual(["Later"]);
+});
+
+test("it does so in Spanish", () => {
+  const { dialog, buttons } = open("es");
+  expect(dialog.querySelector("h2")!.textContent).toBe("Kyra 0.3.1 está disponible");
+  expect(dialog.textContent).toContain("Tienes la 0.2.9.");
+  expect(versions(dialog)).toEqual(["0.3.1 El arreglo nuevo.", "0.3.0 El cambio anterior."]);
+  expect(buttons.map((b) => b.textContent)).toEqual(["Más tarde"]);
+});
+
+for (const [lang, warning, noInstall] of [
+  ["en", "This version restarts the session service: your terminals will be closed.", "Kyra cannot install this version by itself on this computer."],
+  ["es", "Esta versión reinicia el servicio de sesiones: tus terminales se cerrarán.", "Kyra no puede instalar esta versión por sí sola en este equipo."],
+] as const) {
+  test(`the warning shows only when the service restarts (${lang})`, () => {
+    expect(open(lang).dialog.textContent).not.toContain(warning);
+    unmount(app!);
+    expect(open(lang, { restartsService: true }).dialog.textContent).toContain(warning);
+  });
+
+  test(`where Kyra cannot install, it says so and has no button to (${lang})`, () => {
+    expect(open(lang).dialog.textContent).not.toContain(noInstall);
+    unmount(app!);
+    const { dialog, buttons } = open(lang, { canInstall: false });
+    expect(dialog.textContent).toContain(noInstall);
+    expect(buttons).toHaveLength(1);
+  });
+}
+
+test("Later, Esc and Enter put it off, and nothing updates", () => {
+  const { dialog, buttons, onLater, onUpdate } = open();
+  expect(document.activeElement).toBe(dialog);
+  buttons[0].click();
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  expect(onLater).toHaveBeenCalledTimes(3);
+  expect(onUpdate).not.toHaveBeenCalled();
+});
+
+test("notes are text from the release: no markup of theirs reaches the page", () => {
+  const body = '<img src=x onerror="window.pwned=1"><script>window.pwned=2</script> [a](javascript:alert(1)) ![b](https://example.com/b.png)';
+  const { dialog } = open("en", { notes: [{ version: "0.3.1", en: body, es: body }] });
+  expect(dialog.querySelector("img, script, [src], [onerror], a[href^=javascript]")).toBeNull();
+  expect(dialog.textContent).toContain("<script>window.pwned=2</script>");
+});

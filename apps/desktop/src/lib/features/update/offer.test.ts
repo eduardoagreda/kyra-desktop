@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { CHECK_EVERY_MS, later, onOffer, type Offer } from "./offer";
+import { CHECK_EVERY_MS, later, mayShowOffer, onOffer, type Offer } from "./offer";
 
 const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], restartsService: false, canInstall: true });
 
@@ -27,4 +27,11 @@ test("Later puts off the version offered", () => {
 
 test("Kyra asks again once a day", () => {
   expect(CHECK_EVERY_MS).toBe(86_400_000);
+});
+
+const NONE = { news: false, settings: false, quit: false, close: false, restart: false };
+
+test("the offer waits while any other dialog is on screen, what's new included", () => {
+  expect(mayShowOffer(NONE)).toBe(true);
+  for (const other of Object.keys(NONE)) expect(mayShowOffer({ ...NONE, [other]: true }), other).toBe(false);
 });

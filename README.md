@@ -38,6 +38,11 @@ works, and you decide.
 - All the documentation the repository versions, in a tree of its folders: over the document, beside it or in the left column, as chosen in Settings.
 - The captures and videos of the end-to-end tests, found by the issue number (`SOL-1234`) in the branch or worktree name.
 
+**New versions**
+- Kyra asks for its latest release when it opens and once a day while it stays open. When there is a newer one, it shows what each version in between brought, and says when it restarts the session service.
+- "Later" puts that version off. Settings can turn the check off, or check now.
+- It does not install the new version yet.
+
 Kyra only reads your repositories. It never commits, fetches or writes in them.
 
 ## Shortcuts

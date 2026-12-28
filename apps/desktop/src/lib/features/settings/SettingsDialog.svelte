@@ -4,16 +4,33 @@
   import type { Preferences } from "../../platform/protocol";
   import { dialogKeydown } from "../dialog/keys";
   import { t } from "../../i18n/language.svelte";
+  import { CommandFailed } from "../../platform/errors";
 
   let {
     preferences,
     onChange,
     onClose,
+    onCheck,
   }: {
     preferences: Preferences;
     onChange: (patch: Partial<Preferences>) => void;
     onClose: () => void;
+    /** Asks for a new version; true when there is one, which the caller shows. */
+    onCheck: () => Promise<boolean>;
   } = $props();
+
+  let checking = $state(false);
+  let answer = $state<{ upToDate: true } | { reason: string } | null>(null);
+  async function check() {
+    checking = true;
+    answer = null;
+    try {
+      if (!(await onCheck())) answer = { upToDate: true };
+    } catch (cause) {
+      answer = { reason: cause instanceof CommandFailed ? cause.detail : String(cause) };
+    }
+    checking = false;
+  }
 
   let dialog: HTMLDivElement;
 
@@ -102,6 +119,15 @@
       <input type="checkbox" checked={preferences.stopAgents} onchange={(e) => onChange({ stopAgents: e.currentTarget.checked })} />
       {t("settings.stopAgents")}
     </label>
+    <label>
+      <input type="checkbox" checked={preferences.checkUpdates} onchange={(e) => onChange({ checkUpdates: e.currentTarget.checked })} />
+      {t("settings.checkUpdates")}
+    </label>
+    <div class="check">
+      <button type="button" disabled={checking} onclick={check}>{t("settings.checkNow")}</button>
+      <!-- Always there: a screen reader only tells what changes in it. -->
+      <span role="status">{#if answer}{"reason" in answer ? t("settings.checkFailed", { reason: answer.reason }) : t("settings.upToDate")}{/if}</span>
+    </div>
     <div class="buttons">
       <button type="button" class="primary" onclick={onClose}>{t("dialog.done")}</button>
     </div>
@@ -148,6 +174,18 @@
   label {
     display: block;
     margin: 6px 0;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .check button {
+    flex: none;
+  }
+  .check span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .buttons {
     display: flex;

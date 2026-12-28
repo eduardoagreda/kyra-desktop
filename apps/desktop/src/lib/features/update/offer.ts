@@ -16,3 +16,8 @@ export function onOffer(offer: Offer | null, skipped: string | null, asked: bool
 export function later(offer: Offer): { skippedVersion: string } {
   return { skippedVersion: offer.version };
 }
+
+/** The offer is never over another dialog: it waits for them all, "What's new" first. */
+export function mayShowOffer(others: { news: boolean; settings: boolean; quit: boolean; close: boolean; restart: boolean }): boolean {
+  return !Object.values(others).some(Boolean);
+}
