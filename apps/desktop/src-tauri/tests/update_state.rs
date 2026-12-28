@@ -1,6 +1,7 @@
 //! The copy of Kyra's state made before an update, and putting it back.
 
 use kyra_desktop_lib::commands::preferences::{self, Preferences};
+use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::update::{
     keep_state, put_state_back, update_dir_in, Dir, UpdateError, STATE_FILES,
 };
@@ -9,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Every file and folder under `root`: its mode, and its bytes when it is a file.
 fn tree(root: &Path) -> BTreeMap<PathBuf, (u32, Option<Vec<u8>>)> {
@@ -33,6 +35,37 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (u32, Option<Vec<u8>>)> {
 
 fn mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+/// A folder where a file was: nothing can copy it, whoever runs the tests.
+fn uncopiable(path: &Path) {
+    fs::remove_file(path).expect("removed");
+    fs::create_dir(path).expect("a folder in its place");
+}
+
+/// An entry the system refuses to remove, until this is dropped.
+struct Fixed(PathBuf);
+
+impl Fixed {
+    fn new(path: PathBuf) -> Self {
+        assert!(chflags("uchg", &path));
+        Self(path)
+    }
+}
+
+impl Drop for Fixed {
+    fn drop(&mut self) {
+        // Not asserted: a panic while a test unwinds ends the whole test binary.
+        chflags("nouchg", &self.0);
+    }
+}
+
+fn chflags(flag: &str, path: &Path) -> bool {
+    Command::new("/usr/bin/chflags")
+        .arg(flag)
+        .arg(path)
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 struct Kyra {
@@ -94,6 +127,16 @@ fn the_state_files_are_the_ones_kyra_writes() {
     preferences::save(&kyra.config, &Preferences::default()).expect("preferences");
     worktree_memory::save(&kyra.config, &Default::default()).expect("worktrees");
     lost::dismiss(&kyra.config, "an-id").expect("lost");
+    let repo = kyra.config.with_file_name("repo");
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .expect("git");
+    assert!(init.success());
+    ReviewState::with_store(&kyra.home)
+        .changes(repo.to_str().expect("utf-8"))
+        .expect("a review");
     let named: Vec<_> = STATE_FILES.to_vec();
     assert_eq!(
         named,
@@ -106,10 +149,13 @@ fn the_state_files_are_the_ones_kyra_writes() {
         ]
     );
     for (dir, name) in STATE_FILES {
-        if *dir == Dir::Config {
-            assert!(kyra.config.join(name).is_file(), "{name}");
+        if *name != "sessions.json" {
+            assert!(kyra.path(*dir, name).is_file(), "{name}");
         }
     }
+    // The session service writes this one, and it is no part of the app: its name is read where it is.
+    let service = include_str!("../../../../crates/kyra-sessiond/src/persistence/snapshot.rs");
+    assert!(service.contains("const FILE: &str = \"sessions.json\";"));
 }
 
 #[test]
@@ -166,7 +212,7 @@ fn a_copy_that_fails_half_way_leaves_no_copy_and_the_state_as_it_was() {
     let kyra = kyra();
     kyra.fill();
     // The last one of the list: the others are already copied when it fails.
-    mode(&kyra.home.join("reviewed.json"), 0o000);
+    uncopiable(&kyra.home.join("reviewed.json"));
     let before = tree(&kyra.config);
 
     let error = keep_state(&kyra.config, &kyra.home).expect_err("it cannot be read");
@@ -239,7 +285,7 @@ fn a_copy_that_cannot_be_read_back_changes_nothing() {
     for (dir, name) in STATE_FILES {
         fs::write(kyra.path(*dir, name), "of the new version").expect("changed");
     }
-    mode(&kyra.kept().join("home/reviewed.json"), 0o000);
+    uncopiable(&kyra.kept().join("home/reviewed.json"));
     let config = tree(&kyra.config);
     let files = kyra.files();
 
@@ -295,4 +341,62 @@ fn the_folder_of_an_update_is_the_persons_alone() {
     assert_eq!(folder, kyra.home.join("update"));
     let meta = fs::metadata(&folder).expect("there");
     assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn an_update_folder_that_others_could_open_is_closed_to_them() {
+    let kyra = kyra();
+    fs::create_dir(kyra.home.join("update")).expect("there before");
+    mode(&kyra.home.join("update"), 0o755);
+    let folder = update_dir_in(&kyra.home).expect("tightened");
+    let meta = fs::metadata(&folder).expect("there");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn a_copy_moved_aside_by_a_keeping_that_was_cut_is_still_put_back() {
+    let kyra = kyra();
+    kyra.fill();
+    let before = kyra.files();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    // Ended between the two renames of the next keeping: nothing under `state`.
+    fs::rename(kyra.kept(), kyra.home.join("update/state.old")).expect("cut");
+    fs::write(kyra.config.join("preferences.json"), "of the new version").expect("changed");
+
+    put_state_back(&kyra.config, &kyra.home).expect("put back");
+
+    assert_eq!(kyra.files(), before);
+}
+
+#[test]
+fn a_keeping_that_fails_after_one_that_was_cut_leaves_the_earlier_copy() {
+    let kyra = kyra();
+    kyra.fill();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    let kept = tree(&kyra.kept());
+    fs::rename(kyra.kept(), kyra.home.join("update/state.old")).expect("cut");
+    uncopiable(&kyra.home.join("reviewed.json"));
+
+    keep_state(&kyra.config, &kyra.home).expect_err("it cannot be read");
+
+    assert_eq!(tree(&kyra.kept()), kept);
+}
+
+#[test]
+fn a_half_made_copy_that_cannot_be_removed_is_not_published() {
+    let kyra = kyra();
+    kyra.fill();
+    fs::remove_file(kyra.home.join("sessions.json")).expect("no list of sessions");
+    let left = kyra.home.join("update/state.part/home");
+    fs::create_dir_all(&left).expect("left by an earlier attempt");
+    fs::write(left.join("sessions.json"), "of long ago").expect("a stale file");
+    let _fixed = Fixed::new(left.join("sessions.json"));
+
+    let error = keep_state(&kyra.config, &kyra.home).expect_err("it cannot be cleared");
+
+    assert!(
+        matches!(&error, UpdateError::State(why) if why.contains("state.part")),
+        "{error}"
+    );
+    assert!(!kyra.kept().exists());
 }

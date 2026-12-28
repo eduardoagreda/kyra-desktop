@@ -91,7 +91,8 @@ pub fn check_within(
     Ok(offer(&manifest, current, running_service()))
 }
 
-/// What asks for `url`, giving up on the whole request after `timeout`.
+/// What asks for `url`, giving up on the whole request after `timeout`. Connecting is given up after
+/// [`TIMEOUT`] at the latest, so that a long download does not wait that long for a server that is not there.
 fn agent(url: &str, timeout: Duration) -> ureq::Agent {
     let local = url.starts_with(LOCAL_TEST_SERVER);
     let mut config = ureq::Agent::config_builder()
@@ -124,4 +125,17 @@ fn fetch(url: &str, timeout: Duration) -> Result<Manifest> {
         "the answer of the latest release is over 1 MiB"
     );
     parse(&body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connecting_has_the_short_limit_however_long_the_request_may_take() {
+        let long = Duration::from_secs(600);
+        let timeouts = agent(MANIFEST_URL, long).config().timeouts();
+        assert_eq!(timeouts.connect, Some(TIMEOUT));
+        assert_eq!(timeouts.global, Some(long));
+    }
 }
