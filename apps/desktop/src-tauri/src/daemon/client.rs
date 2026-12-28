@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 const SPAWN_DEADLINE: Duration = Duration::from_secs(3);
 const SPAWN_POLL: Duration = Duration::from_millis(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const STOP_DEADLINE: Duration = Duration::from_secs(5);
 
 /// What an attach stream delivers to its callback.
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -149,6 +150,42 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// The running service's version; 0 for one built before it could say.
+    pub fn service_version(&self) -> Result<u32> {
+        match self.request(Request::Version)? {
+            Message::Version { service } => Ok(service),
+            // How a service answers a request it does not know.
+            Message::Error { code, .. } if code == "bad_request" => Ok(0),
+            Message::Error { code, message } => bail!("daemon error {code}: {message}"),
+            other => bail!("unexpected daemon reply: {other:?}"),
+        }
+    }
+
+    /// Ends the running service, and with it every terminal, then starts this client's own.
+    pub fn restart(&self) -> Result<()> {
+        // Held throughout: a request that cannot connect meanwhile waits here and starts nothing.
+        let _gate = relock(&self.respawn);
+        let pid = self
+            .serving_pid()
+            .filter(|&pid| pid > 1)
+            .context("cannot tell which process the session service is, so nothing was stopped")?;
+        // A pid is used again after its process ends: signal it only while it still answers.
+        let serving = probe(&self.socket)
+            .context("the session service did not answer, so nothing was stopped")?;
+        if serving != Some(pid) {
+            if serving.is_some() {
+                self.replaced(serving, None);
+            }
+            bail!("another session service answers now, so nothing was stopped");
+        }
+        terminate(pid)?;
+        let started = start_daemon(&self.home, &self.bin, &self.socket).map_err(|cause| {
+            anyhow::Error::from(DaemonUnreachable).context(format!("{cause:#}"))
+        })?;
+        self.replaced(started.serving, started.ours().then_some(started.pid));
+        Ok(())
+    }
+
     /// The ordered input channel for `id`; its connection opens on the first input it carries.
     pub fn open_input(&self, id: SessionId) -> Result<InputChannel> {
         InputChannel::open(self.socket.clone(), id, self.input_timeout)
@@ -256,6 +293,27 @@ fn start_daemon(home: &Path, bin: &Path, socket: &Path) -> Result<Started> {
             Err(_) => sleep(SPAWN_POLL),
         }
     }
+}
+
+/// Sends SIGTERM to the service `pid` and waits for the process to be gone: while it lives it may
+/// still hold the socket or the instance lock.
+fn terminate(pid: libc::pid_t) -> Result<()> {
+    // SAFETY: plain syscall on the process that just answered on this client's socket.
+    if unsafe { libc::kill(pid, libc::SIGTERM) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error).context("cannot stop the session service");
+        }
+    }
+    let start = Instant::now();
+    // SAFETY: signal 0 only probes for existence.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        if start.elapsed() >= STOP_DEADLINE {
+            bail!("the session service did not stop, so no other was started");
+        }
+        sleep(SPAWN_POLL);
+    }
+    Ok(())
 }
 
 /// A connection for request/reply traffic: both directions time out after `REQUEST_TIMEOUT`.
@@ -445,5 +503,32 @@ mod tests {
         assert_eq!(reported.load(Ordering::SeqCst), 1);
         assert_eq!(client.serving_pid(), answering);
         assert_eq!(client.spawned_pid(), None);
+    }
+
+    #[test]
+    fn restart_without_a_known_pid_stops_nothing() {
+        let home = tempfile::tempdir().expect("home");
+        let listener = UnixListener::bind(home.path().join("sessiond.sock")).expect("bind");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("stream");
+                let _ = read_frame::<_, Request>(&mut stream);
+                let _ = write_frame(&mut stream, &Message::Sessions(vec![]));
+            }
+        });
+        let reported = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reported);
+        let client = DaemonClient::connect_or_spawn(home.path(), Path::new("/nonexistent"))
+            .expect("connect")
+            .with_on_respawn(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+        // What a system that cannot tell who answers leaves behind.
+        *relock(&client.serving) = None;
+
+        let error = client.restart().expect_err("no pid to signal");
+
+        assert!(error.to_string().contains("which process"), "{error:#}");
+        assert_eq!(reported.load(Ordering::SeqCst), 0);
     }
 }

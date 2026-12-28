@@ -39,6 +39,10 @@ export const sessionSeen = (id: string, change: number) => call<void>("session_s
 export const lostSessions = () => call<SessionInfo[]>("lost_sessions");
 /** Removes a lost terminal for good; it does not come back when Kyra reopens. */
 export const lostDismiss = (id: string) => call<void>("lost_dismiss", { id });
+/** The running session service's version (0: too old to say) and the one this build carries. */
+export const serviceVersion = () => call<{ running: number; expected: number }>("service_version");
+/** Ends the session service, with every terminal, and starts this build's; `daemon-restarted` follows. */
+export const serviceRestart = () => call<void>("service_restart");
 /** Folders that complete what was typed, as the text the field should become; never rejects for a bad path. */
 export const folderSuggestions = (input: string) => call<string[]>("folder_suggestions", { input });
 export const sessionResize = (id: string, cols: number, rows: number) =>

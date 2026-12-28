@@ -8,3 +8,4 @@ pub mod persistence;
 pub mod place;
 mod pty;
 pub mod sessions;
+pub mod shutdown;

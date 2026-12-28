@@ -4,11 +4,13 @@ use kyra_protocol::{
     read_frame, write_frame, Bytes, Message, Request, SessionInfo, SessionStatus, SpawnSpec,
     REPLAY_CHUNK,
 };
+use kyra_sessiond::persistence::read_snapshot;
 use kyra_sessiond::sessions::MAX_BYTES;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -1088,4 +1090,32 @@ fn a_child_ignoring_sigterm_is_gone_after_the_kill_step() {
     );
     assert_eq!(count_alive(&pids.0), 0, "{:?}", pids.0);
     assert!(shell_answers(&daemon.home, &info.id, 3));
+}
+
+#[test]
+fn sigterm_writes_the_snapshot() {
+    let mut daemon = start_daemon();
+    let mut client = connect(&daemon.home);
+    let info = client.create(&["sleep", "30"]);
+    let snapshot = daemon.home.join("sessions.json");
+    // The list was written when the terminal started; without it only the signal can bring it back.
+    let start = Instant::now();
+    while std::fs::remove_file(&snapshot).is_err() {
+        assert!(start.elapsed() < DEADLINE, "no snapshot after the create");
+        sleep(Duration::from_millis(20));
+    }
+
+    // SAFETY: SIGTERM to the daemon this test started.
+    unsafe { libc::kill(daemon.child.id() as i32, libc::SIGTERM) };
+    let status = daemon.child.wait().expect("the daemon ends");
+
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGTERM),
+        "it still ends by the signal"
+    );
+    let written = read_snapshot(&daemon.home);
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].id, info.id);
+    assert_eq!(written[0].status, SessionStatus::Running);
 }

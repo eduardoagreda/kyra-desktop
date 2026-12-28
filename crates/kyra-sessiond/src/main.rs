@@ -1,12 +1,14 @@
 //! `kyra-sessiond serve`: composition root only. `open` and `entry` are the public entry (`entry.rs`).
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use kyra_sessiond::ipc::{serve, Instance};
 use kyra_sessiond::paths::kyra_home;
 use kyra_sessiond::persistence::{preserve_previous, snapshot_path, write_snapshot};
 use kyra_sessiond::sessions::Registry;
+use kyra_sessiond::shutdown::on_sigterm;
 use std::env;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -47,6 +49,8 @@ fn run() -> Result<()> {
             );
         }
     }));
+    let last_words = Arc::clone(&registry);
+    on_sigterm(move || last_words.publish()).context("cannot watch for SIGTERM")?;
     serve(&instance, registry)?;
     Ok(())
 }

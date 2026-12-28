@@ -10,7 +10,7 @@ pub mod worktree_memory;
 
 use commands::session::{self, AppState};
 use commands::{
-    agents, defaults, preferences, quit, review as review_commands, suggest,
+    agents, defaults, preferences, quit, review as review_commands, service, suggest,
     worktree_memory as worktree_memory_commands,
 };
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
@@ -62,6 +62,8 @@ pub fn run() {
             suggest::folder_suggestions,
             agents::agent_summary,
             agents::agent_stop,
+            service::service_version,
+            service::service_restart,
             preferences::preferences_load,
             preferences::preferences_save,
             worktree_memory_commands::worktree_memory_load,

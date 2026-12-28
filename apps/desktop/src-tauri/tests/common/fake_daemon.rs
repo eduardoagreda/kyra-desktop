@@ -36,6 +36,7 @@ pub struct FakeDaemon {
     on_input: Arc<Mutex<OnInput>>,
     /// One-shot: the next `Input` reply waits this long, like a daemon blocked writing to a busy PTY.
     reply_delay: Arc<Mutex<Option<Duration>>>,
+    version_reply: Arc<Mutex<Message>>,
     _tmp: TempDir,
 }
 
@@ -51,6 +52,7 @@ impl FakeDaemon {
             streams: Arc::default(),
             on_input: Arc::new(Mutex::new(OnInput::Reply)),
             reply_delay: Arc::default(),
+            version_reply: Arc::new(Mutex::new(Message::Ok)),
             _tmp: tmp,
         };
         fake.accept_on(listener);
@@ -64,11 +66,12 @@ impl FakeDaemon {
     }
 
     fn accept_on(&self, listener: UnixListener) {
-        let (seen, streams, on_input, reply_delay) = (
+        let (seen, streams, on_input, reply_delay, version_reply) = (
             Arc::clone(&self.seen),
             Arc::clone(&self.streams),
             Arc::clone(&self.on_input),
             Arc::clone(&self.reply_delay),
+            Arc::clone(&self.version_reply),
         );
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -79,14 +82,15 @@ impl FakeDaemon {
                     all.len() - 1
                 };
                 seen.lock().unwrap().push(Seen::Opened(conn));
-                let (seen, streams, on_input, reply_delay) = (
+                let (seen, streams, on_input, reply_delay, version_reply) = (
                     Arc::clone(&seen),
                     Arc::clone(&streams),
                     Arc::clone(&on_input),
                     Arc::clone(&reply_delay),
+                    Arc::clone(&version_reply),
                 );
                 thread::spawn(move || {
-                    serve(conn, stream, &seen, &on_input, &reply_delay);
+                    serve(conn, stream, &seen, &on_input, &reply_delay, &version_reply);
                     // Drop the last fd so the client sees a closed socket, as with the real daemon.
                     streams.lock().unwrap()[conn] = None;
                     seen.lock().unwrap().push(Seen::Closed(conn));
@@ -97,6 +101,11 @@ impl FakeDaemon {
 
     pub fn delay_next_input_reply(&self, delay: Duration) {
         *self.reply_delay.lock().unwrap() = Some(delay);
+    }
+
+    /// What every `Version` request gets from now on.
+    pub fn set_version_reply(&self, reply: Message) {
+        *self.version_reply.lock().unwrap() = reply;
     }
 
     pub fn set_on_input(&self, behavior: OnInput) {
@@ -183,6 +192,7 @@ fn serve(
     seen: &Mutex<Vec<Seen>>,
     on_input: &Mutex<OnInput>,
     reply_delay: &Mutex<Option<Duration>>,
+    version_reply: &Mutex<Message>,
 ) {
     while let Ok(request) = read_frame::<_, Request>(&mut stream) {
         let record = |request: &Request| {
@@ -193,6 +203,7 @@ fn serve(
         let reply = match &request {
             Request::Attach { id } => Message::ReplayEnd { id: id.clone() },
             Request::List => Message::Sessions(vec![]),
+            Request::Version => version_reply.lock().unwrap().clone(),
             Request::Input { .. } => {
                 let behavior = *on_input.lock().unwrap();
                 // Taken before sleeping so other connections never wait on this lock.
