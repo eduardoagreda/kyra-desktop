@@ -60,7 +60,24 @@ impl Fixed {
 
 impl Drop for Fixed {
     fn drop(&mut self) {
-        run("/usr/bin/chflags", &["nouchg", text(&self.0)]);
+        // Not asserted: a panic while a test unwinds ends the whole test binary.
+        chflags(&["nouchg"], &self.0);
+    }
+}
+
+fn chflags(flags: &[&str], path: &Path) {
+    let _ = Command::new("/usr/bin/chflags")
+        .args(flags)
+        .arg(path)
+        .status();
+}
+
+/// Lets everything under `0` be removed again when it goes, wherever it was moved to.
+struct Unfix(PathBuf);
+
+impl Drop for Unfix {
+    fn drop(&mut self) {
+        chflags(&["-R", "nouchg"], &self.0);
     }
 }
 
@@ -137,15 +154,40 @@ impl Mac {
         source
     }
 
-    /// The package is refused for `why`, and the folder of the installed app is as it was.
-    fn refuses(&self, package: &Path, why: &str) {
+    /// What refusing the package says; the folder of the installed app is as it was.
+    fn refusal(&self, package: &Path) -> String {
         let before = tree(&self.applications);
-        let error = unpack(package, &self.installed).expect_err(why);
+        let error = unpack(package, &self.installed).expect_err("refused");
+        assert_eq!(tree(&self.applications), before, "{error}");
+        match error {
+            UpdateError::Unpack(said) => said,
+            other => panic!("{other}"),
+        }
+    }
+
+    /// The package is refused by `rule`, because of the entry `name`.
+    fn refuses(&self, package: &Path, rule: &str, name: &str) {
+        assert_eq!(self.refusal(package), format!("{rule}: {name}"));
+    }
+
+    /// `tar` itself fails on the package, naming `about`.
+    fn cannot_read(&self, package: &Path, about: &str) {
+        let said = self.refusal(package);
         assert!(
-            matches!(&error, UpdateError::Unpack(said) if said.contains(why)),
-            "{why}: {error}"
+            said.starts_with("tar failed") && said.contains(about),
+            "{said}"
         );
-        assert_eq!(tree(&self.applications), before, "{why}");
+    }
+
+    /// A package written header by header: what `tar` itself will not write on request.
+    fn made(&self, headers: impl IntoIterator<Item = [u8; 512]>) -> PathBuf {
+        let mut bytes = header("Kyra.app/", b'5', "").to_vec();
+        bytes.extend(headers.into_iter().flatten());
+        bytes.extend([0; 1024]);
+        let package = self.scratch.path().join("made.tar");
+        fs::write(&package, bytes).expect("an archive");
+        run("/usr/bin/gzip", &[text(&package)]);
+        self.scratch.path().join("made.tar.gz")
     }
 }
 
@@ -193,21 +235,30 @@ fn discard_leaves_a_folder_that_unpack_did_not_make() {
     assert!(new.is_dir());
 }
 
+const OUT_OF_THE_FOLDER: &str = "an entry leaves the folder";
+const NOT_IN_THE_APP: &str = "an entry is not in Kyra.app";
+const LEAVES_THE_APP: &str = "a link leaves the app, or an entry is not a file";
+const NOT_ASCII: &str = "a link leaves the app, or its name is not plain ASCII";
+
 #[test]
 fn an_entry_outside_the_folder_or_beside_the_app_is_refused() {
     let mac = mac();
     let source = mac.source();
     fs::write(source.join("extra"), "x").expect("extra");
     let package = mac.package(&["-s", ",^extra,../escaped,", "Kyra.app", "extra"]);
-    mac.refuses(&package, "../escaped");
+    mac.refuses(&package, OUT_OF_THE_FOLDER, "../escaped");
     let package = mac.package(&["-s", ",^extra,Kyra.app/../escaped,", "Kyra.app", "extra"]);
-    mac.refuses(&package, "Kyra.app/../escaped");
+    mac.refuses(&package, OUT_OF_THE_FOLDER, "Kyra.app/../escaped");
     let absolute = text(&mac.scratch.path().join("escaped")).to_owned();
     let renamed = format!(",^extra,{absolute},");
     let package = mac.package(&["-P", "-s", &renamed, "Kyra.app", "extra"]);
-    mac.refuses(&package, &absolute);
-    mac.refuses(&mac.package(&["Kyra.app", "extra"]), "extra");
-    mac.refuses(&mac.package(&["extra"]), "extra");
+    mac.refuses(&package, OUT_OF_THE_FOLDER, &absolute);
+    mac.refuses(
+        &mac.package(&["Kyra.app", "extra"]),
+        NOT_IN_THE_APP,
+        "extra",
+    );
+    mac.refuses(&mac.package(&["extra"]), NOT_IN_THE_APP, "extra");
     assert!(!mac.scratch.path().join("escaped").exists());
     assert!(!mac.applications.join("escaped").exists());
 }
@@ -218,14 +269,25 @@ fn a_link_that_leaves_the_app_is_refused() {
         let mac = mac();
         let source = mac.source();
         symlink(target, source.join("Kyra.app/Contents/away")).expect("link");
-        mac.refuses(&mac.package(&["Kyra.app"]), "Kyra.app/Contents/away");
+        mac.refuses(
+            &mac.package(&["Kyra.app"]),
+            LEAVES_THE_APP,
+            "Kyra.app/Contents/away",
+        );
     }
-    // Each link looks harmless alone: the second goes up from where the first really leads.
-    let mac = mac();
-    let source = mac.source();
-    symlink("..", source.join("Kyra.app/Contents/up")).expect("link");
-    symlink("up/..", source.join("Kyra.app/Contents/out")).expect("link");
-    mac.refuses(&mac.package(&["Kyra.app"]), "Kyra.app/Contents/out");
+    // Each link looks harmless alone: the second goes up from where the first really leads. The disk takes
+    // the two ways of writing the first one for the same.
+    for through in ["up/..", "UP/.."] {
+        let mac = mac();
+        let source = mac.source();
+        symlink("..", source.join("Kyra.app/Contents/Up")).expect("link");
+        symlink(through, source.join("Kyra.app/Contents/out")).expect("link");
+        mac.refuses(
+            &mac.package(&["Kyra.app"]),
+            LEAVES_THE_APP,
+            "Kyra.app/Contents/out",
+        );
+    }
 }
 
 /// One header of a tar archive (ustar) with no content: what `tar` itself will not write on request.
@@ -248,27 +310,26 @@ fn header(name: &str, kind: u8, target: &str) -> [u8; 512] {
 }
 
 #[test]
-fn a_link_that_leaves_through_dots_or_accented_names_is_refused() {
-    let cases: [&[(&str, u8, &str)]; 2] = [
-        &[("Kyra.app/././x", b'2', "../..")],
-        &[
-            ("Kyra.app/Contents/", b'5', ""),
-            ("Kyra.app/Contents/É", b'2', ".."),
-            ("Kyra.app/Contents/out", b'2', "é/../.."),
-        ],
-    ];
-    for entries in cases {
-        let mac = mac();
-        let mut bytes = header("Kyra.app/", b'5', "").to_vec();
-        for (name, kind, target) in entries {
-            bytes.extend(header(name, *kind, target));
-        }
-        bytes.extend([0; 1024]);
-        let package = mac.scratch.path().join("made.tar");
-        fs::write(&package, bytes).expect("an archive");
-        run("/usr/bin/gzip", &[text(&package)]);
-        mac.refuses(&mac.scratch.path().join("made.tar.gz"), "Kyra.app/");
-    }
+fn a_link_that_leaves_through_dots_is_refused() {
+    let mac = mac();
+    let package = mac.made([header("Kyra.app/././x", b'2', "../..")]);
+    mac.refuses(&package, LEAVES_THE_APP, "Kyra.app/././x");
+}
+
+#[test]
+fn a_link_of_a_name_that_is_not_ascii_is_refused_before_where_it_leads_is_followed() {
+    let mac = mac();
+    let package = mac.made([
+        header("Kyra.app/Contents/", b'5', ""),
+        header("Kyra.app/Contents/É", b'2', ".."),
+        header("Kyra.app/Contents/out", b'2', "é/../.."),
+    ]);
+    let said = mac.refusal(&package);
+    // The name is the escape `tar` lists it as.
+    assert!(
+        said.starts_with(&format!("{NOT_ASCII}: Kyra.app/Contents/")) && !said.ends_with("out"),
+        "{said}"
+    );
 }
 
 /// `header` with the name of the owner the archive says: `tar` prints it in its long listing, before the name.
@@ -290,13 +351,8 @@ fn a_link_that_leaves_is_refused_whatever_the_archive_says_its_owner_is() {
     ];
     for (kind, target, owner) in cases {
         let mac = mac();
-        let mut bytes = header("Kyra.app/", b'5', "").to_vec();
-        bytes.extend(owned("Kyra.app/x", kind, target, owner));
-        bytes.extend([0; 1024]);
-        let package = mac.scratch.path().join("made.tar");
-        fs::write(&package, bytes).expect("an archive");
-        run("/usr/bin/gzip", &[text(&package)]);
-        mac.refuses(&mac.scratch.path().join("made.tar.gz"), "Kyra.app/x");
+        let package = mac.made([owned("Kyra.app/x", kind, target, owner)]);
+        mac.refuses(&package, LEAVES_THE_APP, "Kyra.app/x");
     }
 }
 
@@ -305,13 +361,8 @@ fn a_hard_link_that_leaves_the_app_or_a_special_file_is_refused() {
     // A hard link to a file outside, and a pipe: every name is in the app.
     for (kind, target) in [(b'1', "../escaped"), (b'1', "/etc/hosts"), (b'6', "")] {
         let mac = mac();
-        let mut bytes = header("Kyra.app/", b'5', "").to_vec();
-        bytes.extend(header("Kyra.app/odd", kind, target));
-        bytes.extend([0; 1024]);
-        let package = mac.scratch.path().join("made.tar");
-        fs::write(&package, bytes).expect("an archive");
-        run("/usr/bin/gzip", &[text(&package)]);
-        mac.refuses(&mac.scratch.path().join("made.tar.gz"), "Kyra.app/odd");
+        let package = mac.made([header("Kyra.app/odd", kind, target)]);
+        mac.refuses(&package, LEAVES_THE_APP, "Kyra.app/odd");
     }
 }
 
@@ -322,7 +373,7 @@ fn a_package_that_cannot_be_read_or_extracted_leaves_no_folder() {
     let package = mac.package(&["Kyra.app"]);
     let bytes = fs::read(&package).expect("package");
     fs::write(&package, &bytes[..bytes.len() / 2]).expect("cut");
-    mac.refuses(&package, "tar");
+    mac.cannot_read(&package, "");
 
     // Listed without trouble, and the extraction ends half way: a file is also used as a folder.
     let file = mac.scratch.path().join("file");
@@ -341,7 +392,7 @@ fn a_package_that_cannot_be_read_or_extracted_leaves_no_folder() {
         &["-rf", text(&package), "-C", text(&folder), "Kyra.app/f/g"],
     );
     run("/usr/bin/gzip", &[text(&package)]);
-    mac.refuses(&mac.scratch.path().join("clash.tar.gz"), "Kyra.app/f/g");
+    mac.cannot_read(&mac.scratch.path().join("clash.tar.gz"), "Kyra.app/f/g");
 }
 
 #[test]
@@ -350,11 +401,12 @@ fn unpacking_beside_an_app_in_a_folder_that_cannot_be_written_is_no_permission()
     mac.source();
     let package = mac.package(&["Kyra.app"]);
     let before = tree(&mac.applications);
-    mode(&mac.applications, 0o555);
+    // Stops the person and root alike.
+    let fixed = Fixed::new(mac.applications.clone());
 
     let result = unpack(&package, &mac.installed);
 
-    mode(&mac.applications, 0o755);
+    drop(fixed);
     assert!(
         matches!(&result, Err(UpdateError::NoPermission(folder)) if *folder == mac.applications),
         "{result:?}"
@@ -408,11 +460,11 @@ fn a_swap_in_a_folder_that_cannot_be_written_moves_nothing() {
     app(&mac.applications, "Kyra.app.previous", "0");
     let new = mac.new_app();
     let before = tree(&mac.applications);
-    mode(&mac.applications, 0o555);
+    let fixed = Fixed::new(mac.applications.clone());
 
     let result = mac.swap(&new);
 
-    mode(&mac.applications, 0o755);
+    drop(fixed);
     assert!(
         matches!(&result, Err(UpdateError::NoPermission(folder)) if *folder == mac.applications),
         "{result:?}"
@@ -472,11 +524,11 @@ fn a_swap_whose_second_rename_fails_puts_the_first_back() {
     let before = tree(&mac.applications);
     // Nothing can be moved out of its folder.
     let folder = new.parent().expect("its folder").to_owned();
-    mode(&folder, 0o555);
+    let fixed = Fixed::new(folder);
 
     let result = mac.swap(&new);
 
-    mode(&folder, 0o755);
+    drop(fixed);
     assert!(matches!(&result, Err(UpdateError::Swap(_))), "{result:?}");
     assert_eq!(tree(&mac.applications), before);
 }
@@ -538,4 +590,106 @@ fn the_installed_app_is_the_bundle_the_program_is_in() {
     }
     // This test is a program in no bundle.
     assert!(matches!(installed_app(), Err(UpdateError::Swap(_))));
+}
+
+#[test]
+fn folders_that_cannot_be_written_are_removed_with_what_holds_them() {
+    let mac = mac();
+    let source = mac.source();
+    let locked = source.join("Kyra.app/Contents/locked");
+    fs::create_dir(&locked).expect("a folder");
+    fs::write(locked.join("f"), "1").expect("a file");
+    mode(&locked, 0o555);
+    let package = mac.package(&["Kyra.app"]);
+    mode(&locked, 0o755);
+
+    let new = unpack(&package, &mac.installed).expect("unpacked");
+    assert_eq!(
+        fs::metadata(new.join("Contents/locked"))
+            .expect("there")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+    discard(&new);
+    assert_eq!(mac.names(), ["Kyra.app"]);
+
+    let leftover = app(&mac.applications, "Kyra.app.previous", "0");
+    fs::write(leftover.join("Contents/Resources/f"), "1").expect("a file");
+    mode(&leftover.join("Contents/Resources"), 0o555);
+    mac.swap(&mac.new_app()).expect("swapped");
+    assert_eq!(mac.names(), ["Kyra.app", "Kyra.app.previous", "new"]);
+    let kept = fs::read(mac.previous().join("Contents/MacOS/Kyra")).expect("the one before");
+    assert_eq!(kept, b"1");
+}
+
+#[test]
+fn a_leftover_removed_half_way_is_not_left_under_the_name_of_the_earlier_app() {
+    let mac = mac();
+    let leftover = app(&mac.applications, "Kyra.app.previous", "0");
+    let new = mac.new_app();
+    let installed = tree(&mac.installed);
+    let _unfix = Unfix(mac.applications.clone());
+    chflags(&["uchg"], &leftover.join("Contents/Resources/version.txt"));
+
+    let error = mac.swap(&new).expect_err("it cannot all be removed");
+
+    assert!(matches!(error, UpdateError::Swap(_)), "{error}");
+    assert!(!mac.previous().exists(), "nothing to go back to by mistake");
+    assert_eq!(tree(&mac.installed), installed);
+}
+
+#[test]
+fn what_an_earlier_going_back_left_does_not_stop_the_next() {
+    let mac = mac();
+    let first = tree(&mac.installed);
+    mac.swap(&mac.new_app()).expect("swapped");
+    let left = app(&mac.applications, "Kyra.app.undone", "0");
+    let _unfix = Unfix(mac.applications.clone());
+    chflags(&["uchg"], &left.join("Contents/Resources/version.txt"));
+
+    swap_back(&mac.installed).expect("swapped back");
+
+    assert_eq!(tree(&mac.installed), first);
+}
+
+/// A process that is no more.
+fn gone() -> u32 {
+    let mut child = Command::new("/usr/bin/true").spawn().expect("true");
+    child.wait().expect("ended");
+    child.id()
+}
+
+#[test]
+fn a_swap_clears_what_updates_that_were_cut_left_beside_the_app() {
+    let mac = mac();
+    let dead = format!(".kyra-unpack-{}-1", gone());
+    let alive = format!(".kyra-unpack-{}-1", std::process::id());
+    for folder in [dead.as_str(), alive.as_str(), ".kyra-discard-1-1"] {
+        app(&mac.applications.join(folder), "Kyra.app", "0");
+    }
+    app(&mac.applications, "Kyra.app.undone", "0");
+    let new = mac.new_app();
+    fs::write(mac.update.join("pending.json"), "{}").expect("pending");
+    let before = mac.names();
+
+    mac.swap(&new).expect("swapped");
+
+    let mut untouched = before.clone();
+    untouched.push("Kyra.app.previous".into());
+    untouched.sort();
+    assert_eq!(
+        mac.names(),
+        untouched,
+        "while one is pending, nothing is cleared"
+    );
+
+    fs::remove_file(mac.update.join("pending.json")).expect("settled");
+    mac.swap(&mac.new_app()).expect("swapped again");
+
+    assert_eq!(
+        mac.names(),
+        [alive.as_str(), "Kyra.app", "Kyra.app.previous", "new"]
+    );
 }

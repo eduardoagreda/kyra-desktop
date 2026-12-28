@@ -6,8 +6,8 @@ use super::own_identity::command;
 use super::{UpdateError, PENDING};
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder};
-use std::io;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Seek};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +17,8 @@ const TAR: &str = "/usr/bin/tar";
 const APP: &str = "Kyra.app";
 /// How the folder a package is unpacked into begins.
 const UNPACKING: &str = ".kyra-unpack-";
+/// How what is being removed from beside the installed app is named until it is gone.
+const REMOVING: &str = ".kyra-discard-";
 
 /// The app bundle the program at `exe` is in.
 pub fn app_of(exe: &Path) -> Result<PathBuf, UpdateError> {
@@ -64,12 +66,17 @@ fn refused(
     }
 }
 
-/// A new folder of this process in `parent`, the person's alone.
-fn scratch(parent: &Path) -> io::Result<PathBuf> {
+/// A path in `parent` that nothing has: `prefix`, then this process and the time.
+fn unused(parent: &Path, prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let folder = parent.join(format!("{UNPACKING}{}-{nanos}", std::process::id()));
+    parent.join(format!("{prefix}{}-{nanos}", std::process::id()))
+}
+
+/// A new folder of this process in `parent`, the person's alone.
+fn scratch(parent: &Path) -> io::Result<PathBuf> {
+    let folder = unused(parent, UNPACKING);
     DirBuilder::new().mode(0o700).create(&folder)?;
     Ok(folder)
 }
@@ -101,12 +108,61 @@ fn open_folders(folder: &Path) {
     }
 }
 
-/// What `tar` printed, when it went well.
-fn tar(args: &[&OsStr]) -> Result<String, UpdateError> {
+/// Removes what is at `path`, if anything is there. It is renamed first, so that a removal that fails half way
+/// leaves nothing under its name.
+fn throw_away(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let aside = unused(parent, REMOVING);
+    fs::rename(path, &aside)?;
+    remove_tree(&aside)
+}
+
+/// [`throw_away`] of what is only in the way: what stays is told, and taken by a later swap.
+fn clear_away(path: &Path) {
+    if let Err(error) = throw_away(path) {
+        eprintln!("kyra: cannot remove {}: {error}", path.display());
+    }
+}
+
+/// Whether there is no process `pid`.
+fn is_gone(pid: libc::pid_t) -> bool {
+    // Signal 0 sends nothing: it only asks.
+    pid > 0
+        && unsafe { libc::kill(pid, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Removes what updates that were cut left in `parent`, the folder of `installed`: an app that was going back,
+/// one that was being removed, and the unpacking folder of a Kyra that is no more. That of `new_app` stays.
+fn sweep(parent: &Path, installed: &Path, new_app: &Path) {
+    clear_away(&beside(installed, ".undone"));
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let left = name.starts_with(REMOVING)
+            || name
+                .strip_prefix(UNPACKING)
+                .and_then(|rest| rest.split_once('-'))
+                .and_then(|(pid, _)| pid.parse().ok())
+                .is_some_and(is_gone);
+        if left && unpacking_folder(new_app) != Some(&entry.path()) {
+            clear_away(&entry.path());
+        }
+    }
+}
+
+/// What `tar` printed of `package`, when it went well. The package is read from its start.
+fn tar(args: &[&OsStr], package: &mut File) -> Result<String, UpdateError> {
+    let failed = |error| UpdateError::Unpack(format!("tar: {error}"));
+    package.rewind().map_err(failed)?;
     let output = command(TAR)
         .args(args)
+        .stdin(package.try_clone().map_err(failed)?)
         .output()
-        .map_err(|error| UpdateError::Unpack(format!("tar: {error}")))?;
+        .map_err(failed)?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         return Err(UpdateError::Unpack(format!(
@@ -218,13 +274,16 @@ fn check_listing(names: &str, long: &str) -> Result<(), UpdateError> {
     Ok(())
 }
 
-fn extract(package: &Path, into: &Path) -> Result<PathBuf, UpdateError> {
-    tar(&[
-        "-xzf".as_ref(),
-        package.as_os_str(),
-        "-C".as_ref(),
-        into.as_os_str(),
-    ])?;
+fn extract(package: &mut File, into: &Path) -> Result<PathBuf, UpdateError> {
+    tar(
+        &[
+            "-xzf".as_ref(),
+            "-".as_ref(),
+            "-C".as_ref(),
+            into.as_os_str(),
+        ],
+        package,
+    )?;
     let app = into.join(APP);
     if fs::symlink_metadata(&app).is_ok_and(|meta| meta.is_dir()) {
         Ok(app)
@@ -236,19 +295,31 @@ fn extract(package: &Path, into: &Path) -> Result<PathBuf, UpdateError> {
 /// Unpacks `package` into a new folder beside `installed` and answers the app in it. A package with an entry
 /// that is not in `Kyra.app`, or a link that leaves it, is refused. A failure leaves no folder.
 pub fn unpack(package: &Path, installed: &Path) -> Result<PathBuf, UpdateError> {
-    let names = tar(&["-tzf".as_ref(), package.as_os_str()])?;
+    unpack_checked(package, installed, || {})
+}
+
+/// [`unpack`], calling `checked` between what checks the package and what extracts it.
+fn unpack_checked(
+    package: &Path,
+    installed: &Path,
+    checked: impl FnOnce(),
+) -> Result<PathBuf, UpdateError> {
+    // Opened once: what is extracted is what was checked, whatever takes the package's name meanwhile.
+    let mut package = File::open(package)
+        .map_err(|error| UpdateError::Unpack(format!("cannot open the package: {error}")))?;
+    let names = tar(&["-tzf".as_ref(), "-".as_ref()], &mut package)?;
     // The owner and the group as numbers: their names are the archive's to choose, and `tar` prints them before
     // the name of the entry, where `check_listing` looks for it.
-    let long = tar(&[
-        "--numeric-owner".as_ref(),
-        "-tvzf".as_ref(),
-        package.as_os_str(),
-    ])?;
+    let long = tar(
+        &["--numeric-owner".as_ref(), "-tvzf".as_ref(), "-".as_ref()],
+        &mut package,
+    )?;
     check_listing(&names, &long)?;
+    checked();
     let parent = folder_of(installed)?;
     let folder = scratch(parent)
         .map_err(|error| refused(parent, "cannot make a folder", error, UpdateError::Unpack))?;
-    let app = extract(package, &folder);
+    let app = extract(&mut package, &folder);
     if app.is_err() {
         let _ = remove_tree(&folder);
     }
@@ -336,14 +407,17 @@ pub fn swap(new_app: &Path, installed: &Path, update: &Path) -> Result<PathBuf, 
     let probe = scratch(parent)
         .map_err(|error| refused(parent, "cannot write", error, UpdateError::Swap))?;
     let _ = fs::remove_dir(probe);
+    let settled = matches!(update.join(PENDING).try_exists(), Ok(false));
+    if settled {
+        sweep(parent, installed, new_app);
+    }
     if fs::symlink_metadata(&previous).is_ok() {
-        let pending = update.join(PENDING);
-        if !matches!(pending.try_exists(), Ok(false)) {
+        if !settled {
             return Err(UpdateError::Swap(
                 "an earlier update is still pending".into(),
             ));
         }
-        remove_tree(&previous).map_err(|error| {
+        throw_away(&previous).map_err(|error| {
             UpdateError::Swap(format!("cannot remove {}: {error}", previous.display()))
         })?;
     }
@@ -371,10 +445,53 @@ pub fn swap_back(installed: &Path) -> Result<(), UpdateError> {
         return rename(parent, &previous, installed);
     }
     let undone = beside(installed, ".undone");
-    // Left by a going back that was cut; the move below says so when it cannot be removed.
-    let _ = remove_tree(&undone);
+    // Left by a going back that was cut: out of the way, so that what of it cannot be removed does not stop
+    // this one. The move below says so when it stays where it is.
+    clear_away(&undone);
     rename(parent, installed, &undone)?;
     second_rename(&previous, installed, (installed, &undone))?;
-    let _ = remove_tree(&undone);
+    clear_away(&undone);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A package in `folder` of an app whose one file says `says`.
+    fn package(folder: &Path, says: &str) -> PathBuf {
+        let source = folder.join(says);
+        fs::create_dir_all(source.join(APP)).expect("folders");
+        fs::write(source.join(APP).join("says"), says).expect("a file");
+        let package = folder.join(format!("{says}.tar.gz"));
+        tar_of(&source, &package);
+        package
+    }
+
+    fn tar_of(source: &Path, package: &Path) {
+        let done = command(TAR)
+            .arg("-czf")
+            .arg(package)
+            .arg("-C")
+            .arg(source)
+            .arg(APP)
+            .status()
+            .expect("tar");
+        assert!(done.success());
+    }
+
+    #[test]
+    fn what_is_extracted_is_what_was_checked_whatever_takes_the_packages_name() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let checked = package(scratch.path(), "checked");
+        let other = package(scratch.path(), "other");
+        let installed = scratch.path().join(APP);
+
+        let new = unpack_checked(&checked, &installed, || {
+            fs::rename(&other, &checked).expect("replaced");
+        })
+        .expect("unpacked");
+
+        assert_eq!(fs::read(new.join("says")).expect("there"), b"checked");
+    }
 }
