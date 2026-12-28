@@ -16,11 +16,22 @@ This signature is not Apple's. It only says that the package is the one the rele
 
 ## What CI does
 
-On a push to `main` that changes the version, the `package` job of `.github/workflows/ci.yml`
-checks that both secrets are there, builds the app, packs it, runs `tauri signer sign` on the
-package and writes `update.json` with `scripts/update-manifest.sh`. The `release` job then creates
-the release with `scripts/release.sh --assets`, which uploads the three files. A push that does
-not change the version builds and publishes nothing.
+On a push to `main` that changes the version, `.github/workflows/ci.yml` runs three jobs:
+
+1. `package` builds the app and packs it. It has no secret.
+2. `sign` checks that both secrets are there, takes that package, signs it with `tauri signer
+   sign` and writes `update.json` with `scripts/update-manifest.sh`.
+3. `release` creates the release with `scripts/release.sh --assets`, which gives it the three
+   files.
+
+A push that does not change the version builds, signs and publishes nothing.
+
+Signing is apart from the build because the build runs the code of every dependency (install
+scripts, Cargo build scripts, a shared cache), and any of it could take the key. `sign` installs
+nothing of the project: it fetches only the Tauri CLI, checks that its bytes are the ones
+`apps/desktop/pnpm-lock.yaml` names, and unpacks it without running any script. Only the step
+that signs is given the key. This does not protect the package itself: what the build makes is
+what gets signed.
 
 ## The keys
 
@@ -35,9 +46,9 @@ an agent.
 
 ## Setting it up
 
-**Do this before merging a new version.** The `release` job needs the `package` job, and
-`package` fails without the two secrets, so nothing is published. If that happens, add the
-secrets and use **Re-run failed jobs** on that same run.
+**Do this before merging a new version.** The `release` job needs the `sign` job, and `sign`
+fails without the two secrets, so nothing is published. If that happens, add the secrets and use
+**Re-run failed jobs** on that same run: the app is not built again.
 
 Only the owner does this, by hand.
 
@@ -87,13 +98,14 @@ If the private key leaked, do the same without the wait, and say in the changelo
 of step 2 why it matters. If the key or its password is lost, step 2 is not possible: commit a new
 public key, set the new secrets and tell people to build from source once.
 
-## When the release job fails
+## When signing or publishing fails
 
 The files are given to GitHub as the release is created: it stays a draft until all are there, so
 a failed upload publishes nothing. `release.sh` names the tag.
 
-Use **Re-run failed jobs** on that run. It publishes the files the `package` job already built.
-**Re-run all jobs** builds and signs them again, and on a release that is already there it
+Use **Re-run failed jobs** on that run. It keeps what the earlier jobs made: after a failed `sign`
+it signs the package already built, after a failed `release` it publishes the files already
+signed. **Re-run all jobs** builds and signs them again, and on a release that is already there it
 replaces its files with the new ones, so use it only when the built files are gone.
 
 On a release that exists, the files are uploaded only when its tag is on the commit of that run.
