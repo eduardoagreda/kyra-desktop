@@ -173,6 +173,7 @@ impl Mac {
     /// `tar` itself fails on the package, naming `about`.
     fn cannot_read(&self, package: &Path, about: &str) {
         let said = self.refusal(package);
+        assert!(!about.is_empty(), "nothing would be checked");
         assert!(
             said.starts_with("tar failed") && said.contains(about),
             "{said}"
@@ -373,7 +374,7 @@ fn a_package_that_cannot_be_read_or_extracted_leaves_no_folder() {
     let package = mac.package(&["Kyra.app"]);
     let bytes = fs::read(&package).expect("package");
     fs::write(&package, &bytes[..bytes.len() / 2]).expect("cut");
-    mac.cannot_read(&package, "");
+    mac.cannot_read(&package, "runcated");
 
     // Listed without trouble, and the extraction ends half way: a file is also used as a folder.
     let file = mac.scratch.path().join("file");
@@ -666,7 +667,10 @@ fn a_swap_clears_what_updates_that_were_cut_left_beside_the_app() {
     let mac = mac();
     let dead = format!(".kyra-unpack-{}-1", gone());
     let alive = format!(".kyra-unpack-{}-1", std::process::id());
-    for folder in [dead.as_str(), alive.as_str(), ".kyra-discard-1-1"] {
+    // One being removed by a process that runs, and one the watcher left, named as `watch.sh` names them.
+    let removing = ".kyra-discard-1-1";
+    let watcher = format!(".kyra-discard-{}-1798000000", gone());
+    for folder in [dead.as_str(), alive.as_str(), removing, watcher.as_str()] {
         app(&mac.applications.join(folder), "Kyra.app", "0");
     }
     app(&mac.applications, "Kyra.app.undone", "0");
@@ -690,6 +694,70 @@ fn a_swap_clears_what_updates_that_were_cut_left_beside_the_app() {
 
     assert_eq!(
         mac.names(),
-        [alive.as_str(), "Kyra.app", "Kyra.app.previous", "new"]
+        [
+            removing,
+            alive.as_str(),
+            "Kyra.app",
+            "Kyra.app.previous",
+            "new"
+        ]
     );
+}
+
+#[test]
+fn a_leftover_that_cannot_be_removed_is_not_renamed_again_at_every_swap() {
+    let mac = mac();
+    let _unfix = Unfix(mac.applications.clone());
+    for folder in [
+        format!(".kyra-discard-{}-1", gone()),
+        format!(".kyra-unpack-{}-1", gone()),
+    ] {
+        let left = app(&mac.applications.join(folder), "Kyra.app", "0");
+        chflags(&["uchg"], &left.join("Contents/Resources/version.txt"));
+    }
+    let going = |mac: &Mac| -> Vec<String> {
+        let mut names = mac.names();
+        names.retain(|name| name.starts_with(".kyra-"));
+        names
+    };
+
+    mac.swap(&mac.new_app()).expect("swapped");
+    let after_one = going(&mac);
+    mac.swap(&mac.new_app()).expect("swapped again");
+
+    assert_eq!(after_one.len(), 2, "{after_one:?}");
+    assert_eq!(going(&mac), after_one);
+}
+
+#[test]
+fn an_app_unpacked_by_a_process_that_is_no_more_is_still_there_to_be_swapped_in() {
+    // However its place is spelled: as the folder of the installed app, or through a link to it.
+    for through_a_link in [false, true] {
+        let mac = mac();
+        let folder = format!(".kyra-unpack-{}-1", gone());
+        app(&mac.applications.join(&folder), "Kyra.app", "2");
+        let alias = mac.scratch.path().join("alias");
+        symlink(&mac.applications, &alias).expect("a link");
+        let place = if through_a_link {
+            &alias
+        } else {
+            &mac.applications
+        };
+        let new = place.join(&folder).join("Kyra.app");
+
+        mac.swap(&new).expect("swapped");
+
+        let program = fs::read(mac.installed.join("Contents/MacOS/Kyra")).expect("the new one");
+        assert_eq!(program, b"2", "through a link: {through_a_link}");
+        assert_eq!(mac.names(), ["Kyra.app", "Kyra.app.previous"]);
+    }
+}
+
+#[test]
+fn a_package_that_cannot_be_opened_is_refused_and_the_folder_is_as_it_was() {
+    let mac = mac();
+
+    let said = mac.refusal(&mac.scratch.path().join("missing.tar.gz"));
+
+    assert!(said.starts_with("cannot open the package: "), "{said}");
 }

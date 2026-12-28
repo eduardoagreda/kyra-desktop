@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Seek};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -109,10 +109,16 @@ fn open_folders(folder: &Path) {
 }
 
 /// Removes what is at `path`, if anything is there. It is renamed first, so that a removal that fails half way
-/// leaves nothing under its name.
+/// leaves nothing under its name; what already has a name of something being removed keeps it.
 fn throw_away(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path).is_err() {
         return Ok(());
+    }
+    if path
+        .file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(REMOVING.as_bytes()))
+    {
+        return remove_tree(path);
     }
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let aside = unused(parent, REMOVING);
@@ -135,21 +141,43 @@ fn is_gone(pid: libc::pid_t) -> bool {
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+/// The process in the name of an entry that begins with `prefix`, then its number and a time.
+fn owner(name: &str, prefix: &str) -> Option<libc::pid_t> {
+    name.strip_prefix(prefix)?.split_once('-')?.0.parse().ok()
+}
+
+/// What is at `path`, however its place is spelled.
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
 /// Removes what updates that were cut left in `parent`, the folder of `installed`: an app that was going back,
-/// one that was being removed, and the unpacking folder of a Kyra that is no more. That of `new_app` stays.
+/// what was being removed by this process or one that is no more, and the unpacking folder of a Kyra that is no
+/// more. The folder `new_app` is in stays.
 fn sweep(parent: &Path, installed: &Path, new_app: &Path) {
     clear_away(&beside(installed, ".undone"));
-    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+    let new_app = new_app.canonicalize();
+    let held: Vec<_> = new_app
+        .iter()
+        .flat_map(|app| app.ancestors())
+        .filter_map(identity)
+        .collect();
+    // Listed whole before anything is renamed: a listing may show a new name again.
+    let entries: Vec<_> = fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    for entry in entries {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let left = name.starts_with(REMOVING)
-            || name
-                .strip_prefix(UNPACKING)
-                .and_then(|rest| rest.split_once('-'))
-                .and_then(|(pid, _)| pid.parse().ok())
-                .is_some_and(is_gone);
-        if left && unpacking_folder(new_app) != Some(&entry.path()) {
-            clear_away(&entry.path());
+        let left = owner(name, UNPACKING).is_some_and(is_gone)
+            || owner(name, REMOVING)
+                .is_some_and(|pid| is_gone(pid) || pid.unsigned_abs() == std::process::id());
+        let path = entry.path();
+        if left && !identity(&path).is_some_and(|is| held.contains(&is)) {
+            clear_away(&path);
         }
     }
 }
