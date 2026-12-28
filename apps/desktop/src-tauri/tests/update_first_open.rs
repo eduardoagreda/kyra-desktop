@@ -223,6 +223,10 @@ fn an_install_keeps_the_state_swaps_the_app_and_leaves_a_watcher_waiting() {
             "was": was,
         })
     );
+    // `watch.sh` reads it at the end of the record.
+    assert!(read(&mac.update("pending.json"))
+        .expect("pending")
+        .ends_with(&format!(",\"was\":{was}}}")));
     assert_eq!(
         read(&mac.update("state/config/preferences.json")).as_deref(),
         Some("before")
@@ -598,15 +602,88 @@ fn a_putting_back_that_keeps_failing_keeps_one_copy_of_what_it_replaces() {
     write(&mac.config.join("preferences.json"), "before");
     mac.opened("1.0.0");
     assert_eq!(copy().as_deref(), Some("changed by 1.1.0"));
-    // What was written since is what a later putting back replaces.
+    // The first copy of a file is the one that is kept: nothing is copied over it.
     write(&mac.config.join("preferences.json"), "since");
     mac.opened("1.0.0");
-    assert_eq!(copy().as_deref(), Some("since"));
+    assert_eq!(copy().as_deref(), Some("changed by 1.1.0"));
 
     fs::remove_dir(in_the_way).expect("out of the way");
     assert_eq!(mac.opened("1.0.0").undone, undone("did-not-open"));
     assert_eq!(preferences(&mac).as_deref(), Some("before"));
-    assert_eq!(copy().as_deref(), Some("since"));
+    assert_eq!(copy().as_deref(), Some("changed by 1.1.0"));
+}
+
+#[test]
+fn a_damaged_note_of_where_what_is_replaced_is_kept_is_not_trusted() {
+    // Empty, as a cut write leaves it, and names that are no folder of this kind directly in the update folder.
+    for damaged in ["", "replaced-", "replaced-1/..", "../elsewhere", "state"] {
+        let mac = mac();
+        taken_out(&mac);
+        let _in_the_way = refuse_putting_back(&mac);
+        assert_eq!(mac.opened("1.0.0").undone, undone("state-not-restored"));
+        write(&mac.update("replaced.name"), damaged);
+
+        mac.opened("1.0.0");
+
+        let replaced = kept_as(&mac, "replaced-");
+        assert_eq!(replaced.len(), 1, "{damaged:?}: {replaced:?}");
+        assert_eq!(
+            read(&replaced[0].join("config/preferences.json")).as_deref(),
+            Some("changed by 1.1.0"),
+            "{damaged:?}"
+        );
+        let noted = read(&mac.update("replaced.name")).expect("noted");
+        assert_eq!(replaced[0], mac.update(&noted), "{damaged:?}");
+        assert!(!mac.update("config").exists(), "{damaged:?}");
+        assert!(!mac.home.join("elsewhere").exists(), "{damaged:?}");
+    }
+}
+
+#[test]
+fn a_record_that_does_not_say_which_app_was_installed_proves_no_swap() {
+    let mac = mac();
+    write(&mac.previous().join("version"), "old");
+    unnamed(&mac, inode(&mac.previous()));
+    let record = read(&mac.update("pending.next.json")).expect("pending");
+    let mut record: serde_json::Value = serde_json::from_str(&record).expect("json");
+    record.as_object_mut().expect("an object").remove("was");
+    write(&mac.update("pending.next.json"), &record.to_string());
+    fs::remove_dir_all(&mac.new_app).expect("gone");
+
+    assert_eq!(mac.opened("1.0.0").undone, undone("not-put-in-place"));
+    assert_eq!(preferences(&mac).as_deref(), Some("changed since"));
+    assert_eq!(kept_as(&mac, "state.unrestored-").len(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_copy_that_cannot_be_moved_aside_does_not_leave_the_update_pending() {
+    let mac = mac();
+    unnamed(&mac, inode(&mac.installed));
+    fs::remove_dir_all(&mac.new_app).expect("cleared away");
+    let chflags = |flags: &str| {
+        Command::new("/usr/bin/chflags")
+            .arg(flags)
+            .arg(mac.update("state"))
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    // Nothing renames a folder that may not be changed.
+    assert!(chflags("uchg"));
+
+    let found = opened(&mac.config, &mac.home, "1.0.0", &mac.watcher);
+
+    assert!(chflags("nouchg"));
+    let found = found.expect("opened");
+    assert_eq!(found.undone, undone("not-put-in-place"));
+    assert!(!mac.update("pending.next.json").exists());
+    assert_eq!(
+        read(&mac.update("state/config/preferences.json")).as_deref(),
+        Some("before")
+    );
+    assert!(read(&mac.update("watch.log"))
+        .expect("the log")
+        .contains("cannot keep the copy that was not put back"));
 }
 
 #[test]

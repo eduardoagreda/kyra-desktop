@@ -66,7 +66,8 @@ pub struct Pending {
     #[serde(default)]
     pub new_app: Option<PathBuf>,
     /// The inode of the app that was installed. The swap moves that app to `<installed>.previous`, so only a
-    /// swap leaves it there: an earlier one left by an older update is another.
+    /// swap leaves it there: an earlier one left by an older update is another. Kept last: `watch.sh` reads it
+    /// at the end of the record.
     #[serde(default)]
     pub was: Option<u64>,
 }
@@ -283,9 +284,8 @@ fn set_copy_aside(folder: &Path) -> Result<(), UpdateError> {
 }
 
 /// Copies what a late putting back is about to replace: each state file that was written since. There is one
-/// folder for the update, however often it is tried, and a file that is already as it will be put back does not
-/// take the place of one kept there. Nothing is copied when the kept copy is not whole: then nothing would be
-/// replaced.
+/// folder for the update, however often it is tried, and the first copy of a file is the one kept: nothing is
+/// copied over it. Nothing is copied when the kept copy is not whole: then nothing would be replaced.
 fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), UpdateError> {
     let kept = folder.join(STATE);
     if !kept.join("config").is_dir() || !kept.join("home").is_dir() {
@@ -308,22 +308,39 @@ fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), Update
             continue;
         }
         let to = into.join(side);
+        let copy = to.join(name);
+        if copy.try_exists().map_err(failed)? {
+            continue;
+        }
+        // Under another name until it is whole: a copy that was cut would be taken for the one kept.
+        let part = to.join(format!("{name}.part"));
         fs::create_dir_all(&to)
-            .and_then(|()| fs::copy(live.join(name), to.join(name)))
+            .and_then(|()| fs::copy(live.join(name), &part))
+            .and_then(|_| fs::rename(&part, &copy))
             .map_err(failed)?;
     }
     Ok(())
+}
+
+/// Whether `name` is one [`replaced_in`] notes: a folder of that kind, directly in the folder of the update.
+fn is_replaced_name(name: &str) -> bool {
+    name.strip_prefix("replaced-")
+        .is_some_and(|time| !time.is_empty() && time.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// The folder of [`keep_replaced`] for this update: the one of an earlier try, or a new name noted for the next.
 fn replaced_in(folder: &Path) -> Result<PathBuf, UpdateError> {
     let note = folder.join(REPLACED);
     if let Ok(name) = fs::read_to_string(&note) {
-        return Ok(folder.join(name));
+        if is_replaced_name(&name) {
+            return Ok(folder.join(name));
+        }
     }
     let into = unused(folder, "replaced-");
     let name = into.file_name().unwrap_or_default().as_encoded_bytes();
-    fs::write(&note, name).map_err(|error| {
+    let part = note.with_extension("part");
+    let noted = fs::write(&part, name).and_then(|()| fs::rename(&part, &note));
+    noted.map_err(|error| {
         UpdateError::State(format!(
             "cannot note where what is replaced is kept: {error}"
         ))
@@ -343,7 +360,7 @@ fn open_log(folder: &Path) -> io::Result<File> {
 }
 
 /// Tells what goes wrong with no one to answer it to: nobody reads what a bundled app prints.
-fn note(folder: &Path, what: &str) {
+pub(super) fn note(folder: &Path, what: &str) {
     eprintln!("kyra: {what}");
     let _ = open_log(folder).and_then(|mut log| writeln!(log, "kyra: {what}"));
 }
@@ -540,8 +557,11 @@ fn end_unwatched(
         undoing || folder.join(PENDING).exists() || (unpacked_is_gone && moved_aside(&pending));
     if !swapped {
         if unpacked_is_gone {
-            // Nothing tells for sure: the state is left as it is, and the copy is not removed either.
-            set_copy_aside(folder)?;
+            // Nothing tells for sure: the state is left as it is, and the copy is not removed either. One that
+            // cannot be moved stays where it is, and the update is over all the same.
+            if let Err(error) = set_copy_aside(folder) {
+                note(folder, &error.to_string());
+            }
         } else {
             let _ = fs::remove_dir_all(folder.join(STATE));
         }

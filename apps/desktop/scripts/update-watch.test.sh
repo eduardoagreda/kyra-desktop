@@ -109,6 +109,10 @@ exec /bin/date "$@"
 SH
 chmod +x "$scratch/bin/date"
 
+inode_of() { /usr/bin/stat -f %i "$1"; }
+# How many copies of the state were kept aside.
+unrestored() { find "$update" -maxdepth 1 -name 'state.unrestored-*' | wc -l | tr -d ' '; }
+
 # A swap done: the new app installed, the earlier one beside it, the state copied before it.
 fresh() {
   case_name="$1"
@@ -228,13 +232,15 @@ check "then the new one is" is "$dir/opened.log" new
 fresh a_pending_not_yet_named_is_named_by_the_watcher
 : > "$dir/new-opens"
 rm "$update/pending.json"
-echo '{"next":true}' > "$update/pending.next.json"
+# The earlier app is the one that was installed: the swap was made.
+named="{\"next\":true,\"was\":$(inode_of "$installed.previous")}"
+printf '%s' "$named" > "$update/pending.next.json"
 seconds=20
 rm "$dir/new-opens"
 watch 0 &
 watcher=$!
 until_true [ -f "$dir/opened.log" ]
-check "it is pending.json" is "$update/pending.json" '{"next":true}'
+check "it is pending.json" is "$update/pending.json" "$named"
 check "and not the next one" gone "$update/pending.next.json"
 : > "$update/opened"
 wait "$watcher"
@@ -395,6 +401,22 @@ check "it was opened" is "$dir/opened.log" old
 check "the state is not touched" is "$config/preferences.json" later
 check "the reason is written" undone_because not-put-in-place
 check "nothing is left" nothing_left
+check "the copy is kept aside" [ "$(unrestored)" = 1 ]
+
+fresh an_app_an_older_update_left_is_no_proof_of_a_swap
+echo old > "$installed/version"
+echo older > "$installed.previous/version"
+rm "$update/pending.json"
+printf '{"new_app":"%s","was":%s}' "$new" "$(inode_of "$installed")" > "$update/pending.next.json"
+echo later > "$config/preferences.json"
+watch 0
+check "the installed app stays" is "$installed/version" old
+check "it was opened" is "$dir/opened.log" old
+check "what the older update left stays" is "$installed.previous/version" older
+check "the state is not touched" is "$config/preferences.json" later
+check "the reason is written" undone_because not-put-in-place
+check "the update is over" gone "$update/pending.next.json"
+check "the copy is kept aside" [ "$(unrestored)" = 1 ]
 
 fresh with_neither_app_there_it_says_so
 rm -rf "$installed" "$installed.previous"

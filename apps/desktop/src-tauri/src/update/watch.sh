@@ -89,10 +89,23 @@ discard_new() {
   esac
 }
 
-# The new version was never where the installed app is: Kyra's state is the earlier one's still.
+# The proof of a swap, the same as Kyra's: the app that was installed, told by the inode the pending update
+# records at its end, is where a swap moves it. A folder an older update left there is another.
+moved_aside() {
+  recorded=$(LC_ALL=C sed -n 's/.*,"was":\([0-9][0-9]*\)}$/\1/p' "$update/pending.next.json")
+  [ -n "$recorded" ] && [ "$(/usr/bin/stat -f %i "$previous" 2>/dev/null)" = "$recorded" ]
+}
+
+# Keeps the copy of the state where nothing replaces or removes it.
+keep_copy() {
+  [ ! -e "$state" ] || mv "$state" "$update/state.unrestored-$(date +%s)-$$"
+}
+
+# The new version was never where the installed app is: Kyra's state is the earlier one's still. The arguments
+# are what is done with the copy of it.
 never_put_in_place() {
   report not-put-in-place
-  rm -rf "$state"
+  "$@"
   forget
   discard_new
   launch
@@ -201,13 +214,15 @@ elif [ -f "$update/opened" ]; then
 elif [ ! -d "$installed" ]; then
   # A swap cut between its two renames.
   if mv "$previous" "$installed"; then
-    never_put_in_place
+    never_put_in_place rm -rf "$state"
   else
     echo "there is no app to put back: nothing is at $installed and $previous could not be moved there"
   fi
-elif [ -n "$new" ] && { [ -e "$new" ] || { [ -f "$update/pending.next.json" ] && [ ! -d "$previous" ]; }; }; then
-  # A new app that is gone is no proof of a swap: one leaves the earlier app beside the installed one.
-  never_put_in_place
+elif [ -n "$new" ] && [ -e "$new" ]; then
+  never_put_in_place rm -rf "$state"
+elif [ -n "$new" ] && [ -f "$update/pending.next.json" ] && ! moved_aside; then
+  # A new app that is gone is no proof of a swap. Nothing tells for sure: the copy is not removed.
+  never_put_in_place keep_copy
 else
   [ ! -f "$update/pending.next.json" ] || mv -f "$update/pending.next.json" "$update/pending.json"
   if [ -f "$update/pending.json" ]; then
