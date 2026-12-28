@@ -1,0 +1,208 @@
+//! From a checked package to the new app in place: unpacked, signed as the installed one is and swapped, on
+//! tiny bundles that are never opened.
+#![cfg(target_os = "macos")]
+
+use kyra_desktop_lib::update::{
+    apply, installed_identity, Apply, Identity, Progress, Step, UpdateError, Watcher,
+};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The tests that sign, one at a time: each changes the keychains macOS searches while it does.
+static ONE_TEST: Mutex<()> = Mutex::new(());
+
+fn one_test() -> MutexGuard<'static, ()> {
+    ONE_TEST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn run(program: &str, args: &[&str]) {
+    let output = Command::new(program).args(args).output().expect(program);
+    assert!(
+        output.status.success(),
+        "{program}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().expect("a path in UTF-8")
+}
+
+/// A bundle called `Kyra.app` in `folder`, signed ad hoc, whose `version` file says `version`.
+fn bundle(folder: &Path, version: &str, with_service: bool) -> PathBuf {
+    let app = folder.join("Kyra.app");
+    let programs = app.join("Contents/MacOS");
+    fs::create_dir_all(&programs).expect("folders");
+    fs::copy("/usr/bin/true", programs.join("tiny")).expect("the program");
+    if with_service {
+        fs::copy("/usr/bin/true", programs.join("kyra-sessiond")).expect("the service");
+    }
+    fs::create_dir_all(app.join("Contents/Resources")).expect("folders");
+    fs::write(app.join("Contents/Resources/version"), version).expect("version");
+    fs::write(
+        app.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>tiny</string>
+<key>CFBundleIdentifier</key><string>dev.kyra.test.install</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>"#,
+    )
+    .expect("Info.plist");
+    run("/usr/bin/codesign", &["--force", "--sign", "-", text(&app)]);
+    app
+}
+
+struct Mac {
+    scratch: tempfile::TempDir,
+    root: PathBuf,
+    watcher: Watcher,
+    /// Stands for the running Kyra: the watcher waits for it, so it settles nothing while a test looks.
+    old: Child,
+}
+
+impl Mac {
+    fn new() -> Self {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let root = scratch.path().canonicalize().expect("a real path");
+        fs::create_dir_all(root.join("apps")).expect("apps");
+        fs::create_dir_all(root.join("config")).expect("config");
+        fs::write(root.join("config/preferences.json"), "before").expect("preferences");
+        bundle(&root.join("apps"), "old", true);
+        let open = root.join("open");
+        fs::write(&open, "#!/bin/sh\n").expect("open");
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).expect("mode");
+        let old = Command::new("sleep").arg("120").spawn().expect("sleep");
+        Self {
+            scratch,
+            root,
+            watcher: Watcher { open, seconds: 1 },
+            old,
+        }
+    }
+
+    /// A downloaded package of a `Kyra.app` of version `new`.
+    fn package(&self, with_service: bool) -> PathBuf {
+        let source = self.scratch.path().join("source");
+        bundle(&source, "new", with_service);
+        let package = self.root.join("Kyra.app.tar.gz");
+        run(
+            "/usr/bin/tar",
+            &["-czf", text(&package), "-C", text(&source), "Kyra.app"],
+        );
+        package
+    }
+
+    fn apply(&self, package: &Path) -> (Result<(), UpdateError>, Vec<Progress>) {
+        let mut said = Vec::new();
+        let result = apply(
+            &Apply {
+                package,
+                installed: &self.root.join("apps/Kyra.app"),
+                config: &self.root.join("config"),
+                home: &self.root.join("home"),
+                signing: &self.root.join("home/signing"),
+                from: "1.0.0",
+                to: "1.1.0",
+                restart_service: true,
+                old_pid: self.old.id(),
+                watcher: &self.watcher,
+            },
+            |progress| said.push(progress),
+        );
+        (result, said)
+    }
+
+    fn version(&self, app: &str) -> String {
+        fs::read_to_string(
+            self.root
+                .join("apps")
+                .join(app)
+                .join("Contents/Resources/version"),
+        )
+        .expect("version")
+    }
+
+    fn beside_the_app(&self) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(self.root.join("apps"))
+            .expect("apps")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Mac {
+    fn drop(&mut self) {
+        // The watcher is left waiting for this one; killed, it opens the fake and settles.
+        let _ = self.old.kill();
+        let _ = self.old.wait();
+    }
+}
+
+fn steps(said: &[Progress]) -> Vec<Step> {
+    said.iter().map(|progress| progress.step).collect()
+}
+
+#[test]
+fn a_package_is_unpacked_signed_and_put_where_the_installed_app_is() {
+    let _one = one_test();
+    let mac = Mac::new();
+    let package = mac.package(true);
+
+    let (result, said) = mac.apply(&package);
+
+    result.expect("installed");
+    assert_eq!(steps(&said), [Step::Sign, Step::Install]);
+    assert_eq!(mac.version("Kyra.app"), "new");
+    assert_eq!(mac.version("Kyra.app.previous"), "old");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app", "Kyra.app.previous"]);
+    assert!(!package.exists(), "the package is of no more use");
+    // Signed with Kyra's own identity, as an app that was signed ad hoc is.
+    let identity = installed_identity(
+        &mac.root.join("apps/Kyra.app"),
+        &mac.root.join("home/signing"),
+    )
+    .expect("identity");
+    assert!(matches!(identity, Identity::Own(_)), "{identity:?}");
+    let pending: serde_json::Value = serde_json::from_slice(
+        &fs::read(mac.root.join("home/update/pending.json")).expect("pending"),
+    )
+    .expect("json");
+    assert_eq!(pending["from"], "1.0.0");
+    assert_eq!(pending["to"], "1.1.0");
+    assert_eq!(pending["restart_service"], true);
+}
+
+#[test]
+fn a_step_that_fails_leaves_the_installed_app_and_nothing_unpacked() {
+    let _one = one_test();
+    let mac = Mac::new();
+    let not_a_package = mac.root.join("broken.tar.gz");
+    fs::write(&not_a_package, "nothing").expect("written");
+    let without_service = mac.package(false);
+
+    let (unpacked, said) = mac.apply(&not_a_package);
+    assert!(
+        matches!(unpacked, Err(UpdateError::Unpack(_))),
+        "{unpacked:?}"
+    );
+    assert_eq!(steps(&said), [Step::Sign]);
+
+    let (signed, said) = mac.apply(&without_service);
+    assert!(matches!(signed, Err(UpdateError::Sign(_))), "{signed:?}");
+    assert_eq!(steps(&said), [Step::Sign]);
+
+    assert_eq!(mac.version("Kyra.app"), "old");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    assert!(!mac.root.join("home/update/pending.json").exists());
+}
