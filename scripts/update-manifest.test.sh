@@ -174,13 +174,30 @@ restore
 version="$(value MAX_VERSION)"
 for length in "$version" "$((version + 1))"; do
   changelogs
-  long="1.3.$(text 1 "$((length - 4))")"
+  # A suffix makes the length: a number this long is over what a part of a version holds.
+  long="1.3.0-$(text a "$((length - 6))")"
   printf '\n## %s\n\n- Long.\n' "$long" | tee -a "$dir/CHANGELOG.md" >> "$dir/CHANGELOG.es.md"
   if [ "$length" -eq "$version" ]; then
     check "a version at its limit is described" run
   else
     check "a longer one is refused" refused "is $length bytes, over MAX_VERSION ($version)"
   fi
+done
+
+# A version is what the app's semver takes: see each side of its rules.
+adds() { # version: a section of its own in both changelogs
+  changelogs
+  printf '\n## %s\n\n- One more.\n' "$1" | tee -a "$dir/CHANGELOG.md" >> "$dir/CHANGELOG.es.md"
+}
+for good in 0.0.0 1.3.18446744073709551615 18446744073709551615.0.0 1.3.0-rc.1 1.3.0-0 1.3.0-0a.x-y \
+  1.3.0-18446744073709551616 1.3.0+001 1.3.0-rc.1+build.7; do
+  adds "$good"
+  check "$good is described" run
+done
+for bad in 1.3 1.3.0.0 v1.3.0 01.3.0 1.03.0 1.3.00 1.3.18446744073709551616 18446744073709551616.0.0 1.3.0- 1.3.0+ \
+  1.3.0-rc.01 1.3.0-rc..1 1.3.0+a..b 1.3.0-rc_1 1.3.0+a+b; do
+  adds "$bad"
+  check "$bad is refused" refused "CHANGELOG.md has '## $bad', which is not a version"
 done
 
 note="$(value MAX_NOTE)"

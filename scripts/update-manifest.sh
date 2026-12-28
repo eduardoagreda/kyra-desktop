@@ -38,13 +38,25 @@ def within(what, size, of, unit=" bytes"):
         fail(f"{what} {size}{unit}, over {name} ({most}): the app would refuse this release")
 
 
+def is_version(text):
+    """Whether the app reads `text` as a version: semver, as its `semver` crate takes it. No leading zeros, each of
+    the three numbers in a u64, and an optional pre-release and build."""
+    number = r"(0|[1-9][0-9]*)"
+    before = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    build = r"[0-9A-Za-z-]+"
+    found = re.fullmatch(
+        rf"{number}\.{number}\.{number}(?:-{before}(?:\.{before})*)?(?:\+{build}(?:\.{build})*)?", text
+    )
+    return found is not None and all(int(part) < 2**64 for part in found.groups())
+
+
 def sections(name):
-    """The text under each '## X.Y.Z' heading of a changelog, by version, in the order of the file."""
+    """The text under each '## <version>' heading of a changelog, by version, in the order of the file."""
     parts = re.split(r"^## (.*)$", read(os.path.join(root, name)), flags=re.MULTILINE)
     found = {}
     for heading, body in zip(parts[1::2], parts[2::2]):
         v, body = heading.strip(), body.strip()
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v):
+        if not is_version(v):
             fail(f"{name} has '## {v}', which is not a version")
         if v in found:
             fail(f"{name} has '## {v}' more than once")
