@@ -94,3 +94,14 @@ export type Preferences = {
   /** The version the person chose "Later" for; it is not offered again by itself. */
   skippedVersion: string | null;
 };
+
+/** A newer version than the running one, as `update_check` answers it. */
+export type Offer = {
+  version: string;
+  current: string;
+  /** Of every version after `current` up to `version`, newest first. Text from the release, which nobody signs. */
+  notes: { version: string; en: string; es: string }[];
+  restartsService: boolean;
+  /** Whether this build can install it, or only say that it exists. */
+  canInstall: boolean;
+};
