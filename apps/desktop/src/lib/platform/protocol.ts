@@ -89,4 +89,25 @@ export type Preferences = {
   /** The version whose news the author last saw, `x.y.z`; null before the first run. */
   seenVersion: string | null;
   language: LanguageChoice;
+  /** Whether Kyra asks for its latest release; off, it never asks by itself. */
+  checkUpdates: boolean;
+  /** The last version whose dialog was shown and closed: it does not open by itself again. That version stays pending. */
+  announcedVersion: string | null;
+  /** What each agent is asked before an update; null is the default text. */
+  saveRequest: string | null;
 };
+
+/** A newer version than the running one, as `update_check` answers it. */
+export type Offer = {
+  version: string;
+  current: string;
+  /** Of every version after `current` up to `version`, newest first. Text from the release, which nobody signs. */
+  notes: { version: string; en: string; es: string }[];
+  restartsService: boolean;
+  /** Whether this build can install it, or only say that it exists. */
+  canInstall: boolean;
+};
+
+/** What signing the next version means to macOS, as `update_identity` answers it: the person's own identity, Kyra's
+ * that macOS already knows, or one of Kyra's it has not seen, for which it asks for the permissions once more. */
+export type UpdateIdentity = "named" | "own" | "new";

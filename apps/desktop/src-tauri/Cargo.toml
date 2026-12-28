@@ -31,6 +31,9 @@ sha2 = "0.11"
 base64.workspace = true
 # Only to read the list of captures inside a Playwright report.
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# The one request the app makes: its latest release, over TLS and nothing more.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+semver = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The version Tauri uses: Copy and Paste go to its webview.

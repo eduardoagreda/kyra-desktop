@@ -60,7 +60,8 @@ describe("theme", () => {
   });
 
   it("every dialog stays solid whatever the window's opacity, so the terminal does not show through its text", () => {
-    const dialogs = Object.entries(components).filter(([path]) => /Dialog\.svelte$/.test(path));
+    // Those that draw their own box; the others get it, solid, from the shared one.
+    const dialogs = Object.entries(components).filter(([path, source]) => /Dialog\.svelte$/.test(path) && !source.includes("<NotesDialog"));
     expect(dialogs.length).toBeGreaterThanOrEqual(4);
     const seeThrough = dialogs
       .filter(([, source]) => !SURFACES.every((name) => source.includes(`--k-${name}: var(--k-solid-${name});`)))

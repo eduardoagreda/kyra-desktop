@@ -23,6 +23,7 @@ works, and you decide.
 - Icons in each lane say what it shows: the agent in its terminal (Claude or Codex), the code of a repo and a document. Settings can show them as a line with their names.
 - Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later).
 - A separate process holds the terminals, so they keep running when the app closes.
+- A web address a terminal shows opens in the browser with Cmd+click (Ctrl+click on Linux).
 - If that process stops, the lanes it had stay in the list, in gray, with the folder each one was in.
 
 **Live review**
@@ -38,6 +39,12 @@ works, and you decide.
 - All the documentation the repository versions, in a tree of its folders: over the document, beside it or in the left column, as chosen in Settings.
 - The captures and videos of the end-to-end tests, found by the issue number (`SOL-1234`) in the branch or worktree name.
 
+**New versions**
+- Kyra asks for its latest release when it opens and once a day while it stays open. When there is a newer one, it shows what each version in between brought, and says when it restarts the session service.
+- That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
+- Settings can turn the check off, or check now.
+- It does not install the new version yet.
+
 Kyra only reads your repositories. It never commits, fetches or writes in them.
 
 ## Shortcuts
@@ -48,6 +55,7 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 | Go to folder | Cmd+L | Ctrl+Shift+L |
 | Show or hide the review | Cmd+D | Ctrl+Shift+D |
 | Close the terminal | Cmd+W | Ctrl+Shift+W |
+| Open a web address in a terminal | Cmd+click | Ctrl+click |
 | Settings | Cmd+, | Ctrl+Shift+, |
 | Quit | Cmd+Q | Ctrl+Shift+Q |
 
@@ -124,7 +132,7 @@ Tauri 2 and Rust, with Svelte 5, TypeScript and xterm.js for the interface.
 | `crates/kyra-gitdir` | Finds the repository, branch and worktrees of a folder |
 | `docs/` | The design and the memory measurements |
 
-`docs/` is mostly in Spanish.
+`docs/` is written in English. How versions are numbered is in [docs/versioning.md](docs/versioning.md).
 
 ## The name
 

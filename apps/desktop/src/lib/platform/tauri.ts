@@ -5,7 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Effect, EffectState, getCurrentWindow } from "@tauri-apps/api/window";
 import { commandError } from "./errors";
-import type { AgentInfo, AttachEvent, Defaults, Preferences, SessionInfo, SpawnSpec } from "./protocol";
+import type { AgentInfo, AttachEvent, Defaults, Offer, Preferences, SessionInfo, SpawnSpec, UpdateIdentity } from "./protocol";
 import type { Changes, DocEntry, DocSource, DocView, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Sol, Work, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
@@ -39,6 +39,10 @@ export const sessionSeen = (id: string, change: number) => call<void>("session_s
 export const lostSessions = () => call<SessionInfo[]>("lost_sessions");
 /** Removes a lost terminal for good; it does not come back when Kyra reopens. */
 export const lostDismiss = (id: string) => call<void>("lost_dismiss", { id });
+/** The running session service's version (0: too old to say) and the one this build carries. */
+export const serviceVersion = () => call<{ running: number; expected: number }>("service_version");
+/** Ends the session service, with every terminal, and starts this build's; `daemon-restarted` follows. */
+export const serviceRestart = () => call<void>("service_restart");
 /** Folders that complete what was typed, as the text the field should become; never rejects for a bad path. */
 export const folderSuggestions = (input: string) => call<string[]>("folder_suggestions", { input });
 export const sessionResize = (id: string, cols: number, rows: number) =>
@@ -100,6 +104,10 @@ export const onDaemonRestarted = (handler: () => void): Promise<UnlistenFn> =>
 export const agentSummary = () => call<AgentInfo[]>("agent_summary");
 /** Stops the agent in front of `id` and its processes; the lane's shell keeps running. */
 export const agentStop = (id: string) => call<void>("agent_stop", { id });
+/** The newer version there is, or null. `force` is the person asking: it asks with the check off too, and rejects with why. */
+export const updateCheck = (force: boolean) => call<Offer | null>("update_check", { force });
+/** What will sign the next version of the installed app; changes nothing. */
+export const updateIdentity = () => call<UpdateIdentity>("update_identity");
 export const preferencesLoad = () => call<Preferences>("preferences_load");
 export const preferencesSave = (preferences: Preferences) => call<void>("preferences_save", { preferences });
 

@@ -186,6 +186,11 @@ impl Registry {
         relock(&self.sessions).values().cloned().collect()
     }
 
+    /// Sends the list to every listener as it is now, in turn with the changes.
+    pub fn publish(&self) {
+        self.notify();
+    }
+
     /// Listeners run outside the listeners lock, one notification at a time.
     fn notify(&self) {
         let _gate = relock(&self.notify_gate);

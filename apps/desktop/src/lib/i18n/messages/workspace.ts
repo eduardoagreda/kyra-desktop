@@ -58,6 +58,11 @@ export const en = {
   "terminal.error.resize": "resize: {error}",
   "terminal.error.list": "session list: {error}",
 
+  // session service
+  "service.differs": "Kyra's session service is from another version. Terminals keep working.",
+  "service.restart": "Restart it (closes the terminals)",
+  "service.restartConfirm": "Restarting the session service closes every terminal. Restart?",
+
   // toasts
   "toasts.label": "Notifications",
   "toasts.dismiss": "Dismiss",
@@ -92,6 +97,7 @@ export const en = {
   "workspace.error.cmdD": "listening for Cmd+D: {error}",
   "workspace.error.cmdComma": "listening for Cmd+,: {error}",
   "workspace.error.restart": "listening for session service restarts: {error}",
+  "workspace.error.serviceRestart": "restarting the session service: {error}",
   "workspace.error.saveSettings": "saving the settings: {error}",
   "workspace.error.readSettings": "reading the settings: {error}",
 } as const;
@@ -150,6 +156,10 @@ export const es: Record<keyof typeof en, string> = {
   "terminal.error.resize": "cambio de tamaño: {error}",
   "terminal.error.list": "lista de sesiones: {error}",
 
+  "service.differs": "El servicio de sesiones de Kyra es de otra versión. Las terminales siguen funcionando.",
+  "service.restart": "Reiniciarlo (cierra las terminales)",
+  "service.restartConfirm": "Reiniciar el servicio de sesiones cierra todas las terminales. ¿Reiniciar?",
+
   "toasts.label": "Notificaciones",
   "toasts.dismiss": "Descartar",
 
@@ -182,6 +192,7 @@ export const es: Record<keyof typeof en, string> = {
   "workspace.error.cmdD": "al escuchar Cmd+D: {error}",
   "workspace.error.cmdComma": "al escuchar Cmd+,: {error}",
   "workspace.error.restart": "al escuchar los reinicios del servicio de sesiones: {error}",
+  "workspace.error.serviceRestart": "al reiniciar el servicio de sesiones: {error}",
   "workspace.error.saveSettings": "al guardar la configuración: {error}",
   "workspace.error.readSettings": "al leer la configuración: {error}",
 };

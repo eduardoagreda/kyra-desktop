@@ -7,6 +7,8 @@ pub mod preferences;
 pub mod private_file;
 pub mod quit;
 pub mod review;
+pub mod service;
 pub mod session;
 pub mod suggest;
+pub mod update;
 pub mod worktree_memory;

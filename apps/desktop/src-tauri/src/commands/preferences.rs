@@ -2,6 +2,7 @@
 
 use super::private_file::write_atomic;
 use super::session::CommandError;
+use crate::update::is_release_version;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -76,6 +77,13 @@ pub struct Preferences {
     /// The version whose news the author last saw, `x.y.z`; none before the first run.
     pub seen_version: Option<String>,
     pub language: Language,
+    /// Whether Kyra asks for its latest release; off, it never asks by itself.
+    pub check_updates: bool,
+    /// The last version whose dialog was shown and closed, `x.y.z`: it does not open by itself again. That version
+    /// stays pending.
+    pub announced_version: Option<String>,
+    /// What each agent is asked to do before an update; none is the default text.
+    pub save_request: Option<String>,
 }
 
 impl Default for Preferences {
@@ -91,6 +99,9 @@ impl Default for Preferences {
             window_opacity: 100,
             seen_version: None,
             language: Language::default(),
+            check_updates: true,
+            announced_version: None,
+            save_request: None,
         }
     }
 }
@@ -125,6 +136,11 @@ impl<'de> Deserialize<'de> for Preferences {
                 .unwrap_or(default.window_opacity),
             seen_version: field::<String>(&map, "seenVersion").filter(|v| is_version(v)),
             language: field(&map, "language").unwrap_or(default.language),
+            check_updates: field(&map, "checkUpdates").unwrap_or(default.check_updates),
+            announced_version: field::<String>(&map, "announcedVersion")
+                .filter(|v| is_release_version(v)),
+            save_request: field::<String>(&map, "saveRequest")
+                .filter(|text| text.len() <= MAX_REQUEST_BYTES),
         })
     }
 }
@@ -137,6 +153,9 @@ fn is_version(text: &str) -> bool {
             !part.is_empty() && part.len() <= 9 && part.bytes().all(|b| b.is_ascii_digit())
         })
 }
+
+/// It is typed into a terminal: a longer one is a damaged field.
+const MAX_REQUEST_BYTES: usize = 4096;
 
 /// Below it the text over a busy desktop is hard to read.
 pub const MIN_OPACITY: u8 = 30;
@@ -216,6 +235,9 @@ mod tests {
             window_opacity: 70,
             seen_version: None,
             language: Language::Es,
+            check_updates: false,
+            announced_version: Some("0.4.0".into()),
+            save_request: Some("Write it down.".into()),
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -274,8 +296,38 @@ mod tests {
                 window_opacity: 45,
                 seen_version: None,
                 language: Language::System,
+                check_updates: true,
+                announced_version: None,
+                save_request: None,
             }
         );
+    }
+
+    #[test]
+    fn the_request_to_agents_is_the_default_unless_a_text_within_four_kib_was_chosen() {
+        assert_eq!(load_from("{}").save_request, None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        for text in ["", "Write it down.", &"é".repeat(2048)] {
+            let chosen = Preferences {
+                save_request: Some(text.into()),
+                ..Preferences::default()
+            };
+            save(dir.path(), &chosen).expect("save");
+            assert_eq!(load(dir.path()), chosen);
+        }
+        let written = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(written.contains(r#""saveRequest": "é"#), "{written}");
+        let too_long = format!(r#""{}""#, "a".repeat(4097));
+        for damaged in ["7", "true", r#"["x"]"#, too_long.as_str()] {
+            let loaded = load_from(&format!(
+                r#"{{"saveRequest":{damaged},"windowOpacity":70}}"#
+            ));
+            assert_eq!(
+                (loaded.save_request, loaded.window_opacity),
+                (None, 70),
+                "{damaged}"
+            );
+        }
     }
 
     #[test]
@@ -295,6 +347,24 @@ mod tests {
         save(dir.path(), &chosen).expect("save");
         let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
         assert!(text.contains(r#""language": "en""#), "{text}");
+    }
+
+    #[test]
+    fn any_version_a_release_may_carry_is_kept_as_announced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for version in ["0.4.0-rc.1", "0.4.0+build.7", "0.4.0-beta.2+001"] {
+            let chosen = Preferences {
+                announced_version: Some(version.into()),
+                ..Preferences::default()
+            };
+            save(dir.path(), &chosen).expect("save");
+            assert_eq!(load(dir.path()), chosen);
+        }
+        let too_long = format!("0.4.0+{}", "b".repeat(59));
+        for damaged in ["0.4", "latest", "04.0.0", too_long.as_str()] {
+            let loaded = load_from(&format!(r#"{{"announcedVersion":"{damaged}"}}"#));
+            assert_eq!(loaded.announced_version, None, "{damaged}");
+        }
     }
 
     #[test]
@@ -319,6 +389,46 @@ mod tests {
                 "{damaged}"
             );
         }
+    }
+
+    #[test]
+    fn a_file_without_the_update_fields_checks_for_updates_and_has_announced_none() {
+        let loaded = load_from(r#"{"confirmQuit":false,"seenVersion":"0.2.9"}"#);
+        assert_eq!(
+            loaded,
+            Preferences {
+                confirm_quit: false,
+                seen_version: Some("0.2.9".into()),
+                check_updates: true,
+                announced_version: None,
+                ..Preferences::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_update_choices_read_back_and_a_damaged_one_loses_only_itself() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            check_updates: false,
+            announced_version: Some("0.3.0".into()),
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""checkUpdates": false"#), "{text}");
+        assert!(text.contains(r#""announcedVersion": "0.3.0""#), "{text}");
+        assert_eq!(load(dir.path()), chosen);
+        let loaded =
+            load_from(r#"{"checkUpdates":"no","announcedVersion":"x","windowOpacity":70}"#);
+        assert_eq!(
+            (
+                loaded.check_updates,
+                loaded.announced_version,
+                loaded.window_opacity
+            ),
+            (true, None, 70)
+        );
     }
 
     #[test]

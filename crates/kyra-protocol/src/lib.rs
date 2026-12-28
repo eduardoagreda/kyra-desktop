@@ -15,6 +15,10 @@ pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 /// Largest raw payload of one `Replay` frame; base64 keeps it well under `MAX_FRAME`.
 pub const REPLAY_CHUNK: usize = 1024 * 1024;
 
+/// Version of the session service and its wire; raised when a release changes either.
+/// `scripts/update-manifest.sh` reads this line.
+pub const SERVICE_VERSION: u32 = 1;
+
 /// Raw bytes, serialized as standard-alphabet base64.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bytes(pub Vec<u8>);
@@ -167,6 +171,8 @@ pub enum Request {
     StopAgent {
         id: SessionId,
     },
+    /// The version of the running service; answered with `Version`.
+    Version,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -191,6 +197,9 @@ pub enum Message {
         code: Option<i32>,
     },
     Agents(Vec<AgentInfo>),
+    Version {
+        service: u32,
+    },
     Ok,
     Error {
         code: String,
@@ -315,6 +324,22 @@ mod tests {
             let back: Message = read_frame(&mut buf.as_slice()).unwrap();
             assert_eq!(back, message);
         }
+    }
+
+    #[test]
+    fn request_and_reply_round_trip() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &Request::Version).unwrap();
+        let request: Request = read_frame(&mut buf.as_slice()).unwrap();
+        assert_eq!(request, Request::Version);
+
+        let reply = Message::Version {
+            service: SERVICE_VERSION,
+        };
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &reply).unwrap();
+        let back: Message = read_frame(&mut buf.as_slice()).unwrap();
+        assert_eq!(back, reply);
     }
 
     #[test]
@@ -464,6 +489,21 @@ mod tests {
             read_frame::<_, Message>(&mut buf.as_slice()).unwrap(),
             message
         );
+    }
+
+    /// A service and an app of different builds meet on these bytes.
+    #[test]
+    fn the_version_messages_keep_their_wire_bytes() {
+        let request = r#""Version""#;
+        assert_eq!(serde_json::to_string(&Request::Version).unwrap(), request);
+        assert_eq!(
+            serde_json::from_str::<Request>(request).unwrap(),
+            Request::Version
+        );
+        let reply = r#"{"Version":{"service":1}}"#;
+        let version = Message::Version { service: 1 };
+        assert_eq!(serde_json::to_string(&version).unwrap(), reply);
+        assert_eq!(serde_json::from_str::<Message>(reply).unwrap(), version);
     }
 
     #[test]

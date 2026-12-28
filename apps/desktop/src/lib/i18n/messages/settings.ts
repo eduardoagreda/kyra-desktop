@@ -19,6 +19,13 @@ export const en = {
   "settings.windowOpacity": "Window opacity",
   "settings.confirmQuit": "Ask before quitting",
   "settings.stopAgents": "Stop agents when quitting",
+  "settings.checkUpdates": "Check for new versions",
+  "settings.checkNow": "Check for updates",
+  "settings.upToDate": "Kyra is up to date.",
+  "settings.seeUpdate": "See what changed",
+  "settings.checkFailed": "Could not check: {reason}",
+  "settings.saveRequest": "What each agent is asked before an update",
+  "settings.restoreDefault": "Restore default",
   "whatsNew.title": "What's new in Kyra {version}",
 } as const;
 
@@ -41,5 +48,12 @@ export const es: Record<keyof typeof en, string> = {
   "settings.windowOpacity": "Opacidad de la ventana",
   "settings.confirmQuit": "Preguntar antes de salir",
   "settings.stopAgents": "Detener los agentes al salir",
+  "settings.checkUpdates": "Buscar versiones nuevas",
+  "settings.checkNow": "Buscar actualizaciones",
+  "settings.upToDate": "Kyra está al día.",
+  "settings.seeUpdate": "Ver los cambios",
+  "settings.checkFailed": "No se pudo consultar: {reason}",
+  "settings.saveRequest": "Lo que se le pide a cada agente antes de actualizar",
+  "settings.restoreDefault": "Restaurar el texto predeterminado",
   "whatsNew.title": "Novedades de Kyra {version}",
 };

@@ -85,4 +85,54 @@ describe("toasts", () => {
     toasts.push("same");
     expect(new Set(toasts.list().map((t) => t.id)).size).toBe(2);
   });
+
+  it("a plain toast keeps its 6 s and the limit of 3 next to one with an action", () => {
+    const toasts = make();
+    const run = () => {};
+    toasts.push("notice", { sticky: true, action: { label: "Do it", run } });
+    expect(toasts.list()[0].action).toEqual({ label: "Do it", run });
+    toasts.push("plain");
+    expect(toasts.list()[1]).toEqual({ id: 2, message: "plain" });
+    vi.advanceTimersByTime(TOAST_MS - 1);
+    expect(toasts.list()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(toasts.list().map((t) => t.message)).toEqual(["notice"]);
+    for (const message of ["one", "two", "three"]) toasts.push(message);
+    expect(toasts.list().map((t) => t.message)).toEqual(["notice", "two", "three"]);
+  });
+
+  it("a toast with an action survives three plain ones: the oldest without one leaves", () => {
+    const toasts = make();
+    toasts.push("notice", { sticky: true, action: { label: "Do it", run() {} } });
+    for (const message of ["one", "two", "three"]) toasts.push(message);
+    expect(toasts.list().map((t) => t.message)).toEqual(["notice", "two", "three"]);
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(toasts.list().map((t) => t.message)).toEqual(["notice"]);
+  });
+
+  it("when all three have an action, a fourth still shows and the oldest leaves", () => {
+    const toasts = make();
+    const action = { label: "Do it", run() {} };
+    for (const message of ["a", "b", "c"]) toasts.push(message, { sticky: true, action });
+    toasts.push("plain");
+    expect(toasts.list().map((t) => t.message)).toEqual(["b", "c", "plain"]);
+    toasts.push("d", { sticky: true, action });
+    expect(toasts.list().map((t) => t.message)).toEqual(["b", "c", "d"]);
+  });
+
+  it("an action can be shown busy and free again, without moving its toast", () => {
+    const toasts = make();
+    const run = () => {};
+    const id = toasts.push("notice", { sticky: true, action: { label: "Do it", run } });
+    toasts.push("plain");
+    toasts.busy(id, true);
+    expect(toasts.list()[0].action).toEqual({ label: "Do it", run, disabled: true });
+    expect(changes.at(-1)).toBe(toasts.list());
+    toasts.busy(id, false);
+    expect(toasts.list()[0].action?.disabled).toBe(false);
+    const before = changes.length;
+    toasts.busy(toasts.list()[1].id, true);
+    toasts.busy(99, true);
+    expect(changes.length).toBe(before);
+  });
 });

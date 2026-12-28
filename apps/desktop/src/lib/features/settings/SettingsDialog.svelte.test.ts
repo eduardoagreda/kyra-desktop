@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { setLanguage } from "../../i18n/language.svelte";
+import { CommandFailed } from "../../platform/errors";
 import { DEFAULT_PREFERENCES } from "../../platform/preferences";
 import type { Preferences } from "../../platform/protocol";
 import SettingsDialog from "./SettingsDialog.svelte";
@@ -9,7 +11,17 @@ let preferences = $state.raw<Preferences>(DEFAULT_PREFERENCES);
 let patches: Partial<Preferences>[];
 let closed: number;
 let app: Record<string, unknown>;
+/** What "Check for updates" asks: whether there is a version to offer. */
+const onCheck = vi.fn<() => Promise<boolean>>();
+const onSee = vi.fn();
+/** The version found and not installed, if any. */
+let pending = $state<string | null>(null);
+let installs = $state(false);
 beforeEach(() => {
+  installs = false;
+  onCheck.mockReset().mockResolvedValue(false);
+  onSee.mockReset();
+  pending = null;
   preferences = DEFAULT_PREFERENCES;
   patches = [];
   closed = 0;
@@ -21,11 +33,22 @@ beforeEach(() => {
       },
       onChange: (patch: Partial<Preferences>) => patches.push(patch),
       onClose: () => closed++,
+      get pending() {
+        return pending;
+      },
+      onCheck,
+      onSee,
+      get installs() {
+        return installs;
+      },
     },
   });
   flushSync();
 });
-afterEach(() => unmount(app));
+afterEach(() => {
+  unmount(app);
+  setLanguage("en");
+});
 
 const field = (label: string) =>
   [...document.querySelectorAll("label")].find((l) => l.textContent?.trim() === label)!.querySelector("input")!;
@@ -89,4 +112,136 @@ test("a lane says what it shows with icons unless a line is chosen", () => {
   preferences = { ...DEFAULT_PREFERENCES, laneShows: "line" };
   flushSync();
   expect(field("A line with icons and names").checked).toBe(true);
+});
+
+const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text)!;
+const said = () => document.querySelector("[role=status]")!.textContent!.trim();
+const settled = async () => {
+  await new Promise((resolve) => setTimeout(resolve));
+  flushSync();
+};
+
+test("the check for new versions is on, and turning it off saves only that", () => {
+  expect(field("Check for new versions").checked).toBe(true);
+  field("Check for new versions").click();
+  expect(patches).toEqual([{ checkUpdates: false }]);
+});
+
+test("'Check for updates' asks, and says Kyra is up to date when there is nothing", async () => {
+  expect(said()).toBe("");
+  button("Check for updates").click();
+  flushSync();
+  expect(onCheck).toHaveBeenCalledTimes(1);
+  // One question at a time.
+  expect(button("Check for updates").disabled).toBe(true);
+  await settled();
+  expect(said()).toBe("Kyra is up to date.");
+  expect(button("Check for updates").disabled).toBe(false);
+});
+
+test("a version the check finds appears as a line, and Settings stays open", async () => {
+  expect(document.body.textContent).not.toContain("is available");
+  onCheck.mockImplementation(async () => {
+    pending = "0.3.0";
+    return true;
+  });
+  button("Check for updates").click();
+  await settled();
+  expect(said()).toBe("Kyra 0.3.0 is available");
+  // Said once, not repeated under the answer.
+  expect(document.body.textContent!.split("Kyra 0.3.0 is available")).toHaveLength(2);
+  expect(closed).toBe(0);
+  expect(onSee).not.toHaveBeenCalled();
+  button("See what changed").click();
+  expect(onSee).toHaveBeenCalledTimes(1);
+});
+
+test("with a version already pending, a check answers with it again, whether it finds it or fails", async () => {
+  pending = "0.3.0";
+  flushSync();
+  expect(said()).toBe("Kyra 0.3.0 is available");
+  // Made when they are asked for: a rejection made earlier would have nobody to hear it yet.
+  for (const answer of [async () => false, async () => Promise.reject(new CommandFailed("update_check", "no network"))]) {
+    onCheck.mockImplementation(answer);
+    button("Check for updates").click();
+    flushSync();
+    expect(said()).toBe("");
+    expect(button("See what changed")).toBeDefined();
+    await settled();
+    expect(said()).toBe("Kyra 0.3.0 is available");
+  }
+});
+
+test("the line of a pending version is in Spanish too", () => {
+  setLanguage("es");
+  pending = "0.3.0";
+  flushSync();
+  expect(said()).toBe("Kyra 0.3.0 está disponible");
+  expect(button("Ver los cambios")).toBeDefined();
+});
+
+test("it says why the check failed", async () => {
+  onCheck.mockRejectedValue(new CommandFailed("update_check", "no network"));
+  button("Check for updates").click();
+  await settled();
+  expect(said()).toBe("Could not check: no network");
+});
+
+test("the check and its answers are in Spanish too", async () => {
+  setLanguage("es");
+  flushSync();
+  expect(field("Buscar versiones nuevas").checked).toBe(true);
+  button("Buscar actualizaciones").click();
+  await settled();
+  expect(said()).toBe("Kyra está al día.");
+  onCheck.mockRejectedValue(new CommandFailed("update_check", "sin red"));
+  button("Buscar actualizaciones").click();
+  await settled();
+  expect(said()).toBe("No se pudo consultar: sin red");
+});
+
+const request = () => document.querySelector("textarea")!;
+const DEFAULT_REQUEST = "Kyra is about to update. Save now what you learned in this session, with whatever memory you have, and reply when it is saved.";
+const withField = () => {
+  installs = true;
+  flushSync();
+};
+
+test("what agents are asked is there only where Kyra can reach the step that asks", () => {
+  expect(document.querySelector("textarea")).toBeNull();
+  withField();
+  expect(request().value).toBe(DEFAULT_REQUEST);
+  expect(request().maxLength).toBe(1024);
+  expect(document.querySelector("label[for=save-request]")!.textContent).toBe("What each agent is asked before an update");
+});
+
+test("typing saves the text, even emptied, and Restore default saves none", () => {
+  withField();
+  request().value = "Write it down.";
+  request().dispatchEvent(new Event("input", { bubbles: true }));
+  request().value = "";
+  request().dispatchEvent(new Event("input", { bubbles: true }));
+  button("Restore default").click();
+  expect(patches).toEqual([{ saveRequest: "Write it down." }, { saveRequest: "" }, { saveRequest: null }]);
+  preferences = { ...DEFAULT_PREFERENCES, saveRequest: "Mine." };
+  flushSync();
+  expect(request().value).toBe("Mine.");
+});
+
+test("Enter in the text is its own, and Esc still closes", () => {
+  withField();
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  request().dispatchEvent(enter);
+  expect([enter.defaultPrevented, closed]).toEqual([false, 0]);
+  request().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(closed).toBe(1);
+});
+
+test("the field is in Spanish too", () => {
+  withField();
+  setLanguage("es");
+  flushSync();
+  expect(document.querySelector("label[for=save-request]")!.textContent).toBe("Lo que se le pide a cada agente antes de actualizar");
+  expect(request().value).toContain("Kyra está por actualizarse.");
+  expect(button("Restaurar el texto predeterminado")).toBeDefined();
 });

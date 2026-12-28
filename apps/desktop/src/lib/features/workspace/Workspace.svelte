@@ -36,19 +36,24 @@
     reviewUnwatch,
     reviewWatch,
     reviewWork,
+    serviceRestart,
+    serviceVersion,
     sessionCreate,
     sessionForget,
+    sessionInput,
     sessionKill,
     sessionList,
     sessionRestore,
     sessionSeen,
+    updateCheck,
+    updateIdentity,
     worktreeMemoryLoad,
     worktreeMemorySave,
     glassWindow,
     menuLanguage,
   } from "../../platform/tauri";
   import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
-  import type { Preferences } from "../../platform/protocol";
+  import type { Offer, Preferences, UpdateIdentity } from "../../platform/protocol";
   import { t } from "../../i18n/language.svelte";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
@@ -80,9 +85,18 @@
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
+  import RestartDialog from "../service/RestartDialog.svelte";
+  import PrepareDialog from "../update/PrepareDialog.svelte";
+  import { createPreparing, type Preparation } from "../update/preparing";
+  import UpdateDialog from "../update/UpdateDialog.svelte";
+  import UpdateMark from "../update/UpdateMark.svelte";
+  import { CHECK_EVERY_MS, mayOpenSettings, mayShowOffer } from "../update/offer";
+  import { createUpdates } from "../update/updates";
+  import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
   import Stage from "./Stage.svelte";
   import { startAutoRefresh, type Visibility } from "./autorefresh";
+  import { inOrder } from "./startSteps";
   import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
   import { applyGlass } from "../../platform/glass";
@@ -94,6 +108,22 @@
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     onChange: (list) => (toastList = list),
   });
+  /** The question before restarting the session service is on screen. */
+  let restartDialog = $state(false);
+  const serviceMismatch = createServiceMismatch({
+    version: serviceVersion,
+    restart: serviceRestart,
+    toast: toasts.push,
+    dismiss: toasts.dismiss,
+    busy: toasts.busy,
+    asking: (open) => (restartDialog = open),
+    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown || prepareShown,
+  });
+  function answerRestart(yes: boolean) {
+    if (yes) void serviceMismatch.confirm();
+    else serviceMismatch.cancel();
+    void recoverTerminalFocus();
+  }
   const review = createReview(
     {
       changes: reviewChanges,
@@ -255,6 +285,7 @@
   function changePreferences(patch: Partial<Preferences>) {
     prefs = { ...prefs, ...patch };
     if (patch.language) setLanguage(patch.language);
+    if (patch.checkUpdates === false) updates.stopRetries();
     preferences.update(patch).catch((cause) => toasts.push(t("workspace.error.saveSettings", { error: cause instanceof Error ? cause.message : String(cause) })));
   }
   /** Counts the documents picked in the tree of the left column. */
@@ -301,13 +332,69 @@
   });
   let settingsOpen = $state(false);
   function openSettings() {
-    if (closeDialog === null && quitDialog === null) settingsOpen = true;
+    if (mayOpenSettings({ quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog })) settingsOpen = true;
   }
   function closeSettings() {
     settingsOpen = false;
     void recoverTerminalFocus();
   }
   let quitDialog = $state<QuitDialogState | null>(null);
+  /** The newer version found: pending until the app closes. */
+  let offer = $state.raw<Offer | null>(null);
+  /** Its dialog is wanted on screen; it waits until no other is there. */
+  let offerOpen = $state(false);
+  /** What would be under or over a dialog about an update. */
+  const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
+  /** Installing is not built yet: only a dev build reaches the steps before it. */
+  const INSTALLS = import.meta.env.DEV;
+  /** What will sign the new version, for what its dialog says; null while it is not known. */
+  let identity = $state.raw<UpdateIdentity | null>(null);
+  let preparation = $state.raw<Preparation | null>(null);
+  const prepareShown = $derived(preparation !== null && preparation.shown && preparation.step.at !== "waiting" && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && !prepareShown && mayShowOffer(inTheWay));
+  const preparing = createPreparing({
+    sessions: sessionList,
+    laneName: (session) => titleOf(session.id),
+    input: sessionInput,
+    request: () => prefs.saveRequest ?? "",
+    now: Date.now,
+    timers: realTimers,
+    show: (next) => (preparation = next),
+    notify: toasts.push,
+  });
+  function startPreparing(found: Offer) {
+    updates.close(found);
+    void preparing.start();
+  }
+  /** After a press that takes the preparation's dialog away. */
+  function putAway(job: void | Promise<void>) {
+    void Promise.resolve(job).then(recoverTerminalFocus);
+  }
+  const updates = createUpdates({
+    check: updateCheck,
+    announced: () => prefs.announcedVersion,
+    save: changePreferences,
+    pend: (found) => {
+      offer = found;
+      if (INSTALLS && found.canInstall) {
+        updateIdentity().then(
+          (next) => (identity = next),
+          (cause) => console.error("update_identity failed", cause),
+        );
+      }
+    },
+    open: (open) => (offerOpen = open),
+    timers: realTimers,
+  });
+  /** "See what changed" in Settings: Settings closes to make room for the dialog. */
+  function seeUpdate() {
+    if (offer) updates.see(offer);
+    closeSettings();
+  }
+  function closeUpdate(found: Offer) {
+    updates.close(found);
+    void recoverTerminalFocus();
+  }
   const quit = createQuitFlow({
     agents: agentSummary,
     stop: agentStop,
@@ -387,7 +474,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -417,7 +504,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -428,14 +515,24 @@
       folder = defaults.home;
       home = defaults.home;
     });
-    preferences.get().then(
-      (loaded) => {
-        prefs = loaded;
-        setLanguage(loaded.language);
-        void showNews(loaded.seenVersion);
-      },
-      (cause) => toasts.push(t("workspace.error.readSettings", { error: cause instanceof Error ? cause.message : String(cause) })),
-    );
+    let seen: { version: string | null } | null = null;
+    const started = inOrder([
+      () =>
+        preferences.get().then(
+          (loaded) => {
+            prefs = loaded;
+            setLanguage(loaded.language);
+            seen = { version: loaded.seenVersion };
+          },
+          (cause) => toasts.push(t("workspace.error.readSettings", { error: cause instanceof Error ? cause.message : String(cause) })),
+        ),
+      // Before the steps below, so that the first check for a new version comes after "What's new" is up.
+      () => seen && showNews(seen.version),
+    ]);
+    // Once the language is known, so the notice speaks it.
+    void started.then(() => serviceMismatch.check());
+    void started.then(() => updates.auto());
+    const checkingForUpdates = setInterval(() => void updates.auto(), CHECK_EVERY_MS);
     void following.start();
     workspace.restore();
     const refresh = () => {
@@ -446,7 +543,12 @@
     workspace.attend(document.hasFocus());
     window.addEventListener("focus", refresh);
     window.addEventListener("blur", away);
-    const stopAutoRefresh = startAutoRefresh(workspace.poll, pageVisibility, {
+    // The steps before an update look at the lanes on the same clock.
+    const poll = () => {
+      void preparing.refresh();
+      return workspace.poll();
+    };
+    const stopAutoRefresh = startAutoRefresh(poll, pageVisibility, {
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
@@ -458,10 +560,12 @@
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => {
       // Not behind the dialog the user is in.
-      if (!settingsOpen) void closeLane(id);
+      if (!settingsOpen && !restartDialog && !offerShown && !prepareShown) void closeLane(id);
     });
     const stopQuitListening = onQuitRequested(() => {
       settingsOpen = false;
+      // Both dialogs would take the same Enter.
+      serviceMismatch.cancel();
       void quit.requested();
     }).catch((cause) => {
       toasts.push(t("workspace.error.cmdQ", { error: cause instanceof Error ? cause.message : String(cause) }));
@@ -485,7 +589,14 @@
       toasts.push(t("workspace.error.cmdComma", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
-    const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
+    const stopRestartListening = onDaemonRestarted(() => {
+      void workspace.daemonRestarted();
+      const asked = restartDialog;
+      // The question can go with the notice, and take the focus with it.
+      void serviceMismatch.recheck().then(() => {
+        if (asked && !restartDialog) void recoverTerminalFocus();
+      });
+    }).catch((cause) => {
       toasts.push(t("workspace.error.restart", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
@@ -501,6 +612,8 @@
       onScreen.visible(false);
       following.visible(false);
       stopAutoRefresh();
+      clearInterval(checkingForUpdates);
+      updates.stopRetries();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());
     };
@@ -520,6 +633,7 @@
     </form>
     <h2 class="heading">{t("workspace.terminals")}</h2>
     <LaneList {lanes} {home} shownId={shown} {reviewing} {shows} showsAs={prefs.laneShows} onSelect={selectLane} onClose={closeLane} />
+    <UpdateMark version={offer?.version ?? null} onOpen={openSettings} />
     <WorktreePicker
       {picker}
       {offered}
@@ -629,12 +743,41 @@
   />
 {/if}
 
-{#if news && !settingsOpen && quitDialog === null && closeDialog === null}
+{#if restartDialog}
+  <RestartDialog onConfirm={() => answerRestart(true)} onCancel={() => answerRestart(false)} />
+{/if}
+
+{#if news && !settingsOpen && quitDialog === null && closeDialog === null && !restartDialog}
   <WhatsNewDialog version={news.version} notes={newsNotes} onClose={closeNews} />
 {/if}
 
+{#if offer && offerShown}
+  {@const found = offer}
+  <UpdateDialog offer={found} lang={language()} installs={INSTALLS} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startPreparing(found)} />
+{/if}
+
+{#if preparation && prepareShown}
+  <PrepareDialog
+    view={preparation}
+    onWait={() => putAway(preparing.wait())}
+    onStop={() => void preparing.stop()}
+    onAskToo={(ids) => void preparing.askToo(ids)}
+    onGoOn={() => void preparing.goOn()}
+    onKeepWaiting={() => putAway(preparing.keepWaiting())}
+    onClose={() => putAway(preparing.close())}
+  />
+{/if}
+
 {#if settingsOpen}
-  <SettingsDialog preferences={prefs} onChange={changePreferences} onClose={closeSettings} />
+  <SettingsDialog
+    preferences={prefs}
+    onChange={changePreferences}
+    onClose={closeSettings}
+    pending={offer?.version ?? null}
+    onCheck={updates.ask}
+    onSee={seeUpdate}
+    installs={INSTALLS}
+  />
 {/if}
 
 <Toasts toasts={toastList} onDismiss={toasts.dismiss} onHover={toasts.hover} />
