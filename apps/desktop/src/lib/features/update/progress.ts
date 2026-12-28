@@ -1,0 +1,116 @@
+// How an update goes: its four steps, how far the download is, why it failed, and whether its dialog is on screen.
+
+import { t } from "../../i18n/language.svelte";
+import type { UpdateProgressEvent, UpdateStep } from "../../platform/tauri";
+import type { ToastOptions } from "../toasts/toasts";
+import { updateFailure, type Failure } from "./errors";
+
+export const UPDATE_STEPS: readonly UpdateStep[] = ["download", "check", "sign", "install"];
+
+export type StepState = "done" | "running" | "pending" | "failed";
+
+export type Progress = {
+  version: string;
+  /** How many steps are done, in their order. */
+  completed: number;
+  /** Null between the download and the install, and once it ended. */
+  running: UpdateStep | null;
+  /** Bytes of the download; a `total` of 0 is one not known. */
+  done: number;
+  total: number;
+  failure: Failure | null;
+  hidden: boolean;
+};
+
+export const startProgress = (version: string): Progress => ({
+  version,
+  completed: 0,
+  running: "download",
+  done: 0,
+  total: 0,
+  failure: null,
+  hidden: false,
+});
+
+export const finished = (p: Progress): boolean => p.completed === UPDATE_STEPS.length;
+
+const over = (p: Progress) => p.failure !== null || finished(p);
+
+/** An `update-progress` event. One of a step already passed came late. */
+export function reported(p: Progress, event: UpdateProgressEvent): Progress {
+  const at = UPDATE_STEPS.indexOf(event.step);
+  if (over(p) || at < p.completed) return p;
+  const bytes = event.step === "download" ? { done: event.done, total: event.total } : {};
+  return { ...p, ...bytes, completed: at, running: event.step };
+}
+
+/** `update_download` resolved: the package is here and checked. */
+export const downloaded = (p: Progress): Progress => (over(p) ? p : { ...p, completed: Math.max(p.completed, 2), running: null });
+
+/** `update_install` resolved. */
+export const installed = (p: Progress): Progress => (over(p) ? p : { ...p, completed: UPDATE_STEPS.length, running: null });
+
+/** A failure is always told: a hidden dialog comes back. */
+export const failed = (p: Progress, failure: Failure): Progress => ({ ...p, running: null, failure, hidden: false });
+
+export const steps = (p: Progress): { step: UpdateStep; state: StepState }[] =>
+  UPDATE_STEPS.map((step, i) => {
+    if (i < p.completed) return { step, state: "done" };
+    if (p.failure && i === p.completed) return { step, state: "failed" };
+    return { step, state: p.running === step ? "running" : "pending" };
+  });
+
+export type ProgressDeps = {
+  show: (progress: Progress | null) => void;
+  toast: (message: string, options: ToastOptions) => number;
+  dismiss: (id: number) => void;
+  /** The person asked to see it, from the toast or with "Update". */
+  shown?: () => void;
+};
+
+/** The one update under way. While its dialog is hidden, a toast that stays brings it back. */
+export function createProgress(deps: ProgressDeps) {
+  let progress: Progress | null = null;
+  let toast: number | null = null;
+
+  function dropToast() {
+    if (toast !== null) deps.dismiss(toast);
+    toast = null;
+  }
+
+  function set(next: Progress | null) {
+    progress = next;
+    if (next === null || !next.hidden || finished(next)) dropToast();
+    deps.show(next);
+  }
+
+  const change = (to: (p: Progress) => Progress) => {
+    if (progress !== null) set(to(progress));
+  };
+
+  function show() {
+    if (progress === null) return;
+    change((p) => ({ ...p, hidden: false }));
+    deps.shown?.();
+  }
+
+  return {
+    current: () => progress,
+    start(version: string) {
+      set(startProgress(version));
+    },
+    report: (event: UpdateProgressEvent) => change((p) => reported(p, event)),
+    downloaded: () => change(downloaded),
+    installed: () => change(installed),
+    /** What `update_download` or `update_install` rejected with. */
+    fail: (cause: unknown) => change((p) => failed(p, updateFailure(cause))),
+    hide() {
+      if (progress === null || progress.hidden || over(progress)) return;
+      set({ ...progress, hidden: true });
+      const action = { label: t("update.progress.show"), run: show };
+      toast = deps.toast(t("update.progress.toast", { version: progress.version }), { sticky: true, action });
+    },
+    show,
+    close: () => set(null),
+  };
+}
