@@ -1,0 +1,298 @@
+//! The copy of Kyra's state made before an update, and putting it back.
+
+use kyra_desktop_lib::commands::preferences::{self, Preferences};
+use kyra_desktop_lib::update::{
+    keep_state, put_state_back, update_dir_in, Dir, UpdateError, STATE_FILES,
+};
+use kyra_desktop_lib::{lost, worktree_memory};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+/// Every file and folder under `root`: its mode, and its bytes when it is a file.
+fn tree(root: &Path) -> BTreeMap<PathBuf, (u32, Option<Vec<u8>>)> {
+    let mut found = BTreeMap::new();
+    let mut left = vec![root.to_owned()];
+    while let Some(folder) = left.pop() {
+        for entry in fs::read_dir(&folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            let meta = fs::symlink_metadata(&path).expect("metadata");
+            let bytes = if meta.is_dir() {
+                left.push(path.clone());
+                None
+            } else {
+                Some(fs::read(&path).unwrap_or_default())
+            };
+            let name = path.strip_prefix(root).expect("inside").to_owned();
+            found.insert(name, (meta.permissions().mode() & 0o7777, bytes));
+        }
+    }
+    found
+}
+
+fn mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+struct Kyra {
+    _scratch: tempfile::TempDir,
+    config: PathBuf,
+    home: PathBuf,
+}
+
+fn kyra() -> Kyra {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let config = scratch.path().join("config");
+    let home = scratch.path().join("home");
+    fs::create_dir(&config).expect("config");
+    fs::create_dir(&home).expect("home");
+    Kyra {
+        _scratch: scratch,
+        config,
+        home,
+    }
+}
+
+impl Kyra {
+    fn path(&self, dir: Dir, name: &str) -> PathBuf {
+        match dir {
+            Dir::Config => self.config.join(name),
+            Dir::Home => self.home.join(name),
+        }
+    }
+
+    /// The five state files, each with its own bytes and mode.
+    fn fill(&self) {
+        for (at, (dir, name)) in STATE_FILES.iter().enumerate() {
+            let path = self.path(*dir, name);
+            fs::write(&path, format!("{name} as it was\n")).expect("a state file");
+            mode(&path, if at % 2 == 0 { 0o600 } else { 0o640 });
+        }
+    }
+
+    fn files(&self) -> BTreeMap<PathBuf, (u32, Option<Vec<u8>>)> {
+        let mut all = BTreeMap::new();
+        for (dir, name) in STATE_FILES {
+            let path = self.path(*dir, name);
+            if let Ok(meta) = fs::metadata(&path) {
+                let bytes = fs::read(&path).ok();
+                all.insert(path, (meta.permissions().mode() & 0o7777, bytes));
+            }
+        }
+        all
+    }
+
+    fn kept(&self) -> PathBuf {
+        self.home.join("update/state")
+    }
+}
+
+#[test]
+fn the_state_files_are_the_ones_kyra_writes() {
+    let kyra = kyra();
+    preferences::save(&kyra.config, &Preferences::default()).expect("preferences");
+    worktree_memory::save(&kyra.config, &Default::default()).expect("worktrees");
+    lost::dismiss(&kyra.config, "an-id").expect("lost");
+    let named: Vec<_> = STATE_FILES.to_vec();
+    assert_eq!(
+        named,
+        [
+            (Dir::Config, "preferences.json"),
+            (Dir::Config, "worktrees.json"),
+            (Dir::Config, "lost.json"),
+            (Dir::Home, "sessions.json"),
+            (Dir::Home, "reviewed.json"),
+        ]
+    );
+    for (dir, name) in STATE_FILES {
+        if *dir == Dir::Config {
+            assert!(kyra.config.join(name).is_file(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_state_is_copied_with_its_modes_and_a_missing_file_is_skipped() {
+    let kyra = kyra();
+    kyra.fill();
+    fs::remove_file(kyra.config.join("lost.json")).expect("no lost list");
+    let before = kyra.files();
+
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+
+    assert_eq!(kyra.files(), before, "the originals are untouched");
+    let kept = tree(&kyra.kept());
+    let names: Vec<_> = kept.keys().map(|p| p.to_str().expect("utf-8")).collect();
+    assert_eq!(
+        names,
+        [
+            "config",
+            "config/preferences.json",
+            "config/worktrees.json",
+            "home",
+            "home/reviewed.json",
+            "home/sessions.json",
+        ]
+    );
+    for (name, path) in [
+        (
+            "config/preferences.json",
+            kyra.config.join("preferences.json"),
+        ),
+        ("home/reviewed.json", kyra.home.join("reviewed.json")),
+    ] {
+        assert_eq!(kept[Path::new(name)], before[&path], "{name}");
+    }
+}
+
+#[test]
+fn a_state_kept_again_replaces_the_one_of_before() {
+    let kyra = kyra();
+    kyra.fill();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    fs::remove_file(kyra.home.join("sessions.json")).expect("removed");
+    keep_state(&kyra.config, &kyra.home).expect("kept again");
+    assert!(!kyra.kept().join("home/sessions.json").exists());
+    let update: Vec<_> = fs::read_dir(kyra.home.join("update"))
+        .expect("the folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(update, ["state"]);
+}
+
+#[test]
+fn a_copy_that_fails_half_way_leaves_no_copy_and_the_state_as_it_was() {
+    let kyra = kyra();
+    kyra.fill();
+    // The last one of the list: the others are already copied when it fails.
+    mode(&kyra.home.join("reviewed.json"), 0o000);
+    let before = tree(&kyra.config);
+
+    let error = keep_state(&kyra.config, &kyra.home).expect_err("it cannot be read");
+
+    assert!(
+        matches!(&error, UpdateError::State(why) if why.contains("reviewed.json")),
+        "{error}"
+    );
+    assert_eq!(tree(&kyra.config), before);
+    let left: Vec<_> = tree(&kyra.home.join("update")).into_keys().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn the_state_of_an_update_not_settled_yet_is_not_replaced() {
+    let kyra = kyra();
+    kyra.fill();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    fs::write(kyra.home.join("update/pending.json"), "{}").expect("pending");
+    fs::write(kyra.config.join("preferences.json"), "of the new version").expect("changed");
+    let before = tree(&kyra.home.join("update"));
+
+    let error = keep_state(&kyra.config, &kyra.home).expect_err("pending");
+
+    assert!(matches!(error, UpdateError::State(_)), "{error}");
+    assert_eq!(tree(&kyra.home.join("update")), before);
+}
+
+#[test]
+fn put_state_back_restores_the_bytes_and_removes_what_did_not_exist() {
+    let kyra = kyra();
+    kyra.fill();
+    fs::remove_file(kyra.config.join("lost.json")).expect("no lost list");
+    let before = kyra.files();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    for (dir, name) in STATE_FILES {
+        fs::write(kyra.path(*dir, name), "of the new version").expect("changed");
+    }
+    fs::remove_file(kyra.config.join("worktrees.json")).expect("removed by the new one");
+    fs::write(kyra.config.join("other.json"), "not state").expect("another file");
+
+    put_state_back(&kyra.config, &kyra.home).expect("put back");
+
+    assert_eq!(kyra.files(), before);
+    assert!(!kyra.config.join("lost.json").exists());
+    let names: Vec<_> = tree(&kyra.config).into_keys().collect();
+    assert_eq!(
+        names,
+        ["other.json", "preferences.json", "worktrees.json"].map(PathBuf::from)
+    );
+}
+
+#[test]
+fn with_no_copy_kept_nothing_is_removed() {
+    let kyra = kyra();
+    kyra.fill();
+    let before = kyra.files();
+
+    let error = put_state_back(&kyra.config, &kyra.home).expect_err("no copy");
+
+    assert!(matches!(error, UpdateError::State(_)), "{error}");
+    assert_eq!(kyra.files(), before);
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_back_changes_nothing() {
+    let kyra = kyra();
+    kyra.fill();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    for (dir, name) in STATE_FILES {
+        fs::write(kyra.path(*dir, name), "of the new version").expect("changed");
+    }
+    mode(&kyra.kept().join("home/reviewed.json"), 0o000);
+    let config = tree(&kyra.config);
+    let files = kyra.files();
+
+    let error = put_state_back(&kyra.config, &kyra.home).expect_err("it cannot be read");
+
+    assert!(
+        matches!(&error, UpdateError::State(why) if why.contains("reviewed.json")),
+        "{error}"
+    );
+    assert_eq!(kyra.files(), files);
+    assert_eq!(tree(&kyra.config), config, "no temporary file left");
+}
+
+#[test]
+fn a_file_that_cannot_take_its_place_is_an_error_and_putting_back_can_be_run_again() {
+    let kyra = kyra();
+    kyra.fill();
+    let before = kyra.files();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    for (dir, name) in STATE_FILES {
+        fs::write(kyra.path(*dir, name), "of the new version").expect("changed");
+    }
+    // Nothing can be renamed over a folder that holds something.
+    let taken = kyra.home.join("sessions.json");
+    fs::remove_file(&taken).expect("removed");
+    fs::create_dir_all(taken.join("inside")).expect("a folder in its place");
+    let kept = tree(&kyra.kept());
+
+    let error = put_state_back(&kyra.config, &kyra.home).expect_err("it is taken");
+
+    assert!(
+        matches!(&error, UpdateError::State(why) if why.contains("sessions.json")),
+        "{error}"
+    );
+    assert_eq!(tree(&kyra.kept()), kept);
+    for folder in [&kyra.config, &kyra.home] {
+        let left: Vec<_> = tree(folder)
+            .into_keys()
+            .filter(|path| path.to_str().is_some_and(|p| p.ends_with("update-tmp")))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    fs::remove_dir_all(&taken).expect("freed");
+    put_state_back(&kyra.config, &kyra.home).expect("put back");
+    assert_eq!(kyra.files(), before);
+}
+
+#[test]
+fn the_folder_of_an_update_is_the_persons_alone() {
+    let kyra = kyra();
+    let folder = update_dir_in(&kyra.home).expect("made");
+    assert_eq!(folder, kyra.home.join("update"));
+    let meta = fs::metadata(&folder).expect("there");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+}
