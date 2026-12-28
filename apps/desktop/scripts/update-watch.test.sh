@@ -21,12 +21,24 @@ alive() { kill -0 "$1" 2>/dev/null; }
 is() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; }
 mode_of() { ls -l "$1" | cut -c1-10; }
 
+# Waits for "$@" to hold, for 10 seconds at most.
+until_true() {
+  tries=0
+  until "$@"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 200 ] || return 1
+    sleep 0.05
+  done
+}
+running_as() { case $(LC_ALL=en_US.UTF-8 ps -p "$1" -o command=) in "$2"*) ;; *) return 1 ;; esac; }
+says() { grep -q "$2" "$1" 2>/dev/null; }
+
 # A process whose command line is "$1 $2".
 program() {
   bash -c 'exec -a "$0" sleep 30' "$1${2:+ $2}" </dev/null >/dev/null 2>&1 &
   echo $! >> "$pids"
   spawned=$!
-  sleep 0.2
+  until_true running_as "$spawned" "$1"
 }
 
 # The fake `open`: notes which version it opened, starts its app and, when told to, acts as it would.
@@ -51,16 +63,38 @@ fi
 SH
 chmod +x "$scratch/open"
 
-# An `rm` that is cut while it removes $CUT: the files go, the folders stay and the watcher is killed.
+# An `rm` that is cut while it removes $CUT, or with CUT_OLD the earlier app under whatever name it has: the
+# files go, the folders stay and the watcher is killed.
 mkdir "$scratch/bin"
 cat > "$scratch/bin/rm" <<'SH'
 #!/bin/sh
 for path; do
+  if [ -n "${CUT_OLD:-}" ] && [ "$(cat "$path/version" 2>/dev/null)" = old ]; then CUT=$path; fi
   [ "$path" != "${CUT:-}" ] || { find "$path" -type f -exec /bin/rm -f {} +; kill -9 "$PPID"; exit 1; }
 done
 exec /bin/rm "$@"
 SH
 chmod +x "$scratch/bin/rm"
+
+# An `mv` that refuses to move $FAIL_MV.
+cat > "$scratch/bin/mv" <<'SH'
+#!/bin/sh
+for path; do
+  case $path in -*) continue ;; esac
+  [ "$path" != "${FAIL_MV:-}" ] || { echo "mv: refused: $path" >&2; exit 1; }
+  break
+done
+exec /bin/mv "$@"
+SH
+chmod +x "$scratch/bin/mv"
+
+# A `ps` of a macOS with no C.UTF-8 locale, when NO_C_UTF8 is set.
+cat > "$scratch/bin/ps" <<'SH'
+#!/bin/sh
+if [ -n "${NO_C_UTF8:-}" ] && [ "${LC_ALL:-}" = C.UTF-8 ]; then export LC_ALL=C; fi
+exec /bin/ps "$@"
+SH
+chmod +x "$scratch/bin/ps"
 
 # A swap done: the new app installed, the earlier one beside it, the state copied before it.
 fresh() {
@@ -87,7 +121,7 @@ fresh() {
 # Run with no locale, as an app started from the Finder is.
 watch() { # old_pid
   env -u LANG -u LC_ALL -u LC_CTYPE PATH="$scratch/bin:$PATH" DIR="$dir" PIDS="$pids" UPDATE="$update" CONFIG="$config" \
-    KYRA_WATCH_OPEN="$scratch/open" KYRA_WATCH_SECONDS="${seconds:-2}" \
+    KYRA_WATCH_OPEN="${opener:-$scratch/open}" KYRA_WATCH_SECONDS="${seconds:-2}" \
     sh "$script" "$installed" "$update" "$1" "$config" "$new" 9.9.9 >> "$dir/watch.log" 2>&1
 }
 
@@ -97,7 +131,8 @@ undone_because() {
 }
 nothing_left() {
   for left in "$installed.previous" "$installed.undone" "$update/state" "$update/pending.json" \
-    "$update/pending.next.json" "$update/opened" "$update/undoing" "$update/restored" "$update/service.pid"; do
+    "$update/pending.next.json" "$update/opened" "$update/undoing" "$update/restored" "$update/service.pid" \
+    "$update/restore-failed"; do
     gone "$left" || { echo "     left: $left"; return 1; }
   done
 }
@@ -157,7 +192,8 @@ program old-kyra
 old=$spawned
 watch "$old" &
 watcher=$!
-sleep 1
+until_true [ -f "$update/service.pid" ]
+sleep 0.5
 check "nothing is opened while it runs" gone "$dir/opened.log"
 kill "$old"
 wait "$watcher"
@@ -171,7 +207,7 @@ seconds=20
 rm "$dir/new-opens"
 watch 0 &
 watcher=$!
-sleep 1
+until_true [ -f "$dir/opened.log" ]
 check "it is pending.json" is "$update/pending.json" '{"next":true}'
 check "and not the next one" gone "$update/pending.next.json"
 : > "$update/opened"
@@ -182,7 +218,7 @@ seconds=
 fresh killed_while_waiting_and_run_again_is_undone
 seconds=20
 watch 0 &
-sleep 1
+until_true [ -f "$dir/opened.log" ]
 # The watcher itself, not the shell that started it.
 pkill -f "watch.sh $installed " || :
 wait
@@ -242,7 +278,7 @@ check "the earlier app is back" is "$installed/version" old
 check "no state file is removed" is "$config/preferences.json" changed
 check "the copy is kept" is "$update/state/config/preferences.json" before
 check "the reason says so" undone_because state-not-restored
-check "nothing is pending" gone "$update/pending.json"
+check "it stays pending for another try" [ -f "$update/pending.json" ]
 
 fresh an_undo_that_began_ends_as_one_though_the_new_version_said_it_opened
 : > "$update/undoing"
@@ -266,8 +302,8 @@ check "the sessions stay" is "$dir/home/sessions.json" before
 check "the reason is written" undone_because did-not-open
 check "nothing is left" nothing_left
 
-accent=" JosÃ©"
-accent="$(printf '%b' "$accent")"
+# `Jos` and an e with an acute accent, as bytes: whatever the encoding of this file.
+accent="$(printf ' Jos\303\251')"
 fresh an_app_in_a_folder_with_an_accent_is_ended
 watch 0
 check "the earlier app is back" is "$installed/version" old
@@ -279,7 +315,93 @@ service=$spawned
 watch 0
 check "the service still runs" alive "$service"
 check "its list of sessions is not replaced" is "$dir/home/sessions.json" changed
+
+NO_C_UTF8=1
+export NO_C_UTF8
+fresh with_no_c_utf8_locale_an_app_with_an_accent_is_still_ended
+watch 0
+check "the new app was ended" not alive "$(cat "$dir/app-new.pid")"
+unset NO_C_UTF8
 accent=
+
+fresh the_earlier_app_is_never_left_half_removed_under_its_name
+: > "$dir/new-opens"
+CUT_OLD=1 watch 0
+unset CUT_OLD CUT
+check "nothing is under the name a going back trusts" gone "$installed.previous"
+watch 0
+check "the new app stays" is "$installed/version" new
+check "nothing is left" nothing_left
+
+for refused in installed previous; do
+  fresh "a_rename_of_the_undo_that_fails_leaves_a_kyra_running_$refused"
+  if [ "$refused" = installed ]; then FAIL_MV="$installed"; else FAIL_MV="$installed.previous"; fi
+  export FAIL_MV
+  watch 0
+  unset FAIL_MV
+  check "the new app is where it was" is "$installed/version" new
+  check "and is opened again" is "$dir/opened.log" "$(printf 'new\nnew')"
+  check "the earlier one is kept" is "$installed.previous/version" old
+  check "the copy is kept" is "$update/state/config/preferences.json" before
+  check "the cause is told" says "$dir/watch.log" "cannot undo the update"
+done
+
+fresh with_neither_app_there_it_says_so
+rm -rf "$installed" "$installed.previous"
+watch 0
+check "it says so" says "$dir/watch.log" "there is no app to put back"
+check "the update stays pending" [ -f "$update/pending.json" ]
+check "the copy is kept" is "$update/state/config/preferences.json" before
+
+fresh a_list_whose_last_line_has_no_newline_is_read_whole
+printf 'config/preferences.json\nhome/sessions.json' > "$update/watch.list"
+watch 0
+check "the last file is back" is "$dir/home/sessions.json" before
+
+fresh a_state_partly_put_back_leaves_no_copies_beside_and_can_be_tried_again
+FAIL_MV="$config/preferences.json.update-tmp" watch 0
+unset FAIL_MV
+check "the reason says so" undone_because state-not-restored
+check "no copy is left beside the preferences" gone "$config/preferences.json.update-tmp"
+check "nor beside the sessions" gone "$dir/home/sessions.json.update-tmp"
+check "why is kept" [ -s "$update/restore-failed" ]
+check "it stays pending" [ -f "$update/pending.json" ]
+watch 0
+check "a run again puts it back" is "$config/preferences.json" before
+check "and says so" undone_because did-not-open
+check "nothing is left" nothing_left
+
+fresh a_number_that_is_no_longer_the_old_kyra_is_not_waited_for
+: > "$dir/new-opens"
+bash -c 'while [ ! -e "$1" ]; do sleep 0.1; done; exec -a another-program sleep 30' old-kyra "$dir/reused" \
+  </dev/null >/dev/null 2>&1 &
+old=$!
+echo "$old" >> "$pids"
+watch "$old" &
+watcher=$!
+until_true [ -f "$update/service.pid" ]
+sleep 0.5
+check "nothing is opened while it is the old Kyra" gone "$dir/opened.log"
+: > "$dir/reused"
+check "then the new one is" until_true [ -f "$dir/opened.log" ]
+kill "$old" 2>/dev/null
+wait "$watcher"
+
+fresh an_app_that_ignores_the_first_signal_is_killed
+bash -c 'trap "" TERM; exec -a "$0" sleep 30' "$installed/Contents/MacOS/kyra-desktop" </dev/null >/dev/null 2>&1 &
+stubborn=$!
+echo "$stubborn" >> "$pids"
+until_true running_as "$stubborn" "$installed"
+watch 0
+check "it is ended" not alive "$stubborn"
+check "the earlier app is back" is "$installed/version" old
+
+fresh an_app_that_cannot_be_opened_is_said
+opener="$scratch/no-such-open"
+watch 0
+opener=
+check "it is said" says "$dir/watch.log" "cannot open"
+check "the earlier app is back" is "$installed/version" old
 
 echo
 if [ "$failures" -ne 0 ]; then echo "$failures failed"; exit 1; fi

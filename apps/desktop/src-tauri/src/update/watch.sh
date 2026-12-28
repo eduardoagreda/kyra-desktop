@@ -27,10 +27,13 @@ service_program="$installed/Contents/MacOS/kyra-sessiond serve"
 # Without the lock Kyra hands over on stdin, which would otherwise be held for as long as the pause.
 nap() { sleep "$1" </dev/null; }
 
-# The processes whose command line is $1, with or without arguments after it. With no UTF-8 locale `ps`
-# writes a letter with an accent as an escape, and the path would not match.
+# `ps` with a UTF-8 locale: without one it writes a letter with an accent as an escape, and a path would not
+# match. `en_US.UTF-8` is on every macOS; `C.UTF-8` is not on the older ones.
+processes() { LC_ALL=en_US.UTF-8 ps -ww "$@"; }
+
+# The processes whose command line is $1, with or without arguments after it.
 pids_of() {
-  LC_ALL=C.UTF-8 ps -axww -o pid=,command= | while read -r pid command; do
+  processes -ax -o pid=,command= | while read -r pid command; do
     case $command in "$1" | "$1 "*) echo "$pid" ;; esac
   done
 }
@@ -60,11 +63,20 @@ report() {
 # What says an update is under way. `opened` is removed last: it is what a second run settles by.
 forget() {
   rm -f "$update/pending.json" "$update/pending.next.json" "$update/undoing" "$update/restored" \
-    "$update/service.pid" "$update/opened"
+    "$update/service.pid" "$update/restore-failed" "$update/opened"
+}
+
+# Removes what is at $1. It is renamed first, to a name the next swap clears too, so that a removal that is cut
+# or fails half way leaves nothing under a name that is trusted.
+throw_away() {
+  [ -e "$1" ] || return 0
+  aside="$(dirname "$installed")/.kyra-discard-$$-$(date +%s)"
+  mv "$1" "$aside" && rm -rf "$aside"
 }
 
 settle() {
-  rm -rf "$previous" "$state"
+  throw_away "$previous"
+  rm -rf "$state"
   forget
 }
 
@@ -95,30 +107,45 @@ earlier_service() {
   return 1
 }
 
+# One round over the state files listed: `copy` puts each beside its place, `place` moves it there, and `drop`
+# removes what a round that failed left beside.
+each_state_file() {
+  while read -r entry || [ -n "$entry" ]; do
+    case $entry in
+      "$skip") continue ;;
+      config/*) target="$config/${entry#config/}" ;;
+      home/*) target="$home/${entry#home/}" ;;
+      *) continue ;;
+    esac
+    if [ "$1" = drop ]; then
+      rm -f "$target.update-tmp"
+    elif [ "$1" = copy ]; then
+      [ ! -e "$state/$entry" ] ||
+        { mkdir -p "$(dirname "$target")" && cp -p "$state/$entry" "$target.update-tmp"; } || return 1
+    elif [ -e "$state/$entry" ]; then
+      mv -f "$target.update-tmp" "$target" || return 1
+    else
+      rm -f "$target" || return 1
+    fi
+  done <"$update/watch.list"
+}
+
 # The state as it was before the update. Every file is first copied beside its place, so that a copy that
 # cannot be read changes nothing.
 put_state_back() {
   [ -d "$state/config" ] && [ -d "$state/home" ] && [ -f "$update/watch.list" ] || return 1
   skip=
   earlier_service && skip=home/sessions.json
-  for round in copy place; do
-    while read -r entry; do
-      case $entry in
-        "$skip") continue ;;
-        config/*) target="$config/${entry#config/}" ;;
-        home/*) target="$home/${entry#home/}" ;;
-        *) continue ;;
-      esac
-      if [ "$round" = copy ]; then
-        [ ! -e "$state/$entry" ] ||
-          { mkdir -p "$(dirname "$target")" && cp -p "$state/$entry" "$target.update-tmp"; } || return 1
-      elif [ -e "$state/$entry" ]; then
-        mv -f "$target.update-tmp" "$target" || return 1
-      else
-        rm -f "$target" || return 1
-      fi
-    done <"$update/watch.list"
-  done
+  each_state_file copy && each_state_file place && return 0
+  each_state_file drop
+  return 1
+}
+
+# A rename of the undo was refused: what is installed is opened, so that a Kyra runs. `undoing` stays, so it is
+# not taken as opened and what was kept is not removed.
+not_undone() {
+  echo "cannot undo the update: $installed could not be moved, the earlier version and its state are kept"
+  launch
 }
 
 undo() {
@@ -127,31 +154,40 @@ undo() {
   stop $(pids_of "$app_program")
   if [ -d "$previous" ]; then
     if [ -e "$installed" ]; then
-      rm -rf "$installed.undone"
-      mv "$installed" "$installed.undone" || return 1
+      # One left by an undo that was cut would take the new app inside it.
+      throw_away "$installed.undone"
+      mv "$installed" "$installed.undone" || { not_undone; return 1; }
     fi
     mv "$previous" "$installed" || {
       mv "$installed.undone" "$installed"
+      not_undone
       return 1
     }
   fi
-  rm -rf "$installed.undone"
+  throw_away "$installed.undone"
   # `restored`: from then on the copy may be half removed, and what was put back stays.
   if [ -f "$update/restored" ] || { put_state_back && : >"$update/restored"; }; then
     report did-not-open
     rm -rf "$state"
+    forget
   else
     report state-not-restored
+    # The update stays pending: the earlier version tries again when it starts.
+    echo "the state could not be put back; the copy is kept in $state" | tee "$update/restore-failed"
   fi
-  forget
   launch
 }
 
 # Recorded while the earlier Kyra runs, before the swap.
 [ -f "$update/service.pid" ] || pids_of "$service_program" >"$update/service.pid"
 
+# The old Kyra is waited for while its number is still its own: one that ends may be given to another program.
+# A process on its way out is listed between parentheses.
 if [ "$old" -gt 0 ]; then
-  while kill -0 "$old" 2>/dev/null; do nap 0.2; done
+  was=$(processes -p "$old" -o command=)
+  while kill -0 "$old" 2>/dev/null; do
+    case $(processes -p "$old" -o command=) in "$was" | "("* | "<defunct>") nap 0.2 ;; *) break ;; esac
+  done
 fi
 
 if [ -f "$update/undoing" ]; then
@@ -161,7 +197,11 @@ elif [ -f "$update/opened" ]; then
   settle
 elif [ ! -d "$installed" ]; then
   # A swap cut between its two renames.
-  mv "$previous" "$installed" && never_put_in_place
+  if mv "$previous" "$installed"; then
+    never_put_in_place
+  else
+    echo "there is no app to put back: nothing is at $installed and $previous could not be moved there"
+  fi
 elif [ -n "$new" ] && [ -e "$new" ]; then
   never_put_in_place
 else
