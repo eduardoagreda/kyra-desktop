@@ -1,8 +1,8 @@
 <!-- How an update goes: its steps, and why it ended when it failed. Hiding it decides nothing: the update goes on. -->
 <script module lang="ts">
-  /** How long a press holds the button while the issue is being opened: an opening that never ends must not leave it
-   * dead. */
-  export const REPORT_HOLD_MS = 5_000;
+  /** The longest a press holds the button while the issue is being opened: long enough that a slow opening has ended,
+   * so no second issue is opened, and one that never ends does not leave the button dead. */
+  export const REPORT_HOLD_MS = 30_000;
 </script>
 
 <script lang="ts">

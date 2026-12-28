@@ -193,6 +193,21 @@ test("pressing again while the issue is being opened opens no second one", async
   expect(onReport).toHaveBeenCalledTimes(2);
 });
 
+test("a report slow to open its issue opens no second one while it is pending", async () => {
+  vi.useFakeTimers();
+  try {
+    const onReport = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 6_000)));
+    const { buttons } = openFailed("en", onReport);
+    buttons()[0].click();
+    await vi.advanceTimersByTimeAsync(5_500);
+    buttons()[0].click();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onReport).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a report that never ends does not leave the button dead", () => {
   vi.useFakeTimers();
   try {

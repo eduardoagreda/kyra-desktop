@@ -91,7 +91,13 @@ test("the name of the person's user is not in the report, wherever the program p
   expect(body).toContain("no keychain for <user>; <user>.keychain-db of <user> is locked; mariana stays");
 });
 
-test.each(["admin", "Kyra", "sign", "user", "a", "jo"])("an account named %s does not blank that word, only its home folder", (user) => {
+test.each(["a", "jo"])("an account named %s is left out wherever it stands, however short", (user) => {
+  const said = `no keychain for ${user}; ${user}.keychain-db is locked; ${user}nas stays`;
+  const { body } = parts(failureReport({ ...failure, detail: `${said} in /Users/${user}/Library`, user }));
+  expect(body).toContain("no keychain for <user>; <user>.keychain-db is locked; " + `${user}nas stays in ~/Library`);
+});
+
+test.each(["admin", "Kyra", "sign", "user"])("an account named %s does not blank that word, only its home folder", (user) => {
   const said = `${user}: codesign could not sign for this user; Kyra, admin, a jo`;
   const { body } = parts(failureReport({ ...failure, detail: `${said} in /Users/${user}/Library`, user }));
   expect(body).toContain(`${said} in ~/Library`);

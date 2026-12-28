@@ -54,9 +54,9 @@ const IDENTITY = /((?:Apple (?:Development|Distribution)|Developer ID Applicatio
 
 /** Account names that are also words of what the tools say. */
 const COMMON_NAMES = new Set("admin administrator app apple build dev developer guest kyra mac owner root sign test user".split(" "));
-/** Whether `name` can be left out wherever it stands: a very short or common one would blank the words of the report,
+/** Whether `name` is left out wherever it stands, however short it is. A common one would blank the words of the report,
  * and names no one. A home folder is left out whatever its name. */
-const tellsWho = (name: string) => Array.from(name).length > 2 && !COMMON_NAMES.has(name.toLowerCase());
+const tellsWho = (name: string) => !COMMON_NAMES.has(name.toLowerCase());
 
 /** The repository is public: a home folder is written as `~`, and neither the person's user name nor the name of a
  * signing identity stays. */
