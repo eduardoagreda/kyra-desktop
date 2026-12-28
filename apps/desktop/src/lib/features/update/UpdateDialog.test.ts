@@ -87,3 +87,9 @@ test("notes are text from the release: no markup of theirs reaches the page", ()
   expect(dialog.querySelector("img, script, [src], [onerror], a[href^=javascript]")).toBeNull();
   expect(dialog.textContent).toContain("<script>window.pwned=2</script>");
 });
+
+test("a version that came twice does not break it", () => {
+  const twice = [OFFER.notes[0], OFFER.notes[0]];
+  const { dialog } = open("en", { notes: twice });
+  expect(versions(dialog)).toHaveLength(2);
+});

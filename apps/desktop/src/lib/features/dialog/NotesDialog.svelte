@@ -42,7 +42,8 @@
     <h2 {id}>{title}</h2>
     {@render intro?.()}
     <div class="notes">
-      {#each sections as section (section.version)}
+      <!-- Not keyed by version: one that came twice must not break the dialog. -->
+      {#each sections as section}
         <section>
           {#if sections.length > 1}<div class="version">{section.version}</div>{/if}
           <!-- eslint-disable-next-line svelte/no-at-html-tags -->

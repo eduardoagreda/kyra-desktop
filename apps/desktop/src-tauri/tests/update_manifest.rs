@@ -120,6 +120,27 @@ fn an_offer_carries_the_notes_of_every_version_in_between_newest_first() {
 }
 
 #[test]
+fn a_version_written_twice_keeps_its_first_note() {
+    let again = |version: &str| json!({ "version": version, "en": "again", "es": "otra vez" });
+    let mut value = release("0.3.1");
+    value["notes"] = json!([
+        note("0.3.0"),
+        note("0.3.1"),
+        again("0.3.0"),
+        again("0.3.1+rebuilt")
+    ]);
+    let offered = offer(&parsed(&value), "0.2.9", 1).expect("an offer");
+    assert_eq!(
+        offered.notes,
+        ["0.3.1", "0.3.0"].map(|v| Note {
+            version: v.into(),
+            en: format!("en {v}"),
+            es: format!("es {v}"),
+        })
+    );
+}
+
+#[test]
 fn a_release_with_another_service_version_restarts_the_service() {
     let manifest = parsed(&release("0.3.0"));
     assert!(

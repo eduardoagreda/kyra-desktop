@@ -89,7 +89,9 @@ pub fn offer(manifest: &Manifest, current: &str, running_service: u32) -> Option
         .filter_map(|note| Some((version(&note.version).ok()?, note)))
         .filter(|(of, _)| newer(of, &installed) && !newer(of, &latest))
         .collect();
+    // A version written twice is damage: the sort keeps the order of equals, so its first note stays.
     notes.sort_by(|(a, _), (b, _)| b.cmp_precedence(a));
+    notes.dedup_by(|(later, _), (first, _)| later.cmp_precedence(first) == Ordering::Equal);
     Some(Offer {
         version: manifest.version.clone(),
         current: current.to_owned(),
