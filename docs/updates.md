@@ -119,6 +119,19 @@ Check both in the first real key and release:
 - how the content of the `.sig` file (and of the `.pub` file) is encoded: minisign's text as it
   is, or that text in base64. Whatever verifies a package has to decode it.
 
+## What was measured about signing on the Mac
+
+With 0.2.9, on a Mac whose installed Kyra (0.2.8) is signed with an Apple Development identity:
+
+- A bundle built with no identity (ad hoc) and signed again with the installed app's identity
+  (`codesign --force --options runtime`, the session service first, then the bundle) passes
+  `codesign --verify --strict --deep` and has the same designated requirement as the installed
+  app. Signing takes about 0.2 s.
+- That copy, opened from a scratch folder with data and a session service of its own, starts,
+  runs a terminal and an agent in it, and macOS asks for no permission again.
+
+Not measured yet: opening a copy signed ad hoc, and signing with a self-signed identity.
+
 ## Read back of a real release
 
 _Not done yet: to be filled in after the first release that carries these files._

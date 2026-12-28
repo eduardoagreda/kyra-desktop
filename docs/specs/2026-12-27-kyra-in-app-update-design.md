@@ -56,8 +56,11 @@ agents work, an update must not cost the person what those agents learned.
   the installed app's identity (`codesign --force --options runtime`, the service first with
   identifier `kyra-sessiond`, then the bundle) passes `codesign --verify --strict --deep` and has
   the same designated requirement as the installed app, for both programs. It took 0.2 s; the
-  package was 7.2 MB. `codesign` ships with macOS. Not yet tried: launching that copy, and signing
-  with a self-signed identity instead of an Apple Development one.
+  package was 7.2 MB. `codesign` ships with macOS. Measured on 2026-12-28: that copy of 0.2.9,
+  opened from a scratch folder with data and a session service of its own beside an installed
+  0.2.8 signed with the same identity, starts, runs a terminal and an agent in it, and macOS asks
+  for no permission. Not yet tried: opening a copy signed ad hoc, and signing with a self-signed
+  identity instead of an Apple Development one.
 - Kyra knows, for each lane, the program in front and, for `claude` and `codex`, what it says it is
   doing: idle, working, done, error, or blocked on a permission, a question or a sign-in.
 - Kyra can write input to a lane's terminal. It can also stop an agent, which ends its process:
@@ -231,5 +234,5 @@ Kyra, its state and its terminals as they were. Nothing is retried without the p
   counts as having opened well.
 - Where the copy of Kyra's state is kept and when it is deleted.
 - The exact daily timing of the check.
-- Trying the two things not yet measured: launching a re-signed copy, and re-signing with a
+- Trying the two things not yet measured: opening a copy signed ad hoc, and re-signing with a
   self-signed identity.
