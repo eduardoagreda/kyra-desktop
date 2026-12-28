@@ -4,6 +4,7 @@ use super::{Instance, IpcError};
 use crate::sessions::{Registry, RegistryError};
 use kyra_protocol::{
     read_frame, write_frame, Bytes, FrameError, Message, Request, SessionId, REPLAY_CHUNK,
+    SERVICE_VERSION,
 };
 use std::fs;
 use std::io;
@@ -140,6 +141,9 @@ impl Connection {
             Request::Seen { id, change } => registry.see(&id, change).map(|()| Message::Ok),
             Request::AgentSummary => Ok(Message::Agents(registry.agents())),
             Request::StopAgent { id } => registry.stop_agent(&id).map(|()| Message::Ok),
+            Request::Version => Ok(Message::Version {
+                service: SERVICE_VERSION,
+            }),
         };
         self.send(&reply.unwrap_or_else(|error| error_message(&error)))
     }
