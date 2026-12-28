@@ -12,6 +12,7 @@ use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 
@@ -31,7 +32,11 @@ impl Key {
 
     /// As `tauri signer sign --app-version` writes a `.sig`.
     fn sign(&self, data: &[u8], version: &str) -> String {
-        let comment = format!("timestamp:1\tfile:{NAME}\tversion:{version}");
+        self.sign_as(NAME, data, version)
+    }
+
+    fn sign_as(&self, name: &str, data: &[u8], version: &str) -> String {
+        let comment = format!("timestamp:1\tfile:{name}\tversion:{version}");
         let signature = minisign::sign(
             Some(&self.0.pk),
             &self.0.sk,
@@ -534,6 +539,164 @@ fn a_signature_written_by_the_release_signer_is_accepted() {
     .expect("accepted");
 
     assert_eq!(fs::read(path).expect("the package"), SIGNED_BY_TAURI);
+}
+
+/// A downloads folder holding the package of an earlier release.
+fn with_an_earlier_package() -> (Folder, PathBuf) {
+    let folder = Folder::new();
+    let downloads = folder.path().join("download");
+    fs::create_dir_all(&downloads).expect("the folder");
+    let earlier = downloads.join("Kyra-1.0.5.app.tar.gz");
+    fs::write(&earlier, "earlier").expect("written");
+    (folder, earlier)
+}
+
+#[test]
+fn a_package_that_cannot_take_its_name_leaves_the_earlier_one() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let (folder, earlier) = with_an_earlier_package();
+    let (url, _requests) = serve(vec![whole(&data)]);
+    // No disk takes a name this long.
+    let name = "K".repeat(300);
+    let signed = manifest("1.1.0", &name, &key.sign_as(&name, &data, "1.1.0"));
+
+    let error = fail(download(&signed, &folder.source(&url, &public), |_| {}));
+
+    assert!(matches!(error, UpdateError::Swap(_)), "{error}");
+    assert_eq!(folder.files(), [earlier]);
+}
+
+#[test]
+fn an_earlier_package_that_cannot_be_removed_does_not_lose_the_new_one() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let (folder, earlier) = with_an_earlier_package();
+    let (url, _requests) = serve(vec![whole(&data)]);
+    let chflags = |flag: &str| {
+        Command::new("/usr/bin/chflags")
+            .arg(flag)
+            .arg(&earlier)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    assert!(chflags("uchg"));
+
+    let result = download(
+        &manifest("1.1.0", NAME, &key.sign(&data, "1.1.0")),
+        &folder.source(&url, &public),
+        |_| {},
+    );
+
+    assert!(chflags("nouchg"));
+    let path = result.expect("downloaded");
+    assert_eq!(fs::read(path).expect("the package"), data);
+}
+
+#[test]
+fn folders_in_the_place_of_packages_are_removed() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let downloads = folder.path().join("download");
+    for taken in ["left", NAME] {
+        fs::create_dir_all(downloads.join(taken).join("inside")).expect("folders");
+    }
+    let (url, _requests) = serve(vec![whole(&data)]);
+
+    let path = download(
+        &manifest("1.1.0", NAME, &key.sign(&data, "1.1.0")),
+        &folder.source(&url, &public),
+        |_| {},
+    )
+    .expect("downloaded");
+
+    assert_eq!(fs::read(&path).expect("the package"), data);
+    let left: Vec<_> = fs::read_dir(downloads)
+        .expect("the folder")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    assert_eq!(left, [path]);
+}
+
+#[test]
+fn a_new_package_is_kept_where_the_earlier_one_had_its_name_in_another_case() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let downloads = folder.path().join("download");
+    fs::create_dir_all(&downloads).expect("the folder");
+    fs::write(downloads.join(NAME.to_lowercase()), "earlier").expect("written");
+    let (url, _requests) = serve(vec![whole(&data)]);
+
+    let path = download(
+        &manifest("1.1.0", NAME, &key.sign(&data, "1.1.0")),
+        &folder.source(&url, &public),
+        |_| {},
+    )
+    .expect("downloaded");
+
+    assert_eq!(fs::read(path).expect("the package"), data);
+    assert_eq!(folder.files().len(), 1);
+}
+
+#[test]
+fn a_package_under_another_name_than_the_signed_one_does_not_verify_again() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let (url, _requests) = serve(vec![whole(&data)]);
+    let signature = key.sign(&data, "1.1.0");
+    let path = download(
+        &manifest("1.1.0", NAME, &signature),
+        &folder.source(&url, &public),
+        |_| {},
+    )
+    .expect("downloaded");
+    let mut package = Package {
+        version: "1.1.0".into(),
+        path: path.clone(),
+        service: 7,
+        signature,
+    };
+    package.verify(Some(&public)).expect("as it arrived");
+
+    package.path = path.with_file_name("Kyra-other.app.tar.gz");
+    fs::rename(&path, &package.path).expect("renamed");
+
+    let error = package.verify(Some(&public)).expect_err("another name");
+    assert!(matches!(error, UpdateError::NotVerified), "{error}");
+}
+
+#[test]
+fn no_package_can_be_called_what_an_unverified_one_is() {
+    let key = Key::new();
+    let signature = key.sign_as("~partial", b"x", "1.1.0");
+
+    let error = asks_nothing(&key, &manifest("1.1.0", "~partial", &signature), "1.0.0");
+
+    assert!(matches!(error, UpdateError::NotVerified), "{error}");
+}
+
+#[test]
+fn the_embedded_key_is_a_well_formed_minisign_public_key() {
+    let parsed = |key: &str| {
+        let text = String::from_utf8(STANDARD.decode(key.trim()).ok()?).ok()?;
+        minisign_verify::PublicKey::decode(&text).ok()
+    };
+    let key = PROJECT_KEY.expect("this build carries a key").trim();
+
+    assert!(
+        parsed(key).is_some(),
+        "update.pub does not hold a public key"
+    );
+    // What tells them apart: a damaged one does not parse.
+    assert!(parsed(&key[..key.len() / 2]).is_none());
 }
 
 #[test]

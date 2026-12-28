@@ -6,7 +6,7 @@ use minisign_verify::{PublicKey, Signature};
 use serde::Serialize;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ impl Package {
 
 /// Downloads the package `manifest` names and checks it; answers where it is. The package has another name
 /// until what reached the disk has verified, and a failure removes it. What an earlier download left stays until
-/// a new package has verified.
+/// the new package has its name.
 pub fn download(
     manifest: &Manifest,
     from: &Source<'_>,
@@ -172,10 +172,16 @@ pub fn download_with<W: Write>(
             &manifest.package,
             &manifest.version,
         )?;
-        remove_all_but(&folder, PARTIAL)?;
-        fs::rename(&partial, &path)
-            .and_then(|()| File::open(&folder)?.sync_all())
-            .map_err(unwritten)
+        // A folder is no package, and nothing can be renamed over one.
+        if path.is_dir() {
+            fs::remove_dir_all(&path).map_err(unwritten)?;
+        }
+        // Under its name before anything earlier goes: no failure leaves the folder with no package.
+        fs::rename(&partial, &path).map_err(unwritten)?;
+        // It is in its place whether this succeeds or not: some volumes refuse to sync a folder.
+        let _ = File::open(&folder).and_then(|folder| folder.sync_all());
+        remove_all_but(&folder, &path);
+        Ok(())
     };
     match fetch_into() {
         Ok(()) => Ok(path),
@@ -314,22 +320,37 @@ fn downloads(update: &Path) -> Result<PathBuf, UpdateError> {
     }
 }
 
-/// Removes every entry of `folder` but the one called `kept`: one package is here at a time.
-fn remove_all_but(folder: &Path, kept: &str) -> Result<(), UpdateError> {
-    let failed = |error| refused(folder, "cannot empty the folder of the download", error);
-    for entry in fs::read_dir(folder).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        if entry.file_name() == kept {
-            continue;
+/// Removes every entry of `folder` but `kept`: one package is here at a time. What cannot be removed stays,
+/// and is told.
+fn remove_all_but(folder: &Path, kept: &Path) {
+    let told = |path: &Path, error: io::Error| {
+        eprintln!("kyra: cannot remove {}: {error}", path.display());
+    };
+    // Not by name: the disk may have kept the name of an earlier file that differs only in case.
+    let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    let kept = match fs::symlink_metadata(kept) {
+        Ok(meta) => identity(meta),
+        Err(error) => return told(folder, error),
+    };
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries.flatten().collect::<Vec<_>>(),
+        Err(error) => return told(folder, error),
+    };
+    for entry in entries {
+        let path = entry.path();
+        let removed = entry.metadata().and_then(|meta| {
+            if meta.is_dir() {
+                fs::remove_dir_all(&path)
+            } else if identity(meta) == kept {
+                Ok(())
+            } else {
+                fs::remove_file(&path)
+            }
+        });
+        if let Err(error) = removed {
+            told(&path, error);
         }
-        let removed = if entry.file_type().map_err(failed)?.is_dir() {
-            fs::remove_dir_all(entry.path())
-        } else {
-            fs::remove_file(entry.path())
-        };
-        removed.map_err(failed)?;
     }
-    Ok(())
 }
 
 #[cfg(test)]
