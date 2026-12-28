@@ -49,6 +49,7 @@ jobs:
           bash scripts/bump-version.test.sh
           bash scripts/release.test.sh
           bash scripts/release.sh --notes
+          sh scripts/update-manifest.test.sh
         working-directory: .
 
   rust:
