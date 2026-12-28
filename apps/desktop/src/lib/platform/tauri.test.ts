@@ -74,6 +74,8 @@ describe("quit wiring", () => {
       windowOpacity: 70,
       seenVersion: "0.2.0",
       language: "es" as const,
+      checkUpdates: false,
+      skippedVersion: "0.3.0",
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([

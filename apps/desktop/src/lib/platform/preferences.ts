@@ -14,6 +14,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   windowOpacity: 100,
   seenVersion: null,
   language: "system",
+  checkUpdates: true,
+  skippedVersion: null,
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };

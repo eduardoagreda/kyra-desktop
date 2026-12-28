@@ -38,6 +38,8 @@ describe("preferences", () => {
       windowOpacity: 100,
       seenVersion: null,
       language: "system",
+      checkUpdates: true,
+      skippedVersion: null,
     });
   });
 

@@ -76,6 +76,10 @@ pub struct Preferences {
     /// The version whose news the author last saw, `x.y.z`; none before the first run.
     pub seen_version: Option<String>,
     pub language: Language,
+    /// Whether Kyra asks for its latest release; off, it never reaches the network.
+    pub check_updates: bool,
+    /// The version the person chose "Later" for, `x.y.z`: it is not offered again by itself.
+    pub skipped_version: Option<String>,
 }
 
 impl Default for Preferences {
@@ -91,6 +95,8 @@ impl Default for Preferences {
             window_opacity: 100,
             seen_version: None,
             language: Language::default(),
+            check_updates: true,
+            skipped_version: None,
         }
     }
 }
@@ -125,6 +131,8 @@ impl<'de> Deserialize<'de> for Preferences {
                 .unwrap_or(default.window_opacity),
             seen_version: field::<String>(&map, "seenVersion").filter(|v| is_version(v)),
             language: field(&map, "language").unwrap_or(default.language),
+            check_updates: field(&map, "checkUpdates").unwrap_or(default.check_updates),
+            skipped_version: field::<String>(&map, "skippedVersion").filter(|v| is_version(v)),
         })
     }
 }
@@ -216,6 +224,8 @@ mod tests {
             window_opacity: 70,
             seen_version: None,
             language: Language::Es,
+            check_updates: false,
+            skipped_version: Some("0.4.0".into()),
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -274,6 +284,8 @@ mod tests {
                 window_opacity: 45,
                 seen_version: None,
                 language: Language::System,
+                check_updates: true,
+                skipped_version: None,
             }
         );
     }
@@ -319,6 +331,45 @@ mod tests {
                 "{damaged}"
             );
         }
+    }
+
+    #[test]
+    fn a_file_without_the_update_fields_checks_for_updates_and_skips_nothing() {
+        let loaded = load_from(r#"{"confirmQuit":false,"seenVersion":"0.2.9"}"#);
+        assert_eq!(
+            loaded,
+            Preferences {
+                confirm_quit: false,
+                seen_version: Some("0.2.9".into()),
+                check_updates: true,
+                skipped_version: None,
+                ..Preferences::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_update_choices_read_back_and_a_damaged_one_loses_only_itself() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            check_updates: false,
+            skipped_version: Some("0.3.0".into()),
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""checkUpdates": false"#), "{text}");
+        assert!(text.contains(r#""skippedVersion": "0.3.0""#), "{text}");
+        assert_eq!(load(dir.path()), chosen);
+        let loaded = load_from(r#"{"checkUpdates":"no","skippedVersion":"x","windowOpacity":70}"#);
+        assert_eq!(
+            (
+                loaded.check_updates,
+                loaded.skipped_version,
+                loaded.window_opacity
+            ),
+            (true, None, 70)
+        );
     }
 
     #[test]
