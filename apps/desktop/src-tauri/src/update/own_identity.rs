@@ -44,9 +44,10 @@ pub fn signing_dir() -> Result<PathBuf, UpdateError> {
 }
 
 /// Kyra's identity in `dir`: the one that is there, or a new one when the keychain, its password or its
-/// certificate is missing, or the certificate has expired.
+/// certificate is missing, the certificate has expired, or what is there cannot sign. A check that could not
+/// be run is an error, and what is there is left as it is.
 pub fn own_identity(dir: &Path) -> Result<OwnIdentity, UpdateError> {
-    match existing(dir) {
+    match existing(dir)? {
         Some(identity) => {
             // A make that was ended after the certificate was in place left the key behind.
             let _ = fs::remove_dir_all(dir.join(MAKING));
@@ -56,23 +57,61 @@ pub fn own_identity(dir: &Path) -> Result<OwnIdentity, UpdateError> {
     }
 }
 
-/// The identity that is in `dir`, if it is whole and has not expired. Changes nothing.
-pub(super) fn existing(dir: &Path) -> Option<OwnIdentity> {
+/// The identity that is in `dir`, if it can sign: its pieces are there, the certificate has not expired, the
+/// password opens the keychain, and the keychain holds the certificate with its key. Writes nothing; the
+/// keychain is left open. `Err` when a check could not be run, which says nothing about the identity.
+pub(super) fn existing(dir: &Path) -> Result<Option<OwnIdentity>, UpdateError> {
     let keychain = dir.join(KEYCHAIN);
     let certificate = dir.join(CERTIFICATE);
     if !keychain.is_file() || !dir.join(PASSWORD).is_file() || !certificate.is_file() {
-        return None;
+        return Ok(None);
     }
     let mut unexpired = command(OPENSSL);
     unexpired
         .args(["x509", "-noout", "-checkend", "0", "-in"])
         .arg(&certificate);
-    succeed(unexpired, "openssl x509").ok()?;
-    Some(OwnIdentity {
+    if answer(unexpired, "openssl x509")?.is_none() {
+        return Ok(None);
+    }
+    let Some(sha1) = answer(fingerprint(&certificate), "openssl x509")?
+        .as_ref()
+        .and_then(parse_fingerprint)
+    else {
+        return Ok(None);
+    };
+    let password =
+        fs::read_to_string(dir.join(PASSWORD)).map_err(failed("reading the password"))?;
+    let mut open = command(SECURITY);
+    open.args(["unlock-keychain", "-p", &password])
+        .arg(&keychain);
+    if answer(open, "security unlock-keychain")?.is_none() {
+        return Ok(None);
+    }
+    // Without `-v`: a certificate nobody was asked to trust is not among the valid ones, and signs all the same.
+    let mut held = command(SECURITY);
+    held.args(["find-identity", "-p", "codesigning"])
+        .arg(&keychain);
+    let holds = answer(held, "security find-identity")?
+        .is_some_and(|listed| String::from_utf8_lossy(&listed.stdout).contains(&sha1));
+    Ok(holds.then_some(OwnIdentity {
         keychain,
-        sha1: certificate_sha1(&certificate).ok()?,
+        sha1,
         made_now: false,
-    })
+    }))
+}
+
+/// What `command` answered: `None` when it ran and said no. `Err` when it could not be run or was ended,
+/// which is no answer.
+fn answer(mut command: Command, what: &str) -> Result<Option<Output>, UpdateError> {
+    let output = command.output().map_err(failed(what))?;
+    match output.status.code() {
+        Some(0) => Ok(Some(output)),
+        Some(_) => Ok(None),
+        None => Err(UpdateError::Sign(format!(
+            "{what} was ended ({})",
+            output.status
+        ))),
+    }
 }
 
 /// The SHA-1 of the certificate in `dir`, whatever else is there.
@@ -122,12 +161,15 @@ fn security(subcommand: &str, args: &[&str], last: impl AsRef<OsStr>) -> Result<
     succeed(run, &format!("security {subcommand}")).map(drop)
 }
 
-fn certificate_sha1(certificate: &Path) -> Result<String, UpdateError> {
+fn fingerprint(certificate: &Path) -> Command {
     let mut run = command(OPENSSL);
     run.args(["x509", "-noout", "-fingerprint", "-sha1", "-in"])
         .arg(certificate);
-    let output = succeed(run, "openssl x509")?;
-    // `SHA1 Fingerprint=AB:CD:…`
+    run
+}
+
+/// The SHA-1 in `SHA1 Fingerprint=AB:CD:…`, in uppercase hex.
+fn parse_fingerprint(output: &Output) -> Option<String> {
     let text = String::from_utf8_lossy(&output.stdout);
     let sha1: String = text
         .split_once('=')
@@ -135,10 +177,13 @@ fn certificate_sha1(certificate: &Path) -> Result<String, UpdateError> {
         .chars()
         .filter(char::is_ascii_hexdigit)
         .collect();
-    if sha1.len() != 40 {
-        return Err(UpdateError::Sign("openssl gave no fingerprint".into()));
-    }
-    Ok(sha1.to_ascii_uppercase())
+    (sha1.len() == 40).then(|| sha1.to_ascii_uppercase())
+}
+
+fn certificate_sha1(certificate: &Path) -> Result<String, UpdateError> {
+    let output = succeed(fingerprint(certificate), "openssl x509")?;
+    parse_fingerprint(&output)
+        .ok_or_else(|| UpdateError::Sign("openssl gave no fingerprint".into()))
 }
 
 /// The folder of the key while it is made, removed however that ends.
@@ -255,4 +300,28 @@ fn make(dir: &Path) -> Result<OwnIdentity, UpdateError> {
         sha1,
         made_now: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_that_could_not_be_run_is_no_answer() {
+        assert!(matches!(
+            answer(command("/usr/bin/true"), "true"),
+            Ok(Some(_))
+        ));
+        assert!(matches!(
+            answer(command("/usr/bin/false"), "false"),
+            Ok(None)
+        ));
+        assert!(matches!(
+            answer(
+                command("/nonexistent/program"),
+                "a program that is not there"
+            ),
+            Err(UpdateError::Sign(_))
+        ));
+    }
 }

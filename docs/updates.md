@@ -168,7 +168,10 @@ It lives in the `signing` folder of Kyra's data folder (`$KYRA_HOME`, else
 | `password` | the keychain's password, random, readable by the person's user alone |
 | `certificate.pem` | the certificate, self-signed, `Kyra Local Signing`, valid for twenty years |
 
-A new identity is made when one of the three is missing or the certificate has expired.
+A new identity is made when one of the three is missing, the certificate has expired, or what is
+there cannot sign: the password does not open the keychain, or the keychain does not hold the
+certificate with its key. A check that could not be run changes nothing, and the update stops with
+its reason.
 
 **What the key is worth.** It signs nothing another Mac trusts, and it publishes no update: that
 takes the project's key. On this Mac, whoever can read the folder can sign a program that macOS

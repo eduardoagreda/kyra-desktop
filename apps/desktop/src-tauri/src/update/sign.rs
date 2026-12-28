@@ -93,7 +93,7 @@ pub fn next_identity(app: &Path, own: &Path) -> Result<&'static str, UpdateError
     Ok(match installed_identity(app, own)? {
         Identity::Named(_) => "named",
         Identity::AdHoc => "new",
-        Identity::Own(installed) => match own_identity::existing(own) {
+        Identity::Own(installed) => match own_identity::existing(own)? {
             Some(identity) if identity.sha1 == installed => "own",
             _ => "new",
         },

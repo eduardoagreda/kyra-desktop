@@ -176,3 +176,41 @@ fn a_key_left_by_an_interrupted_make_is_removed() {
     assert_eq!(read.sha1, made.sha1);
     assert!(!read.made_now);
 }
+
+#[test]
+fn a_keychain_its_password_does_not_open_is_made_again() {
+    let before = keychains();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let dir = scratch.path().join("signing");
+    let first = own_identity(&dir).expect("made");
+    fs::write(dir.join("password"), "not the password").expect("password");
+
+    let remade = own_identity(&dir).expect("remade");
+
+    assert!(remade.made_now);
+    assert_ne!(remade.sha1, first.sha1);
+    assert_eq!(files(&dir), MADE);
+    assert_ne!(
+        fs::read_to_string(dir.join("password")).expect("password"),
+        "not the password"
+    );
+    assert!(!own_identity(&dir).expect("read").made_now);
+    assert_eq!(keychains(), before);
+}
+
+#[test]
+fn a_certificate_whose_key_the_keychain_does_not_hold_is_made_again() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let dir = scratch.path().join("signing");
+    let other = scratch.path().join("other");
+    let first = own_identity(&dir).expect("made");
+    let placed = own_identity(&other).expect("other");
+    fs::copy(other.join("certificate.pem"), dir.join("certificate.pem")).expect("placed");
+
+    let remade = own_identity(&dir).expect("remade");
+
+    assert!(remade.made_now);
+    assert_ne!(remade.sha1, first.sha1);
+    assert_ne!(remade.sha1, placed.sha1);
+    assert_eq!(files(&dir), MADE);
+}
