@@ -1,0 +1,97 @@
+# How a release is signed
+
+A release carries the app built once for Apple Silicon, with no signing identity. So that Kyra can
+later update itself from inside the app, the package is signed with a key of the project: what
+does not verify against the public key is not the release's build.
+
+## What a release carries
+
+| File | What it is |
+| --- | --- |
+| `Kyra-<version>-macos-aarch64.app.tar.gz` | `Kyra.app`, signed ad hoc (no identity) |
+| `Kyra-<version>-macos-aarch64.app.tar.gz.sig` | the signature of that package, in minisign's format, with the version bound into it |
+| `update.json` | the version, the session service version, the package's name and signature, and the notes in English and Spanish |
+
+This signature is not Apple's. It only says that the package is the one the release published.
+
+## What CI does
+
+On a push to `main` that changes the version, the `package` job of `.github/workflows/ci.yml`
+checks that both secrets are there, builds the app, packs it, runs `tauri signer sign` on the
+package and writes `update.json` with `scripts/update-manifest.sh`. The `release` job then creates
+the release with `scripts/release.sh --assets`, which uploads the three files. A push that does
+not change the version builds and publishes nothing.
+
+## The keys
+
+| Piece | Where it lives |
+| --- | --- |
+| Private key | the repository's Actions secret `KYRA_UPDATE_KEY`, and the owner's own copy |
+| Its password | the Actions secret `KYRA_UPDATE_KEY_PASSWORD`, and the owner's password manager |
+| Public key | committed as `apps/desktop/src-tauri/update.pub` |
+
+The private key and its password are never committed, pasted into an issue or a log, or given to
+an agent.
+
+## Setting it up
+
+**Do this before merging a new version.** The `release` job needs the `package` job, and
+`package` fails without the two secrets, so nothing is published. If that happens, add the
+secrets and run the failed jobs of that same run again.
+
+Only the owner does this, by hand.
+
+1. Generate the key pair. Give it a password when asked: an empty one is refused by CI.
+
+   ```sh
+   cd apps/desktop
+   pnpm install
+   pnpm tauri signer generate -w ~/.kyra-update.key
+   ```
+
+   This writes the private key to `~/.kyra-update.key` and the public key to
+   `~/.kyra-update.key.pub`.
+
+2. In the repository on GitHub, under Settings, Secrets and variables, Actions, create:
+   - `KYRA_UPDATE_KEY`: the whole content of `~/.kyra-update.key` (the key itself, not its path).
+   - `KYRA_UPDATE_KEY_PASSWORD`: its password.
+
+3. Commit the public key:
+
+   ```sh
+   cp ~/.kyra-update.key.pub src-tauri/update.pub
+   ```
+
+4. Keep a copy of the private key and its password somewhere safe that is not this repository.
+   Without them no later release can be signed with this key.
+
+CI does not check that `update.pub` belongs to the secret key, so change the three together.
+
+## Rotating the key
+
+A Kyra that checks packages trusts the public key it was built with, and refuses a package signed
+with any other. So the new public key has to reach people in a release signed with the old one.
+
+1. Generate the new pair in another file, with its own password:
+   `pnpm tauri signer generate -w ~/.kyra-update-new.key`.
+2. Commit the new public key as `apps/desktop/src-tauri/update.pub`, and publish a version while
+   the secrets still hold the **old** key.
+3. Once that release is out, replace both secrets with the new key and its password. Every release
+   from then on is signed with it.
+
+Whoever skips the release of step 2 cannot verify the later ones, and has to build Kyra from
+source once, as the README says. So leave that release as the latest for a while.
+
+If the private key leaked, do the same without the wait, and say in the changelog of the release
+of step 2 why it matters. If the key or its password is lost, step 2 is not possible: commit a new
+public key, set the new secrets and tell people to build from source once.
+
+## When the upload fails
+
+`release.sh` fails and names the tag when the release was created and its files were not uploaded.
+Running the job again does not add them, because a published version is left alone. Delete that
+release on GitHub, keep its tag, and run the job again.
+
+## Read back of a real release
+
+_Not done yet: to be filled in after the first release that carries these files._
