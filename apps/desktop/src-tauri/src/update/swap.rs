@@ -237,7 +237,13 @@ fn extract(package: &Path, into: &Path) -> Result<PathBuf, UpdateError> {
 /// that is not in `Kyra.app`, or a link that leaves it, is refused. A failure leaves no folder.
 pub fn unpack(package: &Path, installed: &Path) -> Result<PathBuf, UpdateError> {
     let names = tar(&["-tzf".as_ref(), package.as_os_str()])?;
-    let long = tar(&["-tvzf".as_ref(), package.as_os_str()])?;
+    // The owner and the group as numbers: their names are the archive's to choose, and `tar` prints them before
+    // the name of the entry, where `check_listing` looks for it.
+    let long = tar(&[
+        "--numeric-owner".as_ref(),
+        "-tvzf".as_ref(),
+        package.as_os_str(),
+    ])?;
     check_listing(&names, &long)?;
     let parent = folder_of(installed)?;
     let folder = scratch(parent)

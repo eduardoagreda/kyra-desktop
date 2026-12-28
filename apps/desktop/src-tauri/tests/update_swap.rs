@@ -271,6 +271,35 @@ fn a_link_that_leaves_through_dots_or_accented_names_is_refused() {
     }
 }
 
+/// `header` with the name of the owner the archive says: `tar` prints it in its long listing, before the name.
+fn owned(name: &str, kind: u8, target: &str, owner: &str) -> [u8; 512] {
+    let mut block = header(name, kind, target);
+    block[265..265 + owner.len()].copy_from_slice(owner.as_bytes());
+    block[148..156].copy_from_slice(b"        ");
+    let sum: u32 = block.iter().map(|byte| u32::from(*byte)).sum();
+    block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    block
+}
+
+#[test]
+fn a_link_that_leaves_is_refused_whatever_the_archive_says_its_owner_is() {
+    // The owner's name is the archive's to choose: one that reads as the entry and a target inside the app.
+    let cases = [
+        (b'2', "../..", "a Kyra.app/x -> Contents"),
+        (b'1', "../escaped", "a Kyra.app/x link to Kyra.app"),
+    ];
+    for (kind, target, owner) in cases {
+        let mac = mac();
+        let mut bytes = header("Kyra.app/", b'5', "").to_vec();
+        bytes.extend(owned("Kyra.app/x", kind, target, owner));
+        bytes.extend([0; 1024]);
+        let package = mac.scratch.path().join("made.tar");
+        fs::write(&package, bytes).expect("an archive");
+        run("/usr/bin/gzip", &[text(&package)]);
+        mac.refuses(&mac.scratch.path().join("made.tar.gz"), "Kyra.app/x");
+    }
+}
+
 #[test]
 fn a_hard_link_that_leaves_the_app_or_a_special_file_is_refused() {
     // A hard link to a file outside, and a pipe: every name is in the app.
