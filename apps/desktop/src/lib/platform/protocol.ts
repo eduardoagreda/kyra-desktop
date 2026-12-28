@@ -107,3 +107,7 @@ export type Offer = {
   /** Whether this build can install it, or only say that it exists. */
   canInstall: boolean;
 };
+
+/** What signing the next version means to macOS, as `update_identity` answers it: the person's own identity, Kyra's
+ * that macOS already knows, or one of Kyra's it has not seen, for which it asks for the permissions once more. */
+export type UpdateIdentity = "named" | "own" | "new";

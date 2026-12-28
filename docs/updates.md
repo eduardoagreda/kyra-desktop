@@ -153,6 +153,32 @@ Replaced in place by another version (0.2.8) with the same identifier and the sa
 opens and is not asked again: the permission follows the identifier and the certificate, not the
 code.
 
+### Kyra's own identity
+
+Kyra signs with the identity that signed the installed app. When that is one of the person's and it
+is no longer in the keychain, nothing is signed with another one. An installed app signed ad hoc,
+or with Kyra's own identity, is signed with Kyra's own.
+
+It lives in the `signing` folder of Kyra's data folder (`$KYRA_HOME`, else
+`~/Library/Application Support/Kyra`), which only the person's user can open:
+
+| File | What it is |
+| --- | --- |
+| `signing.keychain-db` | a keychain that holds the key, and is not among the ones macOS searches |
+| `password` | the keychain's password, random, readable by the person's user alone |
+| `certificate.pem` | the certificate, self-signed, `Kyra Local Signing`, valid for twenty years |
+
+A new identity is made when one of the three is missing or the certificate has expired.
+
+**What the key is worth.** It signs nothing another Mac trusts, and it publishes no update: that
+takes the project's key. On this Mac, whoever can read the folder can sign a program that macOS
+takes for Kyra, with the permissions Kyra was given. A program that can do that already runs as the
+person's user. `security` takes the password only as an argument, so while Kyra uses it, it can be
+read in the list of processes by whoever can see that list.
+
+**To start over,** delete the `signing` folder. Kyra makes a new identity at the next update, and
+macOS asks for its permissions once more.
+
 None of this applies to Linux or Windows: how an update is installed there is decided and tried
 apart.
 

@@ -5,7 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Effect, EffectState, getCurrentWindow } from "@tauri-apps/api/window";
 import { commandError } from "./errors";
-import type { AgentInfo, AttachEvent, Defaults, Offer, Preferences, SessionInfo, SpawnSpec } from "./protocol";
+import type { AgentInfo, AttachEvent, Defaults, Offer, Preferences, SessionInfo, SpawnSpec, UpdateIdentity } from "./protocol";
 import type { Changes, DocEntry, DocSource, DocView, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Sol, Work, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
@@ -106,6 +106,8 @@ export const agentSummary = () => call<AgentInfo[]>("agent_summary");
 export const agentStop = (id: string) => call<void>("agent_stop", { id });
 /** The newer version there is, or null. `force` is the person asking: it asks with the check off too, and rejects with why. */
 export const updateCheck = (force: boolean) => call<Offer | null>("update_check", { force });
+/** What will sign the next version of the installed app; changes nothing. */
+export const updateIdentity = () => call<UpdateIdentity>("update_identity");
 export const preferencesLoad = () => call<Preferences>("preferences_load");
 export const preferencesSave = (preferences: Preferences) => call<void>("preferences_save", { preferences });
 

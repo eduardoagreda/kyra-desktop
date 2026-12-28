@@ -3,12 +3,14 @@
   import NotesDialog from "../dialog/NotesDialog.svelte";
   import { t } from "../../i18n/language.svelte";
   import type { Lang } from "../../i18n/i18n";
+  import type { UpdateIdentity } from "../../platform/protocol";
   import type { Offer } from "./offer";
 
   let {
     offer,
     lang,
     installs = false,
+    identity = null,
     onClose,
     onUpdate,
   }: {
@@ -16,6 +18,8 @@
     lang: Lang;
     /** Whether the steps before installing exist in this build. */
     installs?: boolean;
+    /** What will sign the new version; null while it is not known. */
+    identity?: UpdateIdentity | null;
     onClose: () => void;
     onUpdate: () => void;
   } = $props();
@@ -30,7 +34,10 @@
   {#snippet outro()}
     {#if offer.restartsService}<p class="warning">{t("update.restartsService")}</p>{/if}
     {#if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
-    {#if installs && offer.canInstall}<p>{t("update.agentsWritten")}</p>{/if}
+    {#if installs && offer.canInstall}
+      <p>{t("update.agentsWritten")}</p>
+      {#if identity === "new"}<p>{t("update.permissionsAgain")}</p>{/if}
+    {/if}
   {/snippet}
   {#snippet buttons()}
     <button type="button" class="primary" onclick={onClose}>{t("update.later")}</button>

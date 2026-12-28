@@ -9,6 +9,8 @@ export const en = {
   "update.restartsService": "This version restarts the session service: your terminals will be closed.",
   "update.cannotInstall": "Kyra cannot install this version by itself on this computer.",
   "update.agentsWritten": "Every agent in a lane will be written to, to save what it learned.",
+  "update.permissionsAgain":
+    "macOS will ask for Kyra's permissions once more after this update, and not after the next ones.",
   "update.saveRequest":
     "Kyra is about to update. Save now what you learned in this session, with whatever memory you have, and reply when it is saved.",
   "update.choose.title": "Agents are still working",
@@ -39,6 +41,8 @@ export const es: Record<keyof typeof en, string> = {
   "update.restartsService": "Esta versión reinicia el servicio de sesiones: tus terminales se cerrarán.",
   "update.cannotInstall": "Kyra no puede instalar esta versión por sí sola en este equipo.",
   "update.agentsWritten": "Se le escribirá a cada agente en un carril para que guarde lo aprendido.",
+  "update.permissionsAgain":
+    "macOS volverá a pedir los permisos de Kyra una vez después de esta actualización, y no después de las siguientes.",
   "update.saveRequest":
     "Kyra está por actualizarse. Guarda ahora lo que aprendiste en esta sesión, con la memoria que tengas, y responde cuando esté guardado.",
   "update.choose.title": "Hay agentes trabajando",

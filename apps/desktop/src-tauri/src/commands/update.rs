@@ -1,9 +1,10 @@
-//! Asking for Kyra's latest release.
+//! Asking for Kyra's latest release, and what installing it would mean.
 
 use super::preferences;
 use super::session::AppState;
 use crate::daemon::DaemonClient;
 use crate::update::{self, Offer, MANIFEST_URL};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime, State};
 
@@ -31,6 +32,28 @@ pub async fn update_check<R: Runtime>(
     .map_err(|error| format!("a background task panicked: {error}"))?
 }
 
+/// What signing the next version means to macOS: `named`, `own` or `new`. See [`update::next_identity`].
+#[tauri::command]
+pub async fn update_identity() -> Result<&'static str, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let program = std::env::current_exe()
+            .map_err(|error| format!("cannot locate the app executable: {error}"))?;
+        let own = update::signing_dir().map_err(|error| error.to_string())?;
+        update::next_identity(&app_bundle(&program), &own).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("a background task panicked: {error}"))?
+}
+
+/// The `.app` that `program` runs from; a program in none, as in development, stands for itself.
+fn app_bundle(program: &Path) -> PathBuf {
+    program
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+        .unwrap_or(program)
+        .to_owned()
+}
+
 /// The version of the session service that runs. Asking starts a service when none answers; one that still
 /// cannot be reached counts as older than any.
 fn running_service(client: &DaemonClient) -> u32 {
@@ -42,7 +65,15 @@ mod tests {
     use super::*;
     use kyra_protocol::{read_frame, write_frame, Message, Request};
     use std::os::unix::net::UnixListener;
-    use std::path::Path;
+
+    #[test]
+    fn the_installed_app_is_the_bundle_the_program_runs_from() {
+        let program = Path::new("/Apps/Kyra.app/Contents/MacOS/kyra-desktop");
+        assert_eq!(app_bundle(program), Path::new("/Apps/Kyra.app"));
+        // A development build is in no bundle.
+        let loose = Path::new("/work/target/debug/kyra-desktop");
+        assert_eq!(app_bundle(loose), loose);
+    }
 
     #[test]
     fn a_service_that_cannot_be_reached_counts_as_older_than_any() {

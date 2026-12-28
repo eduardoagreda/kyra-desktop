@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
 import type { Lang } from "../../i18n/i18n";
+import type { UpdateIdentity } from "../../platform/protocol";
 import type { Offer } from "./offer";
 import UpdateDialog from "./UpdateDialog.svelte";
 
@@ -24,11 +25,11 @@ afterEach(() => {
   setLanguage("en");
 });
 
-function open(lang: Lang = "en", offer: Partial<Offer> = {}, installs = false) {
+function open(lang: Lang = "en", offer: Partial<Offer> = {}, installs = false, identity: UpdateIdentity | null = null) {
   setLanguage(lang);
   const onClose = vi.fn();
   const onUpdate = vi.fn();
-  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, installs, onClose, onUpdate } });
+  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, installs, identity, onClose, onUpdate } });
   flushSync();
   const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
   return { onClose, onUpdate, dialog, buttons: [...dialog.querySelectorAll("button")] };
@@ -116,4 +117,28 @@ test("where Kyra cannot install there is no Update and no line about the agents"
   const { dialog, buttons } = open("en", { canInstall: false }, true);
   expect(buttons.map((b) => b.textContent)).toEqual(["Later"]);
   expect(dialog.textContent).not.toContain("written to");
+});
+
+for (const [lang, asksAgain] of [
+  ["en", "macOS will ask for Kyra's permissions once more after this update, and not after the next ones."],
+  ["es", "macOS volverá a pedir los permisos de Kyra una vez después de esta actualización, y no después de las siguientes."],
+] as const) {
+  test(`it says macOS will ask again only for an identity it has not seen for Kyra (${lang})`, () => {
+    for (const identity of [null, "named", "own"] as const) {
+      expect(open(lang, {}, true, identity).dialog.textContent).not.toContain(asksAgain);
+      unmount(app!);
+      app = undefined;
+      document.body.innerHTML = "";
+    }
+    expect(open(lang, {}, true, "new").dialog.textContent).toContain(asksAgain);
+  });
+}
+
+test("without the steps to install, nothing is said about permissions", () => {
+  const line = "ask for Kyra's permissions";
+  expect(open("en", {}, false, "new").dialog.textContent).not.toContain(line);
+  unmount(app!);
+  app = undefined;
+  document.body.innerHTML = "";
+  expect(open("en", { canInstall: false }, true, "new").dialog.textContent).not.toContain(line);
 });

@@ -42,6 +42,7 @@ const {
   serviceVersion,
   sessionCreate,
   updateCheck,
+  updateIdentity,
   worktreeMemoryLoad,
   worktreeMemorySave,
 } = await import("./tauri");
@@ -313,5 +314,11 @@ describe("update wiring", () => {
       ["update_check", { force: true }],
       ["update_check", { force: false }],
     ]);
+  });
+
+  it("asks update_identity what will sign the next version", async () => {
+    invoke.mockReset().mockResolvedValue("new");
+    await expect(updateIdentity()).resolves.toBe("new");
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["update_identity"]);
   });
 });

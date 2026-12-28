@@ -46,13 +46,14 @@
     sessionRestore,
     sessionSeen,
     updateCheck,
+    updateIdentity,
     worktreeMemoryLoad,
     worktreeMemorySave,
     glassWindow,
     menuLanguage,
   } from "../../platform/tauri";
   import { createPreferences, DEFAULT_PREFERENCES } from "../../platform/preferences";
-  import type { Offer, Preferences } from "../../platform/protocol";
+  import type { Offer, Preferences, UpdateIdentity } from "../../platform/protocol";
   import { t } from "../../i18n/language.svelte";
   import CloseDialog from "../lanes/CloseDialog.svelte";
   import LaneList from "../lanes/LaneList.svelte";
@@ -346,6 +347,8 @@
   const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
   /** Installing is not built yet: only a dev build reaches the steps before it. */
   const INSTALLS = import.meta.env.DEV;
+  /** What will sign the new version, for what its dialog says; null while it is not known. */
+  let identity = $state.raw<UpdateIdentity | null>(null);
   let preparation = $state.raw<Preparation | null>(null);
   const prepareShown = $derived(preparation !== null && preparation.shown && preparation.step.at !== "waiting" && mayShowOffer(inTheWay));
   const offerShown = $derived(offerOpen && offer !== null && !prepareShown && mayShowOffer(inTheWay));
@@ -371,7 +374,15 @@
     check: updateCheck,
     announced: () => prefs.announcedVersion,
     save: changePreferences,
-    pend: (found) => (offer = found),
+    pend: (found) => {
+      offer = found;
+      if (INSTALLS && found.canInstall) {
+        updateIdentity().then(
+          (next) => (identity = next),
+          (cause) => console.error("update_identity failed", cause),
+        );
+      }
+    },
     open: (open) => (offerOpen = open),
     timers: realTimers,
   });
@@ -742,7 +753,7 @@
 
 {#if offer && offerShown}
   {@const found = offer}
-  <UpdateDialog offer={found} lang={language()} installs={INSTALLS} onClose={() => closeUpdate(found)} onUpdate={() => startPreparing(found)} />
+  <UpdateDialog offer={found} lang={language()} installs={INSTALLS} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startPreparing(found)} />
 {/if}
 
 {#if preparation && prepareShown}

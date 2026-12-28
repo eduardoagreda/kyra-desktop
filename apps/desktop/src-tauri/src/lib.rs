@@ -66,6 +66,7 @@ pub fn run() {
             service::service_version,
             service::service_restart,
             update_commands::update_check,
+            update_commands::update_identity,
             preferences::preferences_load,
             preferences::preferences_save,
             worktree_memory_commands::worktree_memory_load,
