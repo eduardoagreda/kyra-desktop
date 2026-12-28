@@ -4,7 +4,7 @@ use kyra_desktop_lib::update::{
     install, opened, recover, Install, Opened, Undone, UpdateError, Watcher,
 };
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::thread;
@@ -111,10 +111,43 @@ impl Drop for Mac {
     fn drop(&mut self) {
         self.quit_old();
         // A watcher holds the lock until it ends: none is left acting on a folder that is removed.
-        if let Ok(lock) = fs::File::open(self.update("lock")) {
-            let _ = lock.lock();
+        let ended = freed(&self.update("lock"), Duration::from_secs(30));
+        // A second panic while one unwinds would end the whole run, and hide the first.
+        if !thread::panicking() {
+            assert!(ended, "the watcher never ended");
         }
     }
+}
+
+/// Whether nothing holds the lock at `path` within `wait`; one that is not there is held by nothing.
+fn freed(path: &Path, wait: Duration) -> bool {
+    let Ok(lock) = fs::File::open(path) else {
+        return true;
+    };
+    let start = Instant::now();
+    while lock.try_lock().is_err() {
+        if start.elapsed() >= wait {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+fn inode(path: &Path) -> u64 {
+    fs::metadata(path).expect("there").ino()
+}
+
+#[test]
+fn a_watcher_that_does_not_end_is_not_waited_for_without_end() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("lock");
+    let held = fs::File::create(&path).expect("made");
+    held.lock().expect("held");
+
+    assert!(!freed(&path, Duration::from_millis(200)));
+    held.unlock().expect("let go");
+    assert!(freed(&path, Duration::from_millis(200)));
 }
 
 impl Mac {
@@ -167,6 +200,7 @@ impl Mac {
 fn an_install_keeps_the_state_swaps_the_app_and_leaves_a_watcher_waiting() {
     let mut mac = mac();
     fs::write(&mac.opens, "").expect("opens");
+    let was = inode(&mac.installed);
 
     mac.install().expect("installed");
 
@@ -186,6 +220,7 @@ fn an_install_keeps_the_state_swaps_the_app_and_leaves_a_watcher_waiting() {
             "installed": mac.installed,
             "restart_service": true,
             "new_app": mac.new_app,
+            "was": was,
         })
     );
     assert_eq!(
@@ -381,6 +416,7 @@ impl Mac {
             "to": "1.1.0",
             "installed": self.installed,
             "restart_service": true,
+            "was": inode(&self.previous()),
         });
         write(&self.update(pending), &text.to_string());
     }
@@ -454,21 +490,34 @@ fn an_update_that_never_was_put_in_place_is_said_and_cleared_once() {
     assert_eq!(mac.opened("1.0.0").undone, None);
 }
 
+/// An update cut before the watcher or Kyra named it: `pending.next.json`, with where the new app was unpacked
+/// and which app was installed.
+fn unnamed(mac: &Mac, was: u64) {
+    let text = serde_json::json!({
+        "from": "1.0.0",
+        "to": "1.1.0",
+        "installed": mac.installed,
+        "restart_service": true,
+        "new_app": mac.new_app,
+        "was": was,
+    });
+    write(&mac.update("pending.next.json"), &text.to_string());
+    write(&mac.update("state/config/preferences.json"), "before");
+    fs::create_dir_all(mac.update("state/home")).expect("the copy");
+    write(&mac.config.join("preferences.json"), "changed since");
+}
+
 #[test]
 fn a_swap_made_but_never_named_has_its_state_put_back_unless_the_new_app_never_moved() {
     for moved in [true, false] {
         let mac = mac();
-        mac.unwatched("pending.next.json");
-        let mut pending: serde_json::Value =
-            serde_json::from_str(&read(&mac.update("pending.next.json")).expect("pending"))
-                .expect("json");
-        pending["new_app"] = serde_json::json!(mac.new_app);
-        write(&mac.update("pending.next.json"), &pending.to_string());
+        // The earlier app is where the swap leaves it.
+        write(&mac.previous().join("version"), "old");
+        unnamed(&mac, inode(&mac.previous()));
         if moved {
             fs::remove_dir_all(&mac.new_app).expect("it was moved to the installed place");
+            write(&mac.installed.join("version"), "new");
         }
-        write(&mac.installed.join("version"), "old"); // put back by hand
-        write(&mac.config.join("preferences.json"), "changed since");
 
         let found = mac.opened("1.0.0");
 
@@ -480,6 +529,125 @@ fn a_swap_made_but_never_named_has_its_state_put_back_unless_the_new_app_never_m
         assert_eq!(found.undone, undone(reason));
         assert_eq!(preferences(&mac).as_deref(), Some(preferences_now));
     }
+}
+
+#[test]
+fn an_unpacked_app_that_is_gone_is_not_taken_alone_for_a_swap() {
+    // With no earlier app beside the installed one, and with one that an older update left.
+    for leftover in [false, true] {
+        let mac = mac();
+        if leftover {
+            write(&mac.previous().join("version"), "older");
+        }
+        unnamed(&mac, inode(&mac.installed));
+        fs::remove_dir_all(&mac.new_app).expect("cleared away");
+
+        let found = mac.opened("1.0.0");
+
+        assert_eq!(found.undone, undone("not-put-in-place"), "{leftover}");
+        assert_eq!(preferences(&mac).as_deref(), Some("changed since"));
+        // Nothing tells for sure: the copy stays.
+        let kept = kept_as(&mac, "state.unrestored-");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(!mac.update("state").exists());
+        assert!(!mac.update("pending.next.json").exists());
+    }
+}
+
+#[test]
+fn an_opening_tells_an_undone_update_and_asks_for_the_restart_at_the_next() {
+    let mac = mac();
+    mac.unwatched("pending.json");
+    write(
+        &mac.update("undone.json"),
+        "{\"version\":\"1.0.5\",\"reason\":\"did-not-open\"}\n",
+    );
+
+    let first = mac.opened("1.1.0");
+
+    assert!(first.undone.is_some());
+    assert!(!first.restart_service);
+    assert!(!mac.update("opened").exists());
+    assert!(mac.opened("1.1.0").restart_service);
+}
+
+/// A putting back that fails before it places anything: a folder is where a copy would be staged.
+fn refuse_putting_back(mac: &Mac) -> PathBuf {
+    let in_the_way = mac.config.join("preferences.json.update-tmp");
+    fs::create_dir_all(&in_the_way).expect("in the way");
+    in_the_way
+}
+
+#[test]
+fn a_putting_back_that_keeps_failing_keeps_one_copy_of_what_it_replaces() {
+    let mac = mac();
+    taken_out(&mac);
+    let in_the_way = refuse_putting_back(&mac);
+    assert_eq!(mac.opened("1.0.0").undone, undone("state-not-restored"));
+    let copy = || {
+        let replaced = kept_as(&mac, "replaced-");
+        assert_eq!(replaced.len(), 1, "{replaced:?}");
+        read(&replaced[0].join("config/preferences.json"))
+    };
+
+    for _ in 0..3 {
+        mac.opened("1.0.0");
+    }
+    assert_eq!(copy().as_deref(), Some("changed by 1.1.0"));
+    // What is already as it will be put back does not take the place of what was kept.
+    write(&mac.config.join("preferences.json"), "before");
+    mac.opened("1.0.0");
+    assert_eq!(copy().as_deref(), Some("changed by 1.1.0"));
+    // What was written since is what a later putting back replaces.
+    write(&mac.config.join("preferences.json"), "since");
+    mac.opened("1.0.0");
+    assert_eq!(copy().as_deref(), Some("since"));
+
+    fs::remove_dir(in_the_way).expect("out of the way");
+    assert_eq!(mac.opened("1.0.0").undone, undone("did-not-open"));
+    assert_eq!(preferences(&mac).as_deref(), Some("before"));
+    assert_eq!(copy().as_deref(), Some("since"));
+}
+
+#[test]
+fn a_state_that_cannot_be_copied_before_a_late_putting_back_is_left_as_it_is() {
+    let mac = mac();
+    taken_out(&mac);
+    let in_the_way = refuse_putting_back(&mac);
+    assert_eq!(mac.opened("1.0.0").undone, undone("state-not-restored"));
+    fs::remove_dir(in_the_way).expect("out of the way");
+    // A folder where the file goes: no user can copy it, root included.
+    fs::create_dir_all(mac.home.join("sessions.json.dir")).expect("made");
+    fs::remove_file(mac.home.join("sessions.json")).expect("removed");
+    fs::rename(
+        mac.home.join("sessions.json.dir"),
+        mac.home.join("sessions.json"),
+    )
+    .expect("in the way");
+
+    mac.opened("1.0.0");
+
+    let cause = read(&mac.update("restore-failed")).expect("why is kept");
+    assert!(cause.contains("cannot keep sessions.json"), "{cause}");
+    assert_eq!(preferences(&mac).as_deref(), Some("changed by 1.1.0"));
+    assert!(mac.update("pending.json").exists());
+}
+
+#[test]
+fn a_log_that_grew_large_is_put_aside_once() {
+    let mac = mac();
+    let large = "a line\n".repeat(200_000);
+    write(&mac.update("watch.log"), &large);
+
+    mac.install().expect("installed");
+
+    assert!(
+        fs::metadata(mac.update("watch.log"))
+            .expect("the log")
+            .len()
+            < 1024
+    );
+    assert_eq!(read(&mac.update("watch.log.old")), Some(large));
 }
 
 #[test]

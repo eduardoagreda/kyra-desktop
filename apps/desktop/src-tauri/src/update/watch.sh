@@ -66,11 +66,14 @@ forget() {
     "$update/service.pid" "$update/restore-failed" "$update/opened"
 }
 
-# Removes what is at $1. It is renamed first, to a name the next swap clears too, so that a removal that is cut
-# or fails half way leaves nothing under a name that is trusted.
+# Removes what is at $1. It is renamed first, so that a removal that is cut or fails half way leaves nothing
+# under a name that is trusted. The next swap clears that name: it reads in it the number of this process, then
+# what tells two of them apart.
+discards=0
 throw_away() {
   [ -e "$1" ] || return 0
-  aside="$(dirname "$installed")/.kyra-discard-$$-$(date +%s)"
+  discards=$((discards + 1))
+  aside="$(dirname "$installed")/.kyra-discard-$$-$(date +%s)$discards"
   mv "$1" "$aside" && rm -rf "$aside"
 }
 
@@ -202,7 +205,8 @@ elif [ ! -d "$installed" ]; then
   else
     echo "there is no app to put back: nothing is at $installed and $previous could not be moved there"
   fi
-elif [ -n "$new" ] && [ -e "$new" ]; then
+elif [ -n "$new" ] && { [ -e "$new" ] || { [ -f "$update/pending.next.json" ] && [ ! -d "$previous" ]; }; }; then
+  # A new app that is gone is no proof of a swap: one leaves the earlier app beside the installed one.
   never_put_in_place
 else
   [ ! -f "$update/pending.next.json" ] || mv -f "$update/pending.next.json" "$update/pending.json"

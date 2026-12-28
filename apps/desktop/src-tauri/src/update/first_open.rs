@@ -13,6 +13,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -34,8 +35,13 @@ const UNDOING: &str = "undoing";
 const RESTORED: &str = "restored";
 /// There while a state that could not be put back waits for another try; it says why.
 const RESTORE_FAILED: &str = "restore-failed";
+/// The name of the folder where late puttings back of this update keep what they replace.
+const REPLACED: &str = "replaced.name";
 /// What the watcher says, and what goes wrong with no one to tell, one run after another.
 const LOG: &str = "watch.log";
+/// What the log was when it passed [`LOG_LIMIT`]: one earlier one is kept.
+const OLD_LOG: &str = "watch.log.old";
+const LOG_LIMIT: u64 = 1024 * 1024;
 /// What an update may have left beside its report.
 const MARKS: &[&str] = &[
     PENDING,
@@ -44,6 +50,7 @@ const MARKS: &[&str] = &[
     UNDOING,
     RESTORED,
     RESTORE_FAILED,
+    REPLACED,
     "service.pid",
 ];
 
@@ -58,6 +65,10 @@ pub struct Pending {
     /// Where the new app was unpacked. It is gone from there once it was swapped in.
     #[serde(default)]
     pub new_app: Option<PathBuf>,
+    /// The inode of the app that was installed. The swap moves that app to `<installed>.previous`, so only a
+    /// swap leaves it there: an earlier one left by an older update is another.
+    #[serde(default)]
+    pub was: Option<u64>,
 }
 
 /// What watches the first opening of a new version.
@@ -258,6 +269,11 @@ fn keep_unrestored(folder: &Path) -> Result<(), UpdateError> {
     if !folder.join(RESTORE_FAILED).exists() {
         return Ok(());
     }
+    set_copy_aside(folder)
+}
+
+/// Moves the copy of the state where nothing replaces or removes it.
+fn set_copy_aside(folder: &Path) -> Result<(), UpdateError> {
     match fs::rename(folder.join(STATE), unused(folder, "state.unrestored-")) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(UpdateError::State(format!(
             "cannot keep the copy that was not put back: {error}"
@@ -266,34 +282,60 @@ fn keep_unrestored(folder: &Path) -> Result<(), UpdateError> {
     }
 }
 
-/// Copies the state files as they are now into a folder of their own, before a late putting back replaces what
-/// was written since. Nothing is copied when the kept copy is not whole: then nothing would be replaced.
+/// Copies what a late putting back is about to replace: each state file that was written since. There is one
+/// folder for the update, however often it is tried, and a file that is already as it will be put back does not
+/// take the place of one kept there. Nothing is copied when the kept copy is not whole: then nothing would be
+/// replaced.
 fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), UpdateError> {
     let kept = folder.join(STATE);
     if !kept.join("config").is_dir() || !kept.join("home").is_dir() {
         return Ok(());
     }
-    let into = unused(folder, "replaced-");
+    let into = replaced_in(folder)?;
     for (dir, name) in STATE_FILES {
-        let (from, to) = match dir {
-            Dir::Config => (config, into.join("config")),
-            Dir::Home => (home, into.join("home")),
+        let (live, side) = match dir {
+            Dir::Config => (config, "config"),
+            Dir::Home => (home, "home"),
         };
-        let copied = fs::create_dir_all(&to)
-            .and_then(|()| fs::copy(from.join(name), to.join(name)).map(drop));
-        match copied {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(UpdateError::State(format!(
-                    "cannot keep {name} as it is now: {error}"
-                )))
-            }
-            _ => {}
+        let failed =
+            |error| UpdateError::State(format!("cannot keep {name} as it is now: {error}"));
+        let now = match fs::read(live.join(name)) {
+            Ok(now) => now,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(error)),
+        };
+        if fs::read(kept.join(side).join(name)).is_ok_and(|then| then == now) {
+            continue;
         }
+        let to = into.join(side);
+        fs::create_dir_all(&to)
+            .and_then(|()| fs::copy(live.join(name), to.join(name)))
+            .map_err(failed)?;
     }
     Ok(())
 }
 
+/// The folder of [`keep_replaced`] for this update: the one of an earlier try, or a new name noted for the next.
+fn replaced_in(folder: &Path) -> Result<PathBuf, UpdateError> {
+    let note = folder.join(REPLACED);
+    if let Ok(name) = fs::read_to_string(&note) {
+        return Ok(folder.join(name));
+    }
+    let into = unused(folder, "replaced-");
+    let name = into.file_name().unwrap_or_default().as_encoded_bytes();
+    fs::write(&note, name).map_err(|error| {
+        UpdateError::State(format!(
+            "cannot note where what is replaced is kept: {error}"
+        ))
+    })?;
+    Ok(into)
+}
+
+/// The log, to be added to; one that grew large is put aside first, in place of the one put aside before.
 fn open_log(folder: &Path) -> io::Result<File> {
+    if fs::metadata(folder.join(LOG)).is_ok_and(|log| log.len() > LOG_LIMIT) {
+        let _ = fs::rename(folder.join(LOG), folder.join(OLD_LOG));
+    }
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -318,6 +360,7 @@ fn prepare(update: &Install<'_>, folder: &Path) -> Result<(), UpdateError> {
         installed: update.installed.into(),
         restart_service: update.restart_service,
         new_app: Some(update.new_app.into()),
+        was: inode(update.installed),
     };
     write_script(folder)
         .and_then(|()| fs::write(folder.join(NEXT), serde_json::to_vec(&pending)?))
@@ -487,15 +530,21 @@ fn end_unwatched(
         return Ok(());
     }
     // `pending.json` is the name it has once the app was swapped. A cut can leave the other name on a swap
-    // that was made: then the new app is no longer where it was unpacked.
-    let swapped = undoing
-        || folder.join(PENDING).exists()
-        || pending
-            .new_app
-            .as_ref()
-            .is_some_and(|new_app| matches!(new_app.try_exists(), Ok(false)));
+    // that was made: then the new app is no longer where it was unpacked, and the earlier one was moved aside.
+    // The first alone proves nothing: what was unpacked may be gone for another reason.
+    let unpacked_is_gone = pending
+        .new_app
+        .as_ref()
+        .is_some_and(|new_app| matches!(new_app.try_exists(), Ok(false)));
+    let swapped =
+        undoing || folder.join(PENDING).exists() || (unpacked_is_gone && moved_aside(&pending));
     if !swapped {
-        let _ = fs::remove_dir_all(folder.join(STATE));
+        if unpacked_is_gone {
+            // Nothing tells for sure: the state is left as it is, and the copy is not removed either.
+            set_copy_aside(folder)?;
+        } else {
+            let _ = fs::remove_dir_all(folder.join(STATE));
+        }
         say(folder, pending.to, "not-put-in-place")?;
         return clear(folder, MARKS);
     }
@@ -523,6 +572,17 @@ fn end_unwatched(
     let _ = fs::remove_dir_all(folder.join(STATE));
     say(folder, pending.to, "did-not-open")?;
     clear(folder, MARKS)
+}
+
+fn inode(path: &Path) -> Option<u64> {
+    fs::symlink_metadata(path).ok().map(|meta| meta.ino())
+}
+
+/// Whether the app that was installed is where a swap leaves it.
+fn moved_aside(pending: &Pending) -> bool {
+    let mut previous = pending.installed.clone().into_os_string();
+    previous.push(".previous");
+    pending.was.is_some() && inode(Path::new(&previous)) == pending.was
 }
 
 /// Leaves the report that [`opened`] tells.

@@ -30,7 +30,8 @@ until_true() {
     sleep 0.05
   done
 }
-running_as() { case $(LC_ALL=en_US.UTF-8 ps -p "$1" -o command=) in "$2"*) ;; *) return 1 ;; esac; }
+# `-ww`: the command line whole, however narrow the terminal is.
+running_as() { case $(LC_ALL=en_US.UTF-8 ps -ww -p "$1" -o command=) in "$2"*) ;; *) return 1 ;; esac; }
 says() { grep -q "$2" "$1" 2>/dev/null; }
 
 # A process whose command line is "$1 $2".
@@ -38,7 +39,8 @@ program() {
   bash -c 'exec -a "$0" sleep 30' "$1${2:+ $2}" </dev/null >/dev/null 2>&1 &
   echo $! >> "$pids"
   spawned=$!
-  until_true running_as "$spawned" "$1"
+  # A program that never shows would let the cases about it pass for the wrong reason.
+  until_true running_as "$spawned" "$1" || check "the program $1 runs" false
 }
 
 # The fake `open`: notes which version it opened, starts its app and, when told to, acts as it would.
@@ -69,6 +71,9 @@ mkdir "$scratch/bin"
 cat > "$scratch/bin/rm" <<'SH'
 #!/bin/sh
 for path; do
+  if [ -n "${KEEP_DISCARDS:-}" ]; then
+    case $path in */.kyra-discard-*) exit 1 ;; esac
+  fi
   if [ -n "${CUT_OLD:-}" ] && [ "$(cat "$path/version" 2>/dev/null)" = old ]; then CUT=$path; fi
   [ "$path" != "${CUT:-}" ] || { find "$path" -type f -exec /bin/rm -f {} +; kill -9 "$PPID"; exit 1; }
 done
@@ -95,6 +100,14 @@ if [ -n "${NO_C_UTF8:-}" ] && [ "${LC_ALL:-}" = C.UTF-8 ]; then export LC_ALL=C;
 exec /bin/ps "$@"
 SH
 chmod +x "$scratch/bin/ps"
+
+# A `date` that answers $SECOND_IS, for what happens within one second.
+cat > "$scratch/bin/date" <<'SH'
+#!/bin/sh
+[ -z "${SECOND_IS:-}" ] || { echo "$SECOND_IS"; exit 0; }
+exec /bin/date "$@"
+SH
+chmod +x "$scratch/bin/date"
 
 # A swap done: the new app installed, the earlier one beside it, the state copied before it.
 fresh() {
@@ -126,6 +139,19 @@ watch() { # old_pid
 }
 
 gone() { [ ! -e "$1" ]; }
+# How many entries beside the installed app are being removed.
+discards() { find "$dir/apps" -maxdepth 1 -name '.kyra-discard-*' | wc -l | tr -d ' '; }
+# Each of them has a name the next swap clears: a number of a process that is gone, then the time.
+left_for_the_next_swap() {
+  for left in "$dir/apps/.kyra-discard-"*; do
+    name=${left##*/.kyra-discard-}
+    number=${name%%-*}
+    case $name in "$number"-?*) ;; *) return 1 ;; esac
+    case $number in "" | *[!0-9]*) return 1 ;; esac
+    kill -0 "$number" 2>/dev/null && return 1
+  done
+  return 0
+}
 undone_because() {
   is "$update/undone.json" "{\"version\":\"9.9.9\",\"reason\":\"$1\"}"
 }
@@ -329,6 +355,8 @@ fresh the_earlier_app_is_never_left_half_removed_under_its_name
 CUT_OLD=1 watch 0
 unset CUT_OLD CUT
 check "nothing is under the name a going back trusts" gone "$installed.previous"
+check "what is left of it is one entry" [ "$(discards)" = 1 ]
+check "which the next swap clears" left_for_the_next_swap
 watch 0
 check "the new app stays" is "$installed/version" new
 check "nothing is left" nothing_left
@@ -345,6 +373,28 @@ for refused in installed previous; do
   check "the copy is kept" is "$update/state/config/preferences.json" before
   check "the cause is told" says "$dir/watch.log" "cannot undo the update"
 done
+
+fresh two_removals_that_fail_within_a_second_stay_apart
+mkdir -p "$installed.undone/Contents"
+echo stale > "$installed.undone/version"
+KEEP_DISCARDS=1 SECOND_IS=1000 watch 0
+unset KEEP_DISCARDS SECOND_IS
+check "the earlier app is back" is "$installed/version" old
+check "each is left by itself" [ "$(discards)" = 2 ]
+check "and the next swap clears both" left_for_the_next_swap
+
+fresh an_install_cut_before_the_swap_whose_unpacked_app_is_gone_leaves_the_state
+rm -rf "$installed.previous"
+echo old > "$installed/version"
+rm "$update/pending.json"
+echo '{}' > "$update/pending.next.json"
+echo later > "$config/preferences.json"
+watch 0
+check "the installed app stays" is "$installed/version" old
+check "it was opened" is "$dir/opened.log" old
+check "the state is not touched" is "$config/preferences.json" later
+check "the reason is written" undone_because not-put-in-place
+check "nothing is left" nothing_left
 
 fresh with_neither_app_there_it_says_so
 rm -rf "$installed" "$installed.previous"
@@ -391,7 +441,7 @@ fresh an_app_that_ignores_the_first_signal_is_killed
 bash -c 'trap "" TERM; exec -a "$0" sleep 30' "$installed/Contents/MacOS/kyra-desktop" </dev/null >/dev/null 2>&1 &
 stubborn=$!
 echo "$stubborn" >> "$pids"
-until_true running_as "$stubborn" "$installed"
+check "it runs" until_true running_as "$stubborn" "$installed"
 watch 0
 check "it is ended" not alive "$stubborn"
 check "the earlier app is back" is "$installed/version" old
