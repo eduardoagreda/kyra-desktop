@@ -582,6 +582,55 @@ fn refuse_putting_back(mac: &Mac) -> PathBuf {
     in_the_way
 }
 
+/// A putting back that failed once, with the first copy of the preferences kept, and where its later copies go.
+fn kept_once(mac: &Mac) -> (PathBuf, impl Fn(u32) -> PathBuf) {
+    taken_out(mac);
+    let in_the_way = refuse_putting_back(mac);
+    assert_eq!(mac.opened("1.0.0").undone, undone("state-not-restored"));
+    // The next start tries again, and keeps what it is about to replace.
+    mac.opened("1.0.0");
+    let replaced = kept_as(mac, "replaced-").remove(0);
+    let nth = move |n: u32| replaced.join(format!("config/preferences.json.{n}"));
+    (in_the_way, nth)
+}
+
+#[test]
+fn a_copy_that_was_cut_and_cannot_be_written_does_not_end_the_later_tries() {
+    let mac = mac();
+    let (_in_the_way, nth) = kept_once(&mac);
+    let part = nth(2).with_file_name("preferences.json.part");
+    write(&part, "cut");
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o400)).expect("read only");
+    write(&mac.config.join("preferences.json"), "since");
+    fs::set_permissions(
+        mac.config.join("preferences.json"),
+        fs::Permissions::from_mode(0o400),
+    )
+    .expect("read only");
+
+    mac.opened("1.0.0");
+
+    assert_eq!(read(&nth(2)).as_deref(), Some("since"));
+    assert_eq!(fs::metadata(nth(2)).expect("kept").mode() & 0o777, 0o400);
+    assert!(!part.exists());
+}
+
+#[test]
+fn with_no_place_left_for_a_copy_nothing_is_replaced() {
+    let mac = mac();
+    let (in_the_way, nth) = kept_once(&mac);
+    for n in 2..=100 {
+        fs::create_dir(nth(n)).expect("in the way");
+    }
+    write(&mac.config.join("preferences.json"), "since");
+    fs::remove_dir(in_the_way).expect("out of the way");
+
+    mac.opened("1.0.0");
+
+    assert_eq!(preferences(&mac).as_deref(), Some("since"));
+    assert!(!nth(101).exists());
+}
+
 #[test]
 fn a_putting_back_that_keeps_failing_keeps_one_copy_of_what_it_replaces() {
     let mac = mac();

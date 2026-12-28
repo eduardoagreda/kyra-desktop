@@ -13,7 +13,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -329,16 +329,32 @@ fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), Update
             continue;
         }
         // Under another name until it is whole: a copy that was cut would be taken for the one kept.
-        // The bytes that were compared are the ones written, with the mode of the file they were read from.
         let part = to.join(format!("{name}.part"));
         fs::create_dir_all(&to)
-            .and_then(|()| fs::metadata(live.join(name)))
-            .and_then(|file| fs::write(&part, &now).map(|()| file.permissions()))
-            .and_then(|mode| fs::set_permissions(&part, mode))
+            .and_then(|()| write_as(&live.join(name), &part, &now))
             .and_then(|()| fs::rename(&part, &copy))
             .map_err(failed)?;
     }
     Ok(())
+}
+
+/// Writes `bytes` to a new file at `part`, never more open than the file at `from` they were read from: it
+/// is made with that mode. What a try that was cut left there is removed first, as one that cannot be
+/// written would end every later try.
+fn write_as(from: &Path, part: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mode = fs::metadata(from)?.permissions();
+    match fs::remove_file(part) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode.mode())
+        .open(part)?;
+    file.write_all(bytes)?;
+    // The mask of the process may have made it narrower than the file it is a copy of.
+    file.set_permissions(mode)
 }
 
 /// How many places a copy of one file is looked for a free one in, when what is there cannot be read.

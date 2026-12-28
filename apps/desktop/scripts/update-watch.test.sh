@@ -10,7 +10,7 @@ failures=0
 pids="$scratch/pids"
 : > "$pids"
 # A case that is cut may leave a folder that cannot be changed: its flag is cleared before all is removed.
-trap 'while read -r p; do kill "$p" 2>/dev/null; done < "$pids"; chflags -R nouchg "$scratch" 2>/dev/null; rm -rf "$scratch"' EXIT
+trap 'while read -r p; do kill "$p" 2>/dev/null; done < "$pids"; chflags -R nouchg "$scratch" 2>/dev/null || :; rm -rf "$scratch"' EXIT
 
 check() { # name, condition...
   name="$1"; shift
@@ -403,6 +403,7 @@ check "the state is not touched" is "$config/preferences.json" later
 check "the reason is written" undone_because not-put-in-place
 check "nothing is left" nothing_left
 check "the copy is kept aside" [ "$(unrestored)" = 1 ]
+check "why it is kept is said" says "$dir/watch.log" "nothing tells whether the new version was put in place"
 check "where it is kept is said" says "$dir/watch.log" "the copy of the state is kept in .*state.unrestored-"
 
 fresh a_copy_that_cannot_be_kept_aside_is_said_and_the_update_still_ends
@@ -418,6 +419,7 @@ check "the reason is written" undone_because not-put-in-place
 check "the update is over" gone "$update/pending.next.json"
 check "the copy stays where it was" is "$update/state/config/preferences.json" before
 check "it is said" says "$dir/watch.log" "could not be kept aside"
+check "and why it was to be kept" says "$dir/watch.log" "nothing tells whether the new version was put in place"
 
 fresh an_app_an_older_update_left_is_no_proof_of_a_swap
 echo old > "$installed/version"
