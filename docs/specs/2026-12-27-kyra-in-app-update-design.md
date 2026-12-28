@@ -18,7 +18,8 @@ agents work, an update must not cost the person what those agents learned.
   deciding.
 - One click downloads, checks, signs and installs it. No toolchain, no terminal command.
 - Nothing is tied to an Apple Developer account: the published build carries no identity, and each
-  Mac signs it with its own, so macOS keeps treating it as the same app.
+  Mac signs it with its own, so macOS keeps treating it as the same app. A Mac with no identity
+  of an Apple account gets a self-signed one, made on that Mac at no cost.
 - Before installing, every agent Kyra recognizes in a lane is asked to save what it learned.
 - Terminals survive an update unless the version says it must restart the session service, and
   then the person is told before anything starts.
@@ -59,10 +60,11 @@ agents work, an update must not cost the person what those agents learned.
   package was 7.2 MB. `codesign` ships with macOS. Measured on 2026-12-28: that copy of 0.2.9,
   opened from a scratch folder with data and a session service of its own beside an installed
   0.2.8 signed with the same identity, starts, runs a terminal and an agent in it, and macOS asks
-  for no permission. That is the way an update is installed on a Mac: with the identity of an Apple
-  account of the person's own, the one that signed the installed app. A self-signed identity is
-  not used; measured under an identifier of its own, it is asked for the Documents folder once,
-  and not again in that run nor after another version signed with it took its place.
+  for no permission. That is the way an update is installed on a Mac that has one: with the identity of
+  an Apple account of the person's own, the one that signed the installed app. A self-signed
+  identity, measured under a bundle identifier of its own, is asked for the Documents folder once,
+  and not again in that run nor after another version signed with it took its place: it is what a
+  Mac with no identity of an Apple account signs with.
 - Kyra knows, for each lane, the program in front and, for `claude` and `codex`, what it says it is
   doing: idle, working, done, error, or blocked on a permission, a question or a sign-in.
 - Kyra can write input to a lane's terminal. It can also stop an agent, which ends its process:
@@ -186,9 +188,10 @@ worktrees and what was marked as reviewed. If the install fails the copy is put 
   says so. It never signs with another identity on its own: that would make macOS ask for every
   permission again.
 - An installed app signed for this computer only (ad hoc, as the README's build command does) has
-  no certificate: the new one is signed the same way. macOS then takes it for another app and asks
-  for its permissions again, as it does today after each build; the dialog says so before the
-  person chooses. Kyra never makes a self-signed identity.
+  no certificate, and signed the same way macOS would take each version for another app. For it
+  Kyra makes a self-signed identity on that Mac and signs the new version with it. macOS asks for
+  its permissions once more, for that first version, and not for the ones after; the dialog says
+  so before the person chooses.
 - When it ends well, Kyra opens again by itself in the new version.
 - The earlier version and the copy of Kyra's state are kept until the new version has opened well
   once. When it does not open, the earlier version and its state are put back by themselves, Kyra
@@ -235,4 +238,5 @@ Kyra, its state and its terminals as they were. Nothing is retried without the p
 - What watches the first opening of the new version and puts the earlier one back, and what
   counts as having opened well.
 - Where the copy of Kyra's state is kept and when it is deleted.
+- Where the self-signed identity is kept, what protects its key, and what happens when it is lost.
 - The exact daily timing of the check.
