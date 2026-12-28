@@ -325,12 +325,14 @@ fn after_a_failed_restart(cleanup: &mut Cleanup) -> (DaemonClient, Arc<AtomicUsi
 
     let error = client.restart().expect_err("the new one does not start");
 
+    assert!(error.downcast_ref::<DaemonUnreachable>().is_some());
     assert!(
         error
             .to_string()
-            .contains("was stopped and could not be started again"),
+            .starts_with("the session service was stopped and could not be started again: "),
         "{error:#}"
     );
+    assert!(error.to_string().contains("never answered"), "the cause");
     assert!(!alive(old));
     assert_eq!(client.serving_pid(), None);
     assert_eq!(client.spawned_pid(), None);
@@ -350,6 +352,33 @@ fn a_restart_whose_new_service_fails_to_start_can_be_pressed_again() {
     assert!(alive(new));
     assert_eq!(starts(&log), 2);
     assert_eq!(reported.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_restart_of_a_service_that_had_died_does_not_say_it_was_stopped() {
+    let mut cleanup = Cleanup::new();
+    let old = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin())
+        .expect("spawn")
+        .spawned_pid()
+        .expect("started by us");
+    cleanup.pids.push(old);
+    let (bin, _) = failing_once_bin(cleanup.home.parent().expect("parent"));
+    let client = DaemonClient::connect_or_spawn(&cleanup.home, &bin).expect("connect");
+    // SAFETY: SIGKILL to a service this test started.
+    unsafe { libc::kill(old as i32, libc::SIGKILL) };
+    wait_for("the service to die", || !alive(old));
+    cleanup.pids.retain(|&pid| pid != old);
+
+    let error = client.restart().expect_err("the new one does not start");
+
+    assert!(error.downcast_ref::<DaemonUnreachable>().is_some());
+    let said = error.to_string();
+    assert!(
+        said.starts_with("the session service could not be started: "),
+        "{error:#}"
+    );
+    assert!(said.contains("never answered"), "the cause: {said}");
+    assert!(!said.contains("was stopped"), "{said}");
 }
 
 #[test]

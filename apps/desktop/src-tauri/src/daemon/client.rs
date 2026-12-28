@@ -175,7 +175,7 @@ impl DaemonClient {
         }
         let serving = match probe(&self.socket) {
             // A service that died, or one an earlier restart could not replace.
-            Err(error) if error.is::<NotConnected>() => return self.start_successor(),
+            Err(error) if error.is::<NotConnected>() => return self.start_successor(false),
             answer => {
                 answer.context("the session service did not answer, so nothing was stopped")?
             }
@@ -191,12 +191,12 @@ impl DaemonClient {
             bail!("another session service answers now, so nothing was stopped");
         }
         terminate(pid)?;
-        self.start_successor()
+        self.start_successor(true)
     }
 
     /// Starts a service where the one before is gone, its terminals with it, and reports that either
-    /// way. The caller holds `respawn`.
-    fn start_successor(&self) -> Result<()> {
+    /// way. `stopped` is whether this call ended the one before. The caller holds `respawn`.
+    fn start_successor(&self, stopped: bool) -> Result<()> {
         match start_daemon(&self.home, &self.bin, &self.socket) {
             Ok(started) => {
                 self.replaced(started.serving, started.ours().then_some(started.pid));
@@ -205,7 +205,12 @@ impl DaemonClient {
             Err(cause) => {
                 // No pid is left to compare with or to signal.
                 self.replaced(None, None);
-                Err(cause.context("the session service was stopped and could not be started again"))
+                let what = if stopped {
+                    "the session service was stopped and could not be started again"
+                } else {
+                    "the session service could not be started"
+                };
+                Err(anyhow::Error::from(DaemonUnreachable).context(format!("{what}: {cause:#}")))
             }
         }
     }
