@@ -38,6 +38,8 @@ const {
   reviewRepos,
   reviewUnwatch,
   reviewWatch,
+  serviceRestart,
+  serviceVersion,
   sessionCreate,
   worktreeMemoryLoad,
   worktreeMemorySave,
@@ -285,5 +287,15 @@ describe("review commands", () => {
     expect(await first).toBe("review_watch: no");
     await last;
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(["review_watch", "review_unwatch"]);
+  });
+});
+
+describe("the session service", () => {
+  beforeEach(() => invoke.mockClear());
+
+  it("asks for its version and its restart by the command names", async () => {
+    await serviceVersion();
+    await serviceRestart();
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["service_version", "service_restart"]);
   });
 });

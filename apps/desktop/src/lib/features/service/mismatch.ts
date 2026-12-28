@@ -9,6 +9,9 @@ export function serviceNotice(v: { running: number; expected: number }): "none" 
   return v.running === v.expected ? "none" : "differs";
 }
 
+/** The waits before reading the version again when it could not be read. */
+const RETRY_MS = [1000, 5000, 30_000];
+
 export type ServiceMismatchDeps = {
   version: () => Promise<{ running: number; expected: number }>;
   restart: () => Promise<void>;
@@ -18,10 +21,15 @@ export type ServiceMismatchDeps = {
   busy: (id: number, on: boolean) => void;
   /** Whether the question before a restart is on screen. */
   asking: (open: boolean) => void;
+  /** Whether another dialog is on screen: the question does not open over it. */
+  blocked: () => boolean;
 };
 
 export function createServiceMismatch(deps: ServiceMismatchDeps) {
+  let started = false;
+  /** A version was read: there is nothing left to find out at start. */
   let checked = false;
+  let reading = false;
   let asked = false;
   let restarting = false;
   let notice: number | null = null;
@@ -44,9 +52,36 @@ export function createServiceMismatch(deps: ServiceMismatchDeps) {
     }
   }
 
-  /** The service was replaced: the notice and its question go if the new one is this build's. */
+  /** Reads the version until one read is not overtaken by a restart, and says it if it differs. */
+  async function firstRead() {
+    if (checked || reading) return;
+    reading = true;
+    let asOf: number;
+    let found: Awaited<ReturnType<typeof read>>;
+    do {
+      asOf = generation;
+      found = await read();
+    } while (asOf !== generation);
+    reading = false;
+    if (found === null) return;
+    checked = true;
+    if (found !== "differs") return;
+    notice = deps.toast(t("service.differs"), {
+      sticky: true,
+      action: {
+        label: t("service.restart"),
+        run: () => {
+          if (!restarting && !deps.blocked()) ask(true);
+        },
+      },
+    });
+  }
+
+  /** The service was replaced: the notice and its question go if the new one is this build's.
+   * If no version was read yet, this is another try. */
   async function recheck() {
     const asOf = ++generation;
+    if (started && !checked) return firstRead();
     if (notice === null) return;
     if ((await read()) !== "none" || asOf !== generation || notice === null) return;
     ask(false);
@@ -58,24 +93,14 @@ export function createServiceMismatch(deps: ServiceMismatchDeps) {
     recheck,
 
     async check() {
-      if (checked) return;
-      checked = true;
-      let asOf: number;
-      let found: Awaited<ReturnType<typeof read>>;
-      do {
-        asOf = generation;
-        found = await read();
-      } while (asOf !== generation);
-      if (found !== "differs") return;
-      notice = deps.toast(t("service.differs"), {
-        sticky: true,
-        action: {
-          label: t("service.restart"),
-          run: () => {
-            if (!restarting) ask(true);
-          },
-        },
-      });
+      if (started) return;
+      started = true;
+      await firstRead();
+      for (const ms of RETRY_MS) {
+        if (checked) return;
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        await firstRead();
+      }
     },
 
     cancel: () => ask(false),

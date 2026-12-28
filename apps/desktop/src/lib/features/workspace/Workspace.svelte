@@ -107,6 +107,7 @@
     dismiss: toasts.dismiss,
     busy: toasts.busy,
     asking: (open) => (restartDialog = open),
+    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null,
   });
   function answerRestart(yes: boolean) {
     if (yes) void serviceMismatch.confirm();

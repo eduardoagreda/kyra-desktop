@@ -3,7 +3,25 @@ import { setLanguage } from "../../i18n/language.svelte";
 import type { ToastOptions } from "../toasts/toasts";
 import { createServiceMismatch, serviceNotice } from "./mismatch";
 
-afterEach(() => setLanguage("en"));
+afterEach(() => {
+  setLanguage("en");
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** A version read that fails until `service.up`. */
+function flaky() {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const service = { up: false };
+  const made = setup({
+    version: async () => {
+      if (!service.up) throw new Error("not yet");
+      return { running: 0, expected: 1 };
+    },
+  });
+  return { ...made, read: service };
+}
 
 describe("serviceNotice", () => {
   it("says nothing for the same version and differs for any other", () => {
@@ -19,6 +37,7 @@ function setup(overrides: { running?: number; version?: () => Promise<{ running:
   const dismissed: number[] = [];
   const asking: boolean[] = [];
   const busy: [number, boolean][] = [];
+  const dialog = { open: false };
   const service = { running: overrides.running ?? 0 };
   const version = vi.fn(overrides.version ?? (async () => ({ running: service.running, expected: 1 })));
   // A restart that works leaves this build's service running.
@@ -30,9 +49,10 @@ function setup(overrides: { running?: number; version?: () => Promise<{ running:
     dismiss: (id) => dismissed.push(id),
     asking: (open) => asking.push(open),
     busy: (id, on) => busy.push([id, on]),
+    blocked: () => dialog.open,
   });
   const press = () => pushed[0].options!.action!.run();
-  return { mismatch, pushed, dismissed, asking, busy, service, version, restart, press };
+  return { mismatch, pushed, dismissed, asking, busy, dialog, service, version, restart, press };
 }
 
 describe("the session service mismatch notice", () => {
@@ -64,8 +84,11 @@ describe("the session service mismatch notice", () => {
 
   it("is not pushed when the version cannot be read", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.useFakeTimers();
     const { mismatch, pushed } = setup({ version: () => Promise.reject(new Error("no service")) });
-    await expect(mismatch.check()).resolves.toBeUndefined();
+    const checking = mismatch.check();
+    await vi.runAllTimersAsync();
+    await expect(checking).resolves.toBeUndefined();
     expect(pushed).toHaveLength(0);
     error.mockRestore();
   });
@@ -183,5 +206,60 @@ describe("the session service mismatch notice", () => {
     answers[1]({ running: 1, expected: 1 });
     await checking;
     expect(pushed).toHaveLength(0);
+  });
+
+  it("reads again after 1 s, 5 s and 30 s when it fails, and says it once", async () => {
+    const { mismatch, pushed, version, read } = flaky();
+    const checking = mismatch.check();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(version).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(version).toHaveBeenCalledTimes(2);
+    read.up = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    await checking;
+    expect(version).toHaveBeenCalledTimes(3);
+    expect(pushed).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await mismatch.check();
+    expect(version).toHaveBeenCalledTimes(3);
+    expect(pushed).toHaveLength(1);
+  });
+
+  it("gives up after the third retry, silently, and reads again when the service restarts", async () => {
+    const { mismatch, pushed, version, read } = flaky();
+    const checking = mismatch.check();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await checking;
+    expect(version).toHaveBeenCalledTimes(4);
+    expect(pushed).toHaveLength(0);
+    read.up = true;
+    await mismatch.recheck();
+    await mismatch.recheck();
+    expect(pushed).toHaveLength(1);
+  });
+
+  it("a restart during the wait between retries reads at once, and the retry adds nothing", async () => {
+    const { mismatch, pushed, version, read } = flaky();
+    const checking = mismatch.check();
+    await vi.advanceTimersByTimeAsync(0);
+    read.up = true;
+    await mismatch.recheck();
+    expect(pushed).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await checking;
+    expect(version).toHaveBeenCalledTimes(2);
+    expect(pushed).toHaveLength(1);
+  });
+
+  it("does not open the question over another dialog; the action works once it is closed", async () => {
+    const { mismatch, asking, dialog, press } = setup();
+    await mismatch.check();
+    dialog.open = true;
+    press();
+    expect(asking).toEqual([]);
+    dialog.open = false;
+    press();
+    expect(asking).toEqual([true]);
   });
 });

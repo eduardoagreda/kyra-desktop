@@ -46,3 +46,12 @@ test("Esc answers no", () => {
   expect(onCancel).toHaveBeenCalledTimes(1);
   expect(onConfirm).not.toHaveBeenCalled();
 });
+
+test("Enter answers yes, once", () => {
+  const { onConfirm, onCancel } = open();
+  const dialog = document.querySelector('[role="alertdialog"]')!;
+  expect(document.activeElement).toBe(dialog);
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+  expect(onCancel).not.toHaveBeenCalled();
+});
