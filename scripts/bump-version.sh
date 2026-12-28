@@ -3,6 +3,7 @@
 #   scripts/bump-version.sh <x.y.z>
 # Every new version needs its own section in CHANGELOG.md first ("## x.y.z"); Kyra shows them when the middle or the
 # first number changes.
+# Which number changes is in docs/versioning.md: a new feature is a middle number, a patch only fixes.
 # Run it from anywhere; it changes files only, never git.
 set -euo pipefail
 

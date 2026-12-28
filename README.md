@@ -130,7 +130,7 @@ Tauri 2 and Rust, with Svelte 5, TypeScript and xterm.js for the interface.
 | `crates/kyra-gitdir` | Finds the repository, branch and worktrees of a folder |
 | `docs/` | The design and the memory measurements |
 
-`docs/` is written in English.
+`docs/` is written in English. How versions are numbered is in [docs/versioning.md](docs/versioning.md).
 
 ## The name
 
