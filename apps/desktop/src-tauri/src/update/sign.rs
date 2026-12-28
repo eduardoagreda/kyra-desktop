@@ -132,8 +132,14 @@ pub fn sign(app: &Path, with: &Identity, own: &Path) -> Result<(), UpdateError> 
         run.arg(path);
         succeed(run, "codesign --sign")
     };
-    one(&app.join("Contents/MacOS").join(SERVICE), Some(SERVICE))?;
-    one(app, None)?;
+    let both = || {
+        one(&app.join("Contents/MacOS").join(SERVICE), Some(SERVICE))?;
+        one(app, None)
+    };
+    match &keychain {
+        Some(keychain) => own_identity::while_listed(keychain, both)?,
+        None => both()?,
+    };
     succeed(
         codesign(&["--verify", "--strict", "--deep"], app),
         "codesign --verify",

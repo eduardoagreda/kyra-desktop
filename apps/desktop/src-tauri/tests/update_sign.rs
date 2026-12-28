@@ -7,7 +7,15 @@ use kyra_desktop_lib::update::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The tests that sign, one at a time: each changes the keychains macOS searches while it does.
+static ONE_TEST: Mutex<()> = Mutex::new(());
+
+fn one_test() -> MutexGuard<'static, ()> {
+    ONE_TEST.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn unique() -> String {
     let nanos = SystemTime::now()
@@ -72,6 +80,7 @@ fn signature(path: &Path) -> String {
 
 #[test]
 fn an_app_signed_ad_hoc_gets_kyras_identity_and_keeps_it_from_version_to_version() {
+    let _one = one_test();
     let before = keychains();
     let scratch = tempfile::tempdir().expect("scratch");
     let own = scratch.path().join("signing");
@@ -128,6 +137,7 @@ fn an_app_signed_ad_hoc_gets_kyras_identity_and_keeps_it_from_version_to_version
 
 #[test]
 fn an_app_of_kyras_identity_whose_keychain_is_gone_gets_a_new_one() {
+    let _one = one_test();
     let scratch = tempfile::tempdir().expect("scratch");
     let own = scratch.path().join("signing");
     let identifier = format!("dev.kyra.test.{}", unique());
@@ -151,7 +161,7 @@ fn an_app_of_kyras_identity_whose_keychain_is_gone_gets_a_new_one() {
     assert_eq!(next_identity(&app, &own).expect("next"), "own");
 }
 
-/// An identity of another name, in a keychain made here and not searched.
+/// An identity of another name, in a keychain made here and searched only while it signs.
 fn sign_as_another(folder: &Path, name: &str, app: &Path) {
     let file = |name: &str| folder.join(name).to_str().expect("UTF-8").to_owned();
     fs::write(
@@ -218,21 +228,37 @@ fn sign_as_another(folder: &Path, name: &str, app: &Path) {
         "test",
         &keychain,
     ]);
-    run(
-        "/usr/bin/codesign",
-        &[
-            "--force",
-            "--sign",
-            name,
-            "--keychain",
-            &keychain,
-            text(app),
-        ],
+    // `codesign` signs only with an identity of a keychain that is searched.
+    let listed = run("/usr/bin/security", &["list-keychains", "-d", "user"]).stdout;
+    let listed = String::from_utf8(listed).expect("UTF-8");
+    let others: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix('"'))
+        .collect();
+    let list = |keychains: &[&str]| {
+        let mut args = vec!["list-keychains", "-d", "user", "-s"];
+        args.extend(keychains);
+        run("/usr/bin/security", &args);
+    };
+    let mut with = others.clone();
+    with.push(&keychain);
+    list(&with);
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", name, "--keychain", &keychain])
+        .arg(app)
+        .output()
+        .expect("codesign");
+    list(&others);
+    assert!(
+        signed.status.success(),
+        "codesign: {}",
+        String::from_utf8_lossy(&signed.stderr)
     );
 }
 
 #[test]
 fn an_identity_that_is_not_in_the_keychain_signs_nothing() {
+    let _one = one_test();
     let before = keychains();
     let scratch = tempfile::tempdir().expect("scratch");
     let own = scratch.path().join("signing");
@@ -267,6 +293,7 @@ fn an_identity_that_is_not_in_the_keychain_signs_nothing() {
 
 #[test]
 fn an_app_that_cannot_be_read_is_an_error() {
+    let _one = one_test();
     let scratch = tempfile::tempdir().expect("scratch");
     let missing = scratch.path().join("Missing.app");
     let error = installed_identity(&missing, scratch.path()).expect_err("there is no app");
