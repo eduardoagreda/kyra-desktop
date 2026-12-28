@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
-import { afterOpening, OPENED_RETRY_MS, OPENED_TRIES, sayOpened, undoneMessage, type OpenedDeps } from "./opened";
+import { afterOpening, OPENED_BY_MS, OPENED_RETRY_MS, sayOpened, undoneMessage, type OpenedDeps } from "./opened";
 
 const report = { version: "0.3.0", reason: "did-not-open" };
 
@@ -47,16 +47,33 @@ describe("sayOpened", () => {
     expect(made.opened).toHaveBeenCalledOnce();
   });
 
-  it("never says it opened while the lanes cannot be listed", async () => {
+  // What the watcher gives a new version from its launch (`Watcher::seconds` in `update/first_open.rs`).
+  const WATCHER_MS = 60_000;
+
+  it.each([
+    ["at once", 0, 0],
+    ["slowly, after a slow start", 1_500, 8_000],
+  ])("stops trying inside the watcher's minute when the lanes cannot be listed (%s)", async (_, listing, startUp) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const list = vi.fn().mockRejectedValue("no service");
-    const { made, waits } = deps({ list });
+    let clock = startUp;
+    const tries: number[] = [];
+    const { made } = deps({
+      list: async () => {
+        tries.push(clock);
+        clock += listing;
+        throw "no service";
+      },
+      now: () => clock,
+      timers: { setTimer: (fn, ms) => ((clock += ms), queueMicrotask(fn)), clearTimer: () => {} },
+    });
     await sayOpened(made);
-    expect(list).toHaveBeenCalledTimes(OPENED_TRIES);
     expect(made.opened).not.toHaveBeenCalled();
-    // A wait between each try and the next, none after the last: together as long as the watcher waits.
-    expect(waits).toHaveLength(OPENED_TRIES - 1);
-    expect(waits.reduce((sum, ms) => sum + ms, 0)).toBe(60_000);
+    const last = tries.at(-1)!;
+    expect(last).toBeLessThanOrEqual(OPENED_BY_MS);
+    // It does not give up early either: the next try would have started too late.
+    expect(last + listing + OPENED_RETRY_MS).toBeGreaterThan(OPENED_BY_MS);
+    // Room is left to draw the window and to say it.
+    expect(WATCHER_MS - OPENED_BY_MS).toBeGreaterThanOrEqual(10_000);
   });
 
   it("does not say it opened when the window is not drawn, and names that as the cause", async () => {
@@ -130,6 +147,15 @@ describe("afterOpening", () => {
   it("runs what follows, without saying it opened, when what comes before rejects", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await run([Promise.reject("no lanes"), Promise.resolve()], async () => {})).toEqual(["mismatch", "check"]);
+  });
+
+  it("names the step that failed: Kyra's start, or saying it opened", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await run([Promise.reject("no lanes")], async () => {});
+    expect(error).toHaveBeenCalledExactlyOnceWith("Kyra's start failed, so it is not said to have opened", "no lanes");
+    error.mockClear();
+    await run([Promise.resolve()], () => Promise.reject("x"));
+    expect(error).toHaveBeenCalledExactlyOnceWith("saying that Kyra opened failed", "x");
   });
 
   it("runs each of what follows even when one fails", async () => {

@@ -1,4 +1,10 @@
 <!-- How an update goes: its steps, and why it ended when it failed. Hiding it decides nothing: the update goes on. -->
+<script module lang="ts">
+  /** How long a press holds the button while the issue is being opened: an opening that never ends must not leave it
+   * dead. */
+  export const REPORT_HOLD_MS = 5_000;
+</script>
+
 <script lang="ts">
   import NotesDialog from "../dialog/NotesDialog.svelte";
   import { language, t } from "../../i18n/language.svelte";
@@ -19,17 +25,25 @@
 
   let notOpened = $state(false);
   /** A press while the issue is being opened opens no second one. */
-  let opening = false;
+  let held = false;
+  /** Only the latest press holds the button and says how it went. */
+  let presses = 0;
   async function report() {
-    if (opening) return;
-    opening = true;
+    if (held) return;
+    held = true;
     notOpened = false;
+    const press = ++presses;
+    const release = () => {
+      if (press === presses) held = false;
+    };
+    const hold = setTimeout(release, REPORT_HOLD_MS);
     try {
       await onReport?.();
     } catch {
-      notOpened = true;
+      if (press === presses) notOpened = true;
     } finally {
-      opening = false;
+      clearTimeout(hold);
+      release();
     }
   }
 

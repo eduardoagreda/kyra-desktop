@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
 import type { Lang } from "../../i18n/i18n";
 import { downloaded, failed, installed, reported, startProgress, type Progress } from "./progress";
-import ProgressDialog from "./ProgressDialog.svelte";
+import ProgressDialog, { REPORT_HOLD_MS } from "./ProgressDialog.svelte";
 
 let app: Record<string, unknown> | undefined;
 afterEach(() => {
@@ -191,4 +191,41 @@ test("pressing again while the issue is being opened opens no second one", async
   await new Promise((resolve) => setTimeout(resolve));
   buttons()[0].click();
   expect(onReport).toHaveBeenCalledTimes(2);
+});
+
+test("a report that never ends does not leave the button dead", () => {
+  vi.useFakeTimers();
+  try {
+    const onReport = vi.fn(() => new Promise<void>(() => {}));
+    const { buttons } = openFailed("en", onReport);
+    buttons()[0].click();
+    buttons()[0].click();
+    expect(onReport).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(REPORT_HOLD_MS);
+    buttons()[0].click();
+    expect(onReport).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a report given up on says nothing over the one pressed after it", async () => {
+  vi.useFakeTimers();
+  try {
+    const ends: ((cause: Error) => void)[] = [];
+    const onReport = vi.fn(() => new Promise<void>((_, reject) => ends.push(reject)));
+    const { dialog, buttons } = openFailed("en", onReport);
+    buttons()[0].click();
+    vi.advanceTimersByTime(REPORT_HOLD_MS);
+    buttons()[0].click();
+    ends[0](new Error("late"));
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(dialog.textContent).not.toContain(REPORT.en.failed);
+    // The second one still holds the button.
+    buttons()[0].click();
+    expect(onReport).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

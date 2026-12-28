@@ -15,6 +15,7 @@ export function createUpdateFlow(deps: UpdateFlowDeps) {
     ...deps,
     show: (next) => {
       deps.showPreparation(next);
+      // `installing` is declared below: `show` is only called from a look or a press, never while `preparing` is made.
       installing.prepared(next);
     },
   });

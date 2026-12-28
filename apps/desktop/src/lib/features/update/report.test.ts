@@ -91,6 +91,12 @@ test("the name of the person's user is not in the report, wherever the program p
   expect(body).toContain("no keychain for <user>; <user>.keychain-db of <user> is locked; mariana stays");
 });
 
+test.each(["admin", "Kyra", "sign", "user", "a", "jo"])("an account named %s does not blank that word, only its home folder", (user) => {
+  const said = `${user}: codesign could not sign for this user; Kyra, admin, a jo`;
+  const { body } = parts(failureReport({ ...failure, detail: `${said} in /Users/${user}/Library`, user }));
+  expect(body).toContain(`${said} in ~/Library`);
+});
+
 test("the name of a signing identity is not in the report", () => {
   const detail = "Apple Development: Some One (AB12CD34EF): ambiguous; Developer ID Application: some@one.example";
   const { body } = parts(failureReport({ ...failure, detail }));

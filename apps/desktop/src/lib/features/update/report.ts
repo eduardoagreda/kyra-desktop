@@ -19,7 +19,7 @@ export type FailedUpdate = {
   code: string;
   /** What the program said, if anything. */
   detail: string | null;
-  /** The macOS version. Nothing in the app reads it yet, so no report carries the line. */
+  /** The macOS version. Nothing in the app sets it yet, so no report carries the line. */
   os?: string;
   /** The name of the person's user, to leave it out of `detail`. */
   user?: string;
@@ -52,6 +52,12 @@ const HOME = /\/(?:Users|home)\/([^/\n"'():]+)/g;
 /** The certificates of Apple are named after a person or their address. */
 const IDENTITY = /((?:Apple (?:Development|Distribution)|Developer ID Application|Mac Developer|iPhone Developer): )[^\n"'():]*[^\n"'():\s]/g;
 
+/** Account names that are also words of what the tools say. */
+const COMMON_NAMES = new Set("admin administrator app apple build dev developer guest kyra mac owner root sign test user".split(" "));
+/** Whether `name` can be left out wherever it stands: a very short or common one would blank the words of the report,
+ * and names no one. A home folder is left out whatever its name. */
+const tellsWho = (name: string) => Array.from(name).length > 2 && !COMMON_NAMES.has(name.toLowerCase());
+
 /** The repository is public: a home folder is written as `~`, and neither the person's user name nor the name of a
  * signing identity stays. */
 function withoutNames(text: string, user: string | undefined): string {
@@ -63,7 +69,7 @@ function withoutNames(text: string, user: string | undefined): string {
     return name && another && folder.toLowerCase().startsWith(`${name.toLowerCase()} `) ? `~${folder.slice(name.length)}` : "~";
   });
   const unsigned = paths.replace(IDENTITY, "$1…");
-  if (!name) return unsigned;
+  if (!name || !tellsWho(name)) return unsigned;
   const alone = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "giu");
   return unsigned.replace(alone, "<user>");
 }

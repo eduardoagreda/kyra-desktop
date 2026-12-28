@@ -8,9 +8,10 @@ import { t } from "../../i18n/language.svelte";
 import type { MessageKey } from "../../i18n/messages";
 
 export const OPENED_RETRY_MS = 2000;
-/** The tries at listing the lanes. With a wait between one and the next, 30 waits: the minute a new version has to
- * open. After the last one fails, nothing is said. */
-export const OPENED_TRIES = 31;
+/** No try at listing the lanes starts later than this after the window began to load. The watcher takes a new version
+ * out a minute after it launched it, so the rest of that minute is left for the last try and for saying it. After the
+ * last one fails, nothing is said. */
+export const OPENED_BY_MS = 50_000;
 
 export type OpenedDeps = {
   /** Lists the lanes: a version whose service does not answer has not opened well. */
@@ -20,16 +21,19 @@ export type OpenedDeps = {
   opened: () => Promise<Undone | null>;
   undone: (undone: Undone) => void;
   timers: Timers;
+  /** Milliseconds since the window began to load. */
+  now?: () => number;
 };
 
 export async function sayOpened(deps: OpenedDeps): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
+  const now = deps.now ?? (() => performance.now());
+  for (;;) {
     try {
       await deps.list();
       break;
     } catch (cause) {
       console.error("the lanes could not be listed", cause);
-      if (attempt >= OPENED_TRIES) return;
+      if (now() + OPENED_RETRY_MS > OPENED_BY_MS) return;
       await new Promise<void>((resolve) => deps.timers.setTimer(() => resolve(), OPENED_RETRY_MS));
     }
   }
@@ -51,12 +55,20 @@ export async function sayOpened(deps: OpenedDeps): Promise<void> {
 /** Kyra's start around saying it opened. That is said only once all of `before` went well; `then` runs whatever
  * became of either, each step by itself. */
 export async function afterOpening(before: Promise<unknown>[], say: () => Promise<void>, then: (() => unknown)[]): Promise<void> {
+  let started = false;
   try {
     await Promise.all(before);
-    await say();
+    started = true;
   } catch (cause) {
-    console.error("saying that Kyra opened did not end well", cause);
+    console.error("Kyra's start failed, so it is not said to have opened", cause);
     await Promise.allSettled(before);
+  }
+  if (started) {
+    try {
+      await say();
+    } catch (cause) {
+      console.error("saying that Kyra opened failed", cause);
+    }
   }
   for (const step of then) void Promise.resolve().then(step).catch((cause) => console.error("a start step failed", cause));
 }
