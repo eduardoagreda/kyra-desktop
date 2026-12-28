@@ -1,4 +1,4 @@
-<!-- The newer version there is, with what every version in between brought. -->
+<!-- The newer version there is, with what every version in between brought. A notice: closing it decides nothing. -->
 <script lang="ts">
   import NotesDialog from "../dialog/NotesDialog.svelte";
   import { t } from "../../i18n/language.svelte";
@@ -6,12 +6,12 @@
   import type { Offer } from "./offer";
 
   // `onUpdate` has no button yet: installing is not built.
-  let { offer, lang, onLater }: { offer: Offer; lang: Lang; onLater: () => void; onUpdate: () => void } = $props();
+  let { offer, lang, onClose }: { offer: Offer; lang: Lang; onClose: () => void; onUpdate: () => void } = $props();
 
   const notes = $derived(offer.notes.map((note) => ({ version: note.version, body: note[lang] })));
 </script>
 
-<NotesDialog id="update-title" title={t("update.title", { version: offer.version })} {notes} onConfirm={onLater} onCancel={onLater}>
+<NotesDialog id="update-title" title={t("update.title", { version: offer.version })} {notes} onConfirm={onClose} onCancel={onClose}>
   {#snippet intro()}
     <p>{t("update.current", { current: offer.current })}</p>
   {/snippet}
@@ -20,7 +20,7 @@
     {#if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
   {/snippet}
   {#snippet buttons()}
-    <button type="button" class="primary" onclick={onLater}>{t("update.later")}</button>
+    <button type="button" class="primary" onclick={onClose}>{t("update.later")}</button>
   {/snippet}
 </NotesDialog>
 

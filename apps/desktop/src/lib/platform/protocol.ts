@@ -92,7 +92,7 @@ export type Preferences = {
   /** Whether Kyra asks for its latest release; off, it never asks by itself. */
   checkUpdates: boolean;
   /** The version the person chose "Later" for; it is not offered again by itself. */
-  skippedVersion: string | null;
+  announcedVersion: string | null;
 };
 
 /** A newer version than the running one, as `update_check` answers it. */

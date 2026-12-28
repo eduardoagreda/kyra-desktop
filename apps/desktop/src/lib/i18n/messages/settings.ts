@@ -22,6 +22,7 @@ export const en = {
   "settings.checkUpdates": "Check for new versions",
   "settings.checkNow": "Check for updates",
   "settings.upToDate": "Kyra is up to date.",
+  "settings.seeUpdate": "See what changed",
   "settings.checkFailed": "Could not check: {reason}",
   "whatsNew.title": "What's new in Kyra {version}",
 } as const;
@@ -48,6 +49,7 @@ export const es: Record<keyof typeof en, string> = {
   "settings.checkUpdates": "Buscar versiones nuevas",
   "settings.checkNow": "Buscar actualizaciones",
   "settings.upToDate": "Kyra está al día.",
+  "settings.seeUpdate": "Ver los cambios",
   "settings.checkFailed": "No se pudo consultar: {reason}",
   "whatsNew.title": "Novedades de Kyra {version}",
 };

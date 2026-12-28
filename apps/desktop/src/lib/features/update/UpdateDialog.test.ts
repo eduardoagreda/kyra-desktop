@@ -26,12 +26,12 @@ afterEach(() => {
 
 function open(lang: Lang = "en", offer: Partial<Offer> = {}) {
   setLanguage(lang);
-  const onLater = vi.fn();
+  const onClose = vi.fn();
   const onUpdate = vi.fn();
-  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, onLater, onUpdate } });
+  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, onClose, onUpdate } });
   flushSync();
   const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
-  return { onLater, onUpdate, dialog, buttons: [...dialog.querySelectorAll("button")] };
+  return { onClose, onUpdate, dialog, buttons: [...dialog.querySelectorAll("button")] };
 }
 
 const versions = (dialog: HTMLElement) => [...dialog.querySelectorAll("section")].map((s) => s.textContent!.replace(/\s+/g, " ").trim());
@@ -71,13 +71,13 @@ for (const [lang, warning, noInstall] of [
   });
 }
 
-test("Later, Esc and Enter put it off, and nothing updates", () => {
-  const { dialog, buttons, onLater, onUpdate } = open();
+test("Later, Esc and Enter only close it, and nothing updates", () => {
+  const { dialog, buttons, onClose, onUpdate } = open();
   expect(document.activeElement).toBe(dialog);
   buttons[0].click();
   dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  expect(onLater).toHaveBeenCalledTimes(3);
+  expect(onClose).toHaveBeenCalledTimes(3);
   expect(onUpdate).not.toHaveBeenCalled();
 });
 

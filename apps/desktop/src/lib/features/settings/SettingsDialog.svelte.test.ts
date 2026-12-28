@@ -13,8 +13,13 @@ let closed: number;
 let app: Record<string, unknown>;
 /** What "Check for updates" asks: whether there is a version to offer. */
 const onCheck = vi.fn<() => Promise<boolean>>();
+const onSee = vi.fn();
+/** The version found and not installed, if any. */
+let pending = $state<string | null>(null);
 beforeEach(() => {
   onCheck.mockReset().mockResolvedValue(false);
+  onSee.mockReset();
+  pending = null;
   preferences = DEFAULT_PREFERENCES;
   patches = [];
   closed = 0;
@@ -26,7 +31,11 @@ beforeEach(() => {
       },
       onChange: (patch: Partial<Preferences>) => patches.push(patch),
       onClose: () => closed++,
+      get pending() {
+        return pending;
+      },
       onCheck,
+      onSee,
     },
   });
   flushSync();
@@ -101,7 +110,7 @@ test("a lane says what it shows with icons unless a line is chosen", () => {
 });
 
 const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text)!;
-const said = () => document.querySelector("[role=status]")!.textContent;
+const said = () => document.querySelector("[role=status]")!.textContent!.trim();
 const settled = async () => {
   await new Promise((resolve) => setTimeout(resolve));
   flushSync();
@@ -125,11 +134,35 @@ test("'Check for updates' asks, and says Kyra is up to date when there is nothin
   expect(button("Check for updates").disabled).toBe(false);
 });
 
-test("it says nothing of its own when there is a version to offer", async () => {
-  onCheck.mockResolvedValue(true);
+test("a version the check finds appears as a line, and Settings stays open", async () => {
+  expect(document.body.textContent).not.toContain("is available");
+  onCheck.mockImplementation(async () => {
+    pending = "0.3.0";
+    return true;
+  });
   button("Check for updates").click();
   await settled();
   expect(said()).toBe("");
+  expect(document.body.textContent).toContain("Kyra 0.3.0 is available");
+  expect(closed).toBe(0);
+  expect(onSee).not.toHaveBeenCalled();
+  button("See what changed").click();
+  expect(onSee).toHaveBeenCalledTimes(1);
+});
+
+test("a pending version is never called up to date", async () => {
+  pending = "0.3.0";
+  button("Check for updates").click();
+  await settled();
+  expect(said()).toBe("");
+});
+
+test("the line of a pending version is in Spanish too", () => {
+  setLanguage("es");
+  pending = "0.3.0";
+  flushSync();
+  expect(document.body.textContent).toContain("Kyra 0.3.0 está disponible");
+  expect(button("Ver los cambios")).toBeDefined();
 });
 
 test("it says why the check failed", async () => {

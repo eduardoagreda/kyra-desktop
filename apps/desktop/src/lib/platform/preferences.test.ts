@@ -39,7 +39,7 @@ describe("preferences", () => {
       seenVersion: null,
       language: "system",
       checkUpdates: true,
-      skippedVersion: null,
+      announcedVersion: null,
     });
   });
 

@@ -85,7 +85,8 @@
   import Toasts from "../toasts/Toasts.svelte";
   import RestartDialog from "../service/RestartDialog.svelte";
   import UpdateDialog from "../update/UpdateDialog.svelte";
-  import { CHECK_EVERY_MS, mayShowOffer } from "../update/offer";
+  import UpdateMark from "../update/UpdateMark.svelte";
+  import { CHECK_EVERY_MS, mayOpenSettings, mayShowOffer } from "../update/offer";
   import { createUpdates } from "../update/updates";
   import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
@@ -325,33 +326,36 @@
   });
   let settingsOpen = $state(false);
   function openSettings() {
-    if (closeDialog === null && quitDialog === null && !restartDialog) settingsOpen = true;
+    if (mayOpenSettings({ quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog })) settingsOpen = true;
   }
   function closeSettings() {
     settingsOpen = false;
     void recoverTerminalFocus();
   }
   let quitDialog = $state<QuitDialogState | null>(null);
-  /** The newer version found; its dialog waits until no other is on screen. */
+  /** The newer version found: pending until the app closes. */
   let offer = $state.raw<Offer | null>(null);
+  /** Its dialog is wanted on screen; it waits until no other is there. */
+  let offerOpen = $state(false);
   const offerShown = $derived(
-    offer !== null &&
+    offerOpen &&
+      offer !== null &&
       mayShowOffer({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog }),
   );
   const updates = createUpdates({
     check: updateCheck,
-    skipped: () => prefs.skippedVersion,
+    announced: () => prefs.announcedVersion,
     save: changePreferences,
-    show: (found) => (offer = found),
+    pend: (found) => (offer = found),
+    open: (open) => (offerOpen = open),
   });
-  /** "Check for updates" in Settings: Settings closes to make room for what was found. */
-  async function checkForUpdates() {
-    const found = await updates.ask();
-    if (found) closeSettings();
-    return found;
+  /** "See what changed" in Settings: Settings closes to make room for the dialog. */
+  function seeUpdate() {
+    if (offer) updates.see(offer);
+    closeSettings();
   }
-  function putOffUpdate(found: Offer) {
-    updates.later(found);
+  function closeUpdate(found: Offer) {
+    updates.close(found);
     void recoverTerminalFocus();
   }
   const quit = createQuitFlow({
@@ -581,6 +585,7 @@
     </form>
     <h2 class="heading">{t("workspace.terminals")}</h2>
     <LaneList {lanes} {home} shownId={shown} {reviewing} {shows} showsAs={prefs.laneShows} onSelect={selectLane} onClose={closeLane} />
+    <UpdateMark version={offer?.version ?? null} onOpen={openSettings} />
     <WorktreePicker
       {picker}
       {offered}
@@ -701,11 +706,18 @@
 {#if offer && offerShown}
   {@const found = offer}
   <!-- Installing is not built yet, so `onUpdate` has nothing to do. -->
-  <UpdateDialog offer={found} lang={language()} onLater={() => putOffUpdate(found)} onUpdate={() => {}} />
+  <UpdateDialog offer={found} lang={language()} onClose={() => closeUpdate(found)} onUpdate={() => {}} />
 {/if}
 
 {#if settingsOpen}
-  <SettingsDialog preferences={prefs} onChange={changePreferences} onClose={closeSettings} onCheck={checkForUpdates} />
+  <SettingsDialog
+    preferences={prefs}
+    onChange={changePreferences}
+    onClose={closeSettings}
+    pending={offer?.version ?? null}
+    onCheck={updates.ask}
+    onSee={seeUpdate}
+  />
 {/if}
 
 <Toasts toasts={toastList} onDismiss={toasts.dismiss} onHover={toasts.hover} />

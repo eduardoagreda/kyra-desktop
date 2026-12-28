@@ -10,13 +10,19 @@
     preferences,
     onChange,
     onClose,
+    pending,
     onCheck,
+    onSee,
   }: {
     preferences: Preferences;
     onChange: (patch: Partial<Preferences>) => void;
     onClose: () => void;
-    /** Asks for a new version; true when there is one, which the caller shows. */
+    /** The newer version found, if any. */
+    pending: string | null;
+    /** Asks for a new version; true when there is one, which then arrives as `pending`. */
     onCheck: () => Promise<boolean>;
+    /** Shows what the pending version changed. */
+    onSee: () => void;
   } = $props();
 
   let checking = $state(false);
@@ -126,8 +132,20 @@
     <div class="check">
       <button type="button" disabled={checking} onclick={check}>{t("settings.checkNow")}</button>
       <!-- Always there: a screen reader only tells what changes in it. -->
-      <span role="status">{#if answer}{"reason" in answer ? t("settings.checkFailed", { reason: answer.reason }) : t("settings.upToDate")}{/if}</span>
+      <span role="status">
+        {#if answer && "reason" in answer}
+          {t("settings.checkFailed", { reason: answer.reason })}
+        {:else if answer && pending === null}
+          {t("settings.upToDate")}
+        {/if}
+      </span>
     </div>
+    {#if pending !== null}
+      <div class="check">
+        <span>{t("update.title", { version: pending })}</span>
+        <button type="button" onclick={onSee}>{t("settings.seeUpdate")}</button>
+      </div>
+    {/if}
     <div class="buttons">
       <button type="button" class="primary" onclick={onClose}>{t("dialog.done")}</button>
     </div>
@@ -179,6 +197,9 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .check + .check {
+    margin-top: 8px;
   }
   .check button {
     flex: none;

@@ -40,7 +40,8 @@ works, and you decide.
 
 **New versions**
 - Kyra asks for its latest release when it opens and once a day while it stays open. When there is a newer one, it shows what each version in between brought, and says when it restarts the session service.
-- "Later" puts that version off. Settings can turn the check off, or check now.
+- That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
+- Settings can turn the check off, or check now.
 - It does not install the new version yet.
 
 Kyra only reads your repositories. It never commits, fetches or writes in them.
