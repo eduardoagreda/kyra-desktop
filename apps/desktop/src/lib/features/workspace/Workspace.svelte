@@ -40,6 +40,7 @@
     serviceVersion,
     sessionCreate,
     sessionForget,
+    sessionInput,
     sessionKill,
     sessionList,
     sessionRestore,
@@ -84,6 +85,8 @@
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
   import RestartDialog from "../service/RestartDialog.svelte";
+  import PrepareDialog from "../update/PrepareDialog.svelte";
+  import { createPreparing, type Preparation } from "../update/preparing";
   import UpdateDialog from "../update/UpdateDialog.svelte";
   import UpdateMark from "../update/UpdateMark.svelte";
   import { CHECK_EVERY_MS, mayOpenSettings, mayShowOffer } from "../update/offer";
@@ -113,7 +116,7 @@
     dismiss: toasts.dismiss,
     busy: toasts.busy,
     asking: (open) => (restartDialog = open),
-    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown,
+    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown || prepareShown,
   });
   function answerRestart(yes: boolean) {
     if (yes) void serviceMismatch.confirm();
@@ -339,11 +342,31 @@
   let offer = $state.raw<Offer | null>(null);
   /** Its dialog is wanted on screen; it waits until no other is there. */
   let offerOpen = $state(false);
-  const offerShown = $derived(
-    offerOpen &&
-      offer !== null &&
-      mayShowOffer({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog }),
-  );
+  /** What would be under or over a dialog about an update. */
+  const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
+  /** Installing is not built yet: only a dev build reaches the steps before it. */
+  const INSTALLS = import.meta.env.DEV;
+  let preparation = $state.raw<Preparation | null>(null);
+  const prepareShown = $derived(preparation !== null && preparation.shown && preparation.step.at !== "waiting" && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && !prepareShown && mayShowOffer(inTheWay));
+  const preparing = createPreparing({
+    sessions: sessionList,
+    laneName: (session) => titleOf(session.id),
+    input: sessionInput,
+    request: () => prefs.saveRequest ?? "",
+    now: Date.now,
+    timers: realTimers,
+    show: (next) => (preparation = next),
+    notify: toasts.push,
+  });
+  function startPreparing(found: Offer) {
+    updates.close(found);
+    void preparing.start();
+  }
+  /** After a press that takes the preparation's dialog away. */
+  function putAway(job: void | Promise<void>) {
+    void Promise.resolve(job).then(recoverTerminalFocus);
+  }
   const updates = createUpdates({
     check: updateCheck,
     announced: () => prefs.announcedVersion,
@@ -440,7 +463,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -470,7 +493,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -509,7 +532,12 @@
     workspace.attend(document.hasFocus());
     window.addEventListener("focus", refresh);
     window.addEventListener("blur", away);
-    const stopAutoRefresh = startAutoRefresh(workspace.poll, pageVisibility, {
+    // The steps before an update look at the lanes on the same clock.
+    const poll = () => {
+      void preparing.refresh();
+      return workspace.poll();
+    };
+    const stopAutoRefresh = startAutoRefresh(poll, pageVisibility, {
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
@@ -521,7 +549,7 @@
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => {
       // Not behind the dialog the user is in.
-      if (!settingsOpen && !restartDialog && !offerShown) void closeLane(id);
+      if (!settingsOpen && !restartDialog && !offerShown && !prepareShown) void closeLane(id);
     });
     const stopQuitListening = onQuitRequested(() => {
       settingsOpen = false;
@@ -714,8 +742,19 @@
 
 {#if offer && offerShown}
   {@const found = offer}
-  <!-- Installing is not built yet, so `onUpdate` has nothing to do. -->
-  <UpdateDialog offer={found} lang={language()} onClose={() => closeUpdate(found)} onUpdate={() => {}} />
+  <UpdateDialog offer={found} lang={language()} installs={INSTALLS} onClose={() => closeUpdate(found)} onUpdate={() => startPreparing(found)} />
+{/if}
+
+{#if preparation && prepareShown}
+  <PrepareDialog
+    view={preparation}
+    onWait={() => putAway(preparing.wait())}
+    onStop={() => void preparing.stop()}
+    onAskToo={(ids) => void preparing.askToo(ids)}
+    onGoOn={() => void preparing.goOn()}
+    onKeepWaiting={() => putAway(preparing.keepWaiting())}
+    onClose={() => putAway(preparing.close())}
+  />
 {/if}
 
 {#if settingsOpen}
@@ -726,6 +765,7 @@
     pending={offer?.version ?? null}
     onCheck={updates.ask}
     onSee={seeUpdate}
+    installs={INSTALLS}
   />
 {/if}
 

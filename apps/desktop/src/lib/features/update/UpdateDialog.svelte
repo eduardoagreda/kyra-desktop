@@ -5,8 +5,20 @@
   import type { Lang } from "../../i18n/i18n";
   import type { Offer } from "./offer";
 
-  // `onUpdate` has no button yet: installing is not built.
-  let { offer, lang, onClose }: { offer: Offer; lang: Lang; onClose: () => void; onUpdate: () => void } = $props();
+  let {
+    offer,
+    lang,
+    installs = false,
+    onClose,
+    onUpdate,
+  }: {
+    offer: Offer;
+    lang: Lang;
+    /** Whether the steps before installing exist in this build. */
+    installs?: boolean;
+    onClose: () => void;
+    onUpdate: () => void;
+  } = $props();
 
   const notes = $derived(offer.notes.map((note) => ({ version: note.version, body: note[lang] })));
 </script>
@@ -18,9 +30,11 @@
   {#snippet outro()}
     {#if offer.restartsService}<p class="warning">{t("update.restartsService")}</p>{/if}
     {#if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
+    {#if installs && offer.canInstall}<p>{t("update.agentsWritten")}</p>{/if}
   {/snippet}
   {#snippet buttons()}
     <button type="button" class="primary" onclick={onClose}>{t("update.later")}</button>
+    {#if installs && offer.canInstall}<button type="button" onclick={onUpdate}>{t("update.install")}</button>{/if}
   {/snippet}
 </NotesDialog>
 

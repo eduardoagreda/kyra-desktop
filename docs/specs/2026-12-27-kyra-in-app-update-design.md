@@ -150,6 +150,23 @@ the person makes for those lanes. It is taken as done when the 2 minutes pass.
 Kyra cannot see a prompt the person left half written in an agent: the request is typed after it
 and sent with it. The dialog says, before "Update", that every agent will be written to.
 
+**How the looks and the writes are kept safe.** The lanes are looked at with the refresh that
+runs every 5 seconds while Kyra is visible, and again before a choice that writes. Right before
+each write (the interruption, the text, the Enter) Kyra looks once more: a lane that is busy or
+gone by then is not written to, and counts as not asked, so it is asked or listed again later. So
+does a lane whose write failed. Two looks less than 4 seconds apart count as one for deciding
+that an agent finished. The request is typed as one line, and its Enter is sent 150 ms after the
+text. While the lanes cannot be listed nothing is written; only the 30 minutes of waiting still
+run out. A minimized or hidden Kyra does not look, so it goes on when it is seen again. Nothing
+of this is kept on disk: after Kyra closes, the offer starts over.
+
+**Keys and the way back.** No key stops an agent or goes on: in the list of working agents Esc
+waits and Enter does nothing. "Keep waiting" hides the dialog, which comes back once no agent is
+late. While the dialog is hidden, "Update" brings it back.
+
+Until the install is built, these steps exist only in a development build: the "Update" button,
+the text in Settings, and a last step that says it was saved.
+
 ### Before installing: Kyra's own state
 
 After the agents, Kyra copies its own files: preferences, the list of lanes, the memory of

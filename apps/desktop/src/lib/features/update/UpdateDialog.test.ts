@@ -24,11 +24,11 @@ afterEach(() => {
   setLanguage("en");
 });
 
-function open(lang: Lang = "en", offer: Partial<Offer> = {}) {
+function open(lang: Lang = "en", offer: Partial<Offer> = {}, installs = false) {
   setLanguage(lang);
   const onClose = vi.fn();
   const onUpdate = vi.fn();
-  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, onClose, onUpdate } });
+  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, installs, onClose, onUpdate } });
   flushSync();
   const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
   return { onClose, onUpdate, dialog, buttons: [...dialog.querySelectorAll("button")] };
@@ -92,4 +92,28 @@ test("a version that came twice does not break it", () => {
   const twice = [OFFER.notes[0], OFFER.notes[0]];
   const { dialog } = open("en", { notes: twice });
   expect(versions(dialog)).toHaveLength(2);
+});
+
+for (const [lang, written, update, later] of [
+  ["en", "Every agent in a lane will be written to, to save what it learned.", "Update", "Later"],
+  ["es", "Se le escribirá a cada agente en un carril para que guarde lo aprendido.", "Actualizar", "Más tarde"],
+] as const) {
+  test(`where the steps before installing exist, it says agents will be written to and Update starts them (${lang})`, () => {
+    expect(open(lang).dialog.textContent).not.toContain(written);
+    unmount(app!);
+    const { dialog, buttons, onUpdate, onClose } = open(lang, {}, true);
+    expect(dialog.textContent).toContain(written);
+    expect(buttons.map((b) => b.textContent)).toEqual([later, update]);
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(onUpdate).not.toHaveBeenCalled();
+    buttons[1].click();
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+}
+
+test("where Kyra cannot install there is no Update and no line about the agents", () => {
+  const { dialog, buttons } = open("en", { canInstall: false }, true);
+  expect(buttons.map((b) => b.textContent)).toEqual(["Later"]);
+  expect(dialog.textContent).not.toContain("written to");
 });
