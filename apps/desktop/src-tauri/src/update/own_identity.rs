@@ -9,12 +9,14 @@ use super::UpdateError;
 use crate::daemon::kyra_home;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// The name of the certificate: an app signed by it was signed by a Kyra, on this Mac or another.
 pub(super) const CERTIFICATE_NAME: &str = "Kyra Local Signing";
@@ -127,6 +129,9 @@ pub(super) fn unlock(dir: &Path) -> Result<(), UpdateError> {
     security("unlock-keychain", &["-p", &password], dir.join(KEYCHAIN))
 }
 
+/// How long a Kyra waits for another one that signs with the same folder.
+const SIGNING_WAIT: Duration = Duration::from_secs(120);
+
 /// One at a time in this process: the list is read, changed and put back.
 static LISTED: Mutex<()> = Mutex::new(());
 
@@ -215,29 +220,30 @@ impl Drop for Listed<'_> {
 /// was without it: `codesign` signs only with an identity of a keychain that is searched. A keychain that a
 /// Kyra that was ended left in the list stays there until the next signing, which takes it out too.
 ///
-/// macOS has no way to change the list in one step. Another Kyra of the same folder is waited for; what
-/// another program writes between the reading and the writing of it is lost.
+/// macOS has no way to change the list in one step. Another Kyra of the same folder is waited for, and one that
+/// does not end in [`SIGNING_WAIT`] is [`UpdateError::Busy`]; what another program writes between the reading
+/// and the writing of the list is lost.
 pub(super) fn while_listed<T>(
     keychain: &Path,
     work: impl FnOnce() -> Result<T, UpdateError>,
 ) -> Result<T, UpdateError> {
-    while_listed_in(&TheMacs, keychain, work)
+    while_listed_in(&TheMacs, keychain, SIGNING_WAIT, work)
 }
 
 /// [`while_listed`], on `list`.
 fn while_listed_in<T>(
     list: &dyn SearchList,
     keychain: &Path,
+    wait: Duration,
     work: impl FnOnce() -> Result<T, UpdateError>,
 ) -> Result<T, UpdateError> {
-    let _one = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
     // The folder of the keychain is what is locked: it needs no file of its own.
     let folder = keychain
         .parent()
         .ok_or_else(|| UpdateError::Sign("the keychain is in no folder".into()))?;
-    let _other_kyras = File::open(folder)
-        .and_then(|folder| folder.lock().map(|()| folder))
-        .map_err(failed("locking the signing folder"))?;
+    // Before the lock of this process, which whoever signs with another folder needs too.
+    let _other_kyras = lock_within(folder, wait)?;
+    let _one = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
     let mut with: Vec<PathBuf> = list
         .read()?
         .into_iter()
@@ -248,6 +254,23 @@ fn while_listed_in<T>(
     let _back = Listed { list, keychain };
     list.set(&with)?;
     work()
+}
+
+/// The lock of `folder`, against every other holder of it; given up after `wait`.
+fn lock_within(folder: &Path, wait: Duration) -> Result<File, UpdateError> {
+    let cannot = failed("locking the signing folder");
+    let folder = File::open(folder).map_err(&cannot)?;
+    let until = Instant::now() + wait;
+    loop {
+        match folder.try_lock() {
+            Ok(()) => return Ok(folder),
+            Err(TryLockError::Error(error)) => return Err(cannot(error)),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(TryLockError::WouldBlock) => return Err(UpdateError::Busy),
+        }
+    }
 }
 
 /// A program of the system, by its absolute path, with nothing of the environment that could change what it
@@ -495,7 +518,8 @@ mod tests {
         let list = Fake::holding(&["/a", "/b"]);
         let before = list.now();
 
-        let seen = while_listed_in(&list, &keychain, || Ok(list.lists(&keychain))).expect("worked");
+        let seen = while_listed_in(&list, &keychain, SIGNING_WAIT, || Ok(list.lists(&keychain)))
+            .expect("worked");
 
         assert!(seen, "the work finds it in the list");
         assert_eq!(list.now(), before);
@@ -507,8 +531,9 @@ mod tests {
         let (_scratch, keychain) = keychain();
         let list = Fake::holding(&["/a"]);
 
-        let failed: Result<(), _> =
-            while_listed_in(&list, &keychain, || Err(UpdateError::NoIdentity));
+        let failed: Result<(), _> = while_listed_in(&list, &keychain, SIGNING_WAIT, || {
+            Err(UpdateError::NoIdentity)
+        });
 
         assert!(matches!(failed, Err(UpdateError::NoIdentity)));
         assert_eq!(list.now(), [PathBuf::from("/a")]);
@@ -519,7 +544,7 @@ mod tests {
         let (_scratch, keychain) = keychain();
         let list = Fake::holding(&["/a"]);
 
-        while_listed_in(&list, &keychain, || {
+        while_listed_in(&list, &keychain, SIGNING_WAIT, || {
             list.now.borrow_mut().push("/other".into());
             Ok(())
         })
@@ -534,7 +559,7 @@ mod tests {
         let list = Fake::holding(&["/a"]);
         list.now.borrow_mut().push(keychain.clone());
 
-        while_listed_in(&list, &keychain, || Ok(())).expect("worked");
+        while_listed_in(&list, &keychain, SIGNING_WAIT, || Ok(())).expect("worked");
 
         assert_eq!(list.now(), [PathBuf::from("/a")]);
     }
@@ -567,7 +592,7 @@ mod tests {
             ..Fake::holding(&["/a"])
         };
 
-        while_listed_in(&list, &keychain, || Ok(())).expect("the work stands");
+        while_listed_in(&list, &keychain, SIGNING_WAIT, || Ok(())).expect("the work stands");
 
         let told = list.told.borrow();
         assert!(
@@ -584,7 +609,7 @@ mod tests {
             ..Fake::holding(&["/a"])
         };
 
-        while_listed_in(&list, &keychain, || {
+        while_listed_in(&list, &keychain, SIGNING_WAIT, || {
             list.now.borrow_mut().push("/other".into());
             Ok(())
         })
@@ -607,7 +632,7 @@ mod tests {
         let (ran, told) = std::sync::mpsc::channel();
 
         let other = std::thread::spawn(move || {
-            while_listed_in(&Fake::default(), &keychain, || {
+            while_listed_in(&Fake::default(), &keychain, SIGNING_WAIT, || {
                 ran.send(()).expect("heard");
                 Ok(())
             })
@@ -618,6 +643,84 @@ mod tests {
         other.join().expect("ended").expect("worked");
         assert!(early.is_err(), "it ran while the list was held");
         told.try_recv().expect("it ran afterwards");
+    }
+
+    #[test]
+    fn a_kyra_gives_up_on_another_that_does_not_let_go_of_the_list() {
+        let (scratch, keychain) = keychain();
+        let held = File::open(scratch.path()).expect("the folder");
+        held.lock().expect("locked, as by another Kyra");
+        let (ended, told) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let list = Fake::holding(&["/a"]);
+            let result: Result<(), _> =
+                while_listed_in(&list, &keychain, Duration::from_millis(200), || {
+                    panic!("the work ran while the list was held")
+                });
+            ended.send((result, list.sets.get())).expect("heard");
+        });
+
+        let (result, sets) = told
+            .recv_timeout(Duration::from_secs(10))
+            .expect("it gave up");
+        drop(held);
+        assert!(matches!(result, Err(UpdateError::Busy)), "{result:?}");
+        assert_eq!(sets, 0, "the list was not written");
+    }
+
+    #[test]
+    fn waiting_for_another_kyra_does_not_stall_the_signing_of_another_folder() {
+        let (scratch, waiting) = keychain();
+        let held = File::open(scratch.path()).expect("the folder");
+        held.lock().expect("locked, as by another Kyra");
+        let waiter = std::thread::spawn(move || {
+            while_listed_in(&Fake::default(), &waiting, SIGNING_WAIT, || Ok(()))
+        });
+        // Long enough for it to be waiting.
+        std::thread::sleep(Duration::from_millis(300));
+        let (_other_scratch, other) = keychain();
+        let (ran, told) = std::sync::mpsc::channel();
+
+        let second = std::thread::spawn(move || {
+            while_listed_in(&Fake::default(), &other, SIGNING_WAIT, || {
+                ran.send(()).expect("heard");
+                Ok(())
+            })
+        });
+
+        let went = told.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        waiter.join().expect("ended").expect("worked");
+        second.join().expect("ended").expect("worked");
+        assert!(
+            went.is_ok(),
+            "it was held back by the wait for another folder"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_locked_is_an_error_and_the_list_is_not_touched() {
+        let (scratch, _) = keychain();
+        let list = Fake::holding(&["/a"]);
+
+        let result: Result<(), _> = while_listed_in(
+            &list,
+            &scratch.path().join("missing/listed.keychain-db"),
+            SIGNING_WAIT,
+            || Ok(()),
+        );
+
+        assert!(matches!(result, Err(UpdateError::Sign(_))), "{result:?}");
+        assert_eq!(list.sets.get(), 0);
+    }
+
+    #[test]
+    fn what_the_macs_own_list_prints_is_read() {
+        // Only read: the list is changed by no test here.
+        for keychain in TheMacs.read().expect("the list of this Mac") {
+            assert!(keychain.is_absolute(), "{}", keychain.display());
+        }
     }
 
     #[test]

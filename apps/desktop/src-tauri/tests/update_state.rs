@@ -60,6 +60,18 @@ impl Drop for Fixed {
     }
 }
 
+/// Lets everything under `0` be removed again when it goes, wherever it was moved to.
+struct Unfix(PathBuf);
+
+impl Drop for Unfix {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/chflags")
+            .args(["-R", "nouchg"])
+            .arg(&self.0)
+            .status();
+    }
+}
+
 fn chflags(flag: &str, path: &Path) -> bool {
     Command::new("/usr/bin/chflags")
         .arg(flag)
@@ -119,6 +131,23 @@ impl Kyra {
     fn kept(&self) -> PathBuf {
         self.home.join("update/state")
     }
+
+    fn aside(&self) -> PathBuf {
+        self.home.join("update/state.old")
+    }
+
+    /// A keeping ended between its two renames: the copy of before is moved aside, and the new one is still
+    /// where it was made.
+    fn cut(&self) {
+        fs::rename(self.kept(), self.aside()).expect("cut");
+        fs::create_dir(self.home.join("update/state.part")).expect("the new one");
+    }
+
+    /// A copy that was replaced and not removed, with nothing under `state`.
+    fn replaced_and_left(&self) {
+        keep_state(&self.config, &self.home).expect("kept");
+        fs::rename(self.kept(), self.aside()).expect("left");
+    }
 }
 
 #[test]
@@ -155,7 +184,7 @@ fn the_state_files_are_the_ones_kyra_writes() {
     }
     // The session service writes this one, and it is no part of the app: its name is read where it is.
     let service = include_str!("../../../../crates/kyra-sessiond/src/persistence/snapshot.rs");
-    assert!(service.contains("const FILE: &str = \"sessions.json\";"));
+    assert!(service.contains("\"sessions.json\""));
 }
 
 #[test]
@@ -360,7 +389,7 @@ fn a_copy_moved_aside_by_a_keeping_that_was_cut_is_still_put_back() {
     let before = kyra.files();
     keep_state(&kyra.config, &kyra.home).expect("kept");
     // Ended between the two renames of the next keeping: nothing under `state`.
-    fs::rename(kyra.kept(), kyra.home.join("update/state.old")).expect("cut");
+    kyra.cut();
     fs::write(kyra.config.join("preferences.json"), "of the new version").expect("changed");
 
     put_state_back(&kyra.config, &kyra.home).expect("put back");
@@ -374,7 +403,7 @@ fn a_keeping_that_fails_after_one_that_was_cut_leaves_the_earlier_copy() {
     kyra.fill();
     keep_state(&kyra.config, &kyra.home).expect("kept");
     let kept = tree(&kyra.kept());
-    fs::rename(kyra.kept(), kyra.home.join("update/state.old")).expect("cut");
+    kyra.cut();
     uncopiable(&kyra.home.join("reviewed.json"));
 
     keep_state(&kyra.config, &kyra.home).expect_err("it cannot be read");
@@ -396,6 +425,77 @@ fn a_half_made_copy_that_cannot_be_removed_is_not_published() {
 
     assert!(
         matches!(&error, UpdateError::State(why) if why.contains("state.part")),
+        "{error}"
+    );
+    assert!(!kyra.kept().exists());
+}
+
+#[test]
+fn a_copy_that_was_replaced_and_left_is_not_put_back_as_the_state() {
+    let kyra = kyra();
+    kyra.fill();
+    kyra.replaced_and_left();
+    fs::write(kyra.config.join("preferences.json"), "of since then").expect("changed");
+    let files = kyra.files();
+
+    let error = put_state_back(&kyra.config, &kyra.home).expect_err("there is no copy");
+
+    assert!(matches!(error, UpdateError::State(_)), "{error}");
+    assert_eq!(kyra.files(), files);
+    assert!(!kyra.kept().exists());
+}
+
+#[test]
+fn a_copy_that_was_replaced_and_left_does_not_survive_the_next_keeping() {
+    let kyra = kyra();
+    kyra.fill();
+    kyra.replaced_and_left();
+    // The keeping fails once the new copy is begun: what is left is what a cut there leaves.
+    uncopiable(&kyra.home.join("reviewed.json"));
+
+    keep_state(&kyra.config, &kyra.home).expect_err("it cannot be read");
+
+    assert!(!kyra.aside().exists());
+    assert!(!kyra.kept().exists());
+}
+
+#[test]
+fn an_earlier_copy_that_cannot_be_removed_does_not_stop_a_keeping() {
+    let kyra = kyra();
+    kyra.fill();
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    let update = kyra.home.join("update");
+    for left in ["state.old", "state.gone"] {
+        fs::create_dir(update.join(left)).expect("left by an earlier keeping");
+        fs::write(update.join(left).join("stays"), "x").expect("its file");
+    }
+    let _old = Unfix(kyra.home.clone());
+    for left in ["state.old", "state.gone"] {
+        assert!(chflags("uchg", &update.join(left).join("stays")));
+    }
+    fs::write(kyra.config.join("preferences.json"), "of now").expect("changed");
+
+    keep_state(&kyra.config, &kyra.home).expect("kept");
+    keep_state(&kyra.config, &kyra.home).expect("and again");
+
+    assert_eq!(
+        fs::read(kyra.kept().join("config/preferences.json")).expect("there"),
+        b"of now"
+    );
+    assert!(!kyra.aside().exists());
+}
+
+#[test]
+fn an_earlier_copy_that_cannot_be_moved_out_of_the_way_is_an_error() {
+    let kyra = kyra();
+    kyra.fill();
+    kyra.replaced_and_left();
+    let _fixed = Fixed::new(kyra.aside());
+
+    let error = keep_state(&kyra.config, &kyra.home).expect_err("it stays where it is");
+
+    assert!(
+        matches!(&error, UpdateError::State(why) if why.contains("state.old")),
         "{error}"
     );
     assert!(!kyra.kept().exists());

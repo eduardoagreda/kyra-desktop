@@ -6,6 +6,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The folder a state file is in: the app's config folder, or Kyra's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub(super) const STATE: &str = "state";
 const MAKING: &str = "state.part";
 /// The extension of `state` while the copy that replaces it takes its place.
 const OLD: &str = "old";
+/// The extension of a copy that is being removed.
+const GONE: &str = "gone";
 /// A file being put back, beside the one it replaces.
 const STAGED: &str = ".update-tmp";
 
@@ -70,6 +73,8 @@ pub fn keep_state(config: &Path, home: &Path) -> Result<(), UpdateError> {
     }
     let state = update.join(STATE);
     bring_back(&state)?;
+    // A copy that was replaced and is still there would be taken for this keeping's, were it cut.
+    drop_copy(&state.with_extension(OLD))?;
     let making = update.join(MAKING);
     // What an earlier attempt left would be published with this copy.
     match fs::remove_dir_all(&making) {
@@ -78,18 +83,25 @@ pub fn keep_state(config: &Path, home: &Path) -> Result<(), UpdateError> {
         }
         _ => {}
     }
-    let kept = copy_state(config, home, &making).and_then(|()| replace(&state, &making));
+    let kept = copy_state(config, home, &making, durable).and_then(|()| replace(&state, &making));
     if kept.is_err() {
-        let _ = fs::remove_dir_all(&making);
+        discard_copy(&state, &making);
     }
     kept
+}
+
+/// Removes the copy a keeping that failed was making. Not while the copy of before is still moved aside: the
+/// new one beside it is what says that it has to go back.
+fn discard_copy(state: &Path, making: &Path) {
+    if matches!(interrupted(state), Ok(false)) {
+        let _ = fs::remove_dir_all(making);
+    }
 }
 
 /// Puts the copy just made where `state` is. The one of before is moved aside first, so that `state` is never
 /// a copy partly removed, and goes back when the new one cannot take its place.
 fn replace(state: &Path, made: &Path) -> Result<(), UpdateError> {
     let old = state.with_extension(OLD);
-    drop_copy(&old);
     match fs::rename(state, &old) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             return Err(failed("cannot move away", state, error))
@@ -105,30 +117,66 @@ fn replace(state: &Path, made: &Path) -> Result<(), UpdateError> {
         // The copy is in its place whether this succeeds or not.
         let _ = durable(folder);
     }
-    drop_copy(&old);
+    // The new copy is in its place: the one of before only takes room.
+    if let Err(error) = drop_copy(&old) {
+        eprintln!("kyra: {error}");
+    }
     Ok(())
 }
 
-/// A `replace` that was ended between its two renames left the earlier copy moved aside: it goes back.
+fn there(path: &Path) -> Result<bool, UpdateError> {
+    path.try_exists()
+        .map_err(|error| failed("cannot look for", path, error))
+}
+
+/// Whether a `replace` was ended between its two renames: the copy of before is moved aside and the new one is
+/// still where it was made. Without the new one, what is moved aside is a copy that was replaced and not removed.
+fn interrupted(state: &Path) -> Result<bool, UpdateError> {
+    Ok(!there(state)?
+        && there(&state.with_extension(OLD))?
+        && there(&state.with_file_name(MAKING))?)
+}
+
+/// The copy of before that an interrupted `replace` left moved aside goes back.
 fn bring_back(state: &Path) -> Result<(), UpdateError> {
-    let old = state.with_extension(OLD);
-    let there = |path: &Path| {
-        path.try_exists()
-            .map_err(|error| failed("cannot look for", path, error))
-    };
-    if there(state)? || !there(&old)? {
+    if !interrupted(state)? {
         return Ok(());
     }
+    let old = state.with_extension(OLD);
     fs::rename(&old, state).map_err(|error| failed("cannot bring back", &old, error))
 }
 
-/// Removes a copy moved aside. It is renamed first, so that what `bring_back` finds is always a whole copy.
-fn drop_copy(old: &Path) {
-    let gone = old.with_extension("gone");
-    let _ = fs::remove_dir_all(&gone);
-    if fs::rename(old, &gone).is_ok() {
-        let _ = fs::remove_dir_all(&gone);
+/// Removes what is at `old`, a copy that was replaced, and what earlier removals left. It is renamed first, so
+/// that a removal that fails half way leaves nothing under its name; an error when it cannot even be renamed.
+fn drop_copy(old: &Path) -> Result<(), UpdateError> {
+    let gone = old.with_extension(GONE);
+    let remove = |path: &Path| {
+        if let Err(error) = fs::remove_dir_all(path) {
+            eprintln!("kyra: {}", failed("cannot remove", path, error));
+        }
+    };
+    let prefix = gone.file_name().unwrap_or_default().as_encoded_bytes();
+    let left: Vec<PathBuf> = old
+        .parent()
+        .and_then(|folder| fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(prefix))
+        .map(|entry| entry.path())
+        .collect();
+    left.iter().for_each(|path| remove(path));
+    if !there(old)? {
+        return Ok(());
     }
+    // A name of its own: an earlier removal that failed still holds `gone`.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let aside = gone.with_extension(format!("{GONE}-{nanos}"));
+    fs::rename(old, &aside).map_err(|error| failed("cannot move away", old, error))?;
+    remove(&aside);
+    Ok(())
 }
 
 /// Waits until what is at `path`, a file or the list of a folder, is on the disk.
@@ -136,7 +184,12 @@ fn durable(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-fn copy_state(config: &Path, home: &Path, into: &Path) -> Result<(), UpdateError> {
+fn copy_state(
+    config: &Path,
+    home: &Path,
+    into: &Path,
+    sync: impl Fn(&Path) -> io::Result<()>,
+) -> Result<(), UpdateError> {
     for dir in [Dir::Config, Dir::Home] {
         private_folder(&into.join(dir.kept()))?;
     }
@@ -148,20 +201,21 @@ fn copy_state(config: &Path, home: &Path, into: &Path) -> Result<(), UpdateError
         .join(name);
         let to = into.join(dir.kept()).join(name);
         match fs::copy(&from, &to) {
-            Ok(_) => durable(&to).map_err(|error| failed("cannot keep", &to, error))?,
+            Ok(_) => sync(&to).map_err(|error| failed("cannot keep", &to, error))?,
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(failed("cannot copy", &from, error))
             }
             Err(_) => {}
         }
     }
-    // Before the copy is published: after a power cut it is whole, or `state` is not it.
+    // Before the copy is published: after a power cut it is whole, or `state` is not it. A volume that refuses
+    // to sync a folder does not refuse the copy, which was made: as in `replace`.
     for folder in [
         into.join(Dir::Config.kept()),
         into.join(Dir::Home.kept()),
         into.to_owned(),
     ] {
-        durable(&folder).map_err(|error| failed("cannot keep", &folder, error))?;
+        let _ = sync(&folder);
     }
     Ok(())
 }
@@ -254,5 +308,70 @@ mod tests {
         replace(&state, &scratch.path().join(MAKING)).expect_err("there is no new copy");
 
         assert_eq!(fs::read(state.join("kept")).expect("there"), b"as before");
+    }
+
+    #[test]
+    fn a_keeping_that_fails_with_the_earlier_copy_still_aside_leaves_what_brings_it_back() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let state = scratch.path().join(STATE);
+        let making = scratch.path().join(MAKING);
+        // As when neither the new copy nor the one of before could be renamed to `state`.
+        for folder in [&state.with_extension(OLD), &making] {
+            fs::create_dir(folder).expect("a copy");
+        }
+
+        discard_copy(&state, &making);
+
+        assert!(making.is_dir());
+        bring_back(&state).expect("brought back");
+        assert!(state.is_dir());
+        discard_copy(&state, &making);
+        assert!(!making.exists());
+    }
+
+    /// A config folder with one state file, and where a copy of it goes.
+    fn one_state_file() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let config = scratch.path().join("config");
+        fs::create_dir(&config).expect("config");
+        fs::write(config.join("preferences.json"), "{}").expect("a state file");
+        let into = scratch.path().join(MAKING);
+        (scratch, config, into)
+    }
+
+    #[test]
+    fn a_volume_that_refuses_to_sync_a_folder_does_not_refuse_the_copy() {
+        let (scratch, config, into) = one_state_file();
+
+        let kept = copy_state(&config, scratch.path(), &into, |path| {
+            if path.is_dir() {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            Ok(())
+        });
+
+        kept.expect("kept");
+        assert_eq!(
+            fs::read(into.join("config/preferences.json")).expect("there"),
+            b"{}"
+        );
+    }
+
+    #[test]
+    fn a_copied_file_that_cannot_be_synced_is_an_error() {
+        let (scratch, config, into) = one_state_file();
+
+        let error = copy_state(&config, scratch.path(), &into, |path| {
+            if path.is_dir() {
+                return Ok(());
+            }
+            Err(io::ErrorKind::Unsupported.into())
+        })
+        .expect_err("its data may not be on the disk");
+
+        assert!(
+            matches!(&error, UpdateError::State(why) if why.contains("preferences.json")),
+            "{error}"
+        );
     }
 }
