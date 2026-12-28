@@ -161,6 +161,19 @@ fn an_app_of_kyras_identity_whose_keychain_is_gone_gets_a_new_one() {
     assert_eq!(next_identity(&app, &own).expect("next"), "own");
 }
 
+/// Puts the list of searched keychains back as the test found it, however the test ends.
+struct Back<'a>(Vec<&'a str>);
+
+impl Drop for Back<'_> {
+    fn drop(&mut self) {
+        // Not asserted: a panic while a test unwinds ends the whole test binary.
+        let _ = Command::new("/usr/bin/security")
+            .args(["list-keychains", "-d", "user", "-s"])
+            .args(&self.0)
+            .status();
+    }
+}
+
 /// An identity of another name, in a keychain made here and searched only while it signs.
 fn sign_as_another(folder: &Path, name: &str, app: &Path) {
     let file = |name: &str| folder.join(name).to_str().expect("UTF-8").to_owned();
@@ -231,24 +244,28 @@ fn sign_as_another(folder: &Path, name: &str, app: &Path) {
     // `codesign` signs only with an identity of a keychain that is searched.
     let listed = run("/usr/bin/security", &["list-keychains", "-d", "user"]).stdout;
     let listed = String::from_utf8(listed).expect("UTF-8");
+    // A line passed over here would be a keychain taken out of the list.
     let others: Vec<&str> = listed
         .lines()
-        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix('"'))
+        .map(|line| {
+            line.trim()
+                .strip_prefix('"')
+                .and_then(|line| line.strip_suffix('"'))
+                .expect("a quoted path")
+        })
         .collect();
-    let list = |keychains: &[&str]| {
-        let mut args = vec!["list-keychains", "-d", "user", "-s"];
-        args.extend(keychains);
-        run("/usr/bin/security", &args);
-    };
-    let mut with = others.clone();
+    let back = Back(others.clone());
+    let mut with = others;
     with.push(&keychain);
-    list(&with);
+    let mut args = vec!["list-keychains", "-d", "user", "-s"];
+    args.extend(&with);
+    run("/usr/bin/security", &args);
     let signed = Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", name, "--keychain", &keychain])
         .arg(app)
         .output()
         .expect("codesign");
-    list(&others);
+    drop(back);
     assert!(
         signed.status.success(),
         "codesign: {}",
