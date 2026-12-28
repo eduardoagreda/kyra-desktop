@@ -1,0 +1,374 @@
+//! Putting a new version where the installed app is, and the earlier one back. The new version is unpacked
+//! beside the installed app, on the same volume, so that each move of an app is one rename: it is whole in one
+//! place or in the other.
+
+use super::own_identity::command;
+use super::{UpdateError, PENDING};
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const TAR: &str = "/usr/bin/tar";
+/// The one entry at the top of a package.
+const APP: &str = "Kyra.app";
+/// How the folder a package is unpacked into begins.
+const UNPACKING: &str = ".kyra-unpack-";
+
+/// The app bundle the program at `exe` is in.
+pub fn app_of(exe: &Path) -> Result<PathBuf, UpdateError> {
+    let programs = exe.parent();
+    let contents = programs.and_then(Path::parent);
+    let app = contents.and_then(Path::parent);
+    let named = |folder: Option<&Path>, name: &str| {
+        folder.and_then(Path::file_name) == Some(OsStr::new(name))
+    };
+    match app {
+        Some(app)
+            if named(programs, "MacOS")
+                && named(contents, "Contents")
+                && app.extension() == Some(OsStr::new("app")) =>
+        {
+            Ok(app.to_owned())
+        }
+        _ => Err(UpdateError::Swap(format!(
+            "Kyra is not running from an app bundle: {}",
+            exe.display()
+        ))),
+    }
+}
+
+/// The app this program is in: what an update replaces.
+pub fn installed_app() -> Result<PathBuf, UpdateError> {
+    let exe = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .map_err(|error| UpdateError::Swap(format!("cannot locate Kyra: {error}")))?;
+    app_of(&exe)
+}
+
+/// Why `what` could not be done in `folder`: the folder cannot be written, or `otherwise`.
+fn refused(
+    folder: &Path,
+    what: &str,
+    error: io::Error,
+    otherwise: fn(String) -> UpdateError,
+) -> UpdateError {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            UpdateError::NoPermission(folder.to_owned())
+        }
+        _ => otherwise(format!("{what}: {error}")),
+    }
+}
+
+/// A new folder of this process in `parent`, the person's alone.
+fn scratch(parent: &Path) -> io::Result<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let folder = parent.join(format!("{UNPACKING}{}-{nanos}", std::process::id()));
+    DirBuilder::new().mode(0o700).create(&folder)?;
+    Ok(folder)
+}
+
+/// Removes what is at `folder` and what it holds, folders that cannot be written included.
+fn remove_tree(folder: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(folder)?.is_file() {
+        return fs::remove_file(folder);
+    }
+    if fs::remove_dir_all(folder).is_ok() {
+        return Ok(());
+    }
+    open_folders(folder);
+    fs::remove_dir_all(folder)
+}
+
+fn open_folders(folder: &Path) {
+    let Ok(meta) = fs::symlink_metadata(folder) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mut permissions = meta.permissions();
+    permissions.set_mode(permissions.mode() | 0o700);
+    let _ = fs::set_permissions(folder, permissions);
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        open_folders(&entry.path());
+    }
+}
+
+/// What `tar` printed, when it went well.
+fn tar(args: &[&OsStr]) -> Result<String, UpdateError> {
+    let output = command(TAR)
+        .args(args)
+        .output()
+        .map_err(|error| UpdateError::Unpack(format!("tar: {error}")))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(UpdateError::Unpack(format!(
+            "tar failed ({}): {}",
+            output.status,
+            said.trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The folders and name of `path` inside a package, without regard to case, as the disk takes them; `None`
+/// when it is absolute or goes up.
+fn parts(path: &str) -> Option<Vec<String>> {
+    if path.starts_with('/') {
+        return None;
+    }
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(|part| (part != "..").then(|| part.to_lowercase()))
+        .collect()
+}
+
+fn inside_the_app(parts: &[String]) -> bool {
+    parts
+        .first()
+        .is_some_and(|top| top.eq_ignore_ascii_case(APP))
+}
+
+/// Whether one of the folders `parts` is in is a link.
+fn through_a_link(parts: &[String], links: &HashSet<Vec<String>>) -> bool {
+    (1..parts.len()).any(|end| links.contains(&parts[..end]))
+}
+
+/// Whether the symbolic link at `link`, pointing at `target`, ends inside the app. It goes up only from real
+/// folders: from where another link leads, "up" is not what the name says.
+fn link_stays(link: &[String], target: &str, links: &HashSet<Vec<String>>) -> bool {
+    if target.starts_with('/') || link.len() < 2 {
+        return false;
+    }
+    let mut at = link[..link.len() - 1].to_vec();
+    let mut crossed = false;
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if crossed || at.pop().is_none() {
+                    return false;
+                }
+            }
+            part => {
+                at.push(part.to_lowercase());
+                crossed |= links.contains(&at);
+            }
+        }
+    }
+    inside_the_app(&at)
+}
+
+/// Refuses a package before anything of it is extracted: `names` is what `tar -tzf` listed and `long` what
+/// `tar -tvzf` did, the same entries in the same order.
+fn check_listing(names: &str, long: &str) -> Result<(), UpdateError> {
+    let refuse = |why: &str, name: &str| Err(UpdateError::Unpack(format!("{why}: {name}")));
+    let (names, long): (Vec<_>, Vec<_>) = (names.lines().collect(), long.lines().collect());
+    if names.len() != long.len() || names.is_empty() {
+        return refuse("there is no app in the package", APP);
+    }
+    let links: HashSet<Vec<String>> = names
+        .iter()
+        .zip(&long)
+        .filter(|(_, line)| line.starts_with('l'))
+        .filter_map(|(name, _)| parts(name))
+        .collect();
+    for (name, line) in names.iter().zip(&long) {
+        // `tar` lists a letter outside ASCII as an escape, and the disk folds its case in ways this does not:
+        // where a link of such a name, or to such a name, leads cannot be told from the listing.
+        if line.starts_with(['l', 'h']) && (!line.is_ascii() || line.contains('\\')) {
+            return refuse(
+                "a link leaves the app, or its name is not plain ASCII",
+                name,
+            );
+        }
+        let Some(at) = parts(name) else {
+            return refuse("an entry leaves the folder", name);
+        };
+        if name.split('/').next() != Some(APP) {
+            return refuse("an entry is not in Kyra.app", name);
+        }
+        if through_a_link(&at, &links) {
+            return refuse("an entry is written through a link", name);
+        }
+        let target = |arrow: &str| {
+            line.split_once(&format!(" {name}{arrow}"))
+                .map(|(_, to)| to)
+        };
+        let fine = match line.chars().next() {
+            Some('-' | 'd') => true,
+            Some('l') => target(" -> ").is_some_and(|to| link_stays(&at, to, &links)),
+            // A hard link names another entry, from the top of the package.
+            Some('h') => target(" link to ").and_then(parts).is_some_and(|to| {
+                inside_the_app(&to) && !links.contains(&to) && !through_a_link(&to, &links)
+            }),
+            _ => false,
+        };
+        if !fine {
+            return refuse("a link leaves the app, or an entry is not a file", name);
+        }
+    }
+    Ok(())
+}
+
+fn extract(package: &Path, into: &Path) -> Result<PathBuf, UpdateError> {
+    tar(&[
+        "-xzf".as_ref(),
+        package.as_os_str(),
+        "-C".as_ref(),
+        into.as_os_str(),
+    ])?;
+    let app = into.join(APP);
+    if fs::symlink_metadata(&app).is_ok_and(|meta| meta.is_dir()) {
+        Ok(app)
+    } else {
+        Err(UpdateError::Unpack("there is no app in the package".into()))
+    }
+}
+
+/// Unpacks `package` into a new folder beside `installed` and answers the app in it. A package with an entry
+/// that is not in `Kyra.app`, or a link that leaves it, is refused. A failure leaves no folder.
+pub fn unpack(package: &Path, installed: &Path) -> Result<PathBuf, UpdateError> {
+    let names = tar(&["-tzf".as_ref(), package.as_os_str()])?;
+    let long = tar(&["-tvzf".as_ref(), package.as_os_str()])?;
+    check_listing(&names, &long)?;
+    let parent = folder_of(installed)?;
+    let folder = scratch(parent)
+        .map_err(|error| refused(parent, "cannot make a folder", error, UpdateError::Unpack))?;
+    let app = extract(package, &folder);
+    if app.is_err() {
+        let _ = remove_tree(&folder);
+    }
+    app
+}
+
+/// Removes the folder `unpack` made for `new_app`, which is of no use after a later step failed.
+pub fn discard(new_app: &Path) {
+    if let Some(folder) = unpacking_folder(new_app) {
+        let _ = remove_tree(folder);
+    }
+}
+
+fn unpacking_folder(new_app: &Path) -> Option<&Path> {
+    new_app.parent().filter(|folder| {
+        folder
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.starts_with(UNPACKING))
+    })
+}
+
+fn folder_of(installed: &Path) -> Result<&Path, UpdateError> {
+    installed
+        .parent()
+        .ok_or_else(|| UpdateError::Swap(format!("{} is in no folder", installed.display())))
+}
+
+/// `installed` with `suffix` after its whole name.
+fn beside(installed: &Path, suffix: &str) -> PathBuf {
+    let mut path = installed.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
+fn previous_of(installed: &Path) -> PathBuf {
+    beside(installed, ".previous")
+}
+
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn rename(folder: &Path, from: &Path, to: &Path) -> Result<(), UpdateError> {
+    fs::rename(from, to).map_err(|error| {
+        let what = format!("cannot move {} to {}", from.display(), to.display());
+        refused(folder, &what, error, UpdateError::Swap)
+    })
+}
+
+/// The second rename of a swap, `from` to `to`. When it fails, `first` is undone.
+fn second_rename(from: &Path, to: &Path, first: (&Path, &Path)) -> Result<(), UpdateError> {
+    let Err(error) = fs::rename(from, to) else {
+        return Ok(());
+    };
+    let (was, is) = first;
+    let back = match fs::rename(is, was) {
+        Ok(()) => String::new(),
+        Err(again) => format!("; the app is left at {}: {again}", is.display()),
+    };
+    Err(UpdateError::Swap(format!(
+        "cannot move {} to {}: {error}{back}",
+        from.display(),
+        to.display()
+    )))
+}
+
+/// Puts `new_app` where `installed` is and keeps the installed one as `<installed>.previous`, which is
+/// answered. `update` is the folder of the update: while it says one is pending, the earlier app of that one is
+/// not removed. A failure leaves the installed app in its place.
+///
+/// `new_app` must be signed: a signing that failed leaves a bundle half signed, which must never be given
+/// here.
+pub fn swap(new_app: &Path, installed: &Path, update: &Path) -> Result<PathBuf, UpdateError> {
+    let parent = folder_of(installed)?;
+    let previous = previous_of(installed);
+    for app in [new_app, installed] {
+        if !is_folder(app) {
+            return Err(UpdateError::Swap(format!(
+                "there is no app at {}",
+                app.display()
+            )));
+        }
+    }
+    let probe = scratch(parent)
+        .map_err(|error| refused(parent, "cannot write", error, UpdateError::Swap))?;
+    let _ = fs::remove_dir(probe);
+    if fs::symlink_metadata(&previous).is_ok() {
+        let pending = update.join(PENDING);
+        if !matches!(pending.try_exists(), Ok(false)) {
+            return Err(UpdateError::Swap(
+                "an earlier update is still pending".into(),
+            ));
+        }
+        remove_tree(&previous).map_err(|error| {
+            UpdateError::Swap(format!("cannot remove {}: {error}", previous.display()))
+        })?;
+    }
+    rename(parent, installed, &previous)?;
+    second_rename(new_app, installed, (installed, &previous))?;
+    // Empty now.
+    if let Some(folder) = unpacking_folder(new_app) {
+        let _ = fs::remove_dir(folder);
+    }
+    Ok(previous)
+}
+
+/// Puts `<installed>.previous` back where `installed` is, and removes what was there. It also ends a swap that
+/// was cut between its two renames, with nothing installed. A failure leaves the installed app in its place.
+pub fn swap_back(installed: &Path) -> Result<(), UpdateError> {
+    let parent = folder_of(installed)?;
+    let previous = previous_of(installed);
+    if !is_folder(&previous) {
+        return Err(UpdateError::Swap(format!(
+            "there is no earlier version at {}",
+            previous.display()
+        )));
+    }
+    if fs::symlink_metadata(installed).is_err() {
+        return rename(parent, &previous, installed);
+    }
+    let undone = beside(installed, ".undone");
+    // Left by a going back that was cut; the move below says so when it cannot be removed.
+    let _ = remove_tree(&undone);
+    rename(parent, installed, &undone)?;
+    second_rename(&previous, installed, (installed, &undone))?;
+    let _ = remove_tree(&undone);
+    Ok(())
+}

@@ -5,12 +5,14 @@ pub mod manifest;
 pub mod own_identity;
 pub mod sign;
 pub mod state;
+pub mod swap;
 
 pub use error::UpdateError;
 pub use manifest::{is_release_version, offer, parse, Manifest, Note, Offer};
 pub use own_identity::{own_identity, signing_dir, OwnIdentity};
 pub use sign::{installed_identity, next_identity, sign, Identity};
 pub use state::{keep_state, put_state_back, Dir, STATE_FILES};
+pub use swap::{app_of, discard, installed_app, swap, swap_back, unpack};
 
 use crate::daemon::kyra_home;
 use anyhow::{ensure, Context, Result};
