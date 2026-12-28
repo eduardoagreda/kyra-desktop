@@ -313,6 +313,15 @@ fn place(file: &Back) -> Result<(), UpdateError> {
 mod tests {
     use super::*;
 
+    /// A later copy of a replaced file is kept as `<name>.<n>`, beside the first copies of the others.
+    #[test]
+    fn no_state_file_has_a_name_that_a_later_copy_of_another_takes() {
+        for (_, name) in STATE_FILES {
+            let last = name.rsplit('.').next().expect("an extension");
+            assert!(!last.bytes().all(|byte| byte.is_ascii_digit()), "{name}");
+        }
+    }
+
     #[test]
     fn a_copy_that_cannot_take_its_place_leaves_the_earlier_one_there() {
         let scratch = tempfile::tempdir().expect("scratch");

@@ -92,8 +92,9 @@ test("the name of the person's user is not in the report, wherever the program p
 });
 
 test.each(["", " ", undefined])("with no account name (%j) nothing but a home folder is left out", (user) => {
-  const { body } = parts(failureReport({ ...failure, detail: "no keychain for a b; in /Users/maria/Library", user }));
-  expect(body).toContain("no keychain for a b; in ~/Library");
+  const { body } = parts(failureReport({ ...failure, detail: "no keychain for a b; (locked) in /Users/maria/Library", user }));
+  // A blank between two signs is where a name made of a blank would be found.
+  expect(body).toContain("no keychain for a b; (locked) in ~/Library");
 });
 
 test.each(["a", "jo"])("an account named %s is left out wherever it stands, however short", (user) => {

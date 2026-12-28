@@ -604,15 +604,24 @@ fn a_putting_back_that_keeps_failing_keeps_one_copy_of_what_it_replaces() {
     assert_eq!(copy().as_deref(), Some("changed by 1.1.0"));
     // Nothing is copied over what was kept: what the file holds by a later try is kept beside it, once.
     write(&mac.config.join("preferences.json"), "since");
-    let later = || read(&kept_as(&mac, "replaced-")[0].join("config/preferences.json.2"));
+    let only_its_owner = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(mac.config.join("preferences.json"), only_its_owner).expect("private");
+    let nth = |n: u32| kept_as(&mac, "replaced-")[0].join(format!("config/preferences.json.{n}"));
     for _ in 0..2 {
         mac.opened("1.0.0");
         assert_eq!(copy().as_deref(), Some("changed by 1.1.0"));
-        assert_eq!(later().as_deref(), Some("since"));
+        assert_eq!(read(&nth(2)).as_deref(), Some("since"));
     }
-    assert!(!kept_as(&mac, "replaced-")[0]
-        .join("config/preferences.json.3")
-        .exists());
+    assert!(!nth(3).exists());
+    // The copy is no more open to others than the file it was taken from.
+    let mode = fs::metadata(nth(2)).expect("kept").mode() & 0o777;
+    assert_eq!(mode, 0o600, "{mode:o}");
+    // What cannot be read where a copy would go is passed by, not what ends every later try.
+    fs::create_dir(nth(3)).expect("in the way");
+    write(&mac.config.join("preferences.json"), "later still");
+    mac.opened("1.0.0");
+    assert_eq!(read(&nth(4)).as_deref(), Some("later still"));
+    write(&mac.config.join("preferences.json"), "since");
 
     fs::remove_dir(in_the_way).expect("out of the way");
     assert_eq!(mac.opened("1.0.0").undone, undone("did-not-open"));

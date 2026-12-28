@@ -100,9 +100,9 @@ moved_aside() {
 # stays where it is, and the update ends all the same.
 keep_copy() {
   [ -e "$state" ] || return 0
-  aside="$update/state.unrestored-$(date +%s)-$$"
-  if mv "$state" "$aside"; then
-    echo "nothing tells whether the new version was put in place: the copy of the state is kept in $aside"
+  kept_in="$update/state.unrestored-$(date +%s)-$$"
+  if mv "$state" "$kept_in"; then
+    echo "the copy of the state is kept in $kept_in"
   else
     echo "the copy of the state could not be kept aside: it stays in $state"
   fi
@@ -229,6 +229,7 @@ elif [ -n "$new" ] && [ -e "$new" ]; then
   never_put_in_place rm -rf "$state"
 elif [ -n "$new" ] && [ -f "$update/pending.next.json" ] && ! moved_aside; then
   # A new app that is gone is no proof of a swap. Nothing tells for sure: the copy is not removed.
+  echo "nothing tells whether the new version was put in place"
   never_put_in_place keep_copy
 else
   [ ! -f "$update/pending.next.json" ] || mv -f "$update/pending.next.json" "$update/pending.json"

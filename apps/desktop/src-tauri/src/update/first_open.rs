@@ -318,7 +318,9 @@ fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), Update
                 Ok(kept) if kept == now => break true,
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => break false,
-                Err(error) => return Err(failed(error)),
+                // What cannot be read there is passed by as another copy is: it would end every later try.
+                Err(error) if nth >= MOST_KEPT => return Err(failed(error)),
+                Err(_) => {}
             }
             nth += 1;
             copy = to.join(format!("{name}.{nth}"));
@@ -327,14 +329,20 @@ fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), Update
             continue;
         }
         // Under another name until it is whole: a copy that was cut would be taken for the one kept.
+        // The bytes that were compared are the ones written, with the mode of the file they were read from.
         let part = to.join(format!("{name}.part"));
         fs::create_dir_all(&to)
-            .and_then(|()| fs::write(&part, &now))
+            .and_then(|()| fs::metadata(live.join(name)))
+            .and_then(|file| fs::write(&part, &now).map(|()| file.permissions()))
+            .and_then(|mode| fs::set_permissions(&part, mode))
             .and_then(|()| fs::rename(&part, &copy))
             .map_err(failed)?;
     }
     Ok(())
 }
+
+/// How many places a copy of one file is looked for a free one in, when what is there cannot be read.
+const MOST_KEPT: u32 = 100;
 
 /// Whether `name` is one [`replaced_in`] notes: a folder of that kind, directly in the folder of the update.
 fn is_replaced_name(name: &str) -> bool {

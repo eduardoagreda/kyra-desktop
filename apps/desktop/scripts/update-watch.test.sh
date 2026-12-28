@@ -9,7 +9,8 @@ scratch="$(mktemp -d)"
 failures=0
 pids="$scratch/pids"
 : > "$pids"
-trap 'while read -r p; do kill "$p" 2>/dev/null; done < "$pids"; rm -rf "$scratch"' EXIT
+# A case that is cut may leave a folder that cannot be changed: its flag is cleared before all is removed.
+trap 'while read -r p; do kill "$p" 2>/dev/null; done < "$pids"; chflags -R nouchg "$scratch" 2>/dev/null; rm -rf "$scratch"' EXIT
 
 check() { # name, condition...
   name="$1"; shift
@@ -402,7 +403,7 @@ check "the state is not touched" is "$config/preferences.json" later
 check "the reason is written" undone_because not-put-in-place
 check "nothing is left" nothing_left
 check "the copy is kept aside" [ "$(unrestored)" = 1 ]
-check "where it is kept is said" says "$dir/watch.log" "is kept in .*state.unrestored-"
+check "where it is kept is said" says "$dir/watch.log" "the copy of the state is kept in .*state.unrestored-"
 
 fresh a_copy_that_cannot_be_kept_aside_is_said_and_the_update_still_ends
 rm -rf "$installed.previous"
