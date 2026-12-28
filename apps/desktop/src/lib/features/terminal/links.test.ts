@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { linkHandler } from "./links";
+import { hyperlinkHandler, linkHandler } from "./links";
 
 const click = (keys: Partial<Pick<MouseEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey">> = {}) =>
   ({ metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...keys }) as MouseEvent;
@@ -36,5 +36,17 @@ describe("a web address in the terminal", () => {
     await Promise.resolve();
 
     expect(failed).toHaveBeenCalledWith(why);
+  });
+});
+
+describe("a hyperlink a program printed in the terminal", () => {
+  it("opens with Cmd held, and not on a click alone", () => {
+    const open = vi.fn(() => Promise.resolve());
+    const { activate } = hyperlinkHandler(open, () => {});
+
+    activate(click(), "https://example.com");
+    activate(click({ metaKey: true }), "https://example.com/page");
+
+    expect(open.mock.calls).toEqual([["https://example.com/page"]]);
   });
 });

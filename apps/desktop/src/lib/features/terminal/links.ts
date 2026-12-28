@@ -10,3 +10,11 @@ export function linkHandler(open: (url: string) => Promise<void>, failed: (error
     open(url).catch(failed);
   };
 }
+
+/**
+ * The same for a hyperlink a program printed (OSC 8), which xterm hands to the terminal's own `linkHandler` option and
+ * never to the add-on. Without it xterm asks with `confirm` and opens a window, and neither does anything here.
+ */
+export function hyperlinkHandler(open: (url: string) => Promise<void>, failed: (error: unknown) => void) {
+  return { activate: linkHandler(open, failed) };
+}

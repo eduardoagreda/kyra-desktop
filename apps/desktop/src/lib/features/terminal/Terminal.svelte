@@ -18,7 +18,7 @@
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
   import { lineJump, wordJump } from "./keys";
-  import { linkHandler } from "./links";
+  import { hyperlinkHandler, linkHandler } from "./links";
   import { measureLettersExactly } from "./letters";
   import { t } from "../../i18n/language.svelte";
   import { createTerminalSession } from "./session";
@@ -52,8 +52,10 @@
   let restoring = $state(false);
 
   onMount(() => {
+    const openFailed = (error: unknown) => console.error("open_url failed", error);
     const term = new Terminal({
       scrollback: 10000,
+      linkHandler: hyperlinkHandler(openUrl, openFailed),
       theme: terminalThemeAt(opacity),
       allowTransparency: opacity < 100,
       ...terminalFont,
@@ -65,7 +67,7 @@
     const fit = new FitAddon();
     term.loadAddon(fit);
     // The backend opens only `http` and `https`, whatever the terminal printed.
-    term.loadAddon(new WebLinksAddon(linkHandler(openUrl, (error) => console.error("open_url failed", error))));
+    term.loadAddon(new WebLinksAddon(linkHandler(openUrl, openFailed)));
     term.open(host);
     measureLettersExactly(term);
     if (term.textarea) composeAtEnd(term.textarea);
