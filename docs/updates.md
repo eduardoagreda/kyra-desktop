@@ -134,9 +134,9 @@ The package arrives under another name, `~partial`, and gets its own only once i
 bytes on disk, synced, against the public key, with that same version and that same file name in
 what was signed, so that neither the package of an earlier release nor another file of the same one
 is taken for it. A package over 200 MiB, cut short or that does not verify is removed. What an
-earlier download left stays until a new package has verified. The whole download is given 10
-minutes. The log of the app says which check refused a package; the dialog has one sentence for all
-of them.
+earlier download left goes only after the new package has its name. The whole download is given 10
+minutes. Which check refused a package is printed to the app's standard error; the dialog has one
+sentence for all of them.
 
 The session service version that `update.json` states is not signed. It only decides whether the
 new version restarts the session service at its first opening.
@@ -166,9 +166,10 @@ download or install runs at a time.
 - **A failure** says which step ended and why, in a sentence, and that Kyra is as it was. "Update"
   starts over.
 - **Report this failure** opens a new issue of the repository in the browser, already written; the
-  person reads it and sends it. Nothing is sent from Kyra. What the program said goes in it without
-  the home folder's name (written `~`), without the person's user name and without the name of a
-  signing identity.
+  person reads it and sends it. Nothing is sent from Kyra. In what the program said, a home folder
+  is written `~`, so the user name in its path never shows, and the name of a signing identity is
+  left out. Elsewhere the person's user name is replaced by `<user>`, unless it is very short (one
+  or two characters) or a common word such as `admin` or `user`.
 - **An update that was undone** is said once by the version put back.
 
 ## What was measured about signing on the Mac
@@ -220,6 +221,9 @@ It lives in the `signing` folder of Kyra's data folder (`$KYRA_HOME`, else
 | `password` | the keychain's password, random, readable by the person's user alone |
 | `certificate.pem` | the certificate, self-signed, `Kyra Local Signing`, valid for twenty years |
 
+One signing at a time uses the folder: a Kyra waits up to 2 minutes for another one that is
+signing, and then stops as busy.
+
 A new identity is made when one of the three is missing, the certificate has expired, or what is
 there cannot sign: the password does not open the keychain, or the keychain does not hold the
 certificate with its key. A check that could not be run changes nothing, and the update stops with
@@ -251,8 +255,9 @@ link leaves it, or an entry is neither a file, a folder nor a link. The swap is 
 `Kyra.app` becomes `Kyra.app.previous`, and the new one becomes `Kyra.app`. When the folder cannot
 be written, nothing is moved; when the second rename fails, the first is undone. A leftover
 `Kyra.app.previous` is removed only when `update/pending.json` does not exist, and then the swap
-also clears the other things earlier updates left beside the app: `Kyra.app.undone`,
-`.kyra-discard-*` and the `.kyra-unpack-*` folders of processes that are gone.
+also clears the other things earlier updates left beside the app: `Kyra.app.undone`, the
+`.kyra-discard-*` entries (those of another process that is still running stay) and the
+`.kyra-unpack-*` folders of processes that are gone.
 
 ## The first opening, and going back
 
@@ -265,11 +270,11 @@ new version does once it has listed the lanes and drawn them.
 | --- | --- |
 | the new version said it opened | removes `Kyra.app.previous`, the copy of the state and `pending.json` |
 | it did not, after 60 seconds | ends the new app, puts the earlier one and its state back, writes `undone.json` and opens it |
-| the swap was never made, or was cut between its two renames | puts the earlier app where it belongs, leaves the state alone, writes `undone.json` and opens it |
+| the swap was never made, or was cut between its two renames (a new app that is gone from where it was unpacked proves no swap without `Kyra.app.previous`) | puts the earlier app where it belongs, leaves the state alone, writes `undone.json` and opens it |
 
 When an app cannot be moved while undoing, the watcher opens what is installed, keeps the earlier
-app and the copy of the state, and says why in `update/watch.log`, which is added to and never
-emptied.
+app and the copy of the state, and says why in `update/watch.log`. The log is added to; past 1 MiB
+it is renamed `update/watch.log.old`, in place of the one renamed before.
 
 The version put back says once that the update was undone and why, and does not open the dialog of
 that version by itself again. A new version that restarts the session service does so after it
@@ -287,14 +292,15 @@ holds the lock:
 | What runs | What is left | What Kyra does |
 | --- | --- | --- |
 | the new version | a pending update | once it has drawn: takes it as opened and starts the watcher to remove what was kept. While an undo had begun (`undoing`), nothing |
-| an earlier one | a swap that was made (`pending.json`, or a new app no longer where it was unpacked), or an undo that had begun | before the window opens, puts the state back and says the update was undone. A state that cannot be put back stays in `update/state`, and it says that |
-| an earlier one | a swap that was not made (`pending.next.json`) | clears it, leaves the state alone and says the new version was not installed |
+| an earlier one | a swap that was made (`pending.json`; or a new app no longer where it was unpacked, with the app that was installed now at `Kyra.app.previous`), or an undo that had begun | before the window opens, puts the state back and says the update was undone. A state that cannot be put back stays in `update/state`, and it says that |
+| an earlier one | a swap that was not made (`pending.next.json`) | clears it, leaves the state alone and says the new version was not installed. When the new app is gone from where it was unpacked, the copy of the state is kept as `update/state.unrestored-<n>` |
 | an earlier one | a new version that had said it opened | clears it and says nothing |
 
 A state that cannot be put back leaves the update pending: the cause is written to
 `update/restore-failed` and `update/watch.log`, it is said once and it is tried again at each start
-of the earlier version. A late restore replaces what was written since, so the current files are
-first copied to `update/replaced-<n>`. While it is pending this way, the new version, put there
+of the earlier version. A late restore replaces what was written since, so the files that differ
+from the kept copy are first copied to `update/replaced-<n>`: one folder for that update, however
+often it is tried. While it is pending this way, the new version, put there
 again, restarts nothing and removes nothing.
 
 So after a power cut, open Kyra. If it does not open and `Kyra.app.previous` is beside it, the new
