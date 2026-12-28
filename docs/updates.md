@@ -139,8 +139,15 @@ With 0.2.9, on a Mac whose installed Kyra (0.2.8) is signed with an Apple Develo
   and different signatures, both in use, undo each other's permission. Never run a test copy
   signed differently under the installed app's identifier.
 
-Not measured yet: a copy signed ad hoc, and one with a self-signed identity, each under a bundle
-identifier of its own.
+## Which identity signs an update on a Mac
+
+An update is signed on the Mac with the identity that signed the installed app: an identity of an
+Apple account of the person's own (an Apple Development certificate, for example). Nothing is
+tied to one shared developer account, and Kyra never makes a self-signed identity. Signing with a
+self-signed identity was not measured and is not planned.
+
+None of this applies to Linux or Windows: how an update is installed there is decided and tried
+apart.
 
 ## Read back of a real release
 
