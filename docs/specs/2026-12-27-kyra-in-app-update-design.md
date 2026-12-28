@@ -190,8 +190,10 @@ worktrees and what was marked as reviewed. If the install fails the copy is put 
 - An installed app signed for this computer only (ad hoc, as the README's build command does) has
   no certificate, and signed the same way macOS would take each version for another app. For it
   Kyra makes a self-signed identity on that Mac and signs the new version with it. The identity
-  lives in a keychain of Kyra's own, a file in its data folder that is not among the keychains
-  macOS searches: the person's own keychain is not written to. Its password is a random one in
+  lives in a keychain of Kyra's own, a file in its data folder: the person's own keychain is not
+  written to. It is among the keychains macOS searches only while Kyra signs with it, since
+  `codesign` signs with no identity of a keychain that is not searched, and the list is then left
+  as it was. Its password is a random one in
   a file beside it that only the person's user can read, so that Kyra opens it without asking.
   The key is worth only what Kyra's permissions on that Mac are worth: it signs nothing another
   Mac trusts and publishes no update. When the keychain or its password is gone, Kyra makes a new

@@ -111,13 +111,30 @@ replaces its files with the new ones, so use it only when the built files are go
 On a release that exists, the files are uploaded only when its tag is on the commit of that run.
 Otherwise the job fails and says they were not attached.
 
-## Not confirmed yet
+## The format of the keys and signatures
 
-Check both in the first real key and release:
+Read from `tauri signer` with a throwaway key: `generate -w <path>` writes the public key to
+`<path>.pub`, and both the `.pub` and the `.sig` file are minisign's text in base64. `sign
+--app-version` puts `version:<version>` in the trusted comment, which the signature covers.
 
-- that `tauri signer generate -w <path>` writes the public key to `<path>.pub`;
-- how the content of the `.sig` file (and of the `.pub` file) is encoded: minisign's text as it
-  is, or that text in base64. Whatever verifies a package has to decode it.
+## How Kyra checks a package
+
+The public key is embedded in the app (`PROJECT_KEY` in
+`apps/desktop/src-tauri/src/update/download.rs`). **While it is `None`, Kyra downloads nothing and
+says that this build cannot check an update.** So committing `update.pub` also takes changing that
+one line to `Some(include_str!("../../update.pub"))`.
+
+When the person chooses "Update", Kyra reads the `update.json` of the release of that version and
+downloads its package into `update/download` of its data folder. Nothing of `update.json` is
+trusted: the package's name must be a bare file name, the version must be newer than the one that
+runs, and the package must verify against the public key with that same version in what was signed,
+so that the package of an earlier release is not taken for a new one. A package over 200 MiB, cut
+short or that does not verify leaves no file.
+
+The download runs while the agents keep working. Once the package is here, Kyra goes through the
+agents in the lanes (see the design), and then signs, swaps and ends. A dialog shows the steps and
+can be hidden; a failure of any of them brings it back, says why and leaves Kyra as it was. One
+download or install runs at a time.
 
 ## What was measured about signing on the Mac
 
@@ -164,7 +181,7 @@ It lives in the `signing` folder of Kyra's data folder (`$KYRA_HOME`, else
 
 | File | What it is |
 | --- | --- |
-| `signing.keychain-db` | a keychain that holds the key, and is not among the ones macOS searches |
+| `signing.keychain-db` | a keychain that holds the key; it is among the ones macOS searches only while Kyra signs with it (a Kyra that is ended while it signs leaves it there until the next signing) |
 | `password` | the keychain's password, random, readable by the person's user alone |
 | `certificate.pem` | the certificate, self-signed, `Kyra Local Signing`, valid for twenty years |
 
@@ -185,6 +202,67 @@ macOS asks for its permissions once more.
 
 None of this applies to Linux or Windows: how an update is installed there is decided and tried
 apart.
+
+## What an update keeps, and how the app is swapped
+
+Before the swap, the files a new version may rewrite are copied, with their modes, into
+`update/state` of Kyra's data folder: `preferences.json`, `worktrees.json` and `lost.json` of the
+app's config folder, and `sessions.json` and `reviewed.json` of the data folder. A file that is not
+there is noted by its absence, so going back removes the one the new version made.
+
+The package is unpacked into a folder beside the installed app, so on the same volume. Before
+anything is extracted it is listed, and it is refused when an entry is not inside `Kyra.app`, a
+link leaves it, or an entry is neither a file, a folder nor a link. The swap is two renames:
+`Kyra.app` becomes `Kyra.app.previous`, and the new one becomes `Kyra.app`. When the folder cannot
+be written, nothing is moved; when the second rename fails, the first is undone. A leftover
+`Kyra.app.previous` is removed only when `update/pending.json` does not exist.
+
+## The first opening, and going back
+
+Installing keeps the state, starts a watcher and then swaps the app; Kyra ends after that. The
+watcher is `update/watch.sh`, run in a process group of its own, so it outlives Kyra. It waits for
+that Kyra to end, opens the installed app and gives it 60 seconds to say that it opened, which the
+new version does once it has listed the lanes and drawn them.
+
+| Found by the watcher | What it does |
+| --- | --- |
+| the new version said it opened | removes `Kyra.app.previous`, the copy of the state and `pending.json` |
+| it did not, after 60 seconds | ends the new app, puts the earlier one and its state back, writes `undone.json` and opens it |
+| the swap was never made, or was cut between its two renames | puts the earlier app where it belongs, leaves the state alone, writes `undone.json` and opens it |
+
+The version put back says once that the update was undone and why, and does not open the dialog of
+that version by itself again. A new version that restarts the session service does so after it
+said it opened, so an update that is undone never closes a terminal. For the same reason
+`sessions.json` is not put back while the service that ran before the update still runs: the list
+is that service's own. A service the new version started is stopped first.
+
+**One at a time.** `update/lock` is held by whoever installs and then by the watcher, so a second
+install is refused while an update is under way.
+
+**When the watcher is lost,** to a power cut or because it was killed, nothing starts it again,
+with one exception: the next opening of the new version. What Kyra does when it starts and nothing
+holds the lock:
+
+| What runs | What is left | What Kyra does |
+| --- | --- | --- |
+| the new version | a pending update | once it has drawn: takes it as opened and starts the watcher to remove what was kept. While an undo had begun (`undoing`), nothing |
+| an earlier one | a swap that was made (`pending.json`), or an undo that had begun | before the window opens, puts the state back and says the update was undone. A state that cannot be put back stays in `update/state`, and it says that |
+| an earlier one | a swap that was not made (`pending.next.json`) | clears it, leaves the state alone and says the new version was not installed |
+| an earlier one | a new version that had said it opened | clears it and says nothing |
+
+So after a power cut, open Kyra. If it does not open and `Kyra.app.previous` is beside it, the new
+version is in place and cannot run: delete `Kyra.app`, rename `Kyra.app.previous` to `Kyra.app` and
+open that. It puts its state back and says so. If there is no `Kyra.app`, only the renaming is
+needed.
+
+The watcher itself can be run again by hand with the same arguments, after it was killed at any
+point. An undo that began ends as one, and what it had put back is not put back again.
+
+The next install clears what an earlier update left before it keeps the state again, and replaces
+the copy in `update/state`, one that could not be put back included: take those files out first.
+
+The script's cases are in `apps/desktop/scripts/update-watch.test.sh`, which `cargo test` runs on
+macOS.
 
 ## Read back of a real release
 
