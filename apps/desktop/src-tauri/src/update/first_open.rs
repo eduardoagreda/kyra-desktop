@@ -12,10 +12,11 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCRIPT: &str = include_str!("watch.sh");
 /// Held by whoever installs, then by the watcher.
@@ -31,8 +32,20 @@ const UNDONE: &str = "undone.json";
 const UNDOING: &str = "undoing";
 /// There once the state is put back: from then on the copy may be half removed, and is not put back again.
 const RESTORED: &str = "restored";
+/// There while a state that could not be put back waits for another try; it says why.
+const RESTORE_FAILED: &str = "restore-failed";
+/// What the watcher says, and what goes wrong with no one to tell, one run after another.
+const LOG: &str = "watch.log";
 /// What an update may have left beside its report.
-const MARKS: &[&str] = &[PENDING, NEXT, OPENED, UNDOING, RESTORED, "service.pid"];
+const MARKS: &[&str] = &[
+    PENDING,
+    NEXT,
+    OPENED,
+    UNDOING,
+    RESTORED,
+    RESTORE_FAILED,
+    "service.pid",
+];
 
 /// An update that is not settled: the earlier app and its state are still kept.
 #[derive(Debug, Serialize, Deserialize)]
@@ -42,6 +55,9 @@ pub struct Pending {
     pub installed: PathBuf,
     /// Whether the new version restarts the session service at its first opening.
     pub restart_service: bool,
+    /// Where the new app was unpacked. It is gone from there once it was swapped in.
+    #[serde(default)]
+    pub new_app: Option<PathBuf>,
 }
 
 /// What watches the first opening of a new version.
@@ -79,7 +95,8 @@ pub struct Install<'a> {
 }
 
 /// Keeps Kyra's state, starts the watcher and swaps the app. After it succeeds Kyra must end: the watcher
-/// opens the new version then. A failure leaves the installed app and its state, and removes the new app.
+/// opens the new version then. A failure leaves the installed app and its state, and removes the new app. A
+/// copy of the state that could not be put back is moved aside first, and stays.
 ///
 /// The watcher starts before the swap, so that a Kyra killed between its two renames is put back.
 pub fn install(update: &Install<'_>) -> Result<(), UpdateError> {
@@ -99,10 +116,11 @@ fn put_in_place(update: &Install<'_>) -> Result<(), UpdateError> {
     }
     let folder = update_dir_in(update.home)?;
     let lock = lock(&folder)?.ok_or(UpdateError::Busy)?;
+    let held = lock.try_clone().map_err(|error| cannot_start(&error))?;
+    keep_unrestored(&folder)?;
     clear(&folder, MARKS)?;
     clear(&folder, &[UNDONE])?;
     keep_state(update.config, update.home)?;
-    let held = lock.try_clone().map_err(|error| cannot_start(&error))?;
     let started = prepare(update, &folder).and_then(|()| {
         let run = Run {
             installed: update.installed,
@@ -227,6 +245,67 @@ fn lock(folder: &Path) -> Result<Option<File>, UpdateError> {
     }
 }
 
+/// A path in the folder of the update that nothing has: `prefix`, then the time.
+fn unused(folder: &Path, prefix: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    folder.join(format!("{prefix}{nanos}"))
+}
+
+/// Moves a copy of the state that could not be put back out of the way of the next one.
+fn keep_unrestored(folder: &Path) -> Result<(), UpdateError> {
+    if !folder.join(RESTORE_FAILED).exists() {
+        return Ok(());
+    }
+    match fs::rename(folder.join(STATE), unused(folder, "state.unrestored-")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(UpdateError::State(format!(
+            "cannot keep the copy that was not put back: {error}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Copies the state files as they are now into a folder of their own, before a late putting back replaces what
+/// was written since. Nothing is copied when the kept copy is not whole: then nothing would be replaced.
+fn keep_replaced(config: &Path, home: &Path, folder: &Path) -> Result<(), UpdateError> {
+    let kept = folder.join(STATE);
+    if !kept.join("config").is_dir() || !kept.join("home").is_dir() {
+        return Ok(());
+    }
+    let into = unused(folder, "replaced-");
+    for (dir, name) in STATE_FILES {
+        let (from, to) = match dir {
+            Dir::Config => (config, into.join("config")),
+            Dir::Home => (home, into.join("home")),
+        };
+        let copied = fs::create_dir_all(&to)
+            .and_then(|()| fs::copy(from.join(name), to.join(name)).map(drop));
+        match copied {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(UpdateError::State(format!(
+                    "cannot keep {name} as it is now: {error}"
+                )))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn open_log(folder: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join(LOG))
+}
+
+/// Tells what goes wrong with no one to answer it to: nobody reads what a bundled app prints.
+fn note(folder: &Path, what: &str) {
+    eprintln!("kyra: {what}");
+    let _ = open_log(folder).and_then(|mut log| writeln!(log, "kyra: {what}"));
+}
+
 fn cannot_start(error: &io::Error) -> UpdateError {
     UpdateError::Swap(format!("cannot start what watches the update: {error}"))
 }
@@ -238,6 +317,7 @@ fn prepare(update: &Install<'_>, folder: &Path) -> Result<(), UpdateError> {
         to: update.to.into(),
         installed: update.installed.into(),
         restart_service: update.restart_service,
+        new_app: Some(update.new_app.into()),
     };
     write_script(folder)
         .and_then(|()| fs::write(folder.join(NEXT), serde_json::to_vec(&pending)?))
@@ -283,7 +363,7 @@ fn settle(folder: &Path, pending: &Pending, watcher: &Watcher, lock: File) -> io
 /// Starts the watcher in a process group of its own, so that it outlives Kyra, with the lock as its input: it
 /// holds it until it ends.
 fn start(folder: &Path, run: &Run<'_>, watcher: &Watcher, lock: File) -> io::Result<Child> {
-    let log = File::create(folder.join("watch.log"))?;
+    let log = open_log(folder)?;
     Command::new("/bin/sh")
         .arg(folder.join("watch.sh"))
         .arg(run.installed)
@@ -318,8 +398,9 @@ pub struct Opened {
 /// app's config folder and `home` Kyra's.
 ///
 /// The new version says it opened; the watcher then removes what was kept, and is started again for that when
-/// it is gone. While the watcher is taking it out, it says nothing and restarts nothing. The earlier version is
-/// told that the update was undone, once; see [`recover`] for an update nothing watches.
+/// it is gone; when that cannot be done it is logged, the answer is still given and the next opening tries. While
+/// the watcher is taking it out, it says nothing and restarts nothing. The earlier version is told that the
+/// update was undone, once; see [`recover`] for an update nothing watches.
 pub fn opened(
     config: &Path,
     home: &Path,
@@ -341,7 +422,10 @@ pub fn opened(
     let Some(pending) = read_pending(&folder) else {
         return Ok(found);
     };
-    if pending.to != current || folder.join(UNDOING).exists() {
+    let taken_out = [UNDOING, RESTORE_FAILED]
+        .iter()
+        .any(|mark| folder.join(mark).exists());
+    if pending.to != current || taken_out {
         return Ok(found);
     }
     let said = folder.join(OPENED);
@@ -349,10 +433,15 @@ pub fn opened(
     fs::write(&said, "")
         .map_err(|error| UpdateError::Swap(format!("cannot say that Kyra opened: {error}")))?;
     found.restart_service = first && pending.restart_service;
-    if let Some(lock) = lock(&folder)? {
-        write_script(&folder)
+    // A failure here must not take the answer with it: the restart is asked for at this opening alone.
+    let settled = lock(&folder).and_then(|lock| match lock {
+        Some(lock) => write_script(&folder)
             .and_then(|()| settle(&folder, &pending, watcher, lock))
-            .map_err(|error| cannot_start(&error))?;
+            .map_err(|error| cannot_start(&error)),
+        None => Ok(()),
+    });
+    if let Err(error) = settled {
+        note(&folder, &error.to_string());
     }
     Ok(found)
 }
@@ -361,8 +450,9 @@ pub fn opened(
 /// [`opened`]. It is called before a window reads the preferences, so that the ones put back are what it reads.
 ///
 /// A new version that was swapped in may have run, and rewritten the state: the copy is put back, or kept
-/// when it cannot be. It is removed unrestored only when the swap was never made, or when the new version had
-/// opened well and an earlier one was installed over it.
+/// when it cannot be. Then the update stays pending, with the cause, and every call tries again; it is said
+/// once. It is removed unrestored only when the swap was never made, or when the new version had opened well and
+/// an earlier one was installed over it.
 pub fn recover(config: &Path, home: &Path, current: &str) -> Result<(), UpdateError> {
     if !home.join(UPDATE).is_dir() {
         return Ok(());
@@ -374,31 +464,71 @@ pub fn recover(config: &Path, home: &Path, current: &str) -> Result<(), UpdateEr
     if pending.to == current {
         return Ok(());
     }
-    let Some(_lock) = lock(&folder)? else {
+    let Some(lock) = lock(&folder)? else {
         return Ok(());
     };
+    let ended = end_unwatched(config, home, &folder, pending);
+    // Released by name: a process that another thread is starting has the handle too, until it runs its program,
+    // and dropping ours would leave the folder locked for that long.
+    let _ = lock.unlock();
+    ended
+}
+
+/// The part of [`recover`] that runs under the lock.
+fn end_unwatched(
+    config: &Path,
+    home: &Path,
+    folder: &Path,
+    pending: Pending,
+) -> Result<(), UpdateError> {
     let undoing = folder.join(UNDOING).exists();
     if !undoing && folder.join(OPENED).exists() {
-        abandon(&folder);
+        abandon(folder);
         return Ok(());
     }
-    // `pending.json` is the name it has once the app was swapped.
-    let swapped = undoing || folder.join(PENDING).exists();
-    let reason = if !swapped {
-        "not-put-in-place"
-    } else if folder.join(RESTORED).exists() || put_state_back(config, home).is_ok() {
-        fs::write(folder.join(RESTORED), "").map_err(|error| {
-            UpdateError::State(format!("cannot note that it was put back: {error}"))
-        })?;
-        "did-not-open"
-    } else {
-        "state-not-restored"
-    };
-    if reason != "state-not-restored" {
+    // `pending.json` is the name it has once the app was swapped. A cut can leave the other name on a swap
+    // that was made: then the new app is no longer where it was unpacked.
+    let swapped = undoing
+        || folder.join(PENDING).exists()
+        || pending
+            .new_app
+            .as_ref()
+            .is_some_and(|new_app| matches!(new_app.try_exists(), Ok(false)));
+    if !swapped {
         let _ = fs::remove_dir_all(folder.join(STATE));
+        say(folder, pending.to, "not-put-in-place")?;
+        return clear(folder, MARKS);
     }
+    let tried = folder.join(RESTORE_FAILED).exists();
+    if !folder.join(RESTORED).exists() {
+        let late = if tried {
+            keep_replaced(config, home, folder)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = late.and_then(|()| put_state_back(config, home)) {
+            if !tried {
+                say(folder, pending.to, "state-not-restored")?;
+            }
+            let cause = error.to_string();
+            note(folder, &cause);
+            return fs::write(folder.join(RESTORE_FAILED), cause).map_err(|error| {
+                UpdateError::State(format!("cannot note why it was not put back: {error}"))
+            });
+        }
+    }
+    fs::write(folder.join(RESTORED), "").map_err(|error| {
+        UpdateError::State(format!("cannot note that it was put back: {error}"))
+    })?;
+    let _ = fs::remove_dir_all(folder.join(STATE));
+    say(folder, pending.to, "did-not-open")?;
+    clear(folder, MARKS)
+}
+
+/// Leaves the report that [`opened`] tells.
+fn say(folder: &Path, version: String, reason: &str) -> Result<(), UpdateError> {
     let report = Undone {
-        version: pending.to,
+        version,
         reason: reason.into(),
     };
     serde_json::to_vec(&report)
@@ -406,8 +536,7 @@ pub fn recover(config: &Path, home: &Path, current: &str) -> Result<(), UpdateEr
         .and_then(|bytes| fs::write(folder.join(UNDONE), bytes))
         .map_err(|error| {
             UpdateError::Swap(format!("cannot say that the update was undone: {error}"))
-        })?;
-    clear(&folder, MARKS)
+        })
 }
 
 /// The pending update; one cut right after the swap is still under the name of one not swapped yet.

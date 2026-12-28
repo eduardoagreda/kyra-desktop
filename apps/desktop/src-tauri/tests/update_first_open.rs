@@ -110,6 +110,10 @@ echo of-new >'{config}/lost.json'
 impl Drop for Mac {
     fn drop(&mut self) {
         self.quit_old();
+        // A watcher holds the lock until it ends: none is left acting on a folder that is removed.
+        if let Ok(lock) = fs::File::open(self.update("lock")) {
+            let _ = lock.lock();
+        }
     }
 }
 
@@ -181,12 +185,15 @@ fn an_install_keeps_the_state_swaps_the_app_and_leaves_a_watcher_waiting() {
             "to": "1.1.0",
             "installed": mac.installed,
             "restart_service": true,
+            "new_app": mac.new_app,
         })
     );
     assert_eq!(
         read(&mac.update("state/config/preferences.json")).as_deref(),
         Some("before")
     );
+    // What the watcher records before it starts to wait: the script runs.
+    until("watching", || mac.update("service.pid").exists());
     thread::sleep(Duration::from_millis(600));
     assert_eq!(read(&mac.log), None, "the old Kyra has not ended");
 
@@ -286,7 +293,9 @@ fn a_swap_that_fails_leaves_nothing_pending_and_can_be_tried_again() {
 #[test]
 fn a_state_that_cannot_be_copied_is_named_and_nothing_moves() {
     let mac = mac();
-    mode(&mac.home.join("sessions.json"), 0o000);
+    // A folder where the file goes: no user can copy it, root included.
+    fs::remove_file(mac.home.join("sessions.json")).expect("removed");
+    fs::create_dir(mac.home.join("sessions.json")).expect("in the way");
 
     let error = mac.install().expect_err("it cannot be read");
 
@@ -302,12 +311,46 @@ fn a_state_that_cannot_be_copied_is_named_and_nothing_moves() {
 }
 
 #[test]
+fn a_version_that_is_not_one_is_refused_before_anything_moves() {
+    let mac = mac();
+
+    let error = install(&Install {
+        new_app: &mac.new_app,
+        installed: &mac.installed,
+        config: &mac.config,
+        home: &mac.home,
+        from: "1.0.0",
+        to: "1.1.0\",\"reason\":\"x",
+        restart_service: false,
+        old_pid: mac.old.id(),
+        watcher: &mac.watcher,
+    })
+    .expect_err("it would break the report");
+
+    assert!(matches!(error, UpdateError::Swap(_)), "{error}");
+    mac.assert_as_it_was();
+}
+
+#[test]
+fn the_log_of_an_earlier_watcher_is_kept() {
+    let mac = mac();
+    write(&mac.update("watch.log"), "what went wrong before\n");
+
+    mac.install().expect("installed");
+
+    assert!(read(&mac.update("watch.log"))
+        .expect("the log")
+        .starts_with("what went wrong before\n"));
+}
+
+#[test]
 fn what_an_update_nothing_watches_left_does_not_block_the_next() {
     let mac = mac();
     write(&mac.update("pending.json"), "{}");
     write(&mac.update("opened"), "");
     write(&mac.update("undone.json"), "{}");
     write(&mac.update("undoing"), "");
+    write(&mac.update("restored"), "");
     write(&mac.previous().join("version"), "older");
 
     mac.install().expect("installed");
@@ -317,7 +360,7 @@ fn what_an_update_nothing_watches_left_does_not_block_the_next() {
         Some("old")
     );
     assert!(read(&mac.update("pending.json")).is_some_and(|text| text.contains("1.1.0")));
-    for stale in ["opened", "undone.json", "undoing"] {
+    for stale in ["opened", "undone.json", "undoing", "restored"] {
         assert!(!mac.update(stale).exists(), "{stale}");
     }
 }
@@ -409,6 +452,48 @@ fn an_update_that_never_was_put_in_place_is_said_and_cleared_once() {
         Some("before")
     );
     assert_eq!(mac.opened("1.0.0").undone, None);
+}
+
+#[test]
+fn a_swap_made_but_never_named_has_its_state_put_back_unless_the_new_app_never_moved() {
+    for moved in [true, false] {
+        let mac = mac();
+        mac.unwatched("pending.next.json");
+        let mut pending: serde_json::Value =
+            serde_json::from_str(&read(&mac.update("pending.next.json")).expect("pending"))
+                .expect("json");
+        pending["new_app"] = serde_json::json!(mac.new_app);
+        write(&mac.update("pending.next.json"), &pending.to_string());
+        if moved {
+            fs::remove_dir_all(&mac.new_app).expect("it was moved to the installed place");
+        }
+        write(&mac.installed.join("version"), "old"); // put back by hand
+        write(&mac.config.join("preferences.json"), "changed since");
+
+        let found = mac.opened("1.0.0");
+
+        let (reason, preferences_now) = if moved {
+            ("did-not-open", "before")
+        } else {
+            ("not-put-in-place", "changed since")
+        };
+        assert_eq!(found.undone, undone(reason));
+        assert_eq!(preferences(&mac).as_deref(), Some(preferences_now));
+    }
+}
+
+#[test]
+fn a_watcher_that_cannot_be_started_does_not_lose_the_service_restart() {
+    let mac = mac();
+    mac.unwatched("pending.json");
+    fs::create_dir_all(mac.update("watch.sh")).expect("in the way of the script");
+
+    let found = mac.opened("1.1.0");
+
+    assert!(found.restart_service);
+    assert!(read(&mac.update("watch.log"))
+        .expect("the log")
+        .contains("cannot start what watches the update"));
 }
 
 #[test]
@@ -532,7 +617,89 @@ fn a_state_that_cannot_be_put_back_by_the_earlier_version_is_kept_and_said() {
         read(&mac.update("state/config/preferences.json")).as_deref(),
         Some("before")
     );
-    assert!(!mac.update("pending.json").exists());
+}
+
+#[test]
+fn a_state_that_could_not_be_put_back_is_tried_again_and_said_once() {
+    let mac = mac();
+    taken_out(&mac);
+    fs::remove_dir(mac.update("state/home")).expect("half a copy");
+
+    assert_eq!(mac.opened("1.0.0").undone, undone("state-not-restored"));
+
+    let cause = read(&mac.update("restore-failed")).expect("why is kept");
+    assert!(cause.contains("no copy of the state was kept"), "{cause}");
+    assert!(read(&mac.update("watch.log"))
+        .expect("the log")
+        .contains(&cause));
+    // It fails again, and is not said again.
+    assert_eq!(mac.opened("1.0.0").undone, None);
+    assert!(mac.update("pending.json").exists());
+
+    fs::create_dir(mac.update("state/home")).expect("the copy is whole again");
+    write(&mac.config.join("preferences.json"), "since");
+
+    assert_eq!(mac.opened("1.0.0").undone, undone("did-not-open"));
+    assert_eq!(preferences(&mac).as_deref(), Some("before"));
+    for left in ["pending.json", "restore-failed", "state", "restored"] {
+        assert!(!mac.update(left).exists(), "{left}");
+    }
+    // What the late putting back replaced is not lost.
+    let replaced: Vec<_> = kept_as(&mac, "replaced-");
+    assert_eq!(replaced.len(), 1, "{replaced:?}");
+    assert_eq!(
+        read(&replaced[0].join("config/preferences.json")).as_deref(),
+        Some("since")
+    );
+}
+
+#[test]
+fn a_new_version_put_there_again_does_not_remove_a_copy_that_was_not_put_back() {
+    let mac = mac();
+    taken_out(&mac);
+    fs::remove_dir(mac.update("state/home")).expect("half a copy");
+    assert_eq!(mac.opened("1.0.0").undone, undone("state-not-restored"));
+
+    let found = mac.opened("1.1.0");
+
+    assert!(!found.restart_service);
+    assert!(!mac.update("opened").exists());
+    assert!(mac.update("state/config/preferences.json").exists());
+}
+
+/// The folders of the update whose names begin with `prefix`.
+fn kept_as(mac: &Mac, prefix: &str) -> Vec<PathBuf> {
+    fs::read_dir(mac.update(""))
+        .expect("the update folder")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
+        })
+        .collect()
+}
+
+#[test]
+fn the_next_install_keeps_a_copy_that_could_not_be_put_back() {
+    for fails in [true, false] {
+        let mac = mac();
+        taken_out(&mac);
+        fs::remove_dir(mac.update("state/home")).expect("half a copy");
+        assert_eq!(mac.opened("1.0.0").undone, undone("state-not-restored"));
+        if fails {
+            fs::remove_dir_all(&mac.new_app).expect("no new app");
+        }
+
+        assert_eq!(mac.install().is_err(), fails);
+
+        let kept = kept_as(&mac, "state.unrestored-");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(
+            read(&kept[0].join("config/preferences.json")).as_deref(),
+            Some("before")
+        );
+        assert!(!mac.update("restore-failed").exists());
+    }
 }
 
 #[test]
