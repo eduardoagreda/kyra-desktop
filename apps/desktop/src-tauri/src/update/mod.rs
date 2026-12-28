@@ -37,14 +37,18 @@ pub fn check(
     }
 }
 
-/// One GET; a redirect is followed only to https.
+/// One GET; a redirect is followed only to https. A proxy of the environment is used, except to the server of
+/// the tests, which is on this machine.
 fn fetch(url: &str) -> Result<Manifest> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(!url.starts_with(LOCAL_TEST_SERVER))
+    let local = url.starts_with(LOCAL_TEST_SERVER);
+    let mut config = ureq::Agent::config_builder()
+        .https_only(!local)
         .timeout_global(Some(TIMEOUT))
-        .user_agent(USER_AGENT)
-        .build()
-        .into();
+        .user_agent(USER_AGENT);
+    if local {
+        config = config.proxy(None);
+    }
+    let agent: ureq::Agent = config.build().into();
     let response = agent
         .get(url)
         .call()

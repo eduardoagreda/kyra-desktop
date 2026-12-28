@@ -18,6 +18,10 @@ dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/scripts" "$dir/crates/kyra-protocol/src" "$dir/dist"
 cp "$repo/scripts/update-manifest.sh" "$dir/scripts/"
+# Where the app says what it accepts: the script reads its limits there.
+app=apps/desktop/src-tauri/src/update
+mkdir -p "$dir/$app"
+cp "$repo/$app/mod.rs" "$repo/$app/manifest.rs" "$dir/$app/"
 lib="$dir/crates/kyra-protocol/src/lib.rs"
 echo 'pub const PROTOCOL: u32 = 7;' > "$lib"
 package=Kyra-1.2.10-macos-aarch64.app.tar.gz
@@ -135,5 +139,92 @@ check "a missing signature is refused" refused "there is no signature file $pack
 echo 'c2lnbmF0dXJl+/=' > "$dir/dist/$package.sig"
 rm "$dir/dist/$package"
 check "a missing package is refused" refused "there is no package file $package"
+
+echo package > "$dir/dist/$package"
+
+# What the app refuses is not published: one test on each side of every limit it has.
+value() { # constant: what the app's source says it is
+  python3 -c 'import math,re,sys
+text = "".join(open(path, encoding="utf-8").read() for path in sys.argv[2:])
+print(math.prod(map(int, re.search(rf"^const {sys.argv[1]}: \w+ = ([0-9 *]+);", text, re.M)[1].split("*"))))' \
+    "$1" "$repo/$app/mod.rs" "$repo/$app/manifest.rs"
+}
+limit() { # file, constant, value: changes a limit in the copy
+  sed "s/^\(const $2: [a-z0-9]*\) = .*;/\1 = $3;/" "$dir/$app/$1" > "$dir/$app/$1.new"
+  mv "$dir/$app/$1.new" "$dir/$app/$1"
+}
+restore() { cp "$repo/$app/mod.rs" "$repo/$app/manifest.rs" "$dir/$app/"; }
+text() { python3 -c 'import sys; print(sys.argv[1] * int(sys.argv[2]), end="")' "$1" "$2"; }
+
+changelogs
+signature="$(value MAX_SIGNATURE)"
+text s "$signature" > "$dir/dist/$package.sig"
+check "a signature at its limit is described" run
+text s "$((signature + 1))" > "$dir/dist/$package.sig"
+check "a longer one is refused" refused "the signature is $((signature + 1)) bytes, over MAX_SIGNATURE ($signature)"
+echo 'c2lnbmF0dXJl+/=' > "$dir/dist/$package.sig"
+
+# No file system takes a name over the app's limit, so the limit comes down to the name.
+limit manifest.rs MAX_PACKAGE "${#package}"
+check "a package name at its limit is described" run
+limit manifest.rs MAX_PACKAGE "$((${#package} - 1))"
+check "a longer one is refused" refused "the package's name is ${#package} bytes, over MAX_PACKAGE ($((${#package} - 1)))"
+restore
+
+version="$(value MAX_VERSION)"
+for length in "$version" "$((version + 1))"; do
+  changelogs
+  long="1.3.$(text 1 "$((length - 4))")"
+  printf '\n## %s\n\n- Long.\n' "$long" | tee -a "$dir/CHANGELOG.md" >> "$dir/CHANGELOG.es.md"
+  if [ "$length" -eq "$version" ]; then
+    check "a version at its limit is described" run
+  else
+    check "a longer one is refused" refused "is $length bytes, over MAX_VERSION ($version)"
+  fi
+done
+
+note="$(value MAX_NOTE)"
+for file in CHANGELOG.md CHANGELOG.es.md; do
+  [ "$file" = CHANGELOG.md ] && language=English || language=Spanish
+  # Two bytes to the letter: the app counts bytes, not letters.
+  for letters in "$((note / 2))" "$((note / 2 + 1))"; do
+    changelogs
+    printf '\n## 1.1.0\n\n%s\n' "$(text é "$letters")" >> "$dir/$file"
+    other=CHANGELOG.es.md; [ "$file" = CHANGELOG.md ] || other=CHANGELOG.md
+    printf '\n## 1.1.0\n\n- Short.\n' >> "$dir/$other"
+    if [ "$letters" -eq "$((note / 2))" ]; then
+      check "a text in $language at its limit is described" run
+    else
+      check "a longer one is refused" refused "the $language text of 1.1.0 is $((letters * 2)) bytes, over MAX_NOTE ($note)"
+    fi
+  done
+done
+
+notes="$(value MAX_NOTES)"
+for count in "$notes" "$((notes + 1))"; do
+  for file in CHANGELOG.md CHANGELOG.es.md; do
+    python3 -c 'import sys; print("".join(f"## 1.2.{n}\n\n- N.\n\n" for n in range(int(sys.argv[1]))), end="")' "$count" > "$dir/$file"
+  done
+  if [ "$count" -eq "$notes" ]; then
+    check "as many versions as the app takes are described" run
+  else
+    check "one more is refused" refused "there are $count versions, over MAX_NOTES ($notes)"
+  fi
+done
+
+changelogs
+check "a release is described again" run
+size="$(wc -c < "$dir/out" | tr -d ' ')"
+limit mod.rs MAX_BODY "$size"
+check "a manifest at its limit is described" run
+limit mod.rs MAX_BODY "$((size - 1))"
+check "a longer one is refused" refused "update.json is $size bytes, over MAX_BODY ($((size - 1)))"
+restore
+check "the app's own limit on update.json is read, factors and all" test "$(value MAX_BODY)" -eq 1048576
+
+sed '/^const MAX_NOTE:/d' "$dir/$app/manifest.rs" > "$dir/$app/manifest.rs.new"
+mv "$dir/$app/manifest.rs.new" "$dir/$app/manifest.rs"
+check "a limit that cannot be read is refused, not skipped" refused "cannot read MAX_NOTE in $app/manifest.rs"
+restore
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }

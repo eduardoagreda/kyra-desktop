@@ -76,7 +76,7 @@ pub struct Preferences {
     /// The version whose news the author last saw, `x.y.z`; none before the first run.
     pub seen_version: Option<String>,
     pub language: Language,
-    /// Whether Kyra asks for its latest release; off, it never reaches the network.
+    /// Whether Kyra asks for its latest release; off, it never asks by itself.
     pub check_updates: bool,
     /// The version the person chose "Later" for, `x.y.z`: it is not offered again by itself.
     pub skipped_version: Option<String>,

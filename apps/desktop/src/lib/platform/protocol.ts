@@ -89,7 +89,7 @@ export type Preferences = {
   /** The version whose news the author last saw, `x.y.z`; null before the first run. */
   seenVersion: string | null;
   language: LanguageChoice;
-  /** Whether Kyra asks for its latest release; off, it never reaches the network. */
+  /** Whether Kyra asks for its latest release; off, it never asks by itself. */
   checkUpdates: boolean;
   /** The version the person chose "Later" for; it is not offered again by itself. */
   skippedVersion: string | null;
