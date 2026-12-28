@@ -297,3 +297,72 @@ fn cleanup_ends_a_service_nobody_listed() {
     }
     assert!(!left, "the service outlived the test's cleanup");
 }
+
+/// A service binary whose first start fails; the later ones run the real one. `starts` counts them.
+fn failing_once_bin(dir: &Path) -> (PathBuf, PathBuf) {
+    let bin = dir.join("flaky-sessiond");
+    let starts = dir.join("starts");
+    write_program(
+        &bin,
+        &format!(
+            "#!/bin/sh\necho started >> '{log}'\n[ \"$(wc -l < '{log}')\" -eq 1 ] && exit 1\nexec '{real}' \"$@\"\n",
+            log = starts.display(),
+            real = sessiond_bin().display()
+        ),
+    );
+    (bin, starts)
+}
+
+/// A client whose restart has just stopped the service and failed to start another.
+fn after_a_failed_restart(cleanup: &mut Cleanup) -> (DaemonClient, Arc<AtomicUsize>, PathBuf) {
+    let old = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin())
+        .expect("spawn")
+        .spawned_pid()
+        .expect("started by us");
+    let (bin, log) = failing_once_bin(cleanup.home.parent().expect("parent"));
+    let client = DaemonClient::connect_or_spawn(&cleanup.home, &bin).expect("connect");
+    let (client, reported) = counting(client);
+
+    let error = client.restart().expect_err("the new one does not start");
+
+    assert!(
+        error
+            .to_string()
+            .contains("was stopped and could not be started again"),
+        "{error:#}"
+    );
+    assert!(!alive(old));
+    assert_eq!(client.serving_pid(), None);
+    assert_eq!(client.spawned_pid(), None);
+    assert_eq!(reported.load(Ordering::SeqCst), 1, "the terminals ended");
+    (client, reported, log)
+}
+
+#[test]
+fn a_restart_whose_new_service_fails_to_start_can_be_pressed_again() {
+    let mut cleanup = Cleanup::new();
+    let (client, reported, log) = after_a_failed_restart(&mut cleanup);
+
+    client.restart().expect("second restart");
+
+    let new = client.spawned_pid().expect("started by us");
+    assert_eq!(client.serving_pid(), i32::try_from(new).ok());
+    assert!(alive(new));
+    assert_eq!(starts(&log), 2);
+    assert_eq!(reported.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_request_after_a_failed_restart_starts_a_service() {
+    let mut cleanup = Cleanup::new();
+    let (client, reported, log) = after_a_failed_restart(&mut cleanup);
+
+    assert_eq!(
+        client.request(Request::List).expect("list"),
+        Message::Sessions(vec![])
+    );
+
+    assert!(client.spawned());
+    assert_eq!(starts(&log), 2);
+    assert_eq!(reported.load(Ordering::SeqCst), 2);
+}

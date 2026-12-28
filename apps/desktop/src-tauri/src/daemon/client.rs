@@ -161,23 +161,29 @@ impl DaemonClient {
         }
     }
 
-    /// Ends the running service, and with it every terminal, then starts this client's own.
+    /// Ends the running service, and with it every terminal, then starts this client's own. When
+    /// nothing listens there is nothing to end, and it only starts one.
     pub fn restart(&self) -> Result<()> {
         // The service this call was asked to end, read before waiting for the gate.
         let asked = self.serving_pid();
         // Held throughout: a request that cannot connect meanwhile waits here and starts nothing.
         let _gate = relock(&self.respawn);
-        if self.serving_pid() != asked {
+        let known = self.serving_pid();
+        if known != asked && known.is_some() {
             // It is gone already: ending its successor would take that one's terminals.
             return Ok(());
         }
-        let pid = self
-            .serving_pid()
+        let serving = match probe(&self.socket) {
+            // A service that died, or one an earlier restart could not replace.
+            Err(error) if error.is::<NotConnected>() => return self.start_successor(),
+            answer => {
+                answer.context("the session service did not answer, so nothing was stopped")?
+            }
+        };
+        let pid = known
             .filter(|&pid| pid > 1)
             .context("cannot tell which process the session service is, so nothing was stopped")?;
         // A pid is used again after its process ends: signal it only while it still answers.
-        let serving = probe(&self.socket)
-            .context("the session service did not answer, so nothing was stopped")?;
         if serving != Some(pid) {
             if serving.is_some() {
                 self.replaced(serving, None);
@@ -185,11 +191,23 @@ impl DaemonClient {
             bail!("another session service answers now, so nothing was stopped");
         }
         terminate(pid)?;
-        let started = start_daemon(&self.home, &self.bin, &self.socket).map_err(|cause| {
-            anyhow::Error::from(DaemonUnreachable).context(format!("{cause:#}"))
-        })?;
-        self.replaced(started.serving, started.ours().then_some(started.pid));
-        Ok(())
+        self.start_successor()
+    }
+
+    /// Starts a service where the one before is gone, its terminals with it, and reports that either
+    /// way. The caller holds `respawn`.
+    fn start_successor(&self) -> Result<()> {
+        match start_daemon(&self.home, &self.bin, &self.socket) {
+            Ok(started) => {
+                self.replaced(started.serving, started.ours().then_some(started.pid));
+                Ok(())
+            }
+            Err(cause) => {
+                // No pid is left to compare with or to signal.
+                self.replaced(None, None);
+                Err(cause.context("the session service was stopped and could not be started again"))
+            }
+        }
     }
 
     /// The ordered input channel for `id`; its connection opens on the first input it carries.
