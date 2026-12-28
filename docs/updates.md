@@ -173,8 +173,9 @@ A new identity is made when one of the three is missing or the certificate has e
 **What the key is worth.** It signs nothing another Mac trusts, and it publishes no update: that
 takes the project's key. On this Mac, whoever can read the folder can sign a program that macOS
 takes for Kyra, with the permissions Kyra was given. A program that can do that already runs as the
-person's user. `security` takes the password only as an argument, so while Kyra uses it, it can be
-read in the list of processes by whoever can see that list.
+person's user. Kyra gives the password to `security` as an argument, so while Kyra uses it, it can be
+read in the list of processes by whoever can see that list; alone it opens nothing, since the
+keychain is in a folder only the person's user can read.
 
 **To start over,** delete the `signing` folder. Kyra makes a new identity at the next update, and
 macOS asks for its permissions once more.

@@ -161,3 +161,18 @@ fn a_failure_leaves_no_key_behind_and_does_not_say_the_password() {
     assert!(!format!("{error:?}").contains(&password));
     assert_eq!(keychains(), before);
 }
+
+#[test]
+fn a_key_left_by_an_interrupted_make_is_removed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let dir = scratch.path().join("signing");
+    let made = own_identity(&dir).expect("made");
+    fs::create_dir(dir.join("making")).expect("making");
+    fs::write(dir.join("making/key.pem"), "left").expect("key");
+
+    let read = own_identity(&dir).expect("read");
+
+    assert!(!dir.join("making").exists());
+    assert_eq!(read.sha1, made.sha1);
+    assert!(!read.made_now);
+}

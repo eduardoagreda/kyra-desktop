@@ -1,9 +1,9 @@
 //! The signing identity Kyra makes on a Mac whose Kyra has none of an Apple account: a self-signed certificate
 //! in a keychain of Kyra's own, which is never added to the keychains macOS searches.
 //!
-//! The keychain's password is kept beside it, readable by the person's user alone. `security` takes it only as
-//! an argument, so while one of its commands runs it can be seen in the list of processes; what it opens is
-//! worth no more than Kyra's permissions on this Mac. It is never put in an error or a log.
+//! The keychain's password is kept beside it, readable by the person's user alone. It is given to `security`
+//! as an argument, so while one of its commands runs it can be seen in the list of processes; alone it opens
+//! nothing, since the keychain is in a folder of the person's user only. It is never put in an error or a log.
 
 use super::UpdateError;
 use crate::daemon::kyra_home;
@@ -47,7 +47,11 @@ pub fn signing_dir() -> Result<PathBuf, UpdateError> {
 /// certificate is missing, or the certificate has expired.
 pub fn own_identity(dir: &Path) -> Result<OwnIdentity, UpdateError> {
     match existing(dir) {
-        Some(identity) => Ok(identity),
+        Some(identity) => {
+            // A make that was ended after the certificate was in place left the key behind.
+            let _ = fs::remove_dir_all(dir.join(MAKING));
+            Ok(identity)
+        }
         None => make(dir),
     }
 }
