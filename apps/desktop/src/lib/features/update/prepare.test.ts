@@ -158,7 +158,7 @@ test("a busy agent that was never asked brings the choice back, and earlier asks
   expect(last(...events, { kind: "stop", now: 2 })).toEqual([{ kind: "interrupt", id: "n", name: "claude" }]);
   const back = tick(3, agent("a", "free"), agent("n", "free"), agent("c", "free"));
   expect(last(...events, back)).toEqual([ask("n"), ask("c")]);
-  expect(run(...events, back).step).toMatchObject({ at: "saving", pending: ["a", "n", "c"], askedAt: { a: 0, n: 3, c: 3 } });
+  expect(run(...events, back).step).toMatchObject({ at: "saving", pending: ["n", "c"], done: ["a"], askedAt: { a: 0, n: 3, c: 3 } });
 });
 
 test("an_agent_is_asked_once", () => {
@@ -217,6 +217,49 @@ test("going on without the unknown lanes still waits for the agents that are sav
   const events: Event[] = [ready([unknown, agent("a", "free")]), { kind: "goOn" }];
   expect(run(...events).step).toMatchObject({ at: "saving", pending: ["a"], unasked: [] });
   expect(run(...events, tick(1, unknown, agent("a", "busy")), tick(2, unknown, agent("a", "free"))).step).toEqual({ at: "ready" });
+});
+
+test.each([
+  ["at the choice", [] as Event[]],
+  ["with the dialog closed", [{ kind: "wait", now: 1 }] as Event[]],
+])("an asked agent that finishes %s and works again is interrupted", (_, then) => {
+  const n = agent("n", "busy");
+  const events: Event[] = [ready([agent("a", "free")]), tick(1, agent("a", "busy"), n), ...then, tick(2, agent("a", "free"), n), tick(WAIT_MS + 2, agent("a", "busy"), n)];
+  expect(last(...events, { kind: "stop", now: 3 })).toEqual([
+    { kind: "interrupt", id: "a", name: "claude" },
+    { kind: "interrupt", id: "n", name: "claude" },
+  ]);
+});
+
+test("stop leaves an asked agent alone for its two minutes only", () => {
+  const events: Event[] = [ready([agent("a", "free")]), tick(1, agent("a", "busy"), agent("n", "busy"))];
+  const early: Event = { kind: "stop", now: SAVE_MS - 1 };
+  expect(last(...events, early)).toEqual([{ kind: "interrupt", id: "n", name: "claude" }]);
+  expect(last(...events, early, { kind: "stop", now: SAVE_MS })).toEqual([{ kind: "interrupt", id: "a", name: "claude" }]);
+});
+
+test.each([
+  ["works again", [agent("a", "busy")]],
+  ["had its lane closed and a new agent in it works", [agent("a", "busy", "codex")]],
+])("an agent that finished and %s holds the install, and is not asked again", (_, again) => {
+  const b = agent("b", "busy");
+  const events = [ready([agent("a", "free"), agent("b", "free")]), tick(1, agent("a", "busy"), b), tick(2, agent("a", "free"), b), tick(3, b), tick(4, ...again, agent("b", "free"))];
+  expect(run(...events).step).toMatchObject({ at: "choose" });
+  expect(last(...events)).toEqual([{ kind: "show" }]);
+  const freed = [...events, tick(5, agent("a", "free"), agent("b", "free"))];
+  expect(last(...freed)).toEqual([]);
+  expect(run(...freed, tick(6, agent("a", "free"), agent("b", "free"))).step).toEqual({ at: "ready" });
+});
+
+test("going on passes over the late agents, not over one still within its time", () => {
+  const a = agent("a", "busy");
+  const events: Event[] = [ready([agent("a", "free")]), tick(SAVE_MS, a, agent("n", "free")), tick(SAVE_MS + 1, a, agent("n", "busy")), { kind: "goOn" }];
+  expect(run(...events).step).toMatchObject({ at: "saving", pending: ["n"], late: [] });
+  expect(last(...events, tick(SAVE_MS + 2, a, agent("n", "busy")))).toEqual([]);
+  expect(run(...events, tick(SAVE_MS + 2, a, agent("n", "free"))).step).toEqual({ at: "ready" });
+  // Once it finishes, what it does next holds the install again.
+  const again = [...events, tick(SAVE_MS + 2, agent("a", "free"), agent("n", "busy")), tick(SAVE_MS + 3, a, agent("n", "busy"))];
+  expect(run(...again).step).toMatchObject({ at: "choose" });
 });
 
 test("a late ask has its own two minutes", () => {
@@ -312,6 +355,8 @@ test("over random sequences of events, every write is allowed and nobody is left
     const asked = new Set<string>();
     /** Unknown lanes the person went on without. */
     const skipped = new Set<string>();
+    /** Named late when the person went on. */
+    const wentOn = new Set<string>();
     /** Interrupted and not seen free since. */
     const interrupted = new Set<string>();
     let event: Event = ready(look, now);
@@ -323,7 +368,10 @@ test("over random sequences of events, every write is allowed and nobody is left
         for (const a of look) if (a.kind === "free") interrupted.delete(a.id);
       }
       const before: Step | null = step;
-      if (event.kind === "goOn" && before?.at === "saving") for (const id of before.unasked) skipped.add(id);
+      if (event.kind === "goOn" && before?.at === "saving") {
+        for (const id of before.unasked) skipped.add(id);
+        for (const id of before.late) wentOn.add(id);
+      }
       const result: { step: Step; effects: Effect[] } = prepare(step, event);
       step = result.step;
       for (const effect of result.effects) {
@@ -347,8 +395,10 @@ test("over random sequences of events, every write is allowed and nobody is left
       if (step.at === "saving" && step.unasked.length > 0) reached.held++;
       if (step.at === "ready") {
         reached.ready++;
-        const left = look.filter((a) => !asked.has(a.id) && (a.kind === "free" || a.kind === "busy" || (a.kind === "unknown" && !skipped.has(a.id))));
+        const left = look.filter((a) => !asked.has(a.id) && (a.kind === "free" || (a.kind === "unknown" && !skipped.has(a.id))));
         expect(left, at).toEqual([]);
+        const working = look.filter((a) => a.kind === "busy" && !wentOn.has(a.id));
+        expect(working, at).toEqual([]);
         break;
       }
 
