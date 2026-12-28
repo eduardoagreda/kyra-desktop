@@ -146,6 +146,10 @@ impl Drop for Mac {
         // The watcher is left waiting for this one; killed, it opens the fake and settles.
         let _ = self.old.kill();
         let _ = self.old.wait();
+        // A watcher holds the lock until it ends: none is left acting on a folder that is removed.
+        if let Ok(lock) = fs::File::open(self.root.join("home/update/lock")) {
+            let _ = lock.lock();
+        }
     }
 }
 
@@ -205,4 +209,57 @@ fn a_step_that_fails_leaves_the_installed_app_and_nothing_unpacked() {
     assert_eq!(mac.version("Kyra.app"), "old");
     assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
     assert!(!mac.root.join("home/update/pending.json").exists());
+    assert!(without_service.exists(), "the package is kept to try again");
+}
+
+#[test]
+fn a_failure_at_the_swap_or_before_it_leaves_the_installed_app_and_the_preferences() {
+    let _one = one_test();
+    let mac = Mac::new();
+    let package = mac.package(true);
+    let installed = mac.root.join("apps/Kyra.app");
+    let update = mac.root.join("home/update");
+    let preferences = mac.root.join("config/preferences.json");
+    let failed = |result: Result<(), UpdateError>, said: Vec<Progress>| {
+        assert_eq!(steps(&said), [Step::Sign, Step::Install], "{result:?}");
+        assert_eq!(mac.version("Kyra.app"), "old");
+        assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+        assert!(!update.join("pending.json").exists());
+        assert!(!update.join("pending.next.json").exists());
+        assert!(package.exists(), "the package is kept to try again");
+        result.expect_err("installed")
+    };
+
+    // The rename of the installed app is refused.
+    run("/usr/bin/chflags", &["uchg", text(&installed)]);
+    let (result, said) = mac.apply(&package);
+    run("/usr/bin/chflags", &["nouchg", text(&installed)]);
+    let error = failed(result, said);
+    assert!(
+        matches!(error, UpdateError::Swap(_) | UpdateError::NoPermission(_)),
+        "{error:?}"
+    );
+
+    // The watcher cannot be started: a folder is where its script goes.
+    let script = update.join("watch.sh");
+    let _ = fs::remove_file(&script);
+    fs::create_dir(&script).expect("in the way");
+    let (result, said) = mac.apply(&package);
+    fs::remove_dir(&script).expect("out of the way");
+    let error = failed(result, said);
+    assert!(matches!(error, UpdateError::Swap(_)), "{error:?}");
+
+    // The state cannot be copied: a folder is where the preferences are.
+    fs::remove_file(&preferences).expect("removed");
+    fs::create_dir(&preferences).expect("in the way");
+    let (result, said) = mac.apply(&package);
+    fs::remove_dir(&preferences).expect("out of the way");
+    fs::write(&preferences, "before").expect("preferences");
+    let error = failed(result, said);
+    assert!(matches!(error, UpdateError::State(_)), "{error:?}");
+
+    // Nothing stayed in the way of an install, and none of them touched the preferences.
+    let (result, _) = mac.apply(&package);
+    result.expect("installed");
+    assert_eq!(fs::read_to_string(&preferences).expect("read"), "before");
 }

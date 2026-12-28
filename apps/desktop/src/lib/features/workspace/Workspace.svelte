@@ -260,6 +260,7 @@
   let folder = $state("");
   let shell = $state("");
   let home = $state("");
+  let canInstall = $state(false);
   let folderInput: FolderInput;
 
   const pageVisibility: Visibility = {
@@ -530,6 +531,7 @@
       shell = defaults.shell;
       folder = defaults.home;
       home = defaults.home;
+      canInstall = defaults.canInstall ?? false;
     });
     let seen: { version: string | null } | null = null;
     const started = inOrder([
@@ -821,7 +823,7 @@
     pending={offer?.version ?? null}
     onCheck={updates.ask}
     onSee={seeUpdate}
-    installs
+    installs={canInstall}
   />
 {/if}
 

@@ -4,8 +4,8 @@ use super::preferences;
 use super::session::{AppState, CommandError};
 use crate::daemon::{kyra_home, DaemonClient};
 use crate::update::{
-    self, Apply, Offer, Opened, Package, Progress, Source, Undone, UpdateError, Watcher,
-    MANIFEST_URL, MAX_PACKAGE_BYTES, PROJECT_KEY, RELEASES,
+    self, restarts_service, Apply, Offer, Opened, Package, Progress, Source, Undone, UpdateError,
+    Watcher, CAN_INSTALL, MANIFEST_URL, MAX_PACKAGE_BYTES, PROJECT_KEY, RELEASES,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -86,7 +86,7 @@ pub async fn update_download<R: Runtime>(
     let held = Arc::clone(&updating.0);
     tauri::async_runtime::spawn_blocking(move || {
         let mut held = alone(&held)?;
-        *held = None;
+        // A download that fails leaves what was held, and its file.
         *held = Some(downloaded(&app, &version, &current)?);
         Ok(())
     })
@@ -114,7 +114,9 @@ pub async fn update_install<R: Runtime>(
     let exit = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut held = alone(&held)?;
-        let package = package_of(&mut held, &version, || downloaded(&app, &version, &current))?;
+        let package = package_of(&mut held, &version, PROJECT_KEY, || {
+            downloaded(&app, &version, &current)
+        })?;
         let home = kyra_home().map_err(|error| UpdateError::Swap(format!("{error:#}")))?;
         update::apply(
             &Apply {
@@ -125,7 +127,7 @@ pub async fn update_install<R: Runtime>(
                 signing: &update::signing_dir()?,
                 from: &current,
                 to: &package.version,
-                restart_service: package.service != running_service(&client),
+                restart_service: restarts_service(package.service, running_service(&client)),
                 old_pid: std::process::id(),
                 watcher: &Watcher::default(),
             },
@@ -153,15 +155,17 @@ fn alone(held: &Mutex<Option<Package>>) -> Result<MutexGuard<'_, Option<Package>
     }
 }
 
-/// The package of `version`: the one held, while its file is there, else what `download` brings.
+/// The package of `version`: the one held, while its file still verifies against `key`, else what `download`
+/// brings, which was verified as it arrived.
 fn package_of(
     held: &mut Option<Package>,
     version: &str,
+    key: Option<&str>,
     download: impl FnOnce() -> Result<Package, UpdateError>,
 ) -> Result<Package, UpdateError> {
     if let Some(package) = held
         .as_ref()
-        .filter(|package| package.version == version && package.path.is_file())
+        .filter(|package| package.version == version && package.verify(key).is_ok())
     {
         return Ok(package.clone());
     }
@@ -176,11 +180,7 @@ fn downloaded<R: Runtime>(
     version: &str,
     current: &str,
 ) -> Result<Package, UpdateError> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err(UpdateError::Swap(
-            "this computer cannot install an update".into(),
-        ));
-    }
+    installable(CAN_INSTALL)?;
     let folder = update::update_dir()?;
     let source = Source {
         releases: RELEASES,
@@ -190,6 +190,15 @@ fn downloaded<R: Runtime>(
         max_bytes: MAX_PACKAGE_BYTES,
     };
     update::download_version(version, &source, |progress| tell(app, progress))
+}
+
+fn installable(can: bool) -> Result<(), UpdateError> {
+    if can {
+        return Ok(());
+    }
+    Err(UpdateError::Swap(
+        "this computer cannot install an update".into(),
+    ))
 }
 
 /// An event that is not heard changes nothing of the update.
@@ -218,13 +227,19 @@ fn refusal(error: UpdateError) -> CommandError {
 }
 
 /// Restarts the session service when this opening asks for it, and answers what there is to say of an update
-/// that was put back.
+/// that was put back. That is told once, so a restart that fails does not take its place.
 fn settle_opening(
     opened: Opened,
     restart: impl FnOnce() -> anyhow::Result<()>,
 ) -> Result<Option<Undone>, String> {
     if opened.restart_service {
-        restart().map_err(|error| format!("{error:#}"))?;
+        if let Err(error) = restart() {
+            let why = format!("{error:#}");
+            if opened.undone.is_none() {
+                return Err(why);
+            }
+            eprintln!("kyra: the session service was not restarted: {why}");
+        }
     }
     Ok(opened.undone)
 }
@@ -247,6 +262,7 @@ fn running_service(client: &DaemonClient) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use kyra_protocol::{read_frame, write_frame, Message, Request};
     use std::os::unix::net::UnixListener;
 
@@ -285,6 +301,37 @@ mod tests {
         };
         let why = settle_opening(asked, || Err(anyhow::anyhow!("it will not stop")));
         assert!(why.is_err_and(|why| why.contains("it will not stop")));
+    }
+
+    #[test]
+    fn a_restart_that_fails_does_not_take_the_report_of_an_undone_update() {
+        let report = Undone {
+            version: "1.1.0".into(),
+            reason: "did-not-open".into(),
+        };
+        let both = Opened {
+            undone: Some(report.clone()),
+            restart_service: true,
+        };
+        assert_eq!(
+            settle_opening(both, || Err(anyhow::anyhow!("it will not stop"))),
+            Ok(Some(report))
+        );
+    }
+
+    #[test]
+    fn installing_restarts_the_service_only_for_another_version_of_it() {
+        assert!(!restarts_service(3, 3));
+        assert!(restarts_service(3, 2));
+        assert!(restarts_service(2, 3));
+        // One that cannot be reached.
+        assert!(restarts_service(3, 0));
+    }
+
+    #[test]
+    fn a_computer_that_cannot_install_is_refused_before_anything_is_asked() {
+        assert!(installable(true).is_ok());
+        assert!(matches!(installable(false), Err(UpdateError::Swap(_))));
     }
 
     #[test]
@@ -328,39 +375,70 @@ mod tests {
         drop(alone(&held).expect("free again"));
     }
 
+    /// A package on disk in `folder`, with the public key it verifies against.
+    fn signed(folder: &Path, version: &str) -> (Package, String) {
+        let path = folder.join("package");
+        std::fs::write(&path, "the package").expect("written");
+        let keys = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .expect("a key pair");
+        let comment = format!("timestamp:1\tfile:package\tversion:{version}");
+        let signature = minisign::sign(
+            Some(&keys.pk),
+            &keys.sk,
+            std::io::Cursor::new(b"the package"),
+            Some(&comment),
+            None,
+        )
+        .expect("signed");
+        let package = Package {
+            version: version.into(),
+            path,
+            service: 3,
+            signature: STANDARD.encode(signature.into_string()),
+        };
+        let key = STANDARD.encode(keys.pk.to_box().expect("a box").into_string());
+        (package, key)
+    }
+
     #[test]
     fn the_downloaded_package_is_installed_without_downloading_it_again() {
         let folder = tempfile::tempdir().expect("folder");
-        let path = folder.path().join("package");
-        std::fs::write(&path, "x").expect("written");
-        let package = Package {
-            version: "1.1.0".into(),
-            path: path.clone(),
-            service: 3,
-        };
+        let (package, key) = signed(folder.path(), "1.1.0");
         let mut held = Some(package.clone());
         assert_eq!(
-            package_of(&mut held, "1.1.0", || panic!("downloaded again")).expect("held"),
+            package_of(&mut held, "1.1.0", Some(&key), || panic!(
+                "downloaded again"
+            ))
+            .expect("held"),
             package
         );
 
-        // Another version, and a file that is gone, are downloaded.
-        for (version, gone) in [("1.2.0", false), ("1.1.0", true)] {
-            if gone {
-                std::fs::remove_file(&path).expect("removed");
+        // Another version, a file that changed and one that is gone are downloaded.
+        for (version, on_disk) in [
+            ("1.2.0", Some("the package")),
+            ("1.1.0", Some("another one")),
+            ("1.1.0", None),
+        ] {
+            match on_disk {
+                Some(bytes) => std::fs::write(&package.path, bytes).expect("written"),
+                None => std::fs::remove_file(&package.path).expect("removed"),
             }
             let mut held = Some(package.clone());
             let fresh = Package {
+                service: 4,
                 version: version.into(),
                 ..package.clone()
             };
-            let got = package_of(&mut held, version, || Ok(fresh.clone())).expect("downloaded");
-            assert_eq!(got, fresh);
+            let got = package_of(&mut held, version, Some(&key), || Ok(fresh.clone()))
+                .expect("downloaded");
+            assert_eq!(got, fresh, "{version} {on_disk:?}");
             assert_eq!(held, Some(fresh));
         }
 
         let mut held = None;
-        let failed = package_of(&mut held, "1.1.0", || Err(UpdateError::NotVerified));
+        let failed = package_of(&mut held, "1.1.0", Some(&key), || {
+            Err(UpdateError::NotVerified)
+        });
         assert!(matches!(failed, Err(UpdateError::NotVerified)));
         assert_eq!(held, None);
     }
