@@ -1,8 +1,14 @@
 //! Kyra's own updates. Asking for the latest release is the only request the app makes to the network.
 
+mod error;
 pub mod manifest;
+pub mod own_identity;
+pub mod sign;
 
+pub use error::UpdateError;
 pub use manifest::{is_release_version, offer, parse, Manifest, Note, Offer};
+pub use own_identity::{own_identity, signing_dir, OwnIdentity};
+pub use sign::{installed_identity, next_identity, sign, Identity};
 
 use anyhow::{ensure, Context, Result};
 use std::io::Read;
