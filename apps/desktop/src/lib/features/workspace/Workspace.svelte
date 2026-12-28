@@ -92,6 +92,7 @@
   import FolderInput from "./FolderInput.svelte";
   import Stage from "./Stage.svelte";
   import { startAutoRefresh, type Visibility } from "./autorefresh";
+  import { inOrder } from "./startSteps";
   import { createToasts, type Toast } from "../toasts/toasts";
   import { mountedSessions } from "./view";
   import { applyGlass } from "../../platform/glass";
@@ -478,18 +479,23 @@
       folder = defaults.home;
       home = defaults.home;
     });
-    const preferencesRead = preferences.get().then(
-      (loaded) => {
-        prefs = loaded;
-        setLanguage(loaded.language);
-        // Returned, so that the first check for a new version comes after "What's new" is up.
-        return showNews(loaded.seenVersion);
-      },
-      (cause) => toasts.push(t("workspace.error.readSettings", { error: cause instanceof Error ? cause.message : String(cause) })),
-    );
+    let seen: { version: string | null } | null = null;
+    const started = inOrder([
+      () =>
+        preferences.get().then(
+          (loaded) => {
+            prefs = loaded;
+            setLanguage(loaded.language);
+            seen = { version: loaded.seenVersion };
+          },
+          (cause) => toasts.push(t("workspace.error.readSettings", { error: cause instanceof Error ? cause.message : String(cause) })),
+        ),
+      // Before the steps below, so that the first check for a new version comes after "What's new" is up.
+      () => seen && showNews(seen.version),
+    ]);
     // Once the language is known, so the notice speaks it.
-    void preferencesRead.then(() => serviceMismatch.check());
-    void preferencesRead.then(() => updates.auto());
+    void started.then(() => serviceMismatch.check());
+    void started.then(() => updates.auto());
     const checkingForUpdates = setInterval(() => void updates.auto(), CHECK_EVERY_MS);
     void following.start();
     workspace.restore();
