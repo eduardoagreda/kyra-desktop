@@ -37,7 +37,7 @@ an agent.
 
 **Do this before merging a new version.** The `release` job needs the `package` job, and
 `package` fails without the two secrets, so nothing is published. If that happens, add the
-secrets and run the failed jobs of that same run again.
+secrets and use **Re-run failed jobs** on that same run.
 
 Only the owner does this, by hand.
 
@@ -73,7 +73,8 @@ A Kyra that checks packages trusts the public key it was built with, and refuses
 with any other. So the new public key has to reach people in a release signed with the old one.
 
 1. Generate the new pair in another file, with its own password:
-   `pnpm tauri signer generate -w ~/.kyra-update-new.key`.
+   `pnpm tauri signer generate -w ~/.kyra-update-new.key`. Before anything else, keep a copy of
+   the new private key and its password somewhere safe that is not this repository.
 2. Commit the new public key as `apps/desktop/src-tauri/update.pub`, and publish a version while
    the secrets still hold the **old** key.
 3. Once that release is out, replace both secrets with the new key and its password. Every release
@@ -86,12 +87,17 @@ If the private key leaked, do the same without the wait, and say in the changelo
 of step 2 why it matters. If the key or its password is lost, step 2 is not possible: commit a new
 public key, set the new secrets and tell people to build from source once.
 
-## When the upload fails
+## When the release job fails
 
-`release.sh` fails and names the tag when the release was created and its files were not uploaded.
-Run the failed job again: it uploads the files to the release that is there, replacing any that
-arrived. There is nothing to delete. It does so only when the tag of the release is on the commit
-of that run.
+The files are given to GitHub as the release is created: it stays a draft until all are there, so
+a failed upload publishes nothing. `release.sh` names the tag.
+
+Use **Re-run failed jobs** on that run. It publishes the files the `package` job already built.
+**Re-run all jobs** builds and signs them again, and on a release that is already there it
+replaces its files with the new ones, so use it only when the built files are gone.
+
+On a release that exists, the files are uploaded only when its tag is on the commit of that run.
+Otherwise the job fails and says they were not attached.
 
 ## Not confirmed yet
 

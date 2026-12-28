@@ -51,6 +51,16 @@ jobs:
           bash scripts/release.sh --notes
           sh scripts/update-manifest.test.sh
         working-directory: .
+      # The package job writes update.json after the merge, and is stricter than the checks above. A changelog it
+      # refuses there would leave this version number with no release.
+      - name: Check that both changelogs can be published in a release
+        run: |
+          version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' apps/desktop/package.json)"
+          dir="$(mktemp -d)"
+          echo placeholder > "$dir/package"
+          echo placeholder > "$dir/package.sig"
+          sh scripts/update-manifest.sh "$version" "$dir/package" "$dir/package.sig" > /dev/null
+        working-directory: .
 
   rust:
     name: Rust (${{ matrix.name }})
@@ -117,12 +127,13 @@ jobs:
       - name: Check the signing secrets
         if: steps.version.outputs.changed == 'true'
         env:
-          KEY: ${{ secrets.KYRA_UPDATE_KEY }}
-          PASSWORD: ${{ secrets.KYRA_UPDATE_KEY_PASSWORD }}
+          # Only whether each is there: the values go to the signing step alone.
+          HAS_KEY: ${{ secrets.KYRA_UPDATE_KEY != '' }}
+          HAS_PASSWORD: ${{ secrets.KYRA_UPDATE_KEY_PASSWORD != '' }}
         run: |
           missing=0
-          [ -n "$KEY" ] || { echo "::error::the secret KYRA_UPDATE_KEY is empty, see docs/updates.md"; missing=1; }
-          [ -n "$PASSWORD" ] || { echo "::error::the secret KYRA_UPDATE_KEY_PASSWORD is empty, see docs/updates.md"; missing=1; }
+          [ "$HAS_KEY" = true ] || { echo "::error::the secret KYRA_UPDATE_KEY is empty, see docs/updates.md"; missing=1; }
+          [ "$HAS_PASSWORD" = true ] || { echo "::error::the secret KYRA_UPDATE_KEY_PASSWORD is empty, see docs/updates.md"; missing=1; }
           exit "$missing"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.version.outputs.changed == 'true'
@@ -148,27 +159,42 @@ jobs:
           pnpm install --frozen-lockfile
           sh scripts/prepare-sidecar.sh release
           pnpm tauri build --bundles app --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
-      - name: Pack it, sign the package and describe it
+      - name: Pack it
+        id: pack
+        if: steps.version.outputs.changed == 'true'
+        working-directory: apps/desktop
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          package="$RUNNER_TEMP/assets/Kyra-$version-macos-aarch64.app.tar.gz"
+          mkdir "$RUNNER_TEMP/assets"
+          # Without the "._" files macOS tar adds for extended attributes, which the app's signature does not list.
+          COPYFILE_DISABLE=1 tar -czf "$package" -C ../../target/release/bundle/macos Kyra.app
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+      # The only step that is given the key.
+      - name: Sign the package
         if: steps.version.outputs.changed == 'true'
         working-directory: apps/desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.KYRA_UPDATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.KYRA_UPDATE_KEY_PASSWORD }}
-        run: |
-          version="$(node -p 'require("./package.json").version')"
-          assets="$RUNNER_TEMP/assets"
-          package="$assets/Kyra-$version-macos-aarch64.app.tar.gz"
-          mkdir "$assets"
-          # Without the "._" files macOS tar adds for extended attributes, which the app's signature does not list.
-          COPYFILE_DISABLE=1 tar -czf "$package" -C ../../target/release/bundle/macos Kyra.app
-          pnpm tauri signer sign --app-version "$version" "$package"
-          sh ../../scripts/update-manifest.sh "$version" "$package" "$package.sig" > "$assets/update.json"
+          VERSION: ${{ steps.pack.outputs.version }}
+          PACKAGE: ${{ steps.pack.outputs.package }}
+        run: pnpm tauri signer sign --app-version "$VERSION" "$PACKAGE"
+      - name: Describe it
+        if: steps.version.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.pack.outputs.version }}
+          PACKAGE: ${{ steps.pack.outputs.package }}
+        run: sh scripts/update-manifest.sh "$VERSION" "$PACKAGE" "$PACKAGE.sig" > "$RUNNER_TEMP/assets/update.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.version.outputs.changed == 'true'
         with:
           name: release-assets
           path: ${{ runner.temp }}/assets
           if-no-files-found: error
+          # So that running all the jobs again replaces the artifact of the first run.
+          overwrite: true
 
   # A merge that changes the version publishes it, once everything above passed; any other publishes nothing.
   release:
