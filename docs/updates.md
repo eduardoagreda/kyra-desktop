@@ -37,8 +37,8 @@ what gets signed.
 
 | Piece | Where it lives |
 | --- | --- |
-| Private key | the repository's Actions secret `KYRA_UPDATE_KEY`, and the owner's own copy |
-| Its password | the Actions secret `KYRA_UPDATE_KEY_PASSWORD`, and the owner's password manager |
+| Private key | the repository's Actions secret `KYRA_UPDATE_KEY`, and the key holder's own copy |
+| Its password | the Actions secret `KYRA_UPDATE_KEY_PASSWORD`, and the key holder's password manager |
 | Public key | committed as `apps/desktop/src-tauri/update.pub` |
 
 The private key and its password are never committed, pasted into an issue or a log, or given to
@@ -50,7 +50,7 @@ an agent.
 fails without the two secrets, so nothing is published. If that happens, add the secrets and use
 **Re-run failed jobs** on that same run: the app is not built again.
 
-Only the owner does this, by hand.
+Only the maintainer who holds the key does this, by hand.
 
 1. Generate the key pair. Give it a password when asked: an empty one is refused by CI.
 
