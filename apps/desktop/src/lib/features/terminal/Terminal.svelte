@@ -1,15 +1,24 @@
 <script lang="ts">
   import { FitAddon } from "@xterm/addon-fit";
+  import { WebLinksAddon } from "@xterm/addon-web-links";
   import { Terminal } from "@xterm/xterm";
   import "@xterm/xterm/css/xterm.css";
   import { onMount } from "svelte";
   import { terminalThemeAt } from "../../platform/glass";
   import { terminalFont, terminalScrollbar } from "../../platform/theme";
-  import { sessionAttach, sessionDetach, sessionInput, sessionList, sessionResize } from "../../platform/tauri";
+  import {
+    openUrl,
+    sessionAttach,
+    sessionDetach,
+    sessionInput,
+    sessionList,
+    sessionResize,
+  } from "../../platform/tauri";
   import { composeAtEnd } from "./composition";
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
   import { lineJump, wordJump } from "./keys";
+  import { linkHandler } from "./links";
   import { measureLettersExactly } from "./letters";
   import { t } from "../../i18n/language.svelte";
   import { createTerminalSession } from "./session";
@@ -55,6 +64,8 @@
     useShellWidths(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
+    // The backend opens only `http` and `https`, whatever the terminal printed.
+    term.loadAddon(new WebLinksAddon(linkHandler(openUrl, (error) => console.error("open_url failed", error))));
     term.open(host);
     measureLettersExactly(term);
     if (term.textarea) composeAtEnd(term.textarea);

@@ -23,6 +23,7 @@ works, and you decide.
 - Icons in each lane say what it shows: the agent in its terminal (Claude or Codex), the code of a repo and a document. Settings can show them as a line with their names.
 - Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later).
 - A separate process holds the terminals, so they keep running when the app closes.
+- A web address a terminal shows opens in the browser with Cmd+click (Ctrl+click on Linux).
 - If that process stops, the lanes it had stay in the list, in gray, with the folder each one was in.
 
 **Live review**
@@ -54,6 +55,7 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 | Go to folder | Cmd+L | Ctrl+Shift+L |
 | Show or hide the review | Cmd+D | Ctrl+Shift+D |
 | Close the terminal | Cmd+W | Ctrl+Shift+W |
+| Open a web address in a terminal | Cmd+click | Ctrl+click |
 | Settings | Cmd+, | Ctrl+Shift+, |
 | Quit | Cmd+Q | Ctrl+Shift+Q |
 
