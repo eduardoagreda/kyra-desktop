@@ -419,3 +419,17 @@ test("over random sequences of events, every write is allowed and nobody is left
   expect(reached.backToChoose).toBeGreaterThan(100);
   expect(reached.held).toBeGreaterThan(100);
 });
+
+test("asked back while waiting, the choice comes at once with busy agents and no time is made up", () => {
+  const busy: LaneAgent[] = [{ id: "b", lane: "lane b", name: "claude", kind: "busy" }];
+  const waiting = prepare(prepare(prepare(null, { kind: "packageReady", agents: busy, now: 0 }).step, { kind: "wait", now: 0 }).step, { kind: "tick", agents: busy, now: 5_000 });
+  expect(waiting.step.at).toBe("waiting");
+  const back = prepare(waiting.step, { kind: "back", agents: busy, now: 10_000 });
+  expect(back.step).toMatchObject({ at: "choose", agents: busy });
+  expect(back.effects).toEqual([{ kind: "show" }]);
+  const free: LaneAgent[] = [{ id: "b", lane: "lane b", name: "claude", kind: "free" }];
+  const saving = prepare(waiting.step, { kind: "back", agents: free, now: 10_000 });
+  expect(saving.step).toMatchObject({ at: "saving", asked: ["b"], askedAt: { b: 10_000 } });
+  expect(saving.effects).toEqual([{ kind: "show" }, { kind: "ask", id: "b" }]);
+  expect(prepare(back.step, { kind: "back", agents: busy, now: 11_000 }).step).toBe(back.step);
+});

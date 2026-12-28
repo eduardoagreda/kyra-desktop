@@ -290,3 +290,41 @@ test("lanes that cannot be listed when asked for are said, and nothing is starte
   expect(h.notified).toEqual(["listing sessions: no service"]);
   expect([h.raw(), h.written]).toEqual([null, []]);
 });
+
+test("go on does not reach ready over an agent its own look failed to ask", async () => {
+  const h = make(session("a", "idle"));
+  await h.run(h.preparing.start());
+  h.set(session("a", "working"));
+  await h.later(SAVE_MS);
+  h.deps.sessions.mockImplementationOnce(async () => {
+    h.set(session("a", "working"), session("b", "working"));
+    return [session("a", "working"), session("b", "idle")];
+  });
+  await h.run(h.preparing.goOn());
+  expect(h.view().step.at).toBe("saving");
+  expect(h.written.filter(([id]) => id === "b")).toEqual([]);
+});
+
+test("Update while waiting does not cut an unknown agent's two minutes", async () => {
+  const h = make(session("u", null));
+  await h.run(h.preparing.start());
+  await h.run(h.preparing.askToo(["u"]));
+  h.set(session("u", null), session("b", "working"));
+  await h.later();
+  await h.run(h.preparing.wait());
+  await h.later();
+  await h.run(h.preparing.start());
+  expect(h.view().step).toMatchObject({ at: "choose", kept: { done: [] } });
+  expect(h.view().shown).toBe(true);
+});
+
+test("Update right after a look does not finish an agent", async () => {
+  const h = make(session("a", "idle"));
+  await h.run(h.preparing.start());
+  h.set(session("a", "idle"), session("c", "working"));
+  await h.later();
+  await h.run(h.preparing.wait());
+  vi.setSystemTime(Date.now() + 10);
+  await h.run(h.preparing.start());
+  expect(h.view().step).toMatchObject({ at: "choose", kept: { done: [] } });
+});

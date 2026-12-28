@@ -4,7 +4,7 @@
 import { t } from "../../i18n/language.svelte";
 import type { SessionInfo } from "../../platform/protocol";
 import type { ReviewTimers } from "../review/review";
-import { anyBusy, INTERRUPT, laneAgents, type LaneAgent } from "./agents";
+import { INTERRUPT, laneAgents, type LaneAgent } from "./agents";
 import { ASK_ENTER_MS, askBytes } from "./ask";
 import { prepare, type Event, type Kept, type Step } from "./prepare";
 
@@ -122,7 +122,8 @@ export function createPreparing(deps: PreparingDeps) {
     return write(await fit(typed, kinds), () => enter);
   }
 
-  async function apply(event: Event) {
+  /** Whether everything it meant to write was written. */
+  async function apply(event: Event): Promise<boolean> {
     const before = step?.at;
     const next = prepare(step, event);
     step = next.step;
@@ -142,34 +143,37 @@ export function createPreparing(deps: PreparingDeps) {
       keeping = false;
     }
     publish();
-    if (asks.length === 0 && interrupts.length === 0) return;
+    if (asks.length === 0 && interrupts.length === 0) return true;
 
     const sent = asks.length > 0 ? await ask(asks, event.kind === "askToo") : [];
     const stopped = interrupts.length > 0 ? await write(await fit(interrupts, ["busy"]), (a) => INTERRUPT[a.name]) : [];
     counted = deps.now();
-    step = unwritten(
-      step,
-      asks.filter((id) => !sent.includes(id)),
-      interrupts.filter((id) => !stopped.includes(id)),
-    );
+    const notAsked = asks.filter((id) => !sent.includes(id));
+    const notStopped = interrupts.filter((id) => !stopped.includes(id));
+    step = unwritten(step, notAsked, notStopped);
     publish();
+    return notAsked.length === 0 && notStopped.length === 0;
   }
 
-  async function tick() {
+  /** A look at the lanes, as the clock's or as the person's asking for the dialog back; whether all it meant to write
+   * was written. */
+  async function tick(kind: "tick" | "back" = "tick"): Promise<boolean> {
     seen = await look();
-    if (step === null) return;
+    if (step === null) return true;
     const now = deps.now();
     const soon = now - counted < LOOK_APART_MS;
     if (!soon) counted = now;
-    await apply({ kind: "tick", agents: soon ? tooSoon(step, seen.agents) : seen.agents, now });
+    return apply({ kind, agents: soon ? tooSoon(step, seen.agents) : seen.agents, now });
   }
 
-  /** A press that may write: the lanes are looked at first. */
-  const act = (event: () => Event) =>
+  /** A press that may write: the lanes are looked at first. One that goes on over agents (`over`) is dropped when that
+   * look left an agent unasked: the dialog now shows it, and the press was not about it. */
+  const act = (event: () => Event, over = false) =>
     serial(async () => {
       if (step === null) return;
       try {
-        await tick();
+        const written = await tick();
+        if (over && !written) return;
       } catch (cause) {
         listFailed(cause);
         return;
@@ -188,12 +192,8 @@ export function createPreparing(deps: PreparingDeps) {
             await apply({ kind: "packageReady", agents: seen.agents, now: counted });
             return;
           }
-          if (step.at === "waiting") {
-            // Asked for early: with agents still working, the choice comes as if the wait had ended.
-            const { until } = step;
-            seen = await look();
-            await apply({ kind: "tick", agents: seen.agents, now: anyBusy(seen.agents) ? until : deps.now() });
-          }
+          // Asked for early: the wait ends now, at the time it is.
+          if (step.at === "waiting") await tick("back");
           shown = true;
           keeping = false;
           publish();
@@ -223,7 +223,7 @@ export function createPreparing(deps: PreparingDeps) {
       }),
     stop: () => act(() => ({ kind: "stop", now: deps.now() })),
     askToo: (ids: string[]) => act(() => ({ kind: "askToo", ids, now: deps.now() })),
-    goOn: () => act(() => ({ kind: "goOn" })),
+    goOn: () => act(() => ({ kind: "goOn" }), true),
 
     /** Keeps waiting for the late agents, out of the way. */
     keepWaiting() {

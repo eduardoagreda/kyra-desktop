@@ -54,7 +54,9 @@ export type Step =
 export type Event =
   | { kind: "packageReady"; agents: LaneAgent[]; now: number } | { kind: "wait"; now: number }
   | { kind: "stop"; now: number } | { kind: "tick"; agents: LaneAgent[]; now: number }
-  | { kind: "askToo"; ids: string[]; now: number } | { kind: "goOn" };
+  | { kind: "askToo"; ids: string[]; now: number } | { kind: "goOn" }
+  /** The person asking for the dialog while it waits: a look at the lanes that ends the wait now. */
+  | { kind: "back"; agents: LaneAgent[]; now: number };
 
 export type Effect = { kind: "interrupt"; id: string; name: string } | { kind: "ask"; id: string } | { kind: "show" } | { kind: "hide" };
 
@@ -206,13 +208,13 @@ export function prepare(step: Step | null, ev: Event): Result {
       if (ev.kind === "wait") return { step: { at: "waiting", until: ev.now + WAIT_MS, kept: step.kept }, effects: [{ kind: "hide" }] };
       return same;
     case "waiting": {
-      if (ev.kind !== "tick") return same;
+      if (ev.kind !== "tick" && ev.kind !== "back") return same;
       const kept = watch(step.kept, ev.agents, ev.now);
       if (!anyBusy(ev.agents)) {
         const next = startSaving(kept, ev.agents, ev.now);
         return { step: next.step, effects: [SHOW, ...next.effects] };
       }
-      if (ev.now >= step.until) return { step: { at: "choose", agents: ev.agents, kept }, effects: [SHOW] };
+      if (ev.kind === "back" || ev.now >= step.until) return { step: { at: "choose", agents: ev.agents, kept }, effects: [SHOW] };
       return { step: { ...step, kept }, effects: [] };
     }
     case "saving":
