@@ -51,8 +51,8 @@ mod tests {
     #[test]
     fn a_relative_folder_is_resolved_against_home() {
         assert_eq!(
-            resolved("Documents/Signals/kyra"),
-            PathBuf::from("/Users/x/Documents/Signals/kyra")
+            resolved("Documents/Sites/kyra"),
+            PathBuf::from("/Users/x/Documents/Sites/kyra")
         );
         assert_eq!(resolved("~other/dir"), PathBuf::from("/Users/x/~other/dir"));
     }
