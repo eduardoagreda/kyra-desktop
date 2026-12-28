@@ -18,17 +18,21 @@ function setup(overrides: { running?: number; version?: () => Promise<{ running:
   const pushed: { message: string; options?: ToastOptions }[] = [];
   const dismissed: number[] = [];
   const asking: boolean[] = [];
-  const version = vi.fn(overrides.version ?? (async () => ({ running: overrides.running ?? 0, expected: 1 })));
-  const restart = vi.fn(overrides.restart ?? (async () => {}));
+  const busy: [number, boolean][] = [];
+  const service = { running: overrides.running ?? 0 };
+  const version = vi.fn(overrides.version ?? (async () => ({ running: service.running, expected: 1 })));
+  // A restart that works leaves this build's service running.
+  const restart = vi.fn(overrides.restart ?? (async () => void (service.running = 1)));
   const mismatch = createServiceMismatch({
     version,
     restart,
     toast: (message, options) => pushed.push({ message, options }),
     dismiss: (id) => dismissed.push(id),
     asking: (open) => asking.push(open),
+    busy: (id, on) => busy.push([id, on]),
   });
   const press = () => pushed[0].options!.action!.run();
-  return { mismatch, pushed, dismissed, asking, version, restart, press };
+  return { mismatch, pushed, dismissed, asking, busy, service, version, restart, press };
 }
 
 describe("the session service mismatch notice", () => {
@@ -108,5 +112,76 @@ describe("the session service mismatch notice", () => {
     press();
     await mismatch.confirm();
     expect(restart).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the action busy while a restart runs, and free after it", async () => {
+    let finish!: () => void;
+    const { mismatch, busy, press } = setup({ restart: () => new Promise<void>((resolve) => (finish = resolve)) });
+    await mismatch.check();
+    press();
+    const running = mismatch.confirm();
+    expect(busy).toEqual([[1, true]]);
+    finish();
+    await running;
+    expect(busy).toEqual([[1, true], [1, false]]);
+  });
+
+  it("keeps the one notice when the versions still differ after a restart", async () => {
+    const { mismatch, pushed, dismissed, busy, press } = setup({ restart: async () => {} });
+    await mismatch.check();
+    press();
+    await mismatch.confirm();
+    await mismatch.recheck();
+    expect(pushed).toHaveLength(1);
+    expect(dismissed).toEqual([]);
+    expect(busy.at(-1)).toEqual([1, false]);
+  });
+
+  it("goes, with its question, when a restarted service is this build's", async () => {
+    const { mismatch, asking, dismissed, service, restart, press } = setup();
+    await mismatch.check();
+    press();
+    service.running = 1;
+    await mismatch.recheck();
+    expect(dismissed).toEqual([1]);
+    expect(asking).toEqual([true, false]);
+    await mismatch.confirm();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("stays when the version cannot be read after a restart", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let fail = false;
+    const { mismatch, dismissed } = setup({
+      version: async () => {
+        if (fail) throw new Error("no service");
+        return { running: 0, expected: 1 };
+      },
+    });
+    await mismatch.check();
+    fail = true;
+    await mismatch.recheck();
+    expect(dismissed).toEqual([]);
+    error.mockRestore();
+  });
+
+  it("a restart while nothing was said reads nothing and says nothing", async () => {
+    const { mismatch, pushed, version } = setup({ running: 1 });
+    await mismatch.check();
+    await mismatch.recheck();
+    expect(version).toHaveBeenCalledTimes(1);
+    expect(pushed).toHaveLength(0);
+  });
+
+  it("reads again when the service restarts while the first answer is on its way", async () => {
+    const answers: ((v: { running: number; expected: number }) => void)[] = [];
+    const { mismatch, pushed } = setup({ version: () => new Promise((resolve) => answers.push(resolve)) });
+    const checking = mismatch.check();
+    await mismatch.recheck();
+    answers[0]({ running: 0, expected: 1 });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]({ running: 1, expected: 1 });
+    await checking;
+    expect(pushed).toHaveLength(0);
   });
 });

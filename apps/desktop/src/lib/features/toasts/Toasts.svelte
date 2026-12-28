@@ -11,11 +11,15 @@
 
 <ol class="toasts" aria-label={t("toasts.label")}>
   {#each toasts as toast (toast.id)}
-    <li role="alert" onmouseenter={() => onHover(toast.id, true)} onmouseleave={() => onHover(toast.id, false)}>
+    <li
+      role={toast.action ? "status" : "alert"}
+      class:info={toast.action}
+      onmouseenter={() => onHover(toast.id, true)} onmouseleave={() => onHover(toast.id, false)}
+    >
       <div class="body">
         <span class="message">{toast.message}</span>
         {#if toast.action}
-          <button class="action" onclick={toast.action.run}>{toast.action.label}</button>
+          <button class="action" disabled={toast.action.disabled} onclick={toast.action.run}>{toast.action.label}</button>
         {/if}
       </div>
       <button class="dismiss" aria-label={t("toasts.dismiss")} title={t("toasts.dismiss")} onclick={() => onDismiss(toast.id)}>×</button>
@@ -50,6 +54,10 @@
     font: 13px system-ui, sans-serif;
     box-shadow: 0 6px 20px var(--k-shadow);
   }
+  /* An offer to do something, not an error. */
+  li.info {
+    border-left-color: var(--k-border);
+  }
   .body {
     flex: 1;
     display: flex;
@@ -68,6 +76,10 @@
     color: inherit;
     font: inherit;
     cursor: pointer;
+  }
+  .action:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   .dismiss {
     padding: 0 4px;

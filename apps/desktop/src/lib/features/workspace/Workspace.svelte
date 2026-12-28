@@ -105,6 +105,7 @@
     restart: serviceRestart,
     toast: toasts.push,
     dismiss: toasts.dismiss,
+    busy: toasts.busy,
     asking: (open) => (restartDialog = open),
   });
   function answerRestart(yes: boolean) {
@@ -507,7 +508,14 @@
       toasts.push(t("workspace.error.cmdComma", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
-    const stopRestartListening = onDaemonRestarted(() => void workspace.daemonRestarted()).catch((cause) => {
+    const stopRestartListening = onDaemonRestarted(() => {
+      void workspace.daemonRestarted();
+      const asked = restartDialog;
+      // The question can go with the notice, and take the focus with it.
+      void serviceMismatch.recheck().then(() => {
+        if (asked && !restartDialog) void recoverTerminalFocus();
+      });
+    }).catch((cause) => {
       toasts.push(t("workspace.error.restart", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });

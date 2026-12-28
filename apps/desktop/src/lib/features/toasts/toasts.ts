@@ -4,7 +4,7 @@
 export const TOAST_MS = 6000;
 export const MAX_TOASTS = 3;
 
-export type ToastAction = { label: string; run: () => void };
+export type ToastAction = { label: string; run: () => void; disabled?: boolean };
 export type Toast = { id: number; message: string; action?: ToastAction };
 export type ToastOptions = { sticky?: boolean; action?: ToastAction };
 
@@ -43,24 +43,33 @@ export function createToasts(deps: ToastsDeps) {
   return {
     list: () => toasts,
 
-    /** Shows `message`; the oldest toast leaves when this one would make more than MAX_TOASTS.
+    /** Shows `message`. When this one would make more than MAX_TOASTS, the oldest without an action
+     * leaves; if all have one, the oldest does, so the new message is always shown.
      * A `sticky` one does not expire: it stays until dismissed. */
     push(message: string, options?: ToastOptions): number {
       const toast: Toast = { id: nextId++, message };
       if (options?.action) toast.action = options.action;
       if (options?.sticky) sticky.add(toast.id);
-      const kept = [...toasts, toast];
-      for (const dropped of kept.slice(0, Math.max(0, kept.length - MAX_TOASTS))) {
+      if (toasts.length >= MAX_TOASTS) {
+        const dropped = toasts.find((t) => !t.action) ?? toasts[0];
         stopTimer(dropped.id);
         sticky.delete(dropped.id);
+        toasts = toasts.filter((t) => t !== dropped);
       }
-      toasts = kept.slice(-MAX_TOASTS);
+      toasts = [...toasts, toast];
       startTimer(toast.id);
       deps.onChange(toasts);
       return toast.id;
     },
 
     dismiss,
+
+    /** Shows the action of a toast as running (not clickable), or free again. */
+    busy(id: number, on: boolean) {
+      if (!toasts.some((t) => t.id === id && t.action)) return;
+      toasts = toasts.map((t) => (t.id === id && t.action ? { ...t, action: { ...t.action, disabled: on } } : t));
+      deps.onChange(toasts);
+    },
 
     /** While hovered a toast stays; leaving restarts its full TOAST_MS. */
     hover(id: number, on: boolean) {
