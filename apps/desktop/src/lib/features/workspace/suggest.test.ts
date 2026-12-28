@@ -25,7 +25,7 @@ async function shown(items: string[], text = "~/Documents/") {
   return h;
 }
 
-const THREE = ["~/Documents/Other/", "~/Documents/Sites/", "~/Documents/Work/"];
+const THREE = ["~/Documents/Other/", "~/Documents/Signals/", "~/Documents/Work/"];
 
 describe("folder suggestions", () => {
   beforeEach(() => vi.useFakeTimers());
@@ -45,7 +45,7 @@ describe("folder suggestions", () => {
       const h = await shown(THREE);
       h.suggest.key("ArrowDown");
       h.suggest.key("ArrowDown");
-      expect(h.suggest.key(key)).toEqual({ kind: "accept", text: "~/Documents/Sites/" });
+      expect(h.suggest.key(key)).toEqual({ kind: "accept", text: "~/Documents/Signals/" });
       expect(h.view().open).toBe(false);
     }
   });
@@ -58,8 +58,8 @@ describe("folder suggestions", () => {
   });
 
   it("tab with a single suggestion accepts it without a highlight", async () => {
-    const h = await shown(["~/Documents/Sites/"], "~/Documents/Si");
-    expect(h.suggest.key("Tab")).toEqual({ kind: "accept", text: "~/Documents/Sites/" });
+    const h = await shown(["~/Documents/Signals/"], "~/Documents/Si");
+    expect(h.suggest.key("Tab")).toEqual({ kind: "accept", text: "~/Documents/Signals/" });
   });
 
   it("escape closes the list without changing the text", async () => {

@@ -5,9 +5,9 @@ const HOME = "/Users/e";
 
 describe("folderLabel", () => {
   it("splits a deep suggestion into its folder name and a ~-shortened parent", () => {
-    expect(folderLabel("/Users/e/Documents/Sites/kyra/", HOME)).toEqual({
+    expect(folderLabel("/Users/e/Documents/Signals/kyra/", HOME)).toEqual({
       name: "kyra/",
-      parent: "~/Documents/Sites/",
+      parent: "~/Documents/Signals/",
     });
   });
 

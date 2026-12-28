@@ -87,10 +87,10 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    /// A fake home: `Documents/{Sites,Other}` folders plus whatever `extra` adds.
+    /// A fake home: `Documents/{Signals,Other}` folders plus whatever `extra` adds.
     fn home_with(extra: impl FnOnce(&Path)) -> TempDir {
         let home = tempfile::tempdir().unwrap();
-        fs::create_dir_all(home.path().join("Documents/Sites")).unwrap();
+        fs::create_dir_all(home.path().join("Documents/Signals")).unwrap();
         fs::create_dir_all(home.path().join("Documents/Other")).unwrap();
         extra(home.path());
         home
@@ -103,13 +103,19 @@ mod tests {
     #[test]
     fn a_tilde_prefix_suggests_only_the_matching_folder() {
         let home = home_with(|_| {});
-        assert_eq!(suggest(&home, "~/Documents/Si"), vec!["~/Documents/Sites/"]);
+        assert_eq!(
+            suggest(&home, "~/Documents/Si"),
+            vec!["~/Documents/Signals/"]
+        );
     }
 
     #[test]
     fn matching_ignores_case() {
         let home = home_with(|_| {});
-        assert_eq!(suggest(&home, "~/Documents/si"), vec!["~/Documents/Sites/"]);
+        assert_eq!(
+            suggest(&home, "~/Documents/si"),
+            vec!["~/Documents/Signals/"]
+        );
     }
 
     #[test]
@@ -122,20 +128,23 @@ mod tests {
     #[test]
     fn files_are_never_suggested() {
         let home = home_with(|h| fs::write(h.join("Documents/Simple.txt"), "x").unwrap());
-        assert_eq!(suggest(&home, "~/Documents/Si"), vec!["~/Documents/Sites/"]);
+        assert_eq!(
+            suggest(&home, "~/Documents/Si"),
+            vec!["~/Documents/Signals/"]
+        );
     }
 
     #[test]
     fn a_symlink_to_a_folder_is_suggested() {
         let home = home_with(|h| {
-            std::os::unix::fs::symlink(h.join("Documents/Sites"), h.join("Documents/SiLink"))
+            std::os::unix::fs::symlink(h.join("Documents/Signals"), h.join("Documents/SiLink"))
                 .unwrap();
             fs::write(h.join("file"), "x").unwrap();
             std::os::unix::fs::symlink(h.join("file"), h.join("Documents/SiFile")).unwrap();
         });
         assert_eq!(
             suggest(&home, "~/Documents/Si"),
-            vec!["~/Documents/SiLink/", "~/Documents/Sites/"]
+            vec!["~/Documents/SiLink/", "~/Documents/Signals/"]
         );
     }
 
@@ -168,7 +177,7 @@ mod tests {
     #[test]
     fn a_relative_input_keeps_its_relative_spelling() {
         let home = home_with(|_| {});
-        assert_eq!(suggest(&home, "Documents/Si"), vec!["Documents/Sites/"]);
+        assert_eq!(suggest(&home, "Documents/Si"), vec!["Documents/Signals/"]);
     }
 
     #[test]
@@ -176,7 +185,7 @@ mod tests {
         let home = home_with(|_| {});
         assert_eq!(
             suggest(&home, "~/Documents/"),
-            vec!["~/Documents/Other/", "~/Documents/Sites/"]
+            vec!["~/Documents/Other/", "~/Documents/Signals/"]
         );
     }
 
@@ -206,7 +215,7 @@ mod tests {
         let list =
             |dir: &Path, keep: &dyn Fn(&str) -> bool| list_folders_with(dir, keep, &counting);
         let got = suggestions("~/Documents/Si", Some(home.path()), &list);
-        assert_eq!(got, vec!["~/Documents/Sites/"]);
+        assert_eq!(got, vec!["~/Documents/Signals/"]);
         assert_eq!(checks.get(), 1);
     }
 }

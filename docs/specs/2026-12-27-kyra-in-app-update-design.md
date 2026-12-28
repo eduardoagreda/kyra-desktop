@@ -1,0 +1,215 @@
+# Kyra updates itself from inside the app
+
+Design, 2026-12-27. Not built yet.
+
+## Intent and why
+
+Kyra has no installer to download: each person builds it from source on their own Mac and signs it
+with an identity of that Mac. Updating means asking an agent to run that build again. The person
+has to know a new version exists, and the build takes minutes and needs Rust, Node and pnpm.
+
+Kyra should say that a new version exists when it opens, show what it brings, and install it with
+one click, in seconds, without a build and without a paid Apple account. Because Kyra is where
+agents work, an update must not cost the person what those agents learned.
+
+## Goals
+
+- A person learns of a new version the next time they open Kyra, and reads what changed before
+  deciding.
+- One click downloads, checks, signs and installs it. No toolchain, no terminal command.
+- Nothing is tied to an Apple Developer account: the published build carries no identity, and each
+  Mac signs it with its own, so macOS keeps treating it as the same app.
+- Before installing, every agent Kyra recognizes in a lane is asked to save what it learned.
+- Terminals survive an update unless the version says it must restart the session service, and
+  then the person is told before anything starts.
+- A failed update leaves the installed Kyra exactly as it was.
+
+## Non-goals
+
+- Automatic install on Linux and Windows. On those, this version only announces the new version.
+  The check, the dialog and the notes are written so that an install step for them can be added.
+- Building from source inside the app when the download fails.
+- A first install. Someone without Kyra still builds it once.
+- Updating without asking, or in the background with no dialog.
+- Any other app. The mechanism is designed for Kyra alone.
+
+## Anti-goals
+
+- Typing into an agent that waits for a permission answer, unless the person chose to stop it:
+  what Kyra types could be taken as that answer.
+- Closing terminals without having said so first.
+- Asking for a release by itself when the person turned the check off.
+- Installing something that is not the build Kyra's release published.
+
+## Constraints
+
+- Kyra is two programs in one bundle: the app (`kyra-desktop`) and the session service
+  (`kyra-sessiond`), which holds the terminals and outlives the app. A service that restarts loses
+  its sessions; their lanes stay listed in gray.
+- Today the app connects to whatever service answers, with no check that the two are of the same
+  version.
+- Kyra makes no network request today.
+- The repository is public; a release has no files attached. CI creates the tag and the release on
+  a push to `main`.
+- macOS identifies the installed app by its bundle identifier and the certificate that signed it.
+  Measured on 2026-12-27 with 0.2.9: a build signed ad hoc, packed, unpacked and signed again with
+  the installed app's identity (`codesign --force --options runtime`, the service first with
+  identifier `kyra-sessiond`, then the bundle) passes `codesign --verify --strict --deep` and has
+  the same designated requirement as the installed app, for both programs. It took 0.2 s; the
+  package was 7.2 MB. `codesign` ships with macOS. Not yet tried: launching that copy, and signing
+  with a self-signed identity instead of an Apple Development one.
+- Kyra knows, for each lane, the program in front and, for `claude` and `codex`, what it says it is
+  doing: idle, working, done, error, or blocked on a permission, a question or a sign-in.
+- Kyra can write input to a lane's terminal. It can also stop an agent, which ends its process:
+  that is not what "stop" means in this design.
+- Everything a person reads is in English and Spanish.
+
+## Approaches
+
+1. **Build from source on each Mac, started from the app.** Works today with no new
+   infrastructure, but takes minutes, needs the toolchain and fails when a tool is out of date.
+2. **The standard updater with a Developer ID.** The usual way on a Mac: one signed and notarized
+   build for everyone. Not chosen: it ties the app to a paid Apple account, and nobody is
+   required to have one.
+3. **CI builds once, each Mac signs (chosen).** The release carries one build with no identity; the
+   app downloads it, checks it is the release's, signs it with the identity the installed app
+   already has, and replaces itself. Seconds instead of minutes, no toolchain, no Apple account,
+   and permissions are kept because the signature is still that Mac's. Chosen after the
+   measurement above.
+
+## The design
+
+### Finding a new version
+
+- Kyra asks the public repository for its latest release when it opens, and once a day while it
+  stays open. One request, no credentials, nothing about the person in it.
+- Settings has a switch for the check, on by default, and a "Check for updates" button. With the
+  switch off Kyra never asks by itself; asking from Settings still works.
+- A version is offered when it is newer than the running one and its release has a build for this
+  platform.
+- A version found is pending for as long as the app runs, and nothing dismisses it. While one is,
+  a line at the foot of the lane list says "Kyra {version} available" and opens Settings, and
+  Settings names it with "See what changed", which opens its dialog. It is there when the dialog is
+  closed and when the dialog waits for another one to close.
+- Turning the switch off stops Kyra asking by itself. A version already found stays pending: it is
+  still true and can still be acted on.
+
+### The dialog
+
+- The dialog is a notice, and it opens by itself once per version: when the check at start or the
+  daily one finds a version that was not announced yet. It never opens over another dialog. It reuses the look of
+  the "What's new" dialog: the new version, the running one, and the changelog section of every
+  version in between, in the language on screen. The notes come with the release, since the
+  running app's own changelog does not hold them.
+- Closing it, by **Later**, Enter or Esc, only closes it and records that the version was
+  announced: it does not open by itself again for that one, and does for a newer one. It can come up
+  while the person types in a terminal, so a keystroke must never decide for them; Settings is where
+  a pending version lives.
+- **Update** starts the download.
+- When the version restarts the session service (see below), the dialog says before the person
+  chooses that its terminals will be closed.
+
+### Downloading
+
+- Download and check start at once and run in the background; agents keep working. The dialog
+  shows the steps and can be hidden.
+- The package is checked against a signature made in CI with a key of the project; the app holds
+  the public key. A package that does not verify is deleted and the update ends with that reason.
+
+### Before installing: the agents
+
+When the package is ready Kyra looks at every lane again.
+
+- **No recognized agent is working or blocked**: Kyra goes on to "Saving what was learned".
+- **Some are**: the dialog lists each lane with its agent and state, and offers:
+  - **Wait for them to finish.** The dialog closes. It comes back when no agent is working in any
+    lane, or when the waiting time runs out (30 minutes; it may become a setting),
+    whichever is first. When it comes back because time ran out, it shows the same list and the
+    same two choices again.
+  - **Stop and install.** Kyra interrupts the turn of each working or blocked agent, the way the
+    person would with the agent's own key. The agent stays open with its conversation.
+
+**Saving what was learned.** Once no agent is working, Kyra types one request into every lane with
+a recognized agent, all at once: to save now what it learned in this session, because the app is
+about to update. The text is the same for every agent, each saves with what it has, and Settings
+lets the person edit it. Kyra takes an agent as done when it goes from working back to done or
+idle. One that has not finished after 2 minutes is named in the dialog, which lets the person go
+on or keep waiting. Every agent must have been asked before the install starts.
+
+A program Kyra does not recognize as an agent, or an agent the shell runs in the background, has
+no place to be asked: Kyra cannot type to it. The dialog lists what it can see of them and says
+they were not asked.
+
+An agent recognized by its name that reports no state could be waiting for an answer, so Kyra
+types nothing to it by itself: the dialog lists it as "state unknown" with an "Ask it too" choice
+the person makes for those lanes. It is taken as done when the 2 minutes pass.
+
+Kyra cannot see a prompt the person left half written in an agent: the request is typed after it
+and sent with it. The dialog says, before "Update", that every agent will be written to.
+
+### Before installing: Kyra's own state
+
+After the agents, Kyra copies its own files: preferences, the list of lanes, the memory of
+worktrees and what was marked as reviewed. If the install fails the copy is put back.
+
+### Installing
+
+- The package is unpacked beside the installed app, signed with the identity that signed the
+  installed one, and verified. Then the installed app is swapped for it in one step, the old one
+  kept until the new one is in place.
+- When the identity that signed the installed app is no longer in the keychain, the update ends and
+  says so. It never signs with another identity on its own: that would make macOS ask for every
+  permission again.
+- An installed app signed for this computer only (ad hoc, as the README's build command does) has
+  no certificate: the new one is signed the same way. macOS then takes it for another app and asks
+  for its permissions again, as it does today after each build; the dialog says so before the
+  person chooses. Making a self-signed identity for them is not part of this work.
+- When it ends well, Kyra opens again by itself in the new version.
+- The earlier version and the copy of Kyra's state are kept until the new version has opened well
+  once. When it does not open, the earlier version and its state are put back by themselves, Kyra
+  opens in it and says the update was undone and why. Only then, or after that first good opening,
+  is what was kept deleted. The dialog does not open by itself again for that version; it stays
+  pending like any version not installed.
+
+### The session service
+
+- The service gains a version of its own, raised when a release changes what the service does or
+  how the app talks to it. The app asks the running service for it; a service too old to answer
+  counts as older than any.
+- A release says which service version it carries. When it differs from the running one, the
+  update restarts the service: the dialog says so from the start, saving what was learned is not
+  optional, and after the install the lanes are listed for the person to open again.
+- When it does not differ, the service is left running and the terminals are untouched.
+- An app that finds a service of another version outside an update keeps working with it and shows
+  one notice, with a "Restart the session service" action that says it closes the terminals. It
+  never refuses to open and never restarts the service by itself. The first version with this
+  design meets a service with no version on every Mac: that counts as this case.
+
+### When it fails
+
+Every failure names its reason in the dialog (no network, a package that does not verify, no
+identity to sign with, no permission to write where Kyra is installed) and leaves the installed
+Kyra, its state and its terminals as they were. Nothing is retried without the person.
+
+### Publishing
+
+- CI builds the app for macOS on Apple Silicon with no identity, packs it, signs the package with
+  the project's key and attaches to the release: the package, its signature, the notes in both
+  languages and the service version.
+- The private key lives in the repository's CI secrets only.
+
+## Open implementation choices
+
+- The names of files, commands, settings and messages, and where each piece lives.
+- The format of what the release carries and of the signature, and the library that checks it. The
+  framework's own updater may be used for the download and the check if it allows signing locally
+  before the swap; otherwise the app does these steps itself.
+- How a turn is interrupted for each recognized agent, proven for `claude` and `codex` before it
+  is relied on. An agent whose interruption is not proven is listed and not interrupted.
+- How the swap is done so that a crash between its steps leaves a working app.
+- What watches the first opening of the new version and puts the earlier one back, and what
+  counts as having opened well.
+- Where the copy of Kyra's state is kept and when it is deleted.
+- The exact daily timing of the check and what happens to a check that fails (it is silent).
+- Trying the two things not yet measured: launching a re-signed copy, and re-signing with a
+  self-signed identity.

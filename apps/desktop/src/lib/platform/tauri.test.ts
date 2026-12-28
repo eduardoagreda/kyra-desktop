@@ -205,8 +205,8 @@ describe("call", () => {
 describe("folderSuggestions", () => {
   it("asks the folder_suggestions command with the typed text", async () => {
     invoke.mockClear();
-    invoke.mockResolvedValueOnce(["~/Documents/Sites/"]);
-    expect(await folderSuggestions("~/Documents/Si")).toEqual(["~/Documents/Sites/"]);
+    invoke.mockResolvedValueOnce(["~/Documents/Signals/"]);
+    expect(await folderSuggestions("~/Documents/Si")).toEqual(["~/Documents/Signals/"]);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith("folder_suggestions", { input: "~/Documents/Si" });
   });
