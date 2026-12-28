@@ -12,7 +12,6 @@
     onAskToo,
     onGoOn,
     onKeepWaiting,
-    onClose,
   }: {
     view: Preparation;
     onWait: () => void;
@@ -20,11 +19,10 @@
     onAskToo: (ids: string[]) => void;
     onGoOn: () => void;
     onKeepWaiting: () => void;
-    onClose: () => void;
   } = $props();
 
   const step = $derived(view.step);
-  const title = $derived(step.at === "choose" ? t("update.choose.title") : step.at === "ready" ? t("update.ready") : t("update.saving"));
+  const title = $derived(step.at === "choose" ? t("update.choose.title") : t("update.saving"));
   const of = (ids: string[]) => view.agents.filter((a) => ids.includes(a.id));
   const names = (ids: string[]) =>
     of(ids)
@@ -38,12 +36,9 @@
   };
 
   // A key never chooses to stop or to go on: the dialog can come up while the person types.
-  const confirm = () => {
-    if (step.at === "ready") onClose();
-  };
+  const confirm = () => {};
   const cancel = () => {
-    if (step.at === "ready") onClose();
-    else if (step.at === "choose") onWait();
+    if (step.at === "choose") onWait();
   };
 </script>
 
@@ -51,7 +46,8 @@
   <span>{a.lane} · {a.name}{says === null ? "" : ` · ${says}`}</span>
 {/snippet}
 
-{#if step.at !== "waiting"}
+<!-- Waiting has no dialog, and once it is ready the install has its own. -->
+{#if step.at !== "waiting" && step.at !== "ready"}
   <NotesDialog id="prepare-title" {title} notes={[]} onConfirm={confirm} onCancel={cancel}>
     {#snippet intro()}
       {#if step.at === "choose"}
@@ -89,8 +85,6 @@
       {#if step.at === "choose"}
         <button type="button" class="primary" onclick={onWait}>{t("update.wait")}</button>
         <button type="button" onclick={onStop}>{t("update.stop")}</button>
-      {:else if step.at === "ready"}
-        <button type="button" class="primary" onclick={onClose}>{t("dialog.done")}</button>
       {:else if step.at === "saving"}
         {#if step.late.length > 0}
           <button type="button" class="primary" onclick={onKeepWaiting}>{t("update.keepWaiting")}</button>

@@ -29,7 +29,7 @@ afterEach(() => {
 function open(step: Step, lang: Lang = "en", agents = AGENTS, needs = ["b"]) {
   if (app) unmount(app);
   setLanguage(lang);
-  const calls = { onWait: vi.fn(), onStop: vi.fn(), onAskToo: vi.fn(), onGoOn: vi.fn(), onKeepWaiting: vi.fn(), onClose: vi.fn() };
+  const calls = { onWait: vi.fn(), onStop: vi.fn(), onAskToo: vi.fn(), onGoOn: vi.fn(), onKeepWaiting: vi.fn() };
   const view: Preparation = { step, agents, needs, shown: true };
   app = mount(PrepareDialog, { target: document.body, props: { view, ...calls } });
   flushSync();
@@ -123,22 +123,11 @@ test("with only lanes not asked there is Go on, and nothing to keep waiting for"
   expect(open(saving({ pending: [], unasked: ["u"] })).buttons()).toEqual(["Ask it too", "Go on"]);
 });
 
-for (const [lang, saved, done] of [
-  ["en", "Saved. The install comes with the next version of Kyra.", "Done"],
-  ["es", "Guardado. La instalación llega con la próxima versión de Kyra.", "Listo"],
-] as const) {
-  test(`ready says it was saved, and closes by Done, Enter or Esc (${lang})`, () => {
-    const d = open({ at: "ready" }, lang);
-    expect(d.dialog.querySelector("h2")!.textContent).toBe(saved);
-    expect(d.buttons()).toEqual([done]);
-    d.press(done);
-    d.key("Enter");
-    d.key("Escape");
-    expect(d.calls.onClose).toHaveBeenCalledTimes(3);
-  });
-}
-
-test("a waiting step draws nothing", () => {
-  open({ at: "waiting", until: 1, kept: KEPT });
-  expect(document.querySelector("[role=dialog]")).toBeNull();
+test("once everything is saved, or while it waits, there is no dialog: the install has its own", () => {
+  for (const step of [{ at: "ready" }, { at: "waiting", until: 1, kept: KEPT }] as Step[]) {
+    if (app) unmount(app);
+    app = mount(PrepareDialog, { target: document.body, props: { view: { step, agents: AGENTS, needs: [], shown: true }, onWait: vi.fn(), onStop: vi.fn(), onAskToo: vi.fn(), onGoOn: vi.fn(), onKeepWaiting: vi.fn() } });
+    flushSync();
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+  }
 });
