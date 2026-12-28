@@ -8,8 +8,9 @@ use kyra_desktop_lib::update::{
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 /// Every entry under `root`: its mode, and its bytes, or where it points when it is a link.
 fn tree(root: &Path) -> BTreeMap<PathBuf, (u32, Option<Vec<u8>>)> {
@@ -655,6 +656,37 @@ fn what_an_earlier_going_back_left_does_not_stop_the_next() {
     assert_eq!(tree(&mac.installed), first);
 }
 
+/// A process that is ended when the test is.
+struct Running(Child);
+
+impl Running {
+    fn spawn(command: &mut Command) -> Self {
+        Self(command.spawn().expect("a program"))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_new_app_that_is_not_there_is_refused_before_anything_is_swept() {
+    let mac = mac();
+    let folder = format!(".kyra-unpack-{}-1", gone());
+    fs::create_dir(mac.applications.join(&folder)).expect("a folder");
+    let before = tree(&mac.applications);
+
+    let error = mac
+        .swap(&mac.applications.join(&folder).join("Kyra.app"))
+        .expect_err("there is no app");
+
+    assert!(matches!(error, UpdateError::Swap(_)), "{error}");
+    assert_eq!(tree(&mac.applications), before);
+}
+
 /// A process that is no more.
 fn gone() -> u32 {
     let mut child = Command::new("/usr/bin/true").spawn().expect("true");
@@ -667,10 +699,37 @@ fn a_swap_clears_what_updates_that_were_cut_left_beside_the_app() {
     let mac = mac();
     let dead = format!(".kyra-unpack-{}-1", gone());
     let alive = format!(".kyra-unpack-{}-1", std::process::id());
-    // One being removed by a process that runs, and one the watcher left, named as `watch.sh` names them.
-    let removing = ".kyra-discard-1-1";
+    // Being removed by a Kyra that runs, and by a watcher that runs.
+    let kyra = Running::spawn(
+        Command::new("/bin/sleep")
+            .arg0("/x/Kyra.app/Contents/MacOS/kyra-desktop")
+            .arg("30"),
+    );
+    let script = mac.update.join("watch.sh");
+    fs::write(&script, "read line\n").expect("a script");
+    let running = Running::spawn(
+        Command::new("/bin/sh")
+            .arg(&script)
+            .arg("installed")
+            .stdin(Stdio::piped()),
+    );
+    let removing = format!(".kyra-discard-{}-1", kyra.0.id());
+    let watching = format!(".kyra-discard-{}-17980000001", running.0.id());
+    // Its number is another program's now, and one that names no process.
+    let other = Running::spawn(Command::new("/bin/sleep").arg("30"));
+    let reused = format!(".kyra-discard-{}-1", other.0.id());
+    let unnamed = ".kyra-discard-of-old";
+    // One the watcher left, named as `watch.sh` names them.
     let watcher = format!(".kyra-discard-{}-1798000000", gone());
-    for folder in [dead.as_str(), alive.as_str(), removing, watcher.as_str()] {
+    for folder in [
+        dead.as_str(),
+        alive.as_str(),
+        &removing,
+        &watching,
+        &reused,
+        unnamed,
+        &watcher,
+    ] {
         app(&mac.applications.join(folder), "Kyra.app", "0");
     }
     app(&mac.applications, "Kyra.app.undone", "0");
@@ -692,16 +751,16 @@ fn a_swap_clears_what_updates_that_were_cut_left_beside_the_app() {
     fs::remove_file(mac.update.join("pending.json")).expect("settled");
     mac.swap(&mac.new_app()).expect("swapped again");
 
-    assert_eq!(
-        mac.names(),
-        [
-            removing,
-            alive.as_str(),
-            "Kyra.app",
-            "Kyra.app.previous",
-            "new"
-        ]
-    );
+    let mut left = vec![
+        removing,
+        watching,
+        alive,
+        "Kyra.app".into(),
+        "Kyra.app.previous".into(),
+        "new".into(),
+    ];
+    left.sort();
+    assert_eq!(mac.names(), left);
 }
 
 #[test]

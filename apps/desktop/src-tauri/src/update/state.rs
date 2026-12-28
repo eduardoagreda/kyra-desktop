@@ -179,6 +179,11 @@ fn drop_copy(old: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
+/// Whether `error` is that of a volume that does not support syncing a folder.
+pub(super) fn refuses_folder_sync(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported
+}
+
 /// Waits until what is at `path`, a file or the list of a folder, is on the disk.
 fn durable(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
@@ -209,13 +214,18 @@ fn copy_state(
         }
     }
     // Before the copy is published: after a power cut it is whole, or `state` is not it. A volume that refuses
-    // to sync a folder does not refuse the copy, which was made: as in `replace`.
+    // to sync a folder does not refuse the copy, which was made. Any other failure to sync one does.
     for folder in [
         into.join(Dir::Config.kept()),
         into.join(Dir::Home.kept()),
         into.to_owned(),
     ] {
-        let _ = sync(&folder);
+        match sync(&folder) {
+            Err(error) if !refuses_folder_sync(&error) => {
+                return Err(failed("cannot keep", &folder, error))
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -354,6 +364,24 @@ mod tests {
         assert_eq!(
             fs::read(into.join("config/preferences.json")).expect("there"),
             b"{}"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_fails_to_sync_is_an_error_of_the_keeping() {
+        let (scratch, config, into) = one_state_file();
+
+        let error = copy_state(&config, scratch.path(), &into, |path| {
+            if path.is_dir() {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            Ok(())
+        })
+        .expect_err("its entries may not be on the disk");
+
+        assert!(
+            matches!(&error, UpdateError::State(why) if why.starts_with("cannot keep")),
+            "{error}"
         );
     }
 

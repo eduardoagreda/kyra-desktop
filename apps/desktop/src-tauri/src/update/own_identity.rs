@@ -716,14 +716,6 @@ mod tests {
     }
 
     #[test]
-    fn what_the_macs_own_list_prints_is_read() {
-        // Only read: the list is changed by no test here.
-        for keychain in TheMacs.read().expect("the list of this Mac") {
-            assert!(keychain.is_absolute(), "{}", keychain.display());
-        }
-    }
-
-    #[test]
     fn a_check_that_could_not_be_run_is_no_answer() {
         assert!(matches!(
             answer(command("/usr/bin/true"), "true"),

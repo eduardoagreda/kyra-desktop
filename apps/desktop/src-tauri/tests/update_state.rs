@@ -184,7 +184,13 @@ fn the_state_files_are_the_ones_kyra_writes() {
     }
     // The session service writes this one, and it is no part of the app: its name is read where it is.
     let service = include_str!("../../../../crates/kyra-sessiond/src/persistence/snapshot.rs");
-    assert!(service.contains("\"sessions.json\""));
+    let declared = service.lines().any(|line| {
+        line.trim_start_matches("pub(crate) ")
+            .trim_start_matches("pub ")
+            .strip_prefix("const ")
+            .is_some_and(|rest| rest.ends_with(": &str = \"sessions.json\";"))
+    });
+    assert!(declared);
 }
 
 #[test]

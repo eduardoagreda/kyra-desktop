@@ -593,6 +593,9 @@ fn an_earlier_package_that_cannot_be_removed_does_not_lose_the_new_one() {
     assert!(chflags("nouchg"));
     let path = result.expect("downloaded");
     assert_eq!(fs::read(path).expect("the package"), data);
+    // A bundled app's error output is read by no one.
+    let told = fs::read_to_string(folder.path().join("watch.log")).expect("the log");
+    assert!(told.contains("cannot remove"), "{told}");
 }
 
 #[test]

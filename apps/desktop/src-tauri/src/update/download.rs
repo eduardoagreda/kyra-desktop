@@ -1,5 +1,7 @@
 //! A release's package: downloaded, and checked against the project's key before anything else touches it.
 
+use super::first_open::note;
+use super::state::refuses_folder_sync;
 use super::{agent, fetch, is_release_version, offer, Manifest, UpdateError, TIMEOUT};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use minisign_verify::{PublicKey, Signature};
@@ -178,9 +180,9 @@ pub fn download_with<W: Write>(
         }
         // Under its name before anything earlier goes: no failure leaves the folder with no package.
         fs::rename(&partial, &path).map_err(unwritten)?;
-        // It is in its place whether this succeeds or not: some volumes refuse to sync a folder.
-        let _ = File::open(&folder).and_then(|folder| folder.sync_all());
-        remove_all_but(&folder, &path);
+        let synced = File::open(&folder).and_then(|folder| folder.sync_all());
+        tell_unsynced(from.folder, synced);
+        remove_all_but(from.folder, &folder, &path);
         Ok(())
     };
     match fetch_into() {
@@ -189,6 +191,18 @@ pub fn download_with<W: Write>(
             let _ = fs::remove_file(&partial);
             Err(error)
         }
+    }
+}
+
+/// The package is in its place whether its folder was synced or not. A volume that does not support it is
+/// expected; anything else is noted.
+fn tell_unsynced(update: &Path, synced: io::Result<()>) {
+    match synced {
+        Err(error) if !refuses_folder_sync(&error) => note(
+            update,
+            &format!("cannot sync the folder of the download: {error}"),
+        ),
+        _ => {}
     }
 }
 
@@ -321,10 +335,13 @@ fn downloads(update: &Path) -> Result<PathBuf, UpdateError> {
 }
 
 /// Removes every entry of `folder` but `kept`: one package is here at a time. What cannot be removed stays,
-/// and is told.
-fn remove_all_but(folder: &Path, kept: &Path) {
+/// and is noted in the log of the folder `update`.
+fn remove_all_but(update: &Path, folder: &Path, kept: &Path) {
     let told = |path: &Path, error: io::Error| {
-        eprintln!("kyra: cannot remove {}: {error}", path.display());
+        note(
+            update,
+            &format!("cannot remove {}: {error}", path.display()),
+        );
     };
     // Not by name: the disk may have kept the name of an earlier file that differs only in case.
     let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
@@ -333,10 +350,17 @@ fn remove_all_but(folder: &Path, kept: &Path) {
         Err(error) => return told(folder, error),
     };
     let entries = match fs::read_dir(folder) {
-        Ok(entries) => entries.flatten().collect::<Vec<_>>(),
+        Ok(entries) => entries.collect::<Vec<_>>(),
         Err(error) => return told(folder, error),
     };
     for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                told(folder, error);
+                continue;
+            }
+        };
         let path = entry.path();
         let removed = entry.metadata().and_then(|meta| {
             if meta.is_dir() {
@@ -356,6 +380,23 @@ fn remove_all_but(folder: &Path, kept: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_fails_to_sync_is_noted_and_one_that_cannot_be_synced_is_not() {
+        let update = tempfile::tempdir().expect("a folder");
+        let log = || fs::read_to_string(update.path().join("watch.log")).unwrap_or_default();
+
+        tell_unsynced(update.path(), Err(io::ErrorKind::Unsupported.into()));
+        tell_unsynced(update.path(), Ok(()));
+        assert_eq!(log(), "");
+
+        tell_unsynced(update.path(), Err(io::Error::from_raw_os_error(libc::EIO)));
+        assert!(
+            log().contains("cannot sync the folder of the download"),
+            "{}",
+            log()
+        );
+    }
 
     #[test]
     fn a_body_that_is_not_as_long_as_it_said_was_cut_short() {

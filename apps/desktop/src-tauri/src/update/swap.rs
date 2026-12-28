@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const TAR: &str = "/usr/bin/tar";
+const PS: &str = "/bin/ps";
 /// The one entry at the top of a package.
 const APP: &str = "Kyra.app";
 /// How the folder a package is unpacked into begins.
@@ -141,6 +142,28 @@ fn is_gone(pid: libc::pid_t) -> bool {
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+/// Whether the process `pid` may be removing what is named after it: a Kyra or its watcher, told by its command
+/// line. One whose command line cannot be asked for is taken for one.
+fn may_be_removing(pid: libc::pid_t) -> bool {
+    let mut ps = command(PS);
+    // With a UTF-8 locale, as `watch.sh` asks: without one a letter with an accent is written as an escape.
+    ps.env("LC_ALL", "en_US.UTF-8")
+        .args(["-ww", "-o", "command=", "-p", &pid.to_string()]);
+    let Ok(listed) = ps.output() else {
+        return true;
+    };
+    let line = String::from_utf8_lossy(&listed.stdout);
+    listed.status.code().is_none() || line.contains("kyra-desktop") || line.contains("/watch.sh ")
+}
+
+/// Whether what is being removed under `name` is left over: unless another process that is still running, and is
+/// a Kyra or a watcher, has its number in it. A number that was given to another program holds nothing.
+fn is_left_over(name: &str) -> bool {
+    !owner(name, REMOVING).is_some_and(|pid| {
+        pid.unsigned_abs() != std::process::id() && !is_gone(pid) && may_be_removing(pid)
+    })
+}
+
 /// The process in the name of an entry that begins with `prefix`, then its number and a time.
 fn owner(name: &str, prefix: &str) -> Option<libc::pid_t> {
     name.strip_prefix(prefix)?.split_once('-')?.0.parse().ok()
@@ -153,8 +176,8 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Removes what updates that were cut left in `parent`, the folder of `installed`: an app that was going back,
-/// what was being removed by this process or one that is no more, and the unpacking folder of a Kyra that is no
-/// more. The folder `new_app` is in stays.
+/// what was being removed and no running Kyra or watcher is removing, and the unpacking folder of a Kyra that is
+/// no more. The folder `new_app` is in stays.
 fn sweep(parent: &Path, installed: &Path, new_app: &Path) {
     clear_away(&beside(installed, ".undone"));
     let new_app = new_app.canonicalize();
@@ -173,8 +196,7 @@ fn sweep(parent: &Path, installed: &Path, new_app: &Path) {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let left = owner(name, UNPACKING).is_some_and(is_gone)
-            || owner(name, REMOVING)
-                .is_some_and(|pid| is_gone(pid) || pid.unsigned_abs() == std::process::id());
+            || (name.starts_with(REMOVING) && is_left_over(name));
         let path = entry.path();
         if left && !identity(&path).is_some_and(|is| held.contains(&is)) {
             clear_away(&path);
