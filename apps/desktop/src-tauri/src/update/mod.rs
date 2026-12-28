@@ -1,5 +1,6 @@
 //! Kyra's own updates. Asking for the latest release is the only request the app makes to the network.
 
+pub mod download;
 mod error;
 mod first_open;
 pub mod manifest;
@@ -8,6 +9,10 @@ pub mod sign;
 pub mod state;
 pub mod swap;
 
+pub use download::{
+    download, download_version, download_with, Package, Progress, Source, Step, MAX_PACKAGE_BYTES,
+    PROJECT_KEY, RELEASES,
+};
 pub use error::UpdateError;
 pub use first_open::{
     apply, install, opened, recover, Apply, Install, Opened, Pending, Undone, Watcher,
