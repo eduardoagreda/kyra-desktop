@@ -86,18 +86,12 @@ check "with no files given, nothing is uploaded" not uploaded
 check "and the text says there is nothing to download" first notes "$today"
 
 check "a release with its files is published" run --assets "$dir/assets"
-check "created" says created v1.2.1
-check "and the files are uploaded to the tag just created" first uploaded v1.2.1
-for file in $files; do check "among them $file" says uploaded "$dir/assets/$file"; done
-check "those three and no other" test "$(wc -l < "$dir/uploaded")" -eq 5
+check "created on the tag" first created v1.2.1
+for file in $files; do check "and given $file as it is created" says created "$dir/assets/$file"; done
+check "those three and no other" test "$(grep -c "^$dir/assets/" "$dir/created")" -eq 3
+check "so nothing is uploaded after it" not uploaded
 check "its text says what the files are" first notes "$with_files"
 check "and not that there is nothing to download" not says notes "$today"
-
-touch "$dir/no-upload"
-check "an upload that fails is a failure" not run --assets "$dir/assets"
-check "after the release was created" created
-check "and the tag is named, with how to run it again" grep -qF "v1.2.1 is published without its files: run this job again" "$dir/out"
-rm "$dir/no-upload"
 
 check "a folder with no files is refused" not run --assets "$dir/empty"
 check "before anything is created" not created
@@ -110,6 +104,7 @@ touch "$dir/refused"
 check "a release GitHub refuses is a failure" not run
 check "a release with files that GitHub refuses is a failure" not run --assets "$dir/assets"
 check "and uploads nothing" not uploaded
+check "and the tag is named, with how to run it again" grep -qF "v1.2.1 was not published: run this job again" "$dir/out"
 rm "$dir/refused"
 
 check "a push that raised the version says it changed" run --changed
@@ -141,6 +136,11 @@ check "a version already released is no failure" run
 check "and is not published again" not created
 check "and without files is left alone" not uploaded
 
+# Nothing says the release there is of this commit, so its files are not touched, and the job must not pass.
+check "a release whose tag is not in this clone is a failure when there are files" exits 1 run --assets "$dir/assets"
+check "which says they were not attached, and why" grep -qF "the files were NOT attached to v1.2.1: its tag is not in this clone" "$dir/out"
+check "and uploads none" not uploaded
+
 # The job run again: GitHub has the release, and its tag on the commit pushed.
 in_repo tag v1.2.1 "$now"
 upload_to_tag() {
@@ -152,7 +152,7 @@ upload_to_tag() {
 }
 touch "$dir/no-upload"
 check "an upload that fails again is a failure" not run --assets "$dir/assets"
-check "and names the tag" grep -qF "v1.2.1 is published without its files: run this job again" "$dir/out"
+check "and names the tag" grep -qF "v1.2.1 is published and its files could not all be uploaded: run this job again" "$dir/out"
 rm "$dir/no-upload"
 check "running it again uploads the files" run --assets "$dir/assets"
 upload_to_tag
@@ -160,8 +160,11 @@ check "and once more, with nothing to mend, is harmless" run --assets "$dir/asse
 upload_to_tag
 
 in_repo tag -f v1.2.1 "$before" >/dev/null
-check "a release of another commit is no failure" run --assets "$dir/assets"
+check "a release of another commit is a failure when there are files" exits 1 run --assets "$dir/assets"
+check "which says they were not attached, and why" grep -qF "the files were NOT attached to v1.2.1: its tag is on another commit, $before" "$dir/out"
 check "and is not given the files of this one" not uploaded
+check "nor created again" not created
+check "with no files it is left alone as before" run
 in_repo tag -d v1.2.1 >/dev/null
 
 touch "$dir/offline"

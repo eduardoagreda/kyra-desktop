@@ -3,7 +3,8 @@
 #   scripts/release.sh                 publishes it when this push changed it; CI runs it on each push to main, with
 #                                      the commit pushed in GITHUB_SHA and the one main was at before in BEFORE
 #   scripts/release.sh --assets <dir>  the same, and attaches to the release every file in <dir>; when the release of
-#                                      this commit is there already, as after a failed upload, it uploads them again
+#                                      this commit is there already, it uploads them over the ones it has, and when the
+#                                      release there is not known to be of this commit, it fails
 #   scripts/release.sh --changed       exits 0 when this push changed the version, 1 when it did not and 2 when it
 #                                      cannot tell; it reads BEFORE
 #   scripts/release.sh --notes         prints the text it would publish, and fails when the version has none
@@ -72,14 +73,6 @@ if [ "$was" = "$version" ]; then
   exit 0
 fi
 
-# Uploads the files of --assets to the release, over any of the same name.
-upload() {
-  if ! gh release upload "$tag" "$assets"/* --clobber; then
-    echo "release: $tag is published without its files: run this job again" >&2
-    exit 1
-  fi
-}
-
 # Asked as a list, so that GitHub not answering is a failure and never "not published yet".
 released="$(gh release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')"
 published=
@@ -87,8 +80,19 @@ published=
 # GitHub publishes a tag it already has wherever it is, whatever commit it is given.
 tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
 if [ -n "$published" ]; then
-  # Only the release of this same commit takes its files: another one holds another build.
-  [ -z "$assets" ] || [ "$tagged" != "$GITHUB_SHA" ] || upload
+  if [ -n "$assets" ]; then
+    # Only the release of this same commit takes its files: another one holds another build.
+    if [ "$tagged" != "$GITHUB_SHA" ]; then
+      where="is not in this clone"
+      [ -z "$tagged" ] || where="is on another commit, $tagged"
+      echo "release: the files were NOT attached to $tag: its tag $where" >&2
+      exit 1
+    fi
+    if ! gh release upload "$tag" "$assets"/* --clobber; then
+      echo "release: $tag is published and its files could not all be uploaded: run this job again" >&2
+      exit 1
+    fi
+  fi
   echo "release: $tag is published already"
   exit 0
 fi
@@ -96,6 +100,11 @@ if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
   echo "release: the tag $tag is already on another commit, $tagged" >&2
   exit 1
 fi
-notes | gh release create "$tag" --target "$GITHUB_SHA" --title "Kyra $version" --notes-file -
-[ -z "$assets" ] || upload
+# Given its files as it is created, the release is a draft until they are all there, never public without them.
+files=()
+[ -z "$assets" ] || files=("$assets"/*)
+if ! notes | gh release create "$tag" ${files[@]+"${files[@]}"} --target "$GITHUB_SHA" --title "Kyra $version" --notes-file -; then
+  echo "release: $tag was not published: run this job again" >&2
+  exit 1
+fi
 echo "release: $tag published"
