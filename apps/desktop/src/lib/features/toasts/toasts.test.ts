@@ -85,4 +85,19 @@ describe("toasts", () => {
     toasts.push("same");
     expect(new Set(toasts.list().map((t) => t.id)).size).toBe(2);
   });
+
+  it("a plain toast keeps its 6 s and the limit of 3 next to one with an action", () => {
+    const toasts = make();
+    const run = () => {};
+    toasts.push("notice", { sticky: true, action: { label: "Do it", run } });
+    expect(toasts.list()[0].action).toEqual({ label: "Do it", run });
+    toasts.push("plain");
+    expect(toasts.list()[1]).toEqual({ id: 2, message: "plain" });
+    vi.advanceTimersByTime(TOAST_MS - 1);
+    expect(toasts.list()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(toasts.list().map((t) => t.message)).toEqual(["notice"]);
+    for (const message of ["one", "two", "three"]) toasts.push(message);
+    expect(toasts.list().map((t) => t.message)).toEqual(["one", "two", "three"]);
+  });
 });

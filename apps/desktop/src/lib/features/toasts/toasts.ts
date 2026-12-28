@@ -4,7 +4,9 @@
 export const TOAST_MS = 6000;
 export const MAX_TOASTS = 3;
 
-export type Toast = { id: number; message: string };
+export type ToastAction = { label: string; run: () => void };
+export type Toast = { id: number; message: string; action?: ToastAction };
+export type ToastOptions = { sticky?: boolean; action?: ToastAction };
 
 export type ToastsDeps = {
   setTimer: (fn: () => void, ms: number) => unknown;
@@ -43,8 +45,9 @@ export function createToasts(deps: ToastsDeps) {
 
     /** Shows `message`; the oldest toast leaves when this one would make more than MAX_TOASTS.
      * A `sticky` one does not expire: it stays until dismissed. */
-    push(message: string, options?: { sticky?: boolean }): number {
-      const toast = { id: nextId++, message };
+    push(message: string, options?: ToastOptions): number {
+      const toast: Toast = { id: nextId++, message };
+      if (options?.action) toast.action = options.action;
       if (options?.sticky) sticky.add(toast.id);
       const kept = [...toasts, toast];
       for (const dropped of kept.slice(0, Math.max(0, kept.length - MAX_TOASTS))) {

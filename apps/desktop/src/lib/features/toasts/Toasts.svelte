@@ -12,8 +12,13 @@
 <ol class="toasts" aria-label={t("toasts.label")}>
   {#each toasts as toast (toast.id)}
     <li role="alert" onmouseenter={() => onHover(toast.id, true)} onmouseleave={() => onHover(toast.id, false)}>
-      <span class="message">{toast.message}</span>
-      <button aria-label={t("toasts.dismiss")} title={t("toasts.dismiss")} onclick={() => onDismiss(toast.id)}>×</button>
+      <div class="body">
+        <span class="message">{toast.message}</span>
+        {#if toast.action}
+          <button class="action" onclick={toast.action.run}>{toast.action.label}</button>
+        {/if}
+      </div>
+      <button class="dismiss" aria-label={t("toasts.dismiss")} title={t("toasts.dismiss")} onclick={() => onDismiss(toast.id)}>×</button>
     </li>
   {/each}
 </ol>
@@ -45,11 +50,26 @@
     font: 13px system-ui, sans-serif;
     box-shadow: 0 6px 20px var(--k-shadow);
   }
-  .message {
+  .body {
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .message {
     overflow-wrap: anywhere;
   }
-  button {
+  .action {
+    padding: 4px 10px;
+    border: 1px solid var(--k-border);
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .dismiss {
     padding: 0 4px;
     border: 0;
     background: transparent;
@@ -59,7 +79,7 @@
     opacity: 0.65;
     cursor: pointer;
   }
-  button:hover {
+  .dismiss:hover {
     opacity: 1;
   }
 </style>

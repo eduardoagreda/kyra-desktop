@@ -36,6 +36,8 @@
     reviewUnwatch,
     reviewWatch,
     reviewWork,
+    serviceRestart,
+    serviceVersion,
     sessionCreate,
     sessionForget,
     sessionKill,
@@ -80,6 +82,8 @@
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
+  import RestartDialog from "../service/RestartDialog.svelte";
+  import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
   import Stage from "./Stage.svelte";
   import { startAutoRefresh, type Visibility } from "./autorefresh";
@@ -94,6 +98,20 @@
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     onChange: (list) => (toastList = list),
   });
+  /** The question before restarting the session service is on screen. */
+  let restartDialog = $state(false);
+  const serviceMismatch = createServiceMismatch({
+    version: serviceVersion,
+    restart: serviceRestart,
+    toast: toasts.push,
+    dismiss: toasts.dismiss,
+    asking: (open) => (restartDialog = open),
+  });
+  function answerRestart(yes: boolean) {
+    if (yes) void serviceMismatch.confirm();
+    else serviceMismatch.cancel();
+    void recoverTerminalFocus();
+  }
   const review = createReview(
     {
       changes: reviewChanges,
@@ -301,7 +319,7 @@
   });
   let settingsOpen = $state(false);
   function openSettings() {
-    if (closeDialog === null && quitDialog === null) settingsOpen = true;
+    if (closeDialog === null && quitDialog === null && !restartDialog) settingsOpen = true;
   }
   function closeSettings() {
     settingsOpen = false;
@@ -387,7 +405,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -417,7 +435,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || settingsOpen;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -428,7 +446,7 @@
       folder = defaults.home;
       home = defaults.home;
     });
-    preferences.get().then(
+    const preferencesRead = preferences.get().then(
       (loaded) => {
         prefs = loaded;
         setLanguage(loaded.language);
@@ -436,6 +454,8 @@
       },
       (cause) => toasts.push(t("workspace.error.readSettings", { error: cause instanceof Error ? cause.message : String(cause) })),
     );
+    // Once the language is known, so the notice speaks it.
+    void preferencesRead.then(() => serviceMismatch.check());
     void following.start();
     workspace.restore();
     const refresh = () => {
@@ -458,10 +478,12 @@
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => {
       // Not behind the dialog the user is in.
-      if (!settingsOpen) void closeLane(id);
+      if (!settingsOpen && !restartDialog) void closeLane(id);
     });
     const stopQuitListening = onQuitRequested(() => {
       settingsOpen = false;
+      // Both dialogs would take the same Enter.
+      serviceMismatch.cancel();
       void quit.requested();
     }).catch((cause) => {
       toasts.push(t("workspace.error.cmdQ", { error: cause instanceof Error ? cause.message : String(cause) }));
@@ -629,7 +651,11 @@
   />
 {/if}
 
-{#if news && !settingsOpen && quitDialog === null && closeDialog === null}
+{#if restartDialog}
+  <RestartDialog onConfirm={() => answerRestart(true)} onCancel={() => answerRestart(false)} />
+{/if}
+
+{#if news && !settingsOpen && quitDialog === null && closeDialog === null && !restartDialog}
   <WhatsNewDialog version={news.version} notes={newsNotes} onClose={closeNews} />
 {/if}
 
