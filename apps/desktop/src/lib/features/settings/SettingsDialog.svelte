@@ -14,6 +14,7 @@
     pending,
     onCheck,
     onSee,
+    installs = false,
   }: {
     preferences: Preferences;
     onChange: (patch: Partial<Preferences>) => void;
@@ -24,6 +25,8 @@
     onCheck: () => Promise<boolean>;
     /** Shows what the pending version changed. */
     onSee: () => void;
+    /** Whether the steps before installing an update exist in this build. */
+    installs?: boolean;
   } = $props();
 
   let asked = $state.raw<Check>("none");
@@ -40,7 +43,12 @@
 
   let dialog: HTMLDivElement;
 
-  const onkeydown = dialogKeydown(() => dialog, () => onClose(), () => onClose());
+  const keys = dialogKeydown(() => dialog, () => onClose(), () => onClose());
+  /** In a text of several lines, Enter is the text's own. */
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key === "Enter" && event.target instanceof HTMLTextAreaElement) event.stopPropagation();
+    else keys(event);
+  }
 
   onMount(() => dialog.focus());
 </script>
@@ -145,6 +153,19 @@
         <button type="button" onclick={onSee}>{t("settings.seeUpdate")}</button>
       {/if}
     </div>
+    {#if installs}
+      <div class="request">
+        <label for="save-request">{t("settings.saveRequest")}</label>
+        <textarea
+          id="save-request"
+          rows="3"
+          maxlength="1024"
+          value={preferences.saveRequest ?? t("update.saveRequest")}
+          oninput={(e) => onChange({ saveRequest: e.currentTarget.value })}
+        ></textarea>
+        <button type="button" onclick={() => onChange({ saveRequest: null })}>{t("settings.restoreDefault")}</button>
+      </div>
+    {/if}
     <div class="buttons">
       <button type="button" class="primary" onclick={onClose}>{t("dialog.done")}</button>
     </div>
@@ -204,6 +225,19 @@
   .check span {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .request textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--k-border);
+    border-radius: 4px;
+    background: var(--k-canvas);
+    color: inherit;
+    font: inherit;
+    resize: vertical;
   }
   .buttons {
     display: flex;

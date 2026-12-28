@@ -93,6 +93,8 @@ export type Preferences = {
   checkUpdates: boolean;
   /** The last version whose dialog was shown and closed: it does not open by itself again. That version stays pending. */
   announcedVersion: string | null;
+  /** What each agent is asked before an update; null is the default text. */
+  saveRequest: string | null;
 };
 
 /** A newer version than the running one, as `update_check` answers it. */

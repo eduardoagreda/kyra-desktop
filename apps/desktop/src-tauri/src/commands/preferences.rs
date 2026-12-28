@@ -82,6 +82,8 @@ pub struct Preferences {
     /// The last version whose dialog was shown and closed, `x.y.z`: it does not open by itself again. That version
     /// stays pending.
     pub announced_version: Option<String>,
+    /// What each agent is asked to do before an update; none is the default text.
+    pub save_request: Option<String>,
 }
 
 impl Default for Preferences {
@@ -99,6 +101,7 @@ impl Default for Preferences {
             language: Language::default(),
             check_updates: true,
             announced_version: None,
+            save_request: None,
         }
     }
 }
@@ -136,6 +139,8 @@ impl<'de> Deserialize<'de> for Preferences {
             check_updates: field(&map, "checkUpdates").unwrap_or(default.check_updates),
             announced_version: field::<String>(&map, "announcedVersion")
                 .filter(|v| is_release_version(v)),
+            save_request: field::<String>(&map, "saveRequest")
+                .filter(|text| text.len() <= MAX_REQUEST_BYTES),
         })
     }
 }
@@ -148,6 +153,9 @@ fn is_version(text: &str) -> bool {
             !part.is_empty() && part.len() <= 9 && part.bytes().all(|b| b.is_ascii_digit())
         })
 }
+
+/// It is typed into a terminal: a longer one is a damaged field.
+const MAX_REQUEST_BYTES: usize = 4096;
 
 /// Below it the text over a busy desktop is hard to read.
 pub const MIN_OPACITY: u8 = 30;
@@ -229,6 +237,7 @@ mod tests {
             language: Language::Es,
             check_updates: false,
             announced_version: Some("0.4.0".into()),
+            save_request: Some("Write it down.".into()),
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -289,8 +298,36 @@ mod tests {
                 language: Language::System,
                 check_updates: true,
                 announced_version: None,
+                save_request: None,
             }
         );
+    }
+
+    #[test]
+    fn the_request_to_agents_is_the_default_unless_a_text_within_four_kib_was_chosen() {
+        assert_eq!(load_from("{}").save_request, None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        for text in ["", "Write it down.", &"é".repeat(2048)] {
+            let chosen = Preferences {
+                save_request: Some(text.into()),
+                ..Preferences::default()
+            };
+            save(dir.path(), &chosen).expect("save");
+            assert_eq!(load(dir.path()), chosen);
+        }
+        let written = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(written.contains(r#""saveRequest": "é"#), "{written}");
+        let too_long = format!(r#""{}""#, "a".repeat(4097));
+        for damaged in ["7", "true", r#"["x"]"#, too_long.as_str()] {
+            let loaded = load_from(&format!(
+                r#"{{"saveRequest":{damaged},"windowOpacity":70}}"#
+            ));
+            assert_eq!(
+                (loaded.save_request, loaded.window_opacity),
+                (None, 70),
+                "{damaged}"
+            );
+        }
     }
 
     #[test]

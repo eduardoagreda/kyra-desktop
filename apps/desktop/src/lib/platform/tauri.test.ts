@@ -77,6 +77,7 @@ describe("quit wiring", () => {
       language: "es" as const,
       checkUpdates: false,
       announcedVersion: "0.3.0",
+      saveRequest: null,
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([

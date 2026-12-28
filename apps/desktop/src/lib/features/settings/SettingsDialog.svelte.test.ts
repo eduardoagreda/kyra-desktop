@@ -16,7 +16,9 @@ const onCheck = vi.fn<() => Promise<boolean>>();
 const onSee = vi.fn();
 /** The version found and not installed, if any. */
 let pending = $state<string | null>(null);
+let installs = $state(false);
 beforeEach(() => {
+  installs = false;
   onCheck.mockReset().mockResolvedValue(false);
   onSee.mockReset();
   pending = null;
@@ -36,6 +38,9 @@ beforeEach(() => {
       },
       onCheck,
       onSee,
+      get installs() {
+        return installs;
+      },
     },
   });
   flushSync();
@@ -193,4 +198,50 @@ test("the check and its answers are in Spanish too", async () => {
   button("Buscar actualizaciones").click();
   await settled();
   expect(said()).toBe("No se pudo consultar: sin red");
+});
+
+const request = () => document.querySelector("textarea")!;
+const DEFAULT_REQUEST = "Kyra is about to update. Save now what you learned in this session, with whatever memory you have, and reply when it is saved.";
+const withField = () => {
+  installs = true;
+  flushSync();
+};
+
+test("what agents are asked is there only where Kyra can reach the step that asks", () => {
+  expect(document.querySelector("textarea")).toBeNull();
+  withField();
+  expect(request().value).toBe(DEFAULT_REQUEST);
+  expect(request().maxLength).toBe(1024);
+  expect(document.querySelector("label[for=save-request]")!.textContent).toBe("What each agent is asked before an update");
+});
+
+test("typing saves the text, even emptied, and Restore default saves none", () => {
+  withField();
+  request().value = "Write it down.";
+  request().dispatchEvent(new Event("input", { bubbles: true }));
+  request().value = "";
+  request().dispatchEvent(new Event("input", { bubbles: true }));
+  button("Restore default").click();
+  expect(patches).toEqual([{ saveRequest: "Write it down." }, { saveRequest: "" }, { saveRequest: null }]);
+  preferences = { ...DEFAULT_PREFERENCES, saveRequest: "Mine." };
+  flushSync();
+  expect(request().value).toBe("Mine.");
+});
+
+test("Enter in the text is its own, and Esc still closes", () => {
+  withField();
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  request().dispatchEvent(enter);
+  expect([enter.defaultPrevented, closed]).toEqual([false, 0]);
+  request().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(closed).toBe(1);
+});
+
+test("the field is in Spanish too", () => {
+  withField();
+  setLanguage("es");
+  flushSync();
+  expect(document.querySelector("label[for=save-request]")!.textContent).toBe("Lo que se le pide a cada agente antes de actualizar");
+  expect(request().value).toContain("Kyra está por actualizarse.");
+  expect(button("Restaurar el texto predeterminado")).toBeDefined();
 });

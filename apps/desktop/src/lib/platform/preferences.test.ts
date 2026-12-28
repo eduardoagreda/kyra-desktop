@@ -40,6 +40,7 @@ describe("preferences", () => {
       language: "system",
       checkUpdates: true,
       announcedVersion: null,
+      saveRequest: null,
     });
   });
 
