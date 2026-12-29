@@ -17,6 +17,8 @@ const onSee = vi.fn();
 /** The version found and not installed, if any. */
 let pending = $state<string | null>(null);
 let installs = $state(false);
+const tab = (name: string) => [...document.querySelectorAll<HTMLElement>("[role=tab]")].find((b) => b.textContent!.trim() === name)!;
+const panel = () => document.querySelector<HTMLElement>("[role=tabpanel]:not([inert])")!;
 beforeEach(() => {
   installs = false;
   onCheck.mockReset().mockResolvedValue(false);
@@ -244,4 +246,49 @@ test("the field is in Spanish too", () => {
   expect(document.querySelector("label[for=save-request]")!.textContent).toBe("Lo que se le pide a cada agente antes de actualizar");
   expect(request().value).toContain("Kyra está por actualizarse.");
   expect(button("Restaurar el texto predeterminado")).toBeDefined();
+});
+
+test("it opens at Appearance, and each tab shows only what is its own", () => {
+  const texts = () => [...panel().querySelectorAll("legend, label")].map((l) => l.textContent!.trim());
+  expect([...document.querySelectorAll("[role=tab]")].map((b) => b.textContent!.trim())).toEqual(["Appearance", "Quitting", "Updates"]);
+  expect(tab("Appearance").getAttribute("aria-selected")).toBe("true");
+  expect(texts()).toContain("Language");
+  expect(texts()).not.toContain("Ask before quitting");
+  tab("Quitting").click();
+  flushSync();
+  expect(texts()).toEqual(["Ask before quitting", "Stop agents when quitting"]);
+  tab("Updates").click();
+  flushSync();
+  expect(texts()).toEqual(["Check for new versions"]);
+  expect(document.querySelectorAll("[role=tabpanel]:not([inert])")).toHaveLength(1);
+  expect(tab("Appearance").getAttribute("aria-selected")).toBe("false");
+});
+
+test("the arrows go from tab to tab, around the ends, and only the chosen one is reached with Tab", () => {
+  const press = (key: string) => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    flushSync();
+    return document.activeElement!.textContent!.trim();
+  };
+  tab("Appearance").focus();
+  expect([press("ArrowRight"), press("ArrowRight"), press("ArrowRight"), press("ArrowLeft")]).toEqual(["Quitting", "Updates", "Appearance", "Updates"]);
+  expect(tab("Updates").getAttribute("aria-selected")).toBe("true");
+  expect([...document.querySelectorAll<HTMLElement>("[role=tab]")].map((b) => b.tabIndex)).toEqual([-1, -1, 0]);
+});
+
+test("the tabs are in Spanish too", () => {
+  setLanguage("es");
+  flushSync();
+  expect([...document.querySelectorAll("[role=tab]")].map((b) => b.textContent!.trim())).toEqual(["Apariencia", "Al salir", "Actualizaciones"]);
+});
+
+test("it can open at the updates, for who comes from the mark of a pending version", () => {
+  unmount(app);
+  app = mount(SettingsDialog, {
+    target: document.body,
+    props: { preferences, onChange: () => {}, onClose: () => {}, pending: "0.3.0", onCheck, onSee, start: "updates" },
+  });
+  flushSync();
+  expect(tab("Updates").getAttribute("aria-selected")).toBe("true");
+  expect(panel().textContent).toContain("Kyra 0.3.0 is available");
 });

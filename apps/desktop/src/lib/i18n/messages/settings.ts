@@ -2,6 +2,9 @@
 
 export const en = {
   "settings.title": "Settings",
+  "settings.tab.appearance": "Appearance",
+  "settings.tab.quitting": "Quitting",
+  "settings.tab.updates": "Updates",
   "settings.language": "Language",
   "settings.language.system": "Same as the system",
   "settings.language.en": "English",
@@ -31,6 +34,9 @@ export const en = {
 
 export const es: Record<keyof typeof en, string> = {
   "settings.title": "Configuración",
+  "settings.tab.appearance": "Apariencia",
+  "settings.tab.quitting": "Al salir",
+  "settings.tab.updates": "Actualizaciones",
   "settings.language": "Idioma",
   "settings.language.system": "El mismo que el sistema",
   "settings.language.en": "Inglés",
