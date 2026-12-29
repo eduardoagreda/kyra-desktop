@@ -141,6 +141,10 @@ sentence for all of them.
 The session service version that `update.json` states is not signed. It only decides whether the
 new version restarts the session service at its first opening.
 
+The package of an update that was not completed stays there, also when Kyra closes. "Update" reads
+`update.json` again and checks that package against it as if it had just arrived: when it verifies
+it is not downloaded again, and when it is damaged, cut or of another version it is.
+
 A package that is already here when the install starts is verified again before it is unpacked,
 and downloaded again when it no longer verifies.
 

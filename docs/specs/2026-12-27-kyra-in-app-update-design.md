@@ -127,6 +127,8 @@ agents work, an update must not cost the person what those agents learned.
   used as always, and the card takes no focus and no key.
 - The package is checked against a signature made in CI with a key of the project; the app holds
   the public key. A package that does not verify is deleted and the update ends with that reason.
+- An update that is not completed keeps its package, and the next "Update" to that version uses it
+  once it has been checked again. It is downloaded again only when it does not verify.
 
 ### Before installing: the agents
 

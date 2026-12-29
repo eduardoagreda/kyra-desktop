@@ -85,7 +85,8 @@ impl Package {
     }
 }
 
-/// Downloads the package `manifest` names and checks it; answers where it is. The package has another name
+/// Downloads the package `manifest` names and checks it; answers where it is. One that is already here, from an
+/// update that was not completed, is checked and not downloaded again. The package has another name
 /// until what reached the disk has verified, and a failure removes it. What an earlier download left stays until
 /// the new package has its name.
 pub fn download(
@@ -117,6 +118,28 @@ pub fn download_with<W: Write>(
         .map_err(|error| not_verified(&format!("the signature cannot be checked: {error}")))?;
 
     let folder = downloads(from.folder)?;
+    let path = folder.join(&manifest.package);
+    if let Some(size) = size_of_a_file(&path).filter(|size| *size <= from.max_bytes) {
+        if check(
+            &path,
+            &key,
+            &signature,
+            &manifest.package,
+            &manifest.version,
+        )
+        .is_ok()
+        {
+            for step in [Step::Download, Step::Check] {
+                on(Progress {
+                    step,
+                    done: size,
+                    total: size,
+                });
+            }
+            remove_all_but(from.folder, &folder, &path);
+            return Ok(path);
+        }
+    }
     let url = format!(
         "{}/v{}/{}",
         from.releases, manifest.version, manifest.package
@@ -131,7 +154,6 @@ pub fn download_with<W: Write>(
         return Err(too_long());
     }
     let partial = folder.join(PARTIAL);
-    let path = folder.join(&manifest.package);
     let unwritten = |error| refused(&folder, "cannot write the package", error);
     let fetch_into = || {
         let mut file = create(&partial).map_err(unwritten)?;
@@ -192,6 +214,12 @@ pub fn download_with<W: Write>(
             Err(error)
         }
     }
+}
+
+/// The size of the file at `path`; none for what is not a file of its own, as a folder or a link.
+fn size_of_a_file(path: &Path) -> Option<u64> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    meta.is_file().then_some(meta.len())
 }
 
 /// The package is in its place whether its folder was synced or not. A volume that does not support it is

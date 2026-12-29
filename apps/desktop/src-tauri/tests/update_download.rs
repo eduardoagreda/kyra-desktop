@@ -432,8 +432,14 @@ fn a_download_that_fails_keeps_the_package_that_was_already_there() {
         reply(data.len(), &data[..100]),
         whole(b"not it"),
     ]);
+    // A newer one: the same one would not be asked for again.
+    let newer = manifest(
+        "1.2.0",
+        "Kyra-1.2.0.app.tar.gz",
+        &key.sign_as("Kyra-1.2.0.app.tar.gz", &data, "1.2.0"),
+    );
     for expected in ["network", "network", "not verified"] {
-        let error = fail(download(&signed, &folder.source(&url, &public), |_| {}));
+        let error = fail(download(&newer, &folder.source(&url, &public), |_| {}));
         match expected {
             "network" => assert!(matches!(error, UpdateError::Network(_)), "{error}"),
             _ => assert!(matches!(error, UpdateError::NotVerified), "{error}"),
@@ -867,4 +873,67 @@ fn a_package_is_verified_again_as_it_is_on_disk() {
     bytes[10] ^= 1;
     fs::write(&package.path, bytes).expect("changed");
     assert!(changed(&package), "other bytes");
+}
+
+#[test]
+fn a_package_that_is_already_here_and_verifies_is_not_downloaded_again() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let folder = Folder::new();
+    let signature = key.sign(&data, "1.1.0");
+    // The package is served once: the second time only what describes the release is asked for.
+    let (url, requests) = serve(vec![
+        release("1.1.0", &signature),
+        whole(&data),
+        release("1.1.0", &signature),
+        reply(0, b""),
+    ]);
+    let source = folder.source(&url, &public);
+    let first = download_version("1.1.0", &source, |_| {}).expect("downloaded");
+    let mut seen = Vec::new();
+
+    let again = download_version("1.1.0", &source, |progress| seen.push(progress)).expect("here");
+
+    assert_eq!(again, first);
+    assert_eq!(fs::read(&again.path).expect("the package"), data);
+    let size = data.len() as u64;
+    let told = |step| Progress {
+        step,
+        done: size,
+        total: size,
+    };
+    assert_eq!(seen, [told(Step::Download), told(Step::Check)]);
+    assert_eq!(requests.try_iter().count(), 3);
+}
+
+#[test]
+fn a_package_that_is_here_but_is_not_the_one_wanted_is_downloaded() {
+    let key = Key::new();
+    let public = key.public();
+    let data = content();
+    let mut damaged = data.clone();
+    damaged[1000] ^= 1;
+    let cut = data[..1000].to_vec();
+    for (version, on_disk) in [
+        ("1.1.0", damaged),
+        ("1.1.0", cut),
+        ("1.2.0", b"old".to_vec()),
+    ] {
+        let folder = Folder::new();
+        let there = folder.path().join("download");
+        fs::create_dir(&there).expect("folder");
+        fs::write(there.join(NAME), on_disk).expect("written");
+        let (url, requests) = serve(vec![whole(&data)]);
+
+        let path = download(
+            &manifest(version, NAME, &key.sign(&data, version)),
+            &folder.source(&url, &public),
+            |_| {},
+        )
+        .expect("downloaded");
+
+        assert_eq!(fs::read(path).expect("the package"), data);
+        assert_eq!(requests.try_iter().count(), 1);
+    }
 }
