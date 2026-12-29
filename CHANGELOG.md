@@ -3,6 +3,11 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.3.1
+
+Nothing changes in how Kyra looks or works. The part that talks to connectors, which Roshi-Dot uses too, lets the app
+that holds it call a connector for itself; agents cannot.
+
 ## 0.3.0
 
 ### Kyra updates itself
