@@ -13,7 +13,7 @@ Kyra shows the code they change next to the document where it was decided.
 Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
 works, and you decide.
 
-> **Status:** early, version 0.2.9. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> **Status:** early, version 0.3.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
 > runs on Linux. There are no downloads yet: you build it from source.
 
 ## What it does
@@ -23,7 +23,7 @@ works, and you decide.
 - Icons in each lane say what it shows: the agent in its terminal (Claude or Codex), the code of a repo and a document. Settings can show them as a line with their names.
 - Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later).
 - A separate process holds the terminals, so they keep running when the app closes.
-- A web address a terminal shows opens in the browser with Cmd+click (Ctrl+click on Linux).
+- A web address a terminal shows opens in the browser with Cmd+click (Ctrl+click on Linux), and so does a link a program prints with its own text.
 - If that process stops, the lanes it had stay in the list, in gray, with the folder each one was in.
 
 **Live review**
@@ -43,7 +43,10 @@ works, and you decide.
 - Kyra asks for its latest release when it opens and once a day while it stays open. When there is a newer one, it shows what each version in between brought, and says when it restarts the session service.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
-- It does not install the new version yet.
+- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself.
+- Before installing, the agents in your lanes are asked to save what they learned; while some are working, you choose to wait for them or to stop them.
+- An update keeps your terminals and preferences. A new version that does not open within a minute is undone: the earlier one comes back and says so.
+- A failed update can be reported as a GitHub issue already written, which you read and send from your browser.
 
 Kyra only reads your repositories. It never commits, fetches or writes in them.
 
