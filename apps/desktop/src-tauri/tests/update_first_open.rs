@@ -668,13 +668,13 @@ fn a_putting_back_that_keeps_failing_keeps_one_copy_of_what_it_replaces() {
     // What cannot be read where a copy would go is passed by, not what ends every later try.
     fs::create_dir(nth(3)).expect("in the way");
     write(&mac.config.join("preferences.json"), "later still");
-    // A mode the mask of the process would narrow when the copy is made.
-    let shared = fs::Permissions::from_mode(0o664);
+    // A mode that any usual mask of the process narrows when the copy is made.
+    let shared = fs::Permissions::from_mode(0o666);
     fs::set_permissions(mac.config.join("preferences.json"), shared).expect("shared");
     mac.opened("1.0.0");
     assert_eq!(read(&nth(4)).as_deref(), Some("later still"));
     let mode = fs::metadata(nth(4)).expect("kept").mode() & 0o777;
-    assert_eq!(mode, 0o664, "{mode:o}");
+    assert_eq!(mode, 0o666, "{mode:o}");
     write(&mac.config.join("preferences.json"), "since");
 
     fs::remove_dir(in_the_way).expect("out of the way");
