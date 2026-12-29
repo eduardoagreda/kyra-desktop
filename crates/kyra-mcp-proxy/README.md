@@ -454,6 +454,24 @@ its mode and marks kept, nothing accepted, and pending. `Proxy::add` is for
 what is new to the person, and leaves nothing of it offered in read-only mode
 until accepted.
 
+## Calls of the host
+
+`Proxy::call_as_host(connector, tool, arguments)` is for what the program
+that embeds the crate needs from a connector itself, with no agent involved.
+It ignores the connector's mode, its marks and what was accepted, it does not
+look for the tool in the stored list, and it asks nobody.
+
+The rest is as for any call. A connector that waits, is refused or needs a
+sign-in answers with why and is not contacted; its secrets are masked in the
+answer and in the error; and the call has the same time limit. A call that
+failed is not repeated, whatever the tool. Nothing is accepted or marked
+because of it; a call that starts its server has the tools listed again, as
+any other does.
+
+No MCP client reaches it. Keep it so: never give it a connector, a tool or an
+argument that came from a client, which would get an answer the person was
+never asked about.
+
 ## Secrets in results
 
 Before a connector's result reaches the client, every secret of that connector

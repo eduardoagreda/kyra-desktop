@@ -314,6 +314,20 @@ async fn not_signed_in_lists_nothing_and_a_call_says_sign_in_first() {
 }
 
 #[tokio::test]
+async fn a_connector_that_is_not_signed_in_is_not_called_by_the_host() {
+    let remote = FakeRemote::start(Check::OAuth).await;
+    let f = oauth(&remote, None);
+    let error = f
+        .proxy
+        .call_as_host("notion", "echo", None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "notion: sign in first, in Test's connectors");
+    assert!(f.opened.lock().unwrap().is_empty());
+    assert_eq!(remote.sessions(), 0);
+}
+
+#[tokio::test]
 async fn a_refused_token_is_refreshed_once() {
     let remote = FakeRemote::start(Check::OAuth).await;
     let f = oauth(&remote, None);

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use futures::future::{BoxFuture, FutureExt, WeakShared};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ErrorData, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
 };
 use rmcp::service::{NotificationContext, RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler};
@@ -797,6 +797,116 @@ impl Proxy {
         self.listed_now(connector);
         self.tools_changed.send_replace(());
         Ok(tools.len())
+    }
+
+    /// Calls `tool` of `connector` for the host itself: whatever the
+    /// connector's mode and what the person accepted, and asking nobody.
+    ///
+    /// The rest is as for any call: a connector that waits, is refused or
+    /// needs a sign-in is not contacted, its secrets are masked in the answer
+    /// and in the error, and the call has the same time limit. A call that
+    /// failed is not repeated, and nothing is accepted or marked.
+    ///
+    /// No client reaches it. Never give it a name or an argument that came
+    /// from one: that would answer the client without asking the person.
+    pub async fn call_as_host(
+        &self,
+        connector: &str,
+        tool: &str,
+        arguments: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let call = async {
+            let gone = || {
+                let why = format!("{connector}: no such connector");
+                ErrorData::invalid_params(why, None)
+            };
+            let found = self.connector(connector).map_err(|_| gone())?;
+            if !self.usable(&found)? {
+                let why = format!("{connector}: {WAITING}");
+                return Err(ErrorData::invalid_request(why, None));
+            }
+            let upstream = self.upstream(connector).ok_or_else(gone)?;
+            let mut request = CallToolRequestParams::new(tool.to_string());
+            request.arguments = arguments;
+            self.run(&found, &upstream, request, false).await
+        };
+        call.await.map_err(|e| self.without_store_words(e))
+    }
+
+    /// Whether a call may go to `found` now: `false` while it waits for the
+    /// person, an error that says why when it cannot be used.
+    fn usable(&self, found: &Connector) -> Result<bool, ErrorData> {
+        let connector = found.name.as_str();
+        if found.unconfirmed {
+            return Ok(false);
+        }
+        // A connector the rules refuse says which, and nothing of it runs.
+        if let Some(why) = self.refusal(connector) {
+            return Err(ErrorData::invalid_request(
+                format!("{connector}: {why}"),
+                None,
+            ));
+        }
+        // A remote connector that cannot be used says why, and sends nothing.
+        if let Kind::Remote { .. } = &found.kind {
+            let why = match self.state(connector) {
+                ConnectorState::Ready => return Ok(true),
+                ConnectorState::Waiting => return Ok(false),
+                ConnectorState::NeedsSignIn => {
+                    remote::sign_in_first(connector, &self.host.app_name)
+                }
+                ConnectorState::Problem(why) => format!("{connector}: {why}"),
+            };
+            return Err(ErrorData::invalid_request(why, None));
+        }
+        Ok(true)
+    }
+
+    /// Runs a call already allowed, `request` naming the tool as its server
+    /// does, and masks what comes back.
+    async fn run(
+        &self,
+        found: &Connector,
+        upstream: &Upstream,
+        request: CallToolRequestParams,
+        retry: bool,
+    ) -> Result<CallToolResult, ErrorData> {
+        let connector = found.name.as_str();
+        // What the server answers is masked, so its secrets are read before
+        // anything runs, and again after: a token refreshed meanwhile is
+        // masked as the old and as the new one.
+        let unread = |then: &str| {
+            let why = format!("{connector}: its secrets could not be read{then}");
+            ErrorData::internal_error(why, None)
+        };
+        let mut secrets = self
+            .answer_secrets(found)
+            .await
+            .map_err(|_| unread(", so the call was not made"))?;
+        let answer = upstream.call(request, retry).await;
+        let withheld = match answer {
+            Ok(_) => ": the call ran, but its answer is withheld",
+            Err(_) => ": the call failed, and why is withheld",
+        };
+        secrets.extend(
+            self.answer_secrets(found)
+                .await
+                .map_err(|_| unread(withheld))?,
+        );
+        // A server's error is masked as its results are. A large answer takes
+        // long to walk, so it is walked off the async threads.
+        let unmasked = {
+            let why = format!("{connector}: its answer could not be masked{withheld}");
+            ErrorData::internal_error(why, None)
+        };
+        let unwalked = unmasked.clone();
+        tokio::task::spawn_blocking(move || {
+            let masker = Masker::for_results(&secrets);
+            let result = answer.map_err(|e| masker.error(e))?;
+            masker.result(result).map_err(|_| unmasked)
+        })
+        .await
+        .map_err(|_| unwalked)?
     }
 
     /// Starts asking for the tools of every connector whose stored list does
@@ -2704,34 +2814,8 @@ impl ProxyClient {
         let (connector, tool) = split(&name).ok_or_else(not_available)?;
         let found = proxy.connector(connector).map_err(|_| not_available())?;
         let mode = found.mode;
-        if found.unconfirmed {
+        if !proxy.usable(&found)? {
             return Err(not_available());
-        }
-        // A connector the rules refuse says which, and nothing of it runs.
-        if let Some(why) = proxy.refusal(connector) {
-            return Err(ErrorData::invalid_request(
-                format!("{connector}: {why}"),
-                None,
-            ));
-        }
-        // A remote connector that cannot be used says why, and sends nothing.
-        if let Kind::Remote { .. } = &found.kind {
-            match proxy.state(connector) {
-                ConnectorState::Ready => {}
-                ConnectorState::Waiting => return Err(not_available()),
-                ConnectorState::NeedsSignIn => {
-                    return Err(ErrorData::invalid_request(
-                        remote::sign_in_first(connector, &proxy.host.app_name),
-                        None,
-                    ))
-                }
-                ConnectorState::Problem(why) => {
-                    return Err(ErrorData::invalid_request(
-                        format!("{connector}: {why}"),
-                        None,
-                    ))
-                }
-            }
         }
         // A list not yet masked is masked first, which reads the secrets.
         let stored = proxy.read_tools(&found).await;
@@ -2797,44 +2881,9 @@ impl ProxyClient {
             retry = marked || reads(&stored, &shown, now.accepted.as_ref());
         }
         let found = proxy.connector(connector).map_err(|_| not_available())?;
-        // What the server answers is masked, so its secrets are read before
-        // anything runs, and again after: a token refreshed meanwhile is
-        // masked as the old and as the new one.
-        let unread = |then: &str| {
-            let why = format!("{connector}: its secrets could not be read{then}");
-            ErrorData::internal_error(why, None)
-        };
-        let mut secrets = proxy
-            .answer_secrets(&found)
-            .await
-            .map_err(|_| unread(", so the call was not made"))?;
         let upstream = proxy.upstream(connector).ok_or_else(not_available)?;
         request.name = tool.to_string().into();
-        let answer = upstream.call(request, retry).await;
-        let withheld = match answer {
-            Ok(_) => ": the call ran, but its answer is withheld",
-            Err(_) => ": the call failed, and why is withheld",
-        };
-        secrets.extend(
-            proxy
-                .answer_secrets(&found)
-                .await
-                .map_err(|_| unread(withheld))?,
-        );
-        // A server's error is masked as its results are. A large answer takes
-        // long to walk, so it is walked off the async threads.
-        let unmasked = {
-            let why = format!("{connector}: its answer could not be masked{withheld}");
-            ErrorData::internal_error(why, None)
-        };
-        let unwalked = unmasked.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let masker = Masker::for_results(&secrets);
-            let result = answer.map_err(|e| masker.error(e))?;
-            masker.result(result).map_err(|_| unmasked)
-        })
-        .await
-        .map_err(|_| unwalked)??;
+        let result = proxy.run(&found, &upstream, request, retry).await?;
         Ok(result.into())
     }
 }
