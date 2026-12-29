@@ -14,7 +14,8 @@ Kyra never touches what you type, has no accept or reject buttons, and does not 
 works, and you decide.
 
 > **Status:** early, version 0.3.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
-> runs on Linux. There are no downloads yet: you build it from source.
+> runs on Linux. To install it the first time you build it from source; on a Mac with Apple Silicon, an installed Kyra then
+> takes each new version from its release.
 
 ## What it does
 
