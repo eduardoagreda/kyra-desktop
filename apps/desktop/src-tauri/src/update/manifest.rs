@@ -6,6 +6,8 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
+use super::{restarts_service, CAN_INSTALL};
+
 /// Far beyond any real release: a longer field, or more notes, is damage or abuse.
 const MAX_VERSION: usize = 64;
 const MAX_PACKAGE: usize = 255;
@@ -101,7 +103,7 @@ pub fn offer(manifest: &Manifest, current: &str, running_service: u32) -> Option
         version: manifest.version.clone(),
         current: current.to_owned(),
         notes: notes.into_iter().map(|(_, note)| note.clone()).collect(),
-        restarts_service: manifest.service != running_service,
-        can_install: cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        restarts_service: restarts_service(manifest.service, running_service),
+        can_install: CAN_INSTALL,
     })
 }

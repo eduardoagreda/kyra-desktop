@@ -42,7 +42,7 @@ mod tests {
             got,
             Defaults {
                 shell: "/bin/fish".into(),
-                home: "/Users/x".into()
+                home: "/Users/x".into(),
             }
         );
     }

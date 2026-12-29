@@ -1,6 +1,7 @@
 # Kyra updates itself from inside the app
 
-Design, 2026-12-27. Not built yet.
+Design, 2026-12-27. Built. Installing works on macOS on Apple Silicon, in a build that carries the
+project's public key; see [how an update is checked and installed](../updates.md).
 
 ## Intent and why
 
@@ -171,8 +172,8 @@ of this is kept on disk: after Kyra closes, the offer starts over.
 waits and Enter does nothing. "Keep waiting" hides the dialog, which comes back once no agent is
 late. While the dialog is hidden, "Update" brings it back.
 
-Until the install is built, these steps exist only in a development build: the "Update" button,
-the text in Settings, and a last step that says it was saved.
+When every agent has saved, the list closes and the install starts. When the lanes cannot be listed
+as these steps begin, the update ends with that failure and "Update" starts it over.
 
 ### Before installing: Kyra's own state
 
@@ -190,8 +191,10 @@ worktrees and what was marked as reviewed. If the install fails the copy is put 
 - An installed app signed for this computer only (ad hoc, as the README's build command does) has
   no certificate, and signed the same way macOS would take each version for another app. For it
   Kyra makes a self-signed identity on that Mac and signs the new version with it. The identity
-  lives in a keychain of Kyra's own, a file in its data folder that is not among the keychains
-  macOS searches: the person's own keychain is not written to. Its password is a random one in
+  lives in a keychain of Kyra's own, a file in its data folder: the person's own keychain is not
+  written to. It is among the keychains macOS searches only while Kyra signs with it, since
+  `codesign` signs with no identity of a keychain that is not searched, and the list is then left
+  as it was. Its password is a random one in
   a file beside it that only the person's user can read, so that Kyra opens it without asking.
   The key is worth only what Kyra's permissions on that Mac are worth: it signs nothing another
   Mac trusts and publishes no update. When the keychain or its password is gone, Kyra makes a new

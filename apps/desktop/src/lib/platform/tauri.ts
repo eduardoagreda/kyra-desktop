@@ -43,6 +43,24 @@ export const lostDismiss = (id: string) => call<void>("lost_dismiss", { id });
 export const serviceVersion = () => call<{ running: number; expected: number }>("service_version");
 /** Ends the session service, with every terminal, and starts this build's; `daemon-restarted` follows. */
 export const serviceRestart = () => call<void>("service_restart");
+/** Whether this build can install an update, known with no version offered. */
+export const updateInstallable = () => call<boolean>("update_installable");
+/** An update that was put back: the version, and why. */
+export type Undone = { version: string; reason: string };
+/** The window is drawn and the lanes listed; answers the update that was undone, once. */
+export const updateOpened = () => call<Undone | null>("update_opened");
+/** The steps of installing an update, in their order. */
+export type UpdateStep = "download" | "check" | "sign" | "install";
+/** How far a step is; `done` and `total` are bytes of the download. */
+export type UpdateProgressEvent = { step: UpdateStep; done: number; total: number };
+export const UPDATE_PROGRESS_EVENT = "update-progress";
+/** Calls `handler` on every step an update reports; resolves to the function that stops listening. */
+export const onUpdateProgress = (handler: (progress: UpdateProgressEvent) => void): Promise<UnlistenFn> =>
+  listen<UpdateProgressEvent>(UPDATE_PROGRESS_EVENT, (event) => handler(event.payload));
+/** Downloads the package of `version` and checks it; resolves once it is ready to be installed. */
+export const updateDownload = (version: string) => call<void>("update_download", { version });
+/** Signs and installs the downloaded `version`; Kyra ends and opens again. */
+export const updateInstall = (version: string) => call<void>("update_install", { version });
 /** Folders that complete what was typed, as the text the field should become; never rejects for a bad path. */
 export const folderSuggestions = (input: string) => call<string[]>("folder_suggestions", { input });
 export const sessionResize = (id: string, cols: number, rows: number) =>

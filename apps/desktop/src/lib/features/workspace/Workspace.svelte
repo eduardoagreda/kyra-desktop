@@ -46,7 +46,12 @@
     sessionRestore,
     sessionSeen,
     updateCheck,
+    updateDownload,
     updateIdentity,
+    updateInstall,
+    updateInstallable,
+    onUpdateProgress,
+    updateOpened,
     worktreeMemoryLoad,
     worktreeMemorySave,
     glassWindow,
@@ -87,11 +92,17 @@
   import Toasts from "../toasts/Toasts.svelte";
   import RestartDialog from "../service/RestartDialog.svelte";
   import PrepareDialog from "../update/PrepareDialog.svelte";
-  import { createPreparing, type Preparation } from "../update/preparing";
+  import type { Preparation } from "../update/preparing";
+  import { createUpdateFlow } from "../update/flow";
+  import { progressOnScreen } from "../update/installing";
+  import type { Progress } from "../update/progress";
+  import ProgressDialog from "../update/ProgressDialog.svelte";
+  import { sendReport } from "../update/report";
   import UpdateDialog from "../update/UpdateDialog.svelte";
   import UpdateMark from "../update/UpdateMark.svelte";
   import { CHECK_EVERY_MS, mayOpenSettings, mayShowOffer } from "../update/offer";
   import { createUpdates } from "../update/updates";
+  import { afterOpening, sayOpened, undoneMessage } from "../update/opened";
   import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
   import Stage from "./Stage.svelte";
@@ -117,7 +128,7 @@
     dismiss: toasts.dismiss,
     busy: toasts.busy,
     asking: (open) => (restartDialog = open),
-    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown || prepareShown,
+    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown || prepareShown || progressShown,
   });
   function answerRestart(yes: boolean) {
     if (yes) void serviceMismatch.confirm();
@@ -250,6 +261,7 @@
   let folder = $state("");
   let shell = $state("");
   let home = $state("");
+  let canInstall = $state(false);
   let folderInput: FolderInput;
 
   const pageVisibility: Visibility = {
@@ -345,26 +357,32 @@
   let offerOpen = $state(false);
   /** What would be under or over a dialog about an update. */
   const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
-  /** Installing is not built yet: only a dev build reaches the steps before it. */
-  const INSTALLS = import.meta.env.DEV;
   /** What will sign the new version, for what its dialog says; null while it is not known. */
   let identity = $state.raw<UpdateIdentity | null>(null);
   let preparation = $state.raw<Preparation | null>(null);
-  const prepareShown = $derived(preparation !== null && preparation.shown && preparation.step.at !== "waiting" && mayShowOffer(inTheWay));
-  const offerShown = $derived(offerOpen && offer !== null && !prepareShown && mayShowOffer(inTheWay));
-  const preparing = createPreparing({
+  const prepareShown = $derived(preparation !== null && preparation.shown && preparation.step.at !== "waiting" && preparation.step.at !== "ready" && mayShowOffer(inTheWay));
+  /** The update under way, from "Update" on. */
+  let progress = $state.raw<Progress | null>(null);
+  const progressShown = $derived(progressOnScreen(progress, preparation) && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && !prepareShown && !progressShown && mayShowOffer(inTheWay));
+  const { preparing, installing } = createUpdateFlow({
     sessions: sessionList,
     laneName: (session) => titleOf(session.id),
     input: sessionInput,
     request: () => prefs.saveRequest ?? "",
     now: Date.now,
     timers: realTimers,
-    show: (next) => (preparation = next),
     notify: toasts.push,
+    download: updateDownload,
+    install: updateInstall,
+    toast: toasts.push,
+    dismiss: toasts.dismiss,
+    showPreparation: (next) => (preparation = next),
+    showProgress: (next) => (progress = next),
   });
-  function startPreparing(found: Offer) {
+  function startUpdate(found: Offer) {
     updates.close(found);
-    void preparing.start();
+    void installing.update(found.version);
   }
   /** After a press that takes the preparation's dialog away. */
   function putAway(job: void | Promise<void>) {
@@ -376,7 +394,7 @@
     save: changePreferences,
     pend: (found) => {
       offer = found;
-      if (INSTALLS && found.canInstall) {
+      if (found.canInstall) {
         updateIdentity().then(
           (next) => (identity = next),
           (cause) => console.error("update_identity failed", cause),
@@ -474,7 +492,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown || progressShown;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -504,7 +522,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown || progressShown;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -515,6 +533,11 @@
       folder = defaults.home;
       home = defaults.home;
     });
+    // Asked for by itself: Settings must know it even where the shell or home cannot be read.
+    updateInstallable().then(
+      (can) => (canInstall = can),
+      (cause) => console.error("update_installable failed", cause),
+    );
     let seen: { version: string | null } | null = null;
     const started = inOrder([
       () =>
@@ -529,12 +552,27 @@
       // Before the steps below, so that the first check for a new version comes after "What's new" is up.
       () => seen && showNews(seen.version),
     ]);
-    // Once the language is known, so the notice speaks it.
-    void started.then(() => serviceMismatch.check());
-    void started.then(() => updates.auto());
     const checkingForUpdates = setInterval(() => void updates.auto(), CHECK_EVERY_MS);
     void following.start();
-    workspace.restore();
+    const restored = workspace.restore();
+    // Once the language is known and the lanes are up. A new version restarts the session service here, when it
+    // says to; the version put back is not offered by itself again.
+    void afterOpening(
+      [started, restored],
+      () =>
+        sayOpened({
+          list: sessionList,
+          drawn: tick,
+          opened: updateOpened,
+          undone: (undone) => {
+            changePreferences({ announcedVersion: undone.version });
+            toasts.push(undoneMessage(undone), { sticky: true });
+          },
+          timers: realTimers,
+        }),
+      // Once the language is known, so the notice speaks it, and after a restart of the service there may be.
+      [() => serviceMismatch.check(), () => updates.auto()],
+    );
     const refresh = () => {
       workspace.attend(true);
       return workspace.refresh();
@@ -552,6 +590,11 @@
       every: (fn, ms) => setInterval(fn, ms),
       stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
     });
+    // Without it the dialog of an update only misses how far the download is.
+    const stopProgressListening = onUpdateProgress(installing.report).catch((cause) => {
+      console.error("cannot listen for the progress of an update", cause);
+      return () => {};
+    });
     const followVisibility = () => {
       onScreen.visible(pageVisibility.isVisible());
       following.visible(pageVisibility.isVisible());
@@ -560,7 +603,7 @@
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => {
       // Not behind the dialog the user is in.
-      if (!settingsOpen && !restartDialog && !offerShown && !prepareShown) void closeLane(id);
+      if (!settingsOpen && !restartDialog && !offerShown && !prepareShown && !progressShown) void closeLane(id);
     });
     const stopQuitListening = onQuitRequested(() => {
       settingsOpen = false;
@@ -608,6 +651,7 @@
       stopFocusFolderListening.then((stop) => stop());
       stopReviewListening.then((stop) => stop());
       stopSettingsListening.then((stop) => stop());
+      stopProgressListening.then((stop) => stop());
       stopFollowingVisibility();
       onScreen.visible(false);
       following.visible(false);
@@ -753,7 +797,7 @@
 
 {#if offer && offerShown}
   {@const found = offer}
-  <UpdateDialog offer={found} lang={language()} installs={INSTALLS} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startPreparing(found)} />
+  <UpdateDialog offer={found} lang={language()} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} />
 {/if}
 
 {#if preparation && prepareShown}
@@ -764,7 +808,15 @@
     onAskToo={(ids) => void preparing.askToo(ids)}
     onGoOn={() => void preparing.goOn()}
     onKeepWaiting={() => putAway(preparing.keepWaiting())}
-    onClose={() => putAway(preparing.close())}
+  />
+{/if}
+
+{#if progress && progressShown}
+  <ProgressDialog
+    view={progress}
+    onHide={() => putAway(installing.hide())}
+    onClose={() => putAway(installing.close())}
+    onReport={() => sendReport(progress, { installed: appVersion, home, open: openUrl })}
   />
 {/if}
 
@@ -776,7 +828,7 @@
     pending={offer?.version ?? null}
     onCheck={updates.ask}
     onSee={seeUpdate}
-    installs={INSTALLS}
+    installs={canInstall}
   />
 {/if}
 

@@ -283,12 +283,11 @@ test("closing Kyra while it waits resumes nothing: the next open starts over", a
   expect([h.deps.sessions.mock.calls.length, shown, h.written]).toEqual([looks, [], []]);
 });
 
-test("lanes that cannot be listed when asked for are said, and nothing is started or written", async () => {
+test("lanes that cannot be listed when first asked for reject, and nothing is started or written", async () => {
   const h = make(session("a", "idle"));
   h.fail(true);
-  await h.run(h.preparing.start());
-  expect(h.notified).toEqual(["listing sessions: no service"]);
-  expect([h.raw(), h.written]).toEqual([null, []]);
+  await expect(h.preparing.start()).rejects.toThrow("no service");
+  expect([h.raw(), h.written, h.notified]).toEqual([null, [], []]);
 });
 
 test("go on does not reach ready over an agent its own look failed to ask", async () => {
@@ -327,4 +326,23 @@ test("Update right after a look does not finish an agent", async () => {
   vi.setSystemTime(Date.now() + 10);
   await h.run(h.preparing.start());
   expect(h.view().step).toMatchObject({ at: "choose", kept: { done: [] } });
+});
+
+test("a press whose own look ends the steps does nothing more", async () => {
+  const h = make(session("a", "idle"));
+  await h.run(h.preparing.start());
+  h.set(session("a", "working"));
+  await h.later();
+  await h.later(SAVE_MS);
+  expect(h.view().step).toMatchObject({ at: "saving", late: ["a"] });
+  // As the app does: the steps are closed as soon as they say they are done.
+  const show = h.deps.show;
+  h.deps.show = (next) => {
+    if (next?.step.at === "ready") queueMicrotask(() => h.preparing.close());
+    return show(next);
+  };
+  h.set(session("a", "done"));
+  vi.setSystemTime(Date.now() + 5_000);
+  await expect(h.preparing.goOn()).resolves.toBeUndefined();
+  expect(h.raw()).toBeNull();
 });

@@ -27,11 +27,16 @@ pub fn run() {
         .menu(|app| menu::build(app, menu::Lang::En))
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .setup(|app| {
+            // Before anything reads what an update that was taken out left in the state.
+            if let Err(error) = recover_update(app.handle()) {
+                eprintln!("kyra: an update left unfinished was not settled: {error:#}");
+            }
             let handle = app.handle().clone();
             let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?
                 .with_on_respawn(move || {
                     let _ = handle.emit(DAEMON_RESTARTED_EVENT, ());
                 });
+            app.manage(update_commands::Updating::default());
             app.manage(AppState {
                 client: Arc::new(client),
                 attachments: Arc::new(Attachments::default()),
@@ -66,7 +71,11 @@ pub fn run() {
             service::service_version,
             service::service_restart,
             update_commands::update_check,
+            update_commands::update_installable,
             update_commands::update_identity,
+            update_commands::update_opened,
+            update_commands::update_download,
+            update_commands::update_install,
             preferences::preferences_load,
             preferences::preferences_save,
             worktree_memory_commands::worktree_memory_load,
@@ -98,4 +107,11 @@ pub fn run() {
                 lifecycle::on_app_exit(&state.attachments);
             }
         });
+}
+
+/// See [`update::recover`].
+fn recover_update(app: &tauri::AppHandle) -> anyhow::Result<()> {
+    let config = app.path().app_config_dir()?;
+    let current = app.package_info().version.to_string();
+    Ok(update::recover(&config, &kyra_home()?, &current)?)
 }

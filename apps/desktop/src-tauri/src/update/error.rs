@@ -16,6 +16,12 @@ pub enum UpdateError {
     Unpack(String),
     Sign(String),
     Swap(String),
+    /// Kyra's state could not be copied or put back.
+    State(String),
+    /// An update is already being installed.
+    Busy,
+    /// This build carries no key of the project's, so no package can be checked.
+    NoKey,
 }
 
 impl fmt::Display for UpdateError {
@@ -33,6 +39,9 @@ impl fmt::Display for UpdateError {
             Self::Unpack(why) => write!(f, "the package could not be unpacked: {why}"),
             Self::Sign(why) => write!(f, "the new version could not be signed: {why}"),
             Self::Swap(why) => write!(f, "the new version could not be put in place: {why}"),
+            Self::State(why) => write!(f, "Kyra's state could not be copied or put back: {why}"),
+            Self::Busy => write!(f, "an update is already being installed"),
+            Self::NoKey => write!(f, "this build cannot check an update"),
         }
     }
 }
