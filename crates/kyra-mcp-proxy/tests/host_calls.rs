@@ -336,7 +336,7 @@ async fn a_server_that_dies_is_not_called_again() {
     let both = async { tokio::join!(call, killer) };
     let (answer, ()) = tokio::time::timeout(Duration::from_secs(20), both)
         .await
-        .expect("the call never reached the server");
+        .expect("the call did not reach the server, or did not end, in time");
     let error = answer.unwrap_err();
     assert!(error.starts_with("db: "), "{error}");
     assert_eq!(f.calls(), 1);
