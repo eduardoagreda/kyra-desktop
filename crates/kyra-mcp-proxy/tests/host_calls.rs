@@ -287,6 +287,25 @@ async fn a_connector_waiting_to_be_confirmed_is_not_started() {
     assert!(f.log().is_empty());
 }
 
+/// `settings.add` lets it in; the proxy refuses to run it.
+#[tokio::test]
+async fn a_connector_the_rules_refuse_is_not_started() {
+    let f = fixture_with(&stored_tools(), ProxyOptions::default(), |c| {
+        let Kind::Local { env, .. } = &mut c.kind else {
+            panic!("db is local")
+        };
+        env.push(EnvVar {
+            name: "LD_PRELOAD".into(),
+            value: EnvValue::Plain("/tmp/x".into()),
+        });
+    });
+    assert_eq!(
+        f.host_calls("read", json!({})).await.unwrap_err(),
+        "db: the variable LD_PRELOAD is not allowed: it puts other code into the program"
+    );
+    assert!(f.log().is_empty());
+}
+
 #[tokio::test]
 async fn secrets_that_cannot_be_read_stop_the_call() {
     let f = fixture();
@@ -313,7 +332,11 @@ async fn a_server_that_dies_is_not_called_again() {
         // SAFETY: the pid is the fake server this test started.
         unsafe { libc::kill(pid, libc::SIGKILL) };
     };
-    let (answer, ()) = tokio::join!(f.host_calls("read", json!({"delay_ms": 5000})), killer);
+    let call = f.host_calls("read", json!({"delay_ms": 5000}));
+    let both = async { tokio::join!(call, killer) };
+    let (answer, ()) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .expect("the call never reached the server");
     let error = answer.unwrap_err();
     assert!(error.starts_with("db: "), "{error}");
     assert_eq!(f.calls(), 1);
