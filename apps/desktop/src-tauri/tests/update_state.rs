@@ -420,7 +420,7 @@ fn a_keeping_that_fails_after_one_that_was_cut_leaves_the_earlier_copy() {
 #[test]
 #[cfg_attr(
     not(target_os = "macos"),
-    ignore = "needs chflags, which only macOS has"
+    ignore = "locks a file with chflags, and an update is installed on macOS only"
 )]
 fn a_half_made_copy_that_cannot_be_removed_is_not_published() {
     let kyra = kyra();
@@ -472,7 +472,7 @@ fn a_copy_that_was_replaced_and_left_does_not_survive_the_next_keeping() {
 #[test]
 #[cfg_attr(
     not(target_os = "macos"),
-    ignore = "needs chflags, which only macOS has"
+    ignore = "locks a file with chflags, and an update is installed on macOS only"
 )]
 fn an_earlier_copy_that_cannot_be_removed_does_not_stop_a_keeping() {
     let kyra = kyra();
@@ -502,7 +502,7 @@ fn an_earlier_copy_that_cannot_be_removed_does_not_stop_a_keeping() {
 #[test]
 #[cfg_attr(
     not(target_os = "macos"),
-    ignore = "needs chflags, which only macOS has"
+    ignore = "locks a file with chflags, and an update is installed on macOS only"
 )]
 fn an_earlier_copy_that_cannot_be_moved_out_of_the_way_is_an_error() {
     let kyra = kyra();

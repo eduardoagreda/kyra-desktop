@@ -571,7 +571,7 @@ fn a_package_that_cannot_take_its_name_leaves_the_earlier_one() {
 #[test]
 #[cfg_attr(
     not(target_os = "macos"),
-    ignore = "needs chflags, which only macOS has"
+    ignore = "locks a file with chflags, and an update is installed on macOS only"
 )]
 fn an_earlier_package_that_cannot_be_removed_does_not_lose_the_new_one() {
     let key = Key::new();
