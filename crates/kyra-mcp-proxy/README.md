@@ -340,7 +340,8 @@ secrets.
 
 ## Approvals
 
-A call reaches its connector's server only through the gate:
+A client's call reaches its connector's server only through the gate; the
+host's own do not pass it (see Calls of the host):
 
 1. A program that is not paired gets the error its pairing answered.
 2. One of the host's `extra` tools goes to `Extra::call`.

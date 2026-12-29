@@ -2881,6 +2881,9 @@ impl ProxyClient {
             retry = marked || reads(&stored, &shown, now.accepted.as_ref());
         }
         let found = proxy.connector(connector).map_err(|_| not_available())?;
+        // Taken before `run` reads the secrets, which can take long: a
+        // connector replaced meanwhile must not get the call allowed for the
+        // earlier one, nor have its answer masked with the earlier secrets.
         let upstream = proxy.upstream(connector).ok_or_else(not_available)?;
         request.name = tool.to_string().into();
         let result = proxy.run(&found, &upstream, request, retry).await?;
