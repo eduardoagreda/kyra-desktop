@@ -3,7 +3,7 @@
 
 use super::{AttachEvent, AttachHandle, DaemonClient, InputChannel};
 use anyhow::{bail, Context, Result};
-use kyra_protocol::{Message, Request, SessionId};
+use kyra_protocol::{Bytes, Message, Request, SessionId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -85,6 +85,18 @@ impl Attachments {
     /// Writes `data` to the session behind every earlier input, waiting for the daemon's `Ok`.
     pub fn input(&self, client: &DaemonClient, id: &str, data: Vec<u8>) -> Result<()> {
         self.input_channel(client, id)?.send(data)
+    }
+
+    /// Writes `data` to the session whether or not it is attached: only the terminal on screen is.
+    /// An attached one gets it behind every earlier input.
+    pub fn write(&self, client: &DaemonClient, id: &str, data: Vec<u8>) -> Result<()> {
+        if self.contains(id) {
+            return self.input(client, id, data);
+        }
+        client.request_ok(Request::Input {
+            id: id.to_string(),
+            data: Bytes(data),
+        })
     }
 
     /// Drops the stream (and input channel) for `id`; true when there was one.

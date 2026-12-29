@@ -199,6 +199,34 @@ fn input_for_a_session_that_is_not_attached_is_an_error() {
 }
 
 #[test]
+fn a_write_reaches_a_session_that_is_not_attached() {
+    let fake = FakeDaemon::start();
+    let client =
+        DaemonClient::connect_or_spawn(&fake.home, Path::new("/nonexistent/kyra-sessiond"))
+            .expect("connect to the fake");
+    let attachments = Attachments::default();
+    attachments
+        .write(&client, ID, b"save".to_vec())
+        .expect("write");
+    assert_eq!(fake.inputs(), [b"save".to_vec()]);
+    assert!(!attachments.contains(ID), "a write attaches nothing");
+}
+
+#[test]
+fn a_write_to_an_attached_session_goes_behind_what_was_typed() {
+    let fake = FakeDaemon::start();
+    let (client, attachments) = attached(&fake);
+    attachments
+        .input(&client, ID, b"typed".to_vec())
+        .expect("input");
+    attachments
+        .write(&client, ID, b"save".to_vec())
+        .expect("write");
+    assert_eq!(fake.inputs(), [b"typed".to_vec(), b"save".to_vec()]);
+    assert_eq!(fake.input_connections().len(), 1);
+}
+
+#[test]
 fn an_input_confirmed_late_is_not_failed_and_later_inputs_keep_its_connection_and_order() {
     let fake = FakeDaemon::start();
     let client =

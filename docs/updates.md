@@ -157,12 +157,14 @@ download or install runs at a time.
   the foot of the lane list.
 - **Update**, offered only on a computer Kyra can install on (macOS on Apple Silicon). Elsewhere the
   dialog says Kyra cannot install the version by itself.
-- **The progress** of four steps: download, check, sign and install. Hiding it leaves a notice that
-  brings it back; the update goes on.
+- **The progress** of four steps: download (its check included), save what was learned, sign and
+  install. It is a card at the bottom right that leaves Kyra free. Hiding it leaves a notice that
+  brings it back; the update goes on. It also comes back by itself as the install starts.
 - **The agents.** While some are working, the person chooses to wait for them or to stop them. Then
   each recognized agent is asked to save what it learned, with a request that can be edited in
-  Settings. The install starts once they have. Settings shows that request only on a computer Kyra
-  can install on.
+  Settings. The card shows how each one is doing, and names one that could not be asked, which the
+  person can go on without. The install starts once they have. Settings shows that request only on a
+  computer Kyra can install on.
 - **A failure** says which step ended and why, in a sentence, and that Kyra is as it was. "Update"
   starts over.
 - **Report this failure** opens a new issue of the repository in the browser, already written; the

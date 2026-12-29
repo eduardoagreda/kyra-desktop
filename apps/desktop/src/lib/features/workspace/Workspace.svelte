@@ -40,11 +40,11 @@
     serviceVersion,
     sessionCreate,
     sessionForget,
-    sessionInput,
     sessionKill,
     sessionList,
     sessionRestore,
     sessionSeen,
+    sessionWrite,
     updateCheck,
     updateDownload,
     updateIdentity,
@@ -66,7 +66,7 @@
   import { laneName, lanePath, reviewablePlaces } from "../lanes/place";
   import QuitDialog from "../quit/QuitDialog.svelte";
   import { createQuitFlow, type QuitDialogState } from "../quit/quit";
-  import SettingsDialog from "../settings/SettingsDialog.svelte";
+  import SettingsDialog, { type SettingsTab } from "../settings/SettingsDialog.svelte";
   import WhatsNewDialog from "../whatsnew/WhatsNewDialog.svelte";
   import { onStart, parseChangelog } from "../whatsnew/notes";
   import changelogEn from "../../../../../../CHANGELOG.md?raw";
@@ -343,8 +343,11 @@
     menuLanguage(language()).catch((cause) => console.error("the menu's language failed", cause));
   });
   let settingsOpen = $state(false);
-  function openSettings() {
-    if (mayOpenSettings({ quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog })) settingsOpen = true;
+  let settingsTab = $state<SettingsTab>("appearance");
+  function openSettings(tab: SettingsTab = "appearance") {
+    if (settingsOpen || !mayOpenSettings({ quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog })) return;
+    settingsTab = tab;
+    settingsOpen = true;
   }
   function closeSettings() {
     settingsOpen = false;
@@ -360,15 +363,24 @@
   /** What will sign the new version, for what its dialog says; null while it is not known. */
   let identity = $state.raw<UpdateIdentity | null>(null);
   let preparation = $state.raw<Preparation | null>(null);
-  const prepareShown = $derived(preparation !== null && preparation.shown && preparation.step.at !== "waiting" && preparation.step.at !== "ready" && mayShowOffer(inTheWay));
+  const prepareShown = $derived(preparation !== null && preparation.shown && preparation.step.at !== "waiting" && preparation.step.at !== "ready" && (preparation.step.at === "saving" || mayShowOffer(inTheWay)));
   /** The update under way, from "Update" on. */
   let progress = $state.raw<Progress | null>(null);
-  const progressShown = $derived(progressOnScreen(progress, preparation) && mayShowOffer(inTheWay));
-  const offerShown = $derived(offerOpen && offer !== null && !prepareShown && !progressShown && mayShowOffer(inTheWay));
+  const progressShown = $derived(progressOnScreen(progress, preparation) && (progress?.failure === null || mayShowOffer(inTheWay)));
+  /** An update asks or tells something in a dialog; its cards, with how it goes, leave Kyra free. */
+  const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null));
+  const offerShown = $derived(offerOpen && offer !== null && !updateDialog && mayShowOffer(inTheWay));
+  // Those dialogs and cards also go by themselves, and take the focus with them.
+  let drawn = "";
+  $effect(() => {
+    const now = [prepareShown, progressShown, updateDialog].join();
+    if (drawn !== "" && drawn !== now) void recoverTerminalFocus();
+    drawn = now;
+  });
   const { preparing, installing } = createUpdateFlow({
     sessions: sessionList,
     laneName: (session) => titleOf(session.id),
-    input: sessionInput,
+    input: sessionWrite,
     request: () => prefs.saveRequest ?? "",
     now: Date.now,
     timers: realTimers,
@@ -383,6 +395,12 @@
   function startUpdate(found: Offer) {
     updates.close(found);
     void installing.update(found.version);
+  }
+  /** The saving goes on out of sight; the notice of the update brings it back. */
+  function hideSaving() {
+    preparing.hide();
+    installing.hide();
+    void recoverTerminalFocus();
   }
   /** After a press that takes the preparation's dialog away. */
   function putAway(job: void | Promise<void>) {
@@ -492,7 +510,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown || progressShown;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || updateDialog;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -522,7 +540,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || prepareShown || progressShown;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || updateDialog;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -603,7 +621,7 @@
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => {
       // Not behind the dialog the user is in.
-      if (!settingsOpen && !restartDialog && !offerShown && !prepareShown && !progressShown) void closeLane(id);
+      if (!settingsOpen && !restartDialog && !offerShown && !updateDialog) void closeLane(id);
     });
     const stopQuitListening = onQuitRequested(() => {
       settingsOpen = false;
@@ -628,7 +646,7 @@
       toasts.push(t("workspace.error.cmdD", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
-    const stopSettingsListening = onOpenSettings(openSettings).catch((cause) => {
+    const stopSettingsListening = onOpenSettings(() => openSettings()).catch((cause) => {
       toasts.push(t("workspace.error.cmdComma", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
@@ -677,7 +695,7 @@
     </form>
     <h2 class="heading">{t("workspace.terminals")}</h2>
     <LaneList {lanes} {home} shownId={shown} {reviewing} {shows} showsAs={prefs.laneShows} onSelect={selectLane} onClose={closeLane} />
-    <UpdateMark version={offer?.version ?? null} onOpen={openSettings} />
+    <UpdateMark version={offer?.version ?? null} onOpen={() => openSettings("updates")} />
     <WorktreePicker
       {picker}
       {offered}
@@ -805,9 +823,9 @@
     view={preparation}
     onWait={() => putAway(preparing.wait())}
     onStop={() => void preparing.stop()}
-    onAskToo={(ids) => void preparing.askToo(ids)}
-    onGoOn={() => void preparing.goOn()}
-    onKeepWaiting={() => putAway(preparing.keepWaiting())}
+    onAskToo={(ids) => putAway(preparing.askToo(ids))}
+    onGoOn={() => putAway(preparing.goOn())}
+    onHide={hideSaving}
   />
 {/if}
 
@@ -829,6 +847,7 @@
     onCheck={updates.ask}
     onSee={seeUpdate}
     installs={canInstall}
+    start={settingsTab}
   />
 {/if}
 

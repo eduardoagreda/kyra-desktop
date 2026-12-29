@@ -15,8 +15,8 @@ export type InstallingDeps = {
   dismiss: (id: number) => void;
 };
 
-/** The dialog of the progress and the one of the agents are both modal: the agents' goes first, and a failure is told
- * whatever else there is. */
+/** The progress and the agents take the same place on screen: the agents go first, and a failure is told whatever else
+ * there is. */
 export const progressOnScreen = (progress: Progress | null, preparation: Preparation | null): boolean =>
   progress !== null && !progress.hidden && (preparation === null || progress.failure !== null);
 
@@ -62,6 +62,9 @@ export function createInstalling(deps: InstallingDeps) {
 
   async function install() {
     phase = "installing";
+    // Hidden while the agents saved, it comes back: Kyra is about to end and open again.
+    progress.saved();
+    progress.show();
     try {
       // `prepared` is told from inside the preparation's `show`, in the middle of the step that said "ready"
       // (`apply` in preparing.ts): closing waits for that step to be through, or it would go on with nothing.
@@ -84,7 +87,9 @@ export function createInstalling(deps: InstallingDeps) {
     },
     /** What the steps with the agents say; once they are done, the install. */
     prepared(preparation: Preparation | null) {
-      if (phase === "preparing" && preparation?.step.at === "ready") void install();
+      if (phase !== "preparing" || preparation === null) return;
+      if (preparation.step.at === "ready") void install();
+      else if (preparation.step.at === "saving" && preparation.shown) progress.reveal();
     },
     report: progress.report,
     hide: progress.hide,

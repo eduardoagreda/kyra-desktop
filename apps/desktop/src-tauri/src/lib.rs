@@ -58,6 +58,7 @@ pub fn run() {
             session::session_attach,
             session::session_detach,
             session::session_input,
+            session::session_write,
             session::session_resize,
             session::session_kill,
             session::session_forget,

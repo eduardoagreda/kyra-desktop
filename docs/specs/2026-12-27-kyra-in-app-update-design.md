@@ -122,8 +122,9 @@ agents work, an update must not cost the person what those agents learned.
 
 ### Downloading
 
-- Download and check start at once and run in the background; agents keep working. The dialog
-  shows the steps and can be hidden.
+- Download and check start at once and run in the background; agents keep working. A card at
+  the bottom right shows the steps, each with a mark, and can be hidden. It blocks nothing: Kyra is
+  used as always, and the card takes no focus and no key.
 - The package is checked against a signature made in CI with a key of the project; the app holds
   the public key. A package that does not verify is deleted and the update ends with that reason.
 
@@ -144,15 +145,15 @@ When the package is ready Kyra looks at every lane again.
 a recognized agent, all at once: to save now what it learned in this session, because the app is
 about to update. The text is the same for every agent, each saves with what it has, and Settings
 lets the person edit it. Kyra takes an agent as done when it goes from working back to done or
-idle. One that has not finished after 2 minutes is named in the dialog, which lets the person go
-on or keep waiting. Every agent must have been asked before the install starts.
+idle. One that has not finished after 2 minutes is named in the card, which lets the person go
+on. Every agent must have been asked before the install starts.
 
 A program Kyra does not recognize as an agent, or an agent the shell runs in the background, has
-no place to be asked: Kyra cannot type to it. The dialog lists what it can see of them and says
+no place to be asked: Kyra cannot type to it. The card lists what it can see of them and says
 they were not asked.
 
 An agent recognized by its name that reports no state could be waiting for an answer, so Kyra
-types nothing to it by itself: the dialog lists it as "state unknown" with an "Ask it too" choice
+types nothing to it by itself: the card lists it as "state unknown" with an "Ask it too" choice
 the person makes for those lanes. It is taken as done when the 2 minutes pass.
 
 Kyra cannot see a prompt the person left half written in an agent: the request is typed after it
@@ -161,18 +162,25 @@ and sent with it. The dialog says, before "Update", that every agent will be wri
 **How the looks and the writes are kept safe.** The lanes are looked at with the refresh that
 runs every 5 seconds while Kyra is visible, and again before a choice that writes. Right before
 each write (the interruption, the text, the Enter) Kyra looks once more: a lane that is busy or
-gone by then is not written to, and counts as not asked, so it is asked or listed again later. So
-does a lane whose write failed. Two looks less than 4 seconds apart count as one for deciding
+gone by then is not written to, and counts as not asked, so it is asked or listed again later. A
+lane whose write failed is tried again at each look; meanwhile the card names it as one that could
+not be asked, and lets the person go on without it. The lanes are written to whether or not their
+terminal is on screen. Two looks less than 4 seconds apart count as one for deciding
 that an agent finished. The request is typed as one line, and its Enter is sent 150 ms after the
 text. While the lanes cannot be listed nothing is written; only the 30 minutes of waiting still
 run out. A minimized or hidden Kyra does not look, so it goes on when it is seen again. Nothing
 of this is kept on disk: after Kyra closes, the offer starts over.
 
 **Keys and the way back.** No key stops an agent or goes on: in the list of working agents Esc
-waits and Enter does nothing. "Keep waiting" hides the dialog, which comes back once no agent is
-late. While the dialog is hidden, "Update" brings it back.
+waits and Enter does nothing. A failure is told in a dialog that Esc closes and Enter does not: it
+can come up while the person types.
 
-When every agent has saved, the list closes and the install starts. When the lanes cannot be listed
+While they save, a card in the place of the progress keeps every agent with its state (saving,
+saved, not finished, could not be asked), and Kyra stays free, so that the person can go and look at
+each one. "Hide" takes the card away and leaves a notice that brings it back. It comes back by
+itself when something new needs the person, or when nothing is left but their answer. When every
+agent has saved, the card closes and the install starts; the card of the progress comes back then if
+it was hidden. When the lanes cannot be listed
 as these steps begin, the update ends with that failure and "Update" starts it over.
 
 ### Before installing: Kyra's own state

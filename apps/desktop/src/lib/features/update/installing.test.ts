@@ -126,6 +126,41 @@ test("ready closes the preparation and installs, once", async () => {
   expect(c.last()).toMatchObject({ completed: 4 });
 });
 
+test("a progress that was hidden comes back once the agents saved, as the install starts", async () => {
+  const c = controller();
+  void c.installing.update("0.3.1");
+  c.installing.hide();
+  c.downloads[0].resolve();
+  await settled();
+  expect(c.last()).toMatchObject({ hidden: true });
+  c.installing.prepared({ ...at("saving"), shown: false });
+  expect(c.last()).toMatchObject({ hidden: true });
+  c.installing.prepared(at("ready"));
+  await settled();
+  expect(c.last()).toMatchObject({ hidden: false });
+  // Coming back is not a new look at the agents.
+  expect(c.calls).toEqual(["download 0.3.1", "prepare", "close preparation", "install 0.3.1"]);
+  // It can be hidden again while it installs.
+  c.installing.hide();
+  expect(c.last()).toMatchObject({ hidden: true });
+});
+
+test("the agents coming on screen take the toast of a hidden progress away, and hiding them leaves one", async () => {
+  const c = controller();
+  void c.installing.update("0.3.1");
+  c.installing.hide();
+  c.downloads[0].resolve();
+  await settled();
+  c.installing.prepared(at("saving"));
+  expect(c.last()).toMatchObject({ hidden: false });
+  c.installing.prepared({ ...at("saving"), shown: false });
+  c.installing.hide();
+  expect(c.toasts).toHaveLength(2);
+  // Its "Show" looks at the agents, whose card is what comes back.
+  c.toasts[1].action!.run();
+  expect(c.calls).toEqual(["download 0.3.1", "prepare", "prepare"]);
+});
+
 test("an install that fails brings the dialog back with why, and Update starts over", async () => {
   const c = await preparing();
   c.installing.prepared(at("ready"));

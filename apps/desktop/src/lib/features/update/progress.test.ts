@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
 import { CommandRefused } from "../../platform/errors";
 import type { ToastOptions } from "../toasts/toasts";
-import { createProgress, downloaded, failed, finished, installed, reported, startProgress, steps, type Progress } from "./progress";
+import { createProgress, downloaded, failed, finished, installed, reported, rows, saved, startProgress, steps, type Progress } from "./progress";
 
 const states = (p: Progress) => steps(p).map((s) => `${s.step}:${s.state}`);
 const failure = { message: "update.failed.sign", code: "sign", detail: "why" } as const;
@@ -34,6 +34,34 @@ test("once downloaded and checked, nothing runs until the install reports", () =
   expect(states(p)).toEqual(["download:done", "check:done", "sign:pending", "install:pending"]);
   p = reported(p, { step: "install", done: 0, total: 0 });
   expect(states(p)).toEqual(["download:done", "check:done", "sign:done", "install:running"]);
+});
+
+const drawn = (p: Progress) => rows(p).map((r) => `${r.row}:${r.state}`);
+
+test("what is drawn has the saving between the download, its check included, and the signing", () => {
+  let p = startProgress("0.3.1");
+  expect(drawn(p)).toEqual(["download:running", "save:pending", "sign:pending", "install:pending"]);
+  p = reported(p, { step: "check", done: 0, total: 0 });
+  expect(drawn(p)).toEqual(["download:running", "save:pending", "sign:pending", "install:pending"]);
+  p = downloaded(p);
+  expect(drawn(p)).toEqual(["download:done", "save:running", "sign:pending", "install:pending"]);
+  p = saved(p);
+  expect(drawn(p)).toEqual(["download:done", "save:done", "sign:pending", "install:pending"]);
+  p = reported(p, { step: "sign", done: 0, total: 0 });
+  expect(drawn(p)).toEqual(["download:done", "save:done", "sign:running", "install:pending"]);
+  p = reported(p, { step: "install", done: 0, total: 0 });
+  expect(drawn(p)).toEqual(["download:done", "save:done", "sign:done", "install:running"]);
+  expect(drawn(installed(p))).toEqual(["download:done", "save:done", "sign:done", "install:done"]);
+});
+
+test("a failure is drawn at what was going on", () => {
+  const at = (p: Progress) => drawn(failed(p, failure)).filter((row) => row.endsWith(":failed"));
+  const start = startProgress("0.3.1");
+  expect(at(start)).toEqual(["download:failed"]);
+  expect(at(reported(start, { step: "check", done: 0, total: 0 }))).toEqual(["download:failed"]);
+  expect(at(downloaded(start))).toEqual(["save:failed"]);
+  expect(at(saved(downloaded(start)))).toEqual(["sign:failed"]);
+  expect(at(reported(saved(downloaded(start)), { step: "install", done: 0, total: 0 }))).toEqual(["install:failed"]);
 });
 
 test("installed, every step is done and it is finished", () => {

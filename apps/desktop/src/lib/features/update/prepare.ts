@@ -27,6 +27,10 @@ export type Kept = {
   interrupted: string[];
   /** Unknown lanes the person went on without. */
   skipped: string[];
+  /** Lanes whose last write failed. Each look tries them again, and they stay named meanwhile. */
+  failed: string[];
+  /** Of those, the ones the person went on without: they are not tried again. */
+  leftOut: string[];
 };
 
 export type Step =
@@ -66,9 +70,9 @@ type Saving = Extract<Step, { at: "saving" }>;
 
 const SHOW: Effect = { kind: "show" };
 const asks = (ids: string[]): Effect[] => ids.map((id) => ({ kind: "ask", id }));
-const unaskedFree = (agents: LaneAgent[], kept: Kept) => agents.filter((a) => a.kind === "free" && !kept.asked.includes(a.id)).map((a) => a.id);
-const unaskedUnknown = (agents: LaneAgent[], kept: Kept) =>
-  agents.filter((a) => a.kind === "unknown" && !kept.asked.includes(a.id) && !kept.skipped.includes(a.id)).map((a) => a.id);
+const unaskedFree = (agents: LaneAgent[], kept: Kept) => agents.filter((a) => a.kind === "free" && !kept.asked.includes(a.id) && !kept.leftOut.includes(a.id)).map((a) => a.id);
+export const unaskedUnknown = (agents: LaneAgent[], kept: Kept) =>
+  agents.filter((a) => a.kind === "unknown" && !kept.asked.includes(a.id) && !kept.skipped.includes(a.id) && !kept.leftOut.includes(a.id)).map((a) => a.id);
 /** The asked agents not done yet. */
 const open = (kept: Kept) => kept.asked.filter((id) => !kept.done.includes(id));
 
@@ -76,8 +80,8 @@ function ask(kept: Kept, ids: string[], now: number): Kept {
   return { ...kept, asked: [...kept.asked, ...ids], askedAt: { ...kept.askedAt, ...Object.fromEntries(ids.map((id) => [id, now])) } };
 }
 
-function keptOf({ asked, askedAt, done, passed, seen, interrupted, skipped }: Saving): Kept {
-  return { asked, askedAt, done, passed, seen, interrupted, skipped };
+function keptOf({ asked, askedAt, done, passed, seen, interrupted, skipped, failed, leftOut }: Saving): Kept {
+  return { asked, askedAt, done, passed, seen, interrupted, skipped, failed, leftOut };
 }
 
 const kindsOf = (agents: LaneAgent[]) => new Map(agents.filter((a) => a.kind !== "other").map((a) => [a.id, a.kind]));
@@ -103,6 +107,7 @@ function watch(kept: Kept, agents: LaneAgent[], now: number): Kept {
     passed: kept.passed.filter((id) => !finished.includes(id)),
     seen,
     interrupted: kept.interrupted.filter((id) => kinds.get(id) !== "free"),
+    failed: kept.failed.filter((id) => kinds.has(id) && kinds.get(id) !== "busy"),
   };
 }
 
@@ -182,19 +187,21 @@ function askToo(step: Saving, ids: string[], now: number): Result {
   return { step: { ...step, ...kept, pending: [...step.pending, ...chosen], unasked }, effects: asks(chosen) };
 }
 
-/** Goes on over the late agents and without the unknown lanes; agents still within their time are waited for. */
+/** Goes on over the late agents, and without the unknown lanes and those that could not be written to; agents still within their time are waited for. */
 function goOn(step: Saving): Result {
-  if (step.late.length === 0 && step.unasked.length === 0) return { step, effects: [] };
+  if (step.late.length === 0 && step.unasked.length === 0 && step.failed.length === 0) return { step, effects: [] };
   if (step.pending.length === 0) return { step: { at: "ready" }, effects: [] };
   const passed = [...step.passed, ...step.late];
-  return { step: { ...step, passed, skipped: [...step.skipped, ...step.unasked], late: [], unasked: [] }, effects: [] };
+  const skipped = [...step.skipped, ...step.unasked];
+  const leftOut = [...step.leftOut, ...step.failed];
+  return { step: { ...step, passed, skipped, leftOut, late: [], unasked: [], failed: [] }, effects: [] };
 }
 
 /** The next step and what to do now. An event that means nothing to the step changes nothing. */
 export function prepare(step: Step | null, ev: Event): Result {
   if (step === null) {
     if (ev.kind !== "packageReady") throw new Error(`the steps start with packageReady, not ${ev.kind}`);
-    const kept: Kept = { asked: [], askedAt: {}, done: [], passed: [], seen: {}, interrupted: [], skipped: [] };
+    const kept: Kept = { asked: [], askedAt: {}, done: [], passed: [], seen: {}, interrupted: [], skipped: [], failed: [], leftOut: [] };
     const next: Result = anyBusy(ev.agents) ? { step: { at: "choose", agents: ev.agents, kept }, effects: [] } : startSaving(kept, ev.agents, ev.now);
     // The dialog may have been hidden while downloading.
     return { step: next.step, effects: [SHOW, ...next.effects] };

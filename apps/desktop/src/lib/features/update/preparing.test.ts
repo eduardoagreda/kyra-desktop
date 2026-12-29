@@ -132,6 +132,76 @@ test("a write that fails leaves the lane not asked, so it is asked again", async
   expect(h.written).toEqual(asked("a"));
 });
 
+test("a lane that can never be written to stays named, holds the install, and the person can go on without it", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const h = make(session("a", "idle"), session("b", "idle"));
+  const write = h.deps.input.getMockImplementation()!;
+  h.deps.input.mockImplementation(async (id, data) => {
+    if (id === "b") throw new Error("session b is not attached");
+    return write(id, data);
+  });
+  await h.run(h.preparing.start());
+  expect(h.view().step).toMatchObject({ at: "saving", pending: ["a"], failed: ["b"] });
+
+  // Every state drawn from here on, those in the middle of a new try included, says the same of it.
+  const drawn: string[][] = [];
+  const show = h.deps.show;
+  h.deps.show = (next) => {
+    if (next?.step.at === "saving") drawn.push(next.step.failed);
+    return show(next);
+  };
+  await h.later();
+  await h.later();
+  expect(h.view().step).toMatchObject({ at: "saving", pending: [], done: ["a"], failed: ["b"] });
+  expect(drawn.length).toBeGreaterThan(2);
+  expect(drawn.every((failed) => failed.join() === "b")).toBe(true);
+
+  await h.run(h.preparing.goOn());
+  expect(h.view().step).toEqual({ at: "ready" });
+});
+
+test("going on without a lane that cannot be written to still waits for the agents that are saving", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const h = make(session("a", "idle"), session("b", "idle"));
+  const write = h.deps.input.getMockImplementation()!;
+  h.deps.input.mockImplementation(async (id, data) => {
+    if (id === "b") throw new Error("no");
+    return write(id, data);
+  });
+  await h.run(h.preparing.start());
+  h.set(session("a", "working"), session("b", "idle"));
+  await h.later();
+  await h.run(h.preparing.goOn());
+  expect(h.view().step).toMatchObject({ at: "saving", pending: ["a"], failed: [], leftOut: ["b"] });
+  const tries = h.deps.input.mock.calls.filter(([id]) => id === "b").length;
+  h.set(session("a", "done"), session("b", "idle"));
+  await h.later();
+  expect(h.view().step).toEqual({ at: "ready" });
+  expect(h.deps.input.mock.calls.filter(([id]) => id === "b")).toHaveLength(tries);
+});
+
+test("a lane that could not be written to is no longer named so once it is asked, or gone", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const h = make(session("a", "idle"), session("b", "idle"));
+  h.deps.input.mockRejectedValueOnce(new Error("no")).mockRejectedValueOnce(new Error("no"));
+  await h.run(h.preparing.start());
+  expect(h.view().step).toMatchObject({ failed: ["a", "b"] });
+  h.set(session("a", "idle"));
+  await h.later();
+  expect(h.view().step).toMatchObject({ pending: ["a"], failed: [] });
+});
+
+test("an unknown lane that could not be written to can be asked again at once", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const h = make(session("u", null));
+  await h.run(h.preparing.start());
+  h.deps.input.mockRejectedValueOnce(new Error("no"));
+  await h.run(h.preparing.askToo(["u"]));
+  expect(h.view().step).toMatchObject({ at: "saving", pending: [], unasked: ["u"], failed: ["u"] });
+  await h.run(h.preparing.askToo(["u"]));
+  expect(h.view().step).toMatchObject({ pending: ["u"], unasked: [], failed: [] });
+});
+
 test("waiting hides the dialog, writes nothing, and a look with no busy agent brings it back and asks", async () => {
   const h = make(session("a", "working"), session("b", "idle"));
   await h.run(h.preparing.start());
@@ -224,13 +294,13 @@ test("asking a lane with an unknown state too writes to it, unless it is busy by
   expect(g.written).toEqual(asked("u"));
 });
 
-test("keep waiting hides the dialog until nobody is late", async () => {
+test("hidden over a late agent, it comes back once only the person is left to answer", async () => {
   const h = make(session("a", "idle"), session("u", null));
   await h.run(h.preparing.start());
   h.set(session("a", "working"), session("u", null));
   await h.later(SAVE_MS);
   expect(h.view()).toMatchObject({ shown: true, step: { at: "saving", late: ["a"] } });
-  h.preparing.keepWaiting();
+  h.preparing.hide();
   expect(h.view().shown).toBe(false);
   await h.later();
   expect(h.view().shown).toBe(false);
@@ -241,12 +311,34 @@ test("keep waiting hides the dialog until nobody is late", async () => {
   expect(h.view().step).toEqual({ at: "ready" });
 });
 
+test("hidden while they save, it stays so until something needs the person", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const h = make(session("a", "idle"));
+  await h.run(h.preparing.start());
+  h.set(session("a", "working"));
+  h.preparing.hide();
+  await h.later();
+  expect(h.view()).toMatchObject({ shown: false, step: { at: "saving", pending: ["a"] } });
+  // A lane that cannot be written to is new to the person.
+  h.deps.input.mockRejectedValue(new Error("no"));
+  h.set(session("a", "working"), session("b", "idle"));
+  await h.later();
+  expect(h.view()).toMatchObject({ shown: true, step: { failed: ["b"] } });
+  // Hidden knowing of it, trying it again and again does not bring it back.
+  h.preparing.hide();
+  await h.later();
+  await h.later();
+  expect(h.view().shown).toBe(false);
+  await h.run(h.preparing.start());
+  expect(h.view().shown).toBe(true);
+});
+
 test("going on over the last agent ends ready and shown, and closing it ends the preparation", async () => {
   const h = make(session("a", "idle"));
   await h.run(h.preparing.start());
   h.set(session("a", "working"));
   await h.later(SAVE_MS);
-  h.preparing.keepWaiting();
+  h.preparing.hide();
   await h.run(h.preparing.goOn());
   expect(h.view()).toMatchObject({ shown: true, step: { at: "ready" } });
   h.preparing.close();

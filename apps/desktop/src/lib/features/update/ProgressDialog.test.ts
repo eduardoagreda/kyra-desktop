@@ -3,7 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
 import type { Lang } from "../../i18n/i18n";
-import { downloaded, failed, installed, reported, startProgress, type Progress } from "./progress";
+import { downloaded, failed, installed, reported, saved, startProgress, type Progress } from "./progress";
 import ProgressDialog, { REPORT_HOLD_MS } from "./ProgressDialog.svelte";
 
 let app: Record<string, unknown> | undefined;
@@ -19,7 +19,7 @@ function open(view: Progress, lang: Lang = "en") {
   const onClose = vi.fn();
   app = mount(ProgressDialog, { target: document.body, props: { view, onHide, onClose } });
   flushSync();
-  const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+  const dialog = document.querySelector<HTMLElement>("[role=dialog], [role=region]")!;
   const lines = () => [...dialog.querySelectorAll("li")].map((li) => li.textContent!.replace(/\s+/g, " ").trim());
   const buttons = () => [...dialog.querySelectorAll("button")];
   const key = (name: string) => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
@@ -32,25 +32,25 @@ const downloading = () => reported(startProgress("0.3.1"), { step: "download", d
 const COPY = {
   en: {
     title: "Updating to Kyra 0.3.1",
-    lines: ["Download · in progress 1.5 of 12.0 MB", "Check the package · waiting", "Sign · waiting", "Install · waiting"],
-    between: ["Download · done", "Check the package · done", "Sign · waiting", "Install · waiting"],
-    all: ["Download · done", "Check the package · done", "Sign · done", "Install · done"],
+    lines: ["Download in progress 1.5 of 12.0 MB", "Save what was learned waiting", "Sign waiting", "Install waiting"],
+    between: ["Download done 12.0 MB", "Save what was learned done", "Sign waiting", "Install waiting"],
+    all: ["Download done 12.0 MB", "Save what was learned done", "Sign done", "Install done"],
     hide: "Hide",
     close: "Close",
     failedTitle: "Kyra was not updated",
-    failedLines: ["Download · failed", "Check the package · waiting", "Sign · waiting", "Install · waiting"],
+    failedLines: ["Download failed", "Save what was learned waiting", "Sign waiting", "Install waiting"],
     why: "The new version could not be downloaded. Check the network connection.",
     unchanged: "Your Kyra is as it was.",
   },
   es: {
     title: "Actualizando a Kyra 0.3.1",
-    lines: ["Descargar · en curso 1,5 de 12,0 MB", "Comprobar el paquete · pendiente", "Firmar · pendiente", "Instalar · pendiente"],
-    between: ["Descargar · hecho", "Comprobar el paquete · hecho", "Firmar · pendiente", "Instalar · pendiente"],
-    all: ["Descargar · hecho", "Comprobar el paquete · hecho", "Firmar · hecho", "Instalar · hecho"],
+    lines: ["Descargar en curso 1,5 de 12,0 MB", "Guardar lo aprendido pendiente", "Firmar pendiente", "Instalar pendiente"],
+    between: ["Descargar hecho 12,0 MB", "Guardar lo aprendido hecho", "Firmar pendiente", "Instalar pendiente"],
+    all: ["Descargar hecho 12,0 MB", "Guardar lo aprendido hecho", "Firmar hecho", "Instalar hecho"],
     hide: "Ocultar",
     close: "Cerrar",
     failedTitle: "Kyra no se actualizó",
-    failedLines: ["Descargar · falló", "Comprobar el paquete · pendiente", "Firmar · pendiente", "Instalar · pendiente"],
+    failedLines: ["Descargar falló", "Guardar lo aprendido pendiente", "Firmar pendiente", "Instalar pendiente"],
     why: "No se pudo descargar la versión nueva. Revisa la conexión a la red.",
     unchanged: "Tu Kyra quedó como estaba.",
   },
@@ -70,7 +70,7 @@ for (const lang of ["en", "es"] as const) {
   });
 
   test(`steps that ended say so, and only the running download has a bar (${lang})`, () => {
-    const between = open(downloaded(downloading()), lang);
+    const between = open(saved(downloaded(downloading())), lang);
     expect(between.lines()).toEqual(copy.between);
     expect(between.dialog.querySelector("progress")).toBeNull();
     unmount(app!);
@@ -98,24 +98,34 @@ test("a download of unknown size has a bar with no end and no figures", () => {
   const view = reported(startProgress("0.3.1"), { step: "download", done: 1024, total: 0 });
   const { dialog, lines } = open(view);
   expect(dialog.querySelector("progress")!.hasAttribute("value")).toBe(false);
-  expect(lines()[0]).toBe("Download · in progress");
+  expect(lines()[0]).toBe("Download in progress");
 });
 
-test("the button, Esc and Enter hide it while it runs", () => {
+test("while it runs it blocks nothing: it takes no focus and no key, and only its button hides it", () => {
   const { dialog, buttons, key, onHide, onClose } = open(downloading());
-  expect(document.activeElement).toBe(dialog);
-  buttons()[0].click();
+  expect(dialog.getAttribute("role")).toBe("region");
+  expect(document.querySelector("[aria-modal], .backdrop")).toBeNull();
+  expect(dialog.contains(document.activeElement)).toBe(false);
   key("Escape");
   key("Enter");
-  expect(onHide).toHaveBeenCalledTimes(3);
+  expect(onHide).not.toHaveBeenCalled();
+  buttons()[0].click();
+  expect(onHide).toHaveBeenCalledTimes(1);
   expect(onClose).not.toHaveBeenCalled();
 });
 
-test("Esc and Enter close it once it failed", () => {
+test("a failure is a dialog of its own, over the rest", () => {
+  const { dialog } = open(failed(downloading(), { message: "update.failed.other", code: "other", detail: null }));
+  expect([dialog.getAttribute("role"), dialog.getAttribute("aria-modal")]).toEqual(["dialog", "true"]);
+  expect(document.activeElement).toBe(dialog);
+});
+
+test("Esc closes it once it failed, and Enter, which can be meant for a terminal, does not", () => {
   const { key, onHide, onClose } = open(failed(downloading(), { message: "update.failed.other", code: "other", detail: null }));
-  key("Escape");
   key("Enter");
-  expect(onClose).toHaveBeenCalledTimes(2);
+  expect(onClose).not.toHaveBeenCalled();
+  key("Escape");
+  expect(onClose).toHaveBeenCalledTimes(1);
   expect(onHide).not.toHaveBeenCalled();
 });
 
