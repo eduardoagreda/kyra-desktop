@@ -3,6 +3,45 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.3.0
+
+### Kyra updates itself
+
+- Kyra asks for its latest release when it opens and once a day while it stays open. When there is a newer one, a
+  notice shows both versions and what each version in between brought. Closing it decides nothing: the version stays
+  named under the lanes and in Settings, where the check can be turned off or asked for.
+- On a Mac with Apple Silicon, the notice of a new version has an "Update" button. Kyra downloads the version, checks
+  that it is the one the project published, signs it for this Mac and installs it, and shows those four steps as they
+  go. Hiding the progress leaves a notice that brings it back; the update goes on.
+- Before it installs, Kyra looks at the agents in your lanes. While some are working, you choose to wait for them or
+  to stop them. Then each agent Kyra recognizes is asked to save what it learned, and the install starts once they
+  have. The request they get can be rewritten in Settings.
+- The new version is signed with the identity the installed Kyra was signed with. A Kyra that was signed for this Mac
+  only gets an identity of its own, kept in a keychain of Kyra's, so macOS does not ask again for the permissions you
+  already gave.
+- An update keeps your terminals and your preferences. If the new version does not open
+  within a minute, the earlier one and its state are put back, and Kyra says once that the update was undone and why.
+- An update that fails says which step ended and why, and that Kyra is as it was. "Update" starts over. "Report this
+  failure" opens a new issue of the repository in your browser, already written, for you to read and send: Kyra sends
+  nothing by itself, and your user name is left out of it.
+- On Linux, and on a Mac with an Intel processor, Kyra still tells you about a new version and says that it cannot
+  install it by itself.
+
+### Links in a terminal
+
+- A web address in a terminal opens in your browser with Cmd+click, or Ctrl+click on Linux. So does a link a program
+  prints with its own text, such as the ones an agent shows.
+
+### The session service
+
+- The session service says its version, and Kyra tells you when the one that is running is of another version than
+  the app, and can restart it. A new version that restarts the service says so before you update.
+
+### Releases
+
+- Each release carries the app, its signature with the project's key and an `update.json` with the version and its
+  notes. A release Kyra would refuse to read is not published.
+
 ## 0.2.9
 
 ### Approvals, in the MCP proxy

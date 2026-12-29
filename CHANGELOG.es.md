@@ -3,6 +3,45 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.3.0
+
+### Kyra se actualiza sola
+
+- Kyra pregunta por su última versión publicada al abrir y una vez al día mientras sigue abierta. Cuando hay una más
+  nueva, un aviso muestra las dos versiones y lo que trajo cada versión intermedia. Cerrarlo no decide nada: la versión
+  sigue nombrada bajo los carriles y en Ajustes, donde la búsqueda se puede apagar o pedir.
+- En un Mac con Apple Silicon, el aviso de una versión nueva tiene un botón "Actualizar". Kyra descarga la versión,
+  comprueba que es la que publicó el proyecto, la firma para este Mac y la instala, y muestra esos cuatro pasos mientras
+  avanzan. Ocultar el progreso deja un aviso que lo trae de vuelta; la actualización sigue.
+- Antes de instalar, Kyra mira los agentes de tus carriles. Mientras alguno trabaja, eliges esperarlos o detenerlos.
+  Después se le pide a cada agente que Kyra reconoce que guarde lo que aprendió, y la instalación empieza cuando lo
+  hicieron. El pedido que reciben se puede reescribir en Ajustes.
+- La versión nueva se firma con la identidad con la que estaba firmada la Kyra instalada. Una Kyra firmada solo para
+  este Mac recibe una identidad propia, guardada en un llavero de Kyra, para que macOS no vuelva a pedir los permisos
+  que ya diste.
+- Una actualización conserva tus terminales y tus preferencias. Si la versión nueva no abre
+  en un minuto, se reponen la anterior y su estado, y Kyra dice una vez que la actualización se deshizo y por qué.
+- Una actualización que falla dice qué paso terminó y por qué, y que Kyra quedó como estaba. "Actualizar" empieza de
+  nuevo. "Reportar este fallo" abre en tu navegador un issue nuevo del repositorio, ya escrito, para que lo leas y lo
+  envíes: Kyra no envía nada por su cuenta, y tu nombre de usuario queda fuera.
+- En Linux, y en un Mac con procesador Intel, Kyra sigue avisando de una versión nueva y dice que no puede instalarla
+  por sí sola.
+
+### Enlaces en una terminal
+
+- Una dirección web en una terminal se abre en tu navegador con Cmd+clic, o Ctrl+clic en Linux. También un enlace que
+  un programa imprime con su propio texto, como los que muestra un agente.
+
+### El servicio de sesiones
+
+- El servicio de sesiones dice su versión, y Kyra te avisa cuando el que está corriendo es de otra versión que la app,
+  y puede reiniciarlo. Una versión nueva que reinicia el servicio lo dice antes de que actualices.
+
+### Versiones publicadas
+
+- Cada versión publicada lleva la app, su firma con la llave del proyecto y un `update.json` con la versión y sus
+  notas. Una versión que Kyra se negaría a leer no se publica.
+
 ## 0.2.9
 
 ### Aprobaciones, en el proxy MCP
