@@ -1,17 +1,21 @@
 #!/bin/sh
-# Checks a Kyra .deb by installing it and removing it for real: run it only on a Debian or Ubuntu
-# machine that can be thrown away (CI, a container).
-#   sudo sh scripts/check-deb.sh <file.deb>
+# Checks a Kyra .deb by installing it and removing it for real. It needs a clean Debian or Ubuntu
+# machine that can be thrown away, as a new ubuntu:24.04 container: on one that has the libraries
+# already, a dependency the package forgot would not show.
+#   sh scripts/check-deb.sh <file.deb>     (as root)
 set -eu
 
 refuse() { echo "check-deb: $1" >&2; exit 2; }
-[ $# -eq 1 ] || refuse "usage: check-deb.sh <file.deb>"
+[ $# -eq 1 ] || { echo "usage: $0 <file.deb>" >&2; exit 64; }
 command -v dpkg >/dev/null 2>&1 || refuse "there is no dpkg: this is not a Debian machine"
 [ "$(id -u)" -eq 0 ] || refuse "it installs and removes packages: run it as root"
 [ -f "$1" ] || refuse "there is no file $1"
-if dpkg -s kyra 2>/dev/null | grep -q '^Status: .* installed$'; then
-  refuse "kyra is already installed: this check wants a machine without it"
-fi
+present() { dpkg -s "$1" 2>/dev/null | grep -q '^Status: .* installed$'; }
+for package in kyra libwebkit2gtk-4.1-0; do
+  if present "$package"; then
+    refuse "$package is already installed: this check wants a clean machine"
+  fi
+done
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 # apt-get takes a path for a file only when it has a slash.
@@ -34,15 +38,32 @@ same "the package's name" "$(field Package)" kyra
 same "the package's version" "$(field Version)" "$version"
 same "the package's architecture" "$(field Architecture)" "$arch"
 
-# One name a line, without the version each asks for.
-depends="$(field Depends | tr ',|' '\n\n' | sed 's/^ *//; s/[ (:].*//')"
+# One entry a line, without the version it asks for. "a | b" stays whole: it asks for neither.
+depends="$(field Depends | tr ',' '\n' | sed 's/^ *//; s/ *([^)]*)//g; s/ *$//')"
 for name in libwebkit2gtk-4.1-0 libgtk-3-0 git xdg-utils; do
   if printf '%s\n' "$depends" | grep -qxF "$name"; then pass "Depends has $name"
   else fail "Depends has $name" "Depends is '$(field Depends)'"; fi
 done
 
+# What Tauri writes where the project says nothing.
+filler="A Tauri App"
+description="$(field Description)"
+if printf '%s\n' "$description" | grep -qF "$filler" ||
+  printf '%s\n' "$description" | sed 's/^ *//' | grep -qxF "(none)"; then
+  fail "the package is described" "its description is '$description'"
+else pass "the package is described"; fi
+maintainer="$(field Maintainer)"
+if [ "$maintainer" = you ]; then fail "the package has a maintainer" "it is '$maintainer'"
+else pass "the package has a maintainer"; fi
+
+# A source that cannot be read only warns, unless apt is asked to fail.
+if apt-get update -qq -o APT::Update::Error-Mode=any; then
+  pass "apt-get updates its lists"
+else
+  fail "apt-get updates its lists" "see what apt said above"
+fi
 # Without what the package only recommends, so that a library it forgot to ask for stays missing.
-if apt-get update -qq && apt-get install -y -qq --no-install-recommends "$deb"; then
+if apt-get install -y -qq --no-install-recommends "$deb"; then
   pass "apt-get installs the package"
 else
   fail "apt-get installs the package" "see what apt said above"
@@ -88,6 +109,13 @@ elif said="$(desktop-file-validate "$entry" 2>&1)"; then
   pass "the menu entry is valid ($entry)"
 else
   fail "the menu entry is valid" "$said"
+fi
+if [ -z "$entry" ]; then
+  fail "the menu entry is described" "there is no menu entry"
+elif grep -qF "$filler" "$entry"; then
+  fail "the menu entry is described" "it says '$filler'"
+else
+  pass "the menu entry is described"
 fi
 
 # The app knows it was installed from a .deb by this file.

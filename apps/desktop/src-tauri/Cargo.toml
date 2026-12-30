@@ -2,7 +2,7 @@
 name = "kyra-desktop"
 version = "0.6.0"
 description = "A Tauri App"
-authors = ["you"]
+authors = ["eduardoagreda <29966195+eduardoagreda@users.noreply.github.com>"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

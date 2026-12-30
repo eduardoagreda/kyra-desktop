@@ -2,6 +2,9 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "category": "DeveloperTool",
+    "shortDescription": "Terminals for coding agents",
+    "longDescription": "Terminals for coding agents, with the review of what they change beside them.",
+    "homepage": "https://github.com/eduardoagreda/kyra-desktop",
     "linux": {
       "deb": {
         "depends": ["git", "xdg-utils"],
