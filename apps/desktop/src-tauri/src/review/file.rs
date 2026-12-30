@@ -14,11 +14,11 @@
 //! list may stop looking before it has counted every other file; the view still shows them.
 
 use super::changes::{
-    empty_tree, is_deleted, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,
+    empty_tree, is_deleted, on_disk, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,
 };
 use super::git::{Git, Head, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
-use kyra_os::files::{open_regular, path_to_git};
+use kyra_os::files::{open_regular, path_in, path_to_git};
 use serde::Serialize;
 use std::fs;
 use std::io::{self, Read};
@@ -77,10 +77,11 @@ pub enum FileView {
     Gone,
 }
 
-/// `path` under `root`; refuses absolute paths, any `..`, any spelling git does not use and git's own folder.
+/// `path` under `root`; refuses absolute paths, any `..`, any spelling git does not use, git's own folder and a name the
+/// system cannot hold.
 pub fn inside(root: &Path, path: &str) -> Result<PathBuf> {
     relative(path)?;
-    Ok(root.join(path))
+    Ok(path_in(root, path.as_bytes())?)
 }
 
 /// Only a relative path as git writes it. Another spelling (`./a`, `a//b`, `a/`) would open the same file but match
@@ -121,7 +122,7 @@ pub fn file_view(
     old_path: Option<&str>,
 ) -> Result<FileView> {
     check_base(base)?;
-    let abs = inside(root, path)?;
+    relative(path)?;
     if let Some(old) = old_path {
         relative(old)?;
     }
@@ -139,7 +140,13 @@ pub fn file_view(
     if found.trim_ascii().is_empty() {
         bail!("the base {base} does not exist");
     }
-    let disk = read_disk(root, &abs).with_context(|| format!("could not read {path}"))?;
+    // A name the system cannot hold is not on disk; the base may still have it.
+    let abs = on_disk(root, path.as_bytes());
+    let read = || {
+        abs.as_ref()
+            .map_or(Ok(Disk::Missing), |abs| read_disk(root, abs))
+    };
+    let disk = read().with_context(|| format!("could not read {path}"))?;
     let big = base_size(git, root, base, path, old_path)?.max(disk.size()) > WHOLE_FILE_LIMIT;
     let context = if big { unified(CONTEXT) } else { everything() };
     let raw = |kind| match disk.bytes() {
@@ -178,7 +185,7 @@ pub fn file_view(
     if pair
         .as_ref()
         .is_some_and(|p| p.new.on_disk && !p.new.is_submodule)
-        && matches!(read_disk(root, &abs), Ok(Disk::Missing))
+        && matches!(read(), Ok(Disk::Missing))
     {
         return Ok(FileView::Gone);
     }

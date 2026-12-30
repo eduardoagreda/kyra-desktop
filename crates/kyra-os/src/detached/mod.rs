@@ -3,9 +3,24 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::process::Child;
 
 mod unix;
+
+/// A program that was started. Dropping this neither ends it nor collects it.
+#[derive(Debug)]
+pub struct Started(unix::Program);
+
+impl Started {
+    /// Its number.
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Waits until it ends, and collects it.
+    pub fn wait(&mut self) -> io::Result<()> {
+        unix::wait(&mut self.0)
+    }
+}
 
 /// Starts `program` with `env` added to the caller's variables, in a session of its own: no input, its output and
 /// errors appended to `log`, a file for its owner alone, and nothing else the caller had open on a descriptor below
@@ -16,8 +31,8 @@ pub fn start(
     args: &[&str],
     env: &[(&str, &OsStr)],
     log: &Path,
-) -> io::Result<Child> {
-    unix::start(program, args, env, log)
+) -> io::Result<Started> {
+    unix::start(program, args, env, log).map(Started)
 }
 
 #[cfg(test)]
@@ -29,7 +44,11 @@ mod tests {
     use std::path::Path;
 
     fn sleeper(log: &Path) -> Ended {
-        Ended(start(Path::new("/bin/sleep"), &["5"], &[], log).expect("start"))
+        Ended(
+            start(Path::new("/bin/sleep"), &["5"], &[], log)
+                .expect("start")
+                .0,
+        )
     }
 
     #[test]
@@ -46,8 +65,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let log = dir.path().join("log");
         for word in ["one", "two"] {
-            let child = start(Path::new("/bin/echo"), &[word], &[], &log).expect("start");
-            Ended(child).0.wait().expect("wait");
+            let mut child = start(Path::new("/bin/echo"), &[word], &[], &log).expect("start");
+            child.wait().expect("wait");
         }
         assert_eq!(fs::read_to_string(&log).expect("log"), "one\ntwo\n");
         let mode = fs::metadata(&log).expect("metadata").permissions().mode();

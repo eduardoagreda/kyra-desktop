@@ -377,7 +377,7 @@ fn subcommand<'a>(args: &[&'a str]) -> (usize, &'a str) {
 }
 
 fn is_executable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && is_program(&meta))
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && is_program(path, &meta))
 }
 
 /// Are the developer tools there, git included? The folder `xcode-select` names may be gone. An error when it gives no

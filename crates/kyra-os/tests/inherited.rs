@@ -1,7 +1,8 @@
 //! What a program started apart does not take with it. Alone in this file, and so in a process of its own: a program
 //! that another test started would hold the pipe too, and its end would never come.
 
-use kyra_os::{detached, stop};
+use kyra_os::detached::{self, Started};
+use kyra_os::stop;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -9,7 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Ends the program, whether the assertions held or not.
-struct Ended(std::process::Child);
+struct Ended(Started);
 
 impl Drop for Ended {
     fn drop(&mut self) {

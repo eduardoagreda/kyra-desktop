@@ -9,12 +9,12 @@
 //! without following a link. Paths are paired in composed Unicode form, as git prints them, and opened by the name the
 //! disk holds. Contents never reach an error message.
 
-use super::changes::{ChangeKind, Changes};
+use super::changes::{on_disk, ChangeKind, Changes};
 use super::file::{inside, read_disk, Disk};
 use super::git::{Git, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
 use kyra_gitdir::Repo;
-use kyra_os::files::modified_nanos;
+use kyra_os::files::{modified_nanos, path_to_git};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -91,7 +91,7 @@ fn lossy(bytes: &[u8]) -> String {
 }
 
 fn found_at(root: &Path, rel: &str) -> Option<Found> {
-    let meta = fs::symlink_metadata(root.join(rel)).ok()?;
+    let meta = fs::symlink_metadata(on_disk(root, rel.as_bytes())?).ok()?;
     if !meta.is_file() {
         return None;
     }
@@ -206,13 +206,17 @@ fn ignored_among(git: &Git, root: &Path, rels: &[&str]) -> Result<HashSet<String
         .collect())
 }
 
+/// What the copy at `rel` holds, if it can be read.
+fn read_copy(root: &Path, rel: &str) -> Option<Disk> {
+    read_disk(root, &on_disk(root, rel.as_bytes())?).ok()
+}
+
 /// Do two copies hold the same bytes? A copy that cannot be read is a different one.
 fn same(a_root: &Path, a: &Found, b_root: &Path, b: &Found) -> bool {
     if a.size != b.size {
         return false;
     }
-    let read = |root: &Path, copy: &Found| read_disk(root, &root.join(&copy.rel)).ok();
-    match (read(a_root, a), read(b_root, b)) {
+    match (read_copy(a_root, &a.rel), read_copy(b_root, &b.rel)) {
         (Some(x @ Disk::File { .. }), Some(y @ Disk::File { .. })) => x.bytes().0 == y.bytes().0,
         _ => false,
     }
@@ -220,7 +224,7 @@ fn same(a_root: &Path, a: &Found, b_root: &Path, b: &Found) -> bool {
 
 /// The first lines of a document, where it says which work it belongs to.
 fn header(root: &Path, rel: &str) -> String {
-    let Ok(disk @ Disk::File { .. }) = read_disk(root, &root.join(rel)) else {
+    let Some(disk @ Disk::File { .. }) = read_copy(root, rel) else {
         return String::new();
     };
     lossy(disk.bytes().0)
@@ -330,7 +334,8 @@ fn is_document(path: &str, versioned: bool) -> bool {
 /// The copy of `key` in `root`, however the disk spells it.
 fn copy_of(root: &Path, key: &str) -> Option<Found> {
     let abs = real_path(root, key)?;
-    found_at(root, abs.strip_prefix(root).ok()?.to_str()?)
+    let rel = path_to_git(abs.strip_prefix(root).ok()?);
+    found_at(root, std::str::from_utf8(&rel).ok()?)
 }
 
 /// `changes` with what `docs` lists moved to `documents`, so nothing is shown twice. What it cannot list, like a deleted document, stays.

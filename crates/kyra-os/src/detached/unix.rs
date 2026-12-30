@@ -7,6 +7,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
+pub(super) type Program = Child;
+
 /// The highest descriptor the started program is cleared of; past it a caller would have to try hard.
 const MAX_INHERITED_FD: libc::c_long = 4096;
 
@@ -15,7 +17,7 @@ pub(super) fn start(
     args: &[&str],
     env: &[(&str, &OsStr)],
     log: &Path,
-) -> io::Result<Child> {
+) -> io::Result<Program> {
     let log = private::open_append(log).map_err(failed("open"))?;
     let log_err = log.try_clone().map_err(failed("clone"))?;
     let mut command = Command::new(program);
@@ -44,4 +46,8 @@ pub(super) fn start(
         });
     }
     command.spawn().map_err(failed("start"))
+}
+
+pub(super) fn wait(program: &mut Program) -> io::Result<()> {
+    program.wait().map(drop)
 }

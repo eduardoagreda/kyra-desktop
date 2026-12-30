@@ -7,7 +7,7 @@
 use super::file::{is_binary, WHOLE_FILE_LIMIT};
 use super::git::{Failed, Git, EXACT_NAMES};
 use anyhow::{Context, Result};
-use kyra_os::files::{changed_at, modified_nanos, open_regular, path_from_git, path_to_git};
+use kyra_os::files::{changed_at, modified_nanos, open_regular, path_in, path_to_git};
 use kyra_os::private;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -223,12 +223,15 @@ pub(super) fn list(git: &Git, root: &Path, base: Base, head: Option<String>) -> 
             uncommitted,
             added: entry.counts.0,
             removed: entry.counts.1,
-            stamp: stamp(&on_disk(root, &entry.path)),
+            stamp: stamp_of(root, &entry.path),
         });
     }
     let mut budget = UNTRACKED_BUDGET;
     for path in untracked.iter().filter(|path| !known.contains(*path)) {
-        let abs = on_disk(root, path);
+        // A name that cannot be on disk is as one that is gone.
+        let Some(abs) = on_disk(root, path) else {
+            continue;
+        };
         let added = match untracked_lines(&abs, &mut budget) {
             Ok(lines) => lines,
             // Gone since git listed it: nothing left to show.
@@ -630,7 +633,8 @@ fn touched_binaries(
         is_binary
             && is_modified
             && !loose.contains(&entry.path)
-            && !changed_since(&on_disk(comparison.root, &entry.path), started)
+            && on_disk(comparison.root, &entry.path)
+                .is_some_and(|path| !changed_since(&path, started))
     };
     let mut touched: HashSet<Vec<u8>> = entries
         .iter()
@@ -650,11 +654,12 @@ fn touched_binaries(
     touched
 }
 
-/// Could the file at `path` have changed in any way after `started`? Its own time can be set back; this one cannot.
+/// Could the file at `path` have changed in any way after `started`? One that cannot be read, yes. Its own time can be set
+/// back; this one cannot.
 fn changed_since(path: &Path, started: SystemTime) -> bool {
     let started = started.duration_since(UNIX_EPOCH).unwrap_or_default();
     let started = (started.as_secs() as i64, i64::from(started.subsec_nanos()));
-    fs::symlink_metadata(path).map_or(true, |meta| changed_at(&meta) >= started)
+    changed_at(path).map_or(true, |at| at >= started)
 }
 
 /// The binaries among the `files` the index lost that are as the base has them. `compared`, from an index without
@@ -705,7 +710,9 @@ fn compare(git: &Git, root: &Path, files: &[&Entry]) -> Result<Vec<Entry>> {
 fn readable<'a>(root: &Path, entries: &[&'a Entry]) -> (Vec<&'a Entry>, Vec<&'a Entry>) {
     let (mut readable, mut closed) = (Vec::new(), Vec::new());
     for entry in entries {
-        let path = on_disk(root, &entry.path);
+        let Some(path) = on_disk(root, &entry.path) else {
+            continue;
+        };
         let opened = fs::symlink_metadata(&path).and_then(|meta| match meta.is_file() {
             true => open_regular(&path).map(drop),
             false => Ok(()),
@@ -812,8 +819,10 @@ pub(super) fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn on_disk(root: &Path, path: &[u8]) -> PathBuf {
-    root.join(path_from_git(path))
+/// Where the entry `path` is on disk. `None` when the system cannot hold that name: then it is not there, and that is no
+/// error of the others.
+pub(super) fn on_disk(root: &Path, path: &[u8]) -> Option<PathBuf> {
+    path_in(root, path).ok()
 }
 
 /// The name, or a folder on the way to it, is not there any more.
@@ -857,9 +866,9 @@ fn own_filters_off(git: &Git, root: &Path) -> Result<Vec<String>> {
     Ok(filters_off(own.map(|field| field[1])))
 }
 
-/// The files of `root` that are not committed, on disk or deleted from it. Nobody may have opened this repo: no program
-/// that its own configuration names is run.
-pub(super) fn uncommitted_files(git: &Git, root: &Path) -> Result<Vec<PathBuf>> {
+/// Where each file of `root` that is not committed is, on disk or deleted from it; `None` as `on_disk` says. Nobody may
+/// have opened this repo: no program that its own configuration names is run.
+pub(super) fn uncommitted_files(git: &Git, root: &Path) -> Result<Vec<Option<PathBuf>>> {
     let off = own_filters_off(git, root)?;
     let off: Vec<&str> = off.iter().map(String::as_str).collect();
     let paths = match unless_failed(status(git, root, &off, &[]))? {
@@ -979,10 +988,17 @@ fn count_lines(bytes: &[u8]) -> Option<u32> {
     u32::try_from(newlines + usize::from(unterminated)).ok()
 }
 
+const GONE: &str = "gone";
+
 /// "<mtime ns>:<size>" of the entry itself (a link is not followed), or "gone".
 pub(super) fn stamp(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Ok(meta) => format!("{}:{}", modified_nanos(&meta), meta.len()),
-        Err(_) => "gone".to_owned(),
+        Err(_) => GONE.to_owned(),
     }
+}
+
+/// The `stamp` of the entry `path` of `root`.
+pub(super) fn stamp_of(root: &Path, path: &[u8]) -> String {
+    on_disk(root, path).map_or_else(|| GONE.to_owned(), |abs| stamp(&abs))
 }

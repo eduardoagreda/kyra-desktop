@@ -17,18 +17,27 @@ pub fn modified_nanos(meta: &Metadata) -> i128 {
     unix::modified_nanos(meta)
 }
 
-/// The seconds and nanoseconds of the last change of any kind, permissions included. Unlike the time of the content,
-/// it cannot be set back.
-pub fn changed_at(meta: &Metadata) -> (i64, i64) {
-    unix::changed_at(meta)
+/// The seconds and nanoseconds of the last change of any kind to what is at `path`, permissions included; a link is
+/// not followed. Unlike the time of the content, it cannot be set back.
+pub fn changed_at(path: &Path) -> io::Result<(i64, i64)> {
+    unix::changed_at(path)
 }
 
-/// Has any of the three execute bits.
-pub fn is_program(meta: &Metadata) -> bool {
-    unix::is_program(meta)
+/// Whether the file at `path`, of which `meta` was read, can be run: it has any of the three execute bits. A system
+/// without them tells by the name.
+pub fn is_program(path: &Path, meta: &Metadata) -> bool {
+    unix::is_program(path, meta)
 }
 
-/// The path, or the target of a link, that `git` writes as `bytes`.
+/// Where the entry of a tree that `git` writes as `entry` is on disk, below `root`. An error (`InvalidInput`) when the
+/// system cannot hold that name. macOS and Linux hold any; Windows will refuse what it gives another meaning (`CON` and
+/// the like, a colon, a final dot or space) and what would leave `root`.
+pub fn path_in(root: &Path, entry: &[u8]) -> io::Result<PathBuf> {
+    unix::path_in(root, entry)
+}
+
+/// The path that `git` writes as `bytes`: a folder it says of the disk, or one to give back to it as an argument. For
+/// an entry of a tree there is [`path_in`].
 pub fn path_from_git(bytes: &[u8]) -> PathBuf {
     unix::path_from_git(bytes)
 }
@@ -91,13 +100,32 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, b"x").expect("file");
         set_mode(&file, 0o600);
-        let before = meta(&file);
+        let (before, changed) = (meta(&file), changed_at(&file).expect("before"));
         // Some systems keep these times to a few milliseconds.
         thread::sleep(Duration::from_millis(20));
         set_mode(&file, 0o640);
         let after = meta(&file);
-        assert!(changed_at(&after) > changed_at(&before));
+        assert!(changed_at(&file).expect("after") > changed);
         assert_eq!(modified_nanos(&after), modified_nanos(&before));
+    }
+
+    #[test]
+    fn the_change_of_a_link_is_its_own() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("file");
+        fs::write(&file, b"x").expect("file");
+        let link = dir.path().join("link");
+        symlink(&file, &link).expect("link");
+        let made = changed_at(&link).expect("link");
+        // Some systems keep these times to a few milliseconds.
+        thread::sleep(Duration::from_millis(20));
+        set_mode(&file, 0o640);
+        assert_eq!(changed_at(&link).expect("link"), made);
+        assert!(changed_at(&file).expect("file") > made);
+        fs::remove_file(&file).expect("remove");
+        assert_eq!(changed_at(&link).expect("to nothing"), made);
+        let gone = changed_at(&file).expect_err("gone");
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -120,7 +148,7 @@ mod tests {
         fs::write(&file, b"x").expect("file");
         for (mode, program) in [(0o644, false), (0o744, true), (0o654, true), (0o645, true)] {
             set_mode(&file, mode);
-            assert_eq!(is_program(&meta(&file)), program, "{mode:o}");
+            assert_eq!(is_program(&file, &meta(&file)), program, "{mode:o}");
         }
     }
 
@@ -131,5 +159,18 @@ mod tests {
         assert!(path.to_str().is_none());
         assert!(path.starts_with("a"));
         assert_eq!(&path_to_git(&path)[..], bytes);
+    }
+
+    #[test]
+    fn an_entry_whose_name_is_not_text_is_found_on_disk() {
+        let root = Path::new("/r");
+        let path = path_in(root, b"a/\xff\xfe.md").expect("a name");
+        assert!(path.to_str().is_none());
+        assert_eq!(path.as_os_str().as_bytes(), b"/r/a/\xff\xfe.md");
+        // Names that another system would refuse.
+        for name in ["CON", "a:b", "a.", "a "] {
+            let path = path_in(root, name.as_bytes()).expect("a name");
+            assert_eq!(path, root.join(name));
+        }
     }
 }

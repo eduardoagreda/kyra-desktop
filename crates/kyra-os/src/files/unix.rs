@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::fs::{File, Metadata};
+use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -20,12 +20,16 @@ pub(super) fn modified_nanos(meta: &Metadata) -> i128 {
     i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())
 }
 
-pub(super) fn changed_at(meta: &Metadata) -> (i64, i64) {
-    (meta.ctime(), meta.ctime_nsec())
+pub(super) fn changed_at(path: &Path) -> io::Result<(i64, i64)> {
+    fs::symlink_metadata(path).map(|meta| (meta.ctime(), meta.ctime_nsec()))
 }
 
-pub(super) fn is_program(meta: &Metadata) -> bool {
+pub(super) fn is_program(_: &Path, meta: &Metadata) -> bool {
     meta.mode() & 0o111 != 0
+}
+
+pub(super) fn path_in(root: &Path, entry: &[u8]) -> io::Result<PathBuf> {
+    Ok(root.join(path_from_git(entry)))
 }
 
 pub(super) fn path_from_git(bytes: &[u8]) -> PathBuf {
