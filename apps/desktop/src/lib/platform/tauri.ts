@@ -47,8 +47,12 @@ export const serviceRestart = () => call<void>("service_restart");
 export const updateInstallable = () => call<boolean>("update_installable");
 /** An update that was put back: the version, and why. */
 export type Undone = { version: string; reason: string };
-/** The window is drawn and the lanes listed; answers the update that was undone, once. */
-export const updateOpened = () => call<Undone | null>("update_opened");
+/** `was`, a lane the restart of an update closed, is now the terminal `now`. */
+export type Reopened = { was: string; now: SessionInfo };
+export type Opening = { undone: Undone | null; reopened: Reopened[] };
+/** The window is drawn and the lanes listed; answers the update that was undone, once, and the lanes an update closed
+ * and opened again. */
+export const updateOpened = () => call<Opening>("update_opened");
 /** The steps of installing an update, in their order. */
 export type UpdateStep = "download" | "check" | "sign" | "install";
 /** How far a step is; `done` and `total` are bytes of the download. */
@@ -59,8 +63,10 @@ export const onUpdateProgress = (handler: (progress: UpdateProgressEvent) => voi
   listen<UpdateProgressEvent>(UPDATE_PROGRESS_EVENT, (event) => handler(event.payload));
 /** Downloads the package of `version` and checks it; resolves once it is ready to be installed. */
 export const updateDownload = (version: string) => call<void>("update_download", { version });
-/** Signs and installs the downloaded `version`; Kyra ends and opens again. */
-export const updateInstall = (version: string) => call<void>("update_install", { version });
+/** Signs the downloaded version and leaves it ready: it opens with `updateInstall`, or the next time Kyra does. */
+export const updatePrepare = (version: string) => call<void>("update_prepare", { version });
+/** Puts the ready version in place; Kyra ends and opens again. */
+export const updateInstall = () => call<void>("update_install");
 /** Folders that complete what was typed, as the text the field should become; never rejects for a bad path. */
 export const folderSuggestions = (input: string) => call<string[]>("folder_suggestions", { input });
 export const sessionResize = (id: string, cols: number, rows: number) =>

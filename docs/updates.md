@@ -138,8 +138,9 @@ earlier download left goes only after the new package has its name. The whole do
 minutes. Which check refused a package is printed to the app's standard error; the dialog has one
 sentence for all of them.
 
-The session service version that `update.json` states is not signed. It only decides whether the
-new version restarts the session service at its first opening.
+Every update restarts the session service at the first opening of the new version, whatever
+service version `update.json` states: a service left running would go on from a copy of the app
+that is no longer installed.
 
 The package of an update that was not completed stays there, also when Kyra closes. "Update" reads
 `update.json` again and checks that package against it as if it had just arrived: when it verifies
@@ -149,7 +150,8 @@ A package that is already here when the install starts is verified again before 
 and downloaded again when it no longer verifies.
 
 The download runs while the agents keep working. Once the package is here, Kyra goes through the
-agents in the lanes (see the design), and then signs, swaps and ends. A dialog shows the steps and
+agents in the lanes (see the design), gets the new version ready, pauses, and then swaps and ends.
+A dialog shows the steps and
 can be hidden; a failure of any of them brings it back, says why and leaves Kyra as it was. One
 download or install runs at a time.
 
@@ -161,14 +163,23 @@ download or install runs at a time.
   the foot of the lane list.
 - **Update**, offered only on a computer Kyra can install on (macOS on Apple Silicon). Elsewhere the
   dialog says Kyra cannot install the version by itself.
-- **The progress** of four steps: download (its check included), save what was learned, sign and
-  install. It is a card at the bottom right that leaves Kyra free. Hiding it leaves a notice that
-  brings it back; the update goes on. It also comes back by itself as the install starts.
+- **The progress** of four steps: download (its check included), save what was learned, sign and get
+  ready. Each one stays on screen for a moment, however fast it goes. It is a card at the bottom right that leaves Kyra free. Hiding it leaves a notice that
+  brings it back; the update goes on. It also comes back by itself once the agents have saved.
 - **The agents.** While some are working, the person chooses to wait for them or to stop them. Then
   each recognized agent is asked to save what it learned, with a request that can be edited in
   Settings. The card shows how each one is doing, and names one that could not be asked, which the
-  person can go on without. The install starts once they have. Settings shows that request only on a
+  person can go on without. The new version is got ready once they have. Settings shows that request only on a
   computer Kyra can install on.
+- **The pause.** With the new version ready, Kyra says that it will restart in ten seconds and how
+  many terminals that closes, with "Restart now" and "Later". The count stops while the pause cannot
+  be seen. With a program or a working agent in a lane there is no count, and none starts by itself
+  afterwards: Kyra waits for the person. After "Later" the mark at the foot of the lane list says the
+  version is ready and brings the pause back; closing Kyra and opening it again opens the new version,
+  with no question. An agent that worked since it saved is asked again before a restart from Kyra.
+- **The lanes.** The restart ends what runs in the terminals. The new version opens again the lanes
+  that were running, each in the folder it was in, with a shell: a command a lane was opened to run is
+  not run again. A lane that had ended or was lost before stays as it was. A conversation with an agent is not resumed by itself.
 - **A failure** says which step ended and why, in a sentence, and that Kyra is as it was. "Update"
   starts over.
 - **Report this failure** opens a new issue of the repository in the browser, already written; the
@@ -248,6 +259,17 @@ macOS asks for its permissions once more.
 None of this applies to Linux or Windows: how an update is installed there is decided and tried
 apart.
 
+## The version that is ready
+
+Once the agents have saved, the package is unpacked beside the installed app, signed and verified,
+and `update/ready.json` of Kyra's data folder notes it. Nothing of the installed Kyra changes. It is
+put in place by the restart, or at the next start of Kyra before any window opens. The note is
+taken before the new version is put in place, so one that cannot be is tried once, and Kyra opens
+as it was. While that goes on it is `ready.trying.json`: a Kyra that finds it was ended half way,
+removes what was unpacked and says that the version was not installed. A version that is no longer newer than the one that runs, that was made ready for another
+installed app, or whose signature no longer verifies or is not the one Kyra made is not put in place. When Kyra was opening, it
+says once that the version was not installed.
+
 ## What an update keeps, and how the app is swapped
 
 Before the swap, the files a new version may rewrite are copied, with their modes, into
@@ -283,7 +305,7 @@ app and the copy of the state, and says why in `update/watch.log`. The log is ad
 it is renamed `update/watch.log.old`, in place of the one renamed before.
 
 The version put back says once that the update was undone and why, and does not open the dialog of
-that version by itself again. A new version that restarts the session service does so after it
+that version by itself again. The new version restarts the session service after it
 said it opened, so an update that is undone never closes a terminal. For the same reason
 `sessions.json` is not put back while the service that ran before the update still runs: the list
 is that service's own. A service the new version started is stopped first.

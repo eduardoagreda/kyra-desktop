@@ -5,6 +5,7 @@ mod error;
 mod first_open;
 pub mod manifest;
 pub mod own_identity;
+mod ready;
 pub mod sign;
 pub mod state;
 pub mod swap;
@@ -14,11 +15,10 @@ pub use download::{
     PROJECT_KEY, RELEASES,
 };
 pub use error::UpdateError;
-pub use first_open::{
-    apply, install, opened, recover, Apply, Install, Opened, Pending, Undone, Watcher,
-};
+pub use first_open::{install, opened, recover, Install, Opened, Pending, Undone, Watcher};
 pub use manifest::{is_release_version, offer, parse, Manifest, Note, Offer};
 pub use own_identity::{own_identity, signing_dir, OwnIdentity};
+pub use ready::{install_ready, make_ready, InstallReady, MakeReady};
 pub use sign::{installed_identity, next_identity, sign, Identity};
 pub use state::{keep_state, put_state_back, Dir, STATE_FILES};
 pub use swap::{app_of, discard, installed_app, swap, swap_back, unpack};
@@ -63,16 +63,14 @@ const UPDATE: &str = "update";
 const PENDING: &str = "pending.json";
 
 /// What the release at `url` offers this build. With the check off (`enabled`) and no `force` nothing is
-/// asked. A failure always says why: who asked decides whether the person hears it. `running_service` is
-/// called only once there is a release to compare it with.
+/// asked. A failure always says why: who asked decides whether the person hears it.
 pub fn check(
     url: &str,
     enabled: bool,
     force: bool,
     current: &str,
-    running_service: impl FnOnce() -> u32,
 ) -> Result<Option<Offer>, String> {
-    check_within(TIMEOUT, url, enabled, force, current, running_service)
+    check_within(TIMEOUT, url, enabled, force, current)
 }
 
 /// `check`, giving up on the release after `timeout`.
@@ -82,13 +80,12 @@ pub fn check_within(
     enabled: bool,
     force: bool,
     current: &str,
-    running_service: impl FnOnce() -> u32,
 ) -> Result<Option<Offer>, String> {
     if !enabled && !force {
         return Ok(None);
     }
     let manifest = fetch(url, timeout).map_err(|error| format!("{error:#}"))?;
-    Ok(offer(&manifest, current, running_service()))
+    Ok(offer(&manifest, current))
 }
 
 /// What asks for `url`, giving up on the whole request after `timeout`. Connecting is given up after
@@ -130,23 +127,8 @@ fn fetch(url: &str, timeout: Duration) -> Result<Manifest> {
 /// Whether this build can install an update, or only say that there is one.
 pub const CAN_INSTALL: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
-/// Whether a release with session service `service` restarts the one that says `running`. A service that
-/// cannot be reached is told as 0, which no release carries, so it is restarted.
-pub fn restarts_service(service: u32, running: u32) -> bool {
-    service != running
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn installing_restarts_the_service_only_for_another_version_of_it() {
-        assert!(!super::restarts_service(3, 3));
-        assert!(super::restarts_service(3, 2));
-        assert!(super::restarts_service(2, 3));
-        // One that cannot be reached is told as 0.
-        assert!(super::restarts_service(3, 0));
-    }
-
     use super::*;
 
     #[test]

@@ -29,9 +29,9 @@
     <p>{t("update.current", { current: offer.current })}</p>
   {/snippet}
   {#snippet outro()}
-    {#if offer.restartsService}<p class="warning">{t("update.restartsService")}</p>{/if}
     {#if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
     {#if offer.canInstall}
+      <p class="warning">{t("update.restartsService")}</p>
       <p>{t("update.agentsWritten")}</p>
       {#if identity === "new"}<p>{t("update.permissionsAgain")}</p>{/if}
     {/if}

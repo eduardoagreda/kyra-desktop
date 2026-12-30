@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { announce, CHECK_EVERY_MS, CHECK_RETRY_MS, checkStatus, mayOpenSettings, mayShowOffer, onOffer, type Offer } from "./offer";
 
-const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], restartsService: false, canInstall: true });
+const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], canInstall: true });
 
 test("with no offer there is nothing to show, asked or not", () => {
   expect(onOffer(null, null, false)).toEqual({ show: false });

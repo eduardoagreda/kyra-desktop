@@ -4,6 +4,7 @@
 import { CommandRefused } from "../../platform/errors";
 import { t } from "../../i18n/language.svelte";
 import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
+import type { Reopened } from "../../platform/tauri";
 import { initialLanes, lanesReducer, type LaneEvent, type LanesState } from "../lanes/lanes";
 import { initialView, viewReducer, type ViewEvent, type ViewState } from "./view";
 
@@ -245,6 +246,15 @@ export function createWorkspace(
       lanes({ kind: "lost", ids });
       await bringBackLost();
       notify(ids.length === 1 ? t("workspace.lostOne") : t("workspace.lostMany", { count: ids.length }), { sticky: true });
+    },
+
+    /** An update closed these lanes and opened them again: each new one takes the place of its old one. */
+    reopened(pairs: Reopened[]) {
+      for (const { was, now } of pairs) {
+        lanes({ kind: "created", info: now });
+        if (state.view.shown === was) view({ kind: "show", sessionId: now.id });
+        set({ lanes: lanesReducer(state.lanes, { kind: "forgotten", id: was }), view: state.view });
+      }
     },
 
     /** The confirmed close of a running lane. */

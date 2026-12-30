@@ -6,7 +6,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
-use super::{restarts_service, CAN_INSTALL};
+use super::CAN_INSTALL;
 
 /// Far beyond any real release: a longer field, or more notes, is damage or abuse.
 const MAX_VERSION: usize = 64;
@@ -41,7 +41,6 @@ pub struct Offer {
     pub current: String,
     /// Of every version after `current` up to `version`, newest first.
     pub notes: Vec<Note>,
-    pub restarts_service: bool,
     /// Whether this build can install it, or only say that it exists.
     pub can_install: bool,
 }
@@ -81,9 +80,8 @@ pub fn parse(body: &[u8]) -> Result<Manifest> {
     Ok(manifest)
 }
 
-/// What `manifest` offers a Kyra of version `current` whose session service says `running_service`; none
-/// unless its version is newer.
-pub fn offer(manifest: &Manifest, current: &str, running_service: u32) -> Option<Offer> {
+/// What `manifest` offers a Kyra of version `current`; none unless its version is newer.
+pub fn offer(manifest: &Manifest, current: &str) -> Option<Offer> {
     let installed = version(current).ok()?;
     let latest = version(&manifest.version).ok()?;
     let newer = |a: &Version, b: &Version| a.cmp_precedence(b) == Ordering::Greater;
@@ -103,7 +101,6 @@ pub fn offer(manifest: &Manifest, current: &str, running_service: u32) -> Option
         version: manifest.version.clone(),
         current: current.to_owned(),
         notes: notes.into_iter().map(|(_, note)| note.clone()).collect(),
-        restarts_service: restarts_service(manifest.service, running_service),
         can_install: CAN_INSTALL,
     })
 }

@@ -7,8 +7,8 @@
 
 use super::state::STATE;
 use super::{
-    discard, installed_identity, is_release_version, keep_state, put_state_back, sign, swap,
-    unpack, update_dir_in, Dir, Progress, Step, UpdateError, PENDING, STATE_FILES, UPDATE,
+    discard, is_release_version, keep_state, put_state_back, swap, update_dir_in, Dir, UpdateError,
+    PENDING, STATE_FILES, UPDATE,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -156,57 +156,6 @@ fn put_in_place(update: &Install<'_>) -> Result<(), UpdateError> {
     }
     // When this fails the watcher does it.
     let _ = fs::rename(folder.join(NEXT), folder.join(PENDING));
-    Ok(())
-}
-
-/// A downloaded and checked package, to be installed in the place of the app at `installed`.
-pub struct Apply<'a> {
-    pub package: &'a Path,
-    pub installed: &'a Path,
-    /// The app's config folder.
-    pub config: &'a Path,
-    /// Kyra's own folder.
-    pub home: &'a Path,
-    /// The folder of Kyra's own signing identity.
-    pub signing: &'a Path,
-    pub from: &'a str,
-    pub to: &'a str,
-    pub restart_service: bool,
-    pub old_pid: u32,
-    pub watcher: &'a Watcher,
-}
-
-/// Unpacks the package beside the installed app, signs it as that one is signed and [`install`]s it, saying
-/// each step as it starts. A failure leaves the installed app and its state, and nothing unpacked.
-pub fn apply(update: &Apply<'_>, mut on: impl FnMut(Progress)) -> Result<(), UpdateError> {
-    let mut step = |step| {
-        on(Progress {
-            step,
-            done: 0,
-            total: 0,
-        })
-    };
-    step(Step::Sign);
-    let identity = installed_identity(update.installed, update.signing)?;
-    let new_app = unpack(update.package, update.installed)?;
-    if let Err(error) = sign(&new_app, &identity, update.signing) {
-        discard(&new_app);
-        return Err(error);
-    }
-    step(Step::Install);
-    install(&Install {
-        new_app: &new_app,
-        installed: update.installed,
-        config: update.config,
-        home: update.home,
-        from: update.from,
-        to: update.to,
-        restart_service: update.restart_service,
-        old_pid: update.old_pid,
-        watcher: update.watcher,
-    })?;
-    // Only disk space: the next download empties the folder too.
-    let _ = fs::remove_file(update.package);
     Ok(())
 }
 
@@ -644,7 +593,7 @@ fn moved_aside(pending: &Pending) -> bool {
 }
 
 /// Leaves the report that [`opened`] tells.
-fn say(folder: &Path, version: String, reason: &str) -> Result<(), UpdateError> {
+pub(super) fn say(folder: &Path, version: String, reason: &str) -> Result<(), UpdateError> {
     let report = Undone {
         version,
         reason: reason.into(),

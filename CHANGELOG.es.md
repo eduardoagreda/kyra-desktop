@@ -3,6 +3,33 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.4.0
+
+### Una actualización que termina cuando tú dices
+
+- Cada paso de una actualización queda en pantalla el tiempo suficiente para leerlo, también la firma.
+- Con la versión nueva lista, Kyra avisa que se reiniciará en diez segundos y cuántas terminales cierra eso, con
+  "Reiniciar ahora" y "Más tarde". Mientras algo esté en marcha en un carril, o un agente trabaje, no cuenta: te espera.
+- Después de "Más tarde", la marca debajo de los carriles dice que la versión está lista y vuelve a mostrar el reinicio.
+  Si antes cierras Kyra, la próxima vez que la abras se abre la versión nueva, sin preguntar. En ese momento se cierran
+  tus terminales, con lo que tengan en marcha.
+- A un agente que trabajó después de guardar lo que aprendió se le vuelve a pedir antes de un reinicio desde Kyra.
+
+### Carriles que se vuelven a abrir
+
+- Cada actualización reinicia el servicio de sesiones, así que nada sigue corriendo desde la versión reemplazada.
+- Las terminales que estaban abiertas se vuelven a abrir en las carpetas en las que estaban, en vez de quedar en gris. Lo
+  que corría en ellas termina y no se ejecuta otra vez: un carril que se abrió para ejecutar un programa vuelve como una
+  terminal en su carpeta.
+
+### Más seguro dejarla para después
+
+- Una versión que espera se comprueba otra vez antes de instalarse: debe ser exactamente la que Kyra firmó. Si no se
+  puede instalar, se intenta una sola vez, y Kyra se abre como estaba y lo dice.
+
+Una actualización la lleva a cabo la versión que tienes, así que la que te trae a la 0.4.0 todavía no hace la pausa: se
+reinicia en cuanto termina de instalarse. Tus terminales ya se vuelven a abrir después de ella.
+
 ## 0.3.2
 
 - Antes de una actualización se le pide a cada agente que Kyra reconoce en tus carriles que guarde lo que aprendió.

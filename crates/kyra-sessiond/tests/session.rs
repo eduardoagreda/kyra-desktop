@@ -227,3 +227,30 @@ fn a_program_that_asks_is_answered_and_its_status_is_told_until_it_ends() {
     assert_eq!(status(), None, "the program ended without clearing it");
     spawned.session.kill().expect("kill");
 }
+
+#[test]
+fn a_lane_whose_own_process_is_a_program_names_it_and_one_that_is_a_shell_does_not() {
+    // As `open -- /bin/zsh -lc 'exec claude ...'` leaves it: the program took the shell's place.
+    let (program, _dir) = spawn("program", &["/bin/sh", "-c", "exec sleep 30"]);
+    let front = || program.session.located_info().foreground;
+    wait_until("the program", || front().as_deref() == Some("sleep"));
+    let (shell, _dir) = spawn("shell", &["/bin/sh", "-c", "echo up; read line"]);
+    shell.wait_for_output(b"up");
+    assert_eq!(shell.session.located_info().foreground, None);
+    program.session.kill().expect("kill");
+    shell.session.kill().expect("kill");
+}
+
+#[test]
+fn a_lane_opened_for_a_script_names_the_script_and_not_the_shell_that_reads_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().expect("tempdir");
+    let script = folder.path().join("deploy.sh");
+    std::fs::write(&script, "#!/bin/sh\necho up\nread line\n").expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let (lane, _dir) = spawn("script", &[script.to_str().expect("a path")]);
+    lane.wait_for_output(b"up");
+    let front = lane.session.located_info().foreground;
+    lane.session.kill().expect("kill");
+    assert_eq!(front.as_deref(), Some("deploy.sh"));
+}

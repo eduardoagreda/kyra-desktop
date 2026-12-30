@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CHECK_RETRY_MS, type Offer } from "./offer";
 import { createUpdates } from "./updates";
 
-const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], restartsService: false, canInstall: true });
+const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], canInstall: true });
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {

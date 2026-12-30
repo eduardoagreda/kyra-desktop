@@ -3,7 +3,8 @@
 #![cfg(target_os = "macos")]
 
 use kyra_desktop_lib::update::{
-    apply, installed_identity, Apply, Identity, Progress, Step, UpdateError, Watcher,
+    install_ready, installed_identity, make_ready, Identity, InstallReady, MakeReady, Progress,
+    Step, UpdateError, Watcher,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -97,24 +98,43 @@ impl Mac {
         package
     }
 
-    fn apply(&self, package: &Path) -> (Result<(), UpdateError>, Vec<Progress>) {
+    fn make_ready(&self, package: &Path) -> (Result<(), UpdateError>, Vec<Progress>) {
         let mut said = Vec::new();
-        let result = apply(
-            &Apply {
+        let result = make_ready(
+            &MakeReady {
                 package,
                 installed: &self.root.join("apps/Kyra.app"),
-                config: &self.root.join("config"),
                 home: &self.root.join("home"),
                 signing: &self.root.join("home/signing"),
                 from: "1.0.0",
                 to: "1.1.0",
-                restart_service: true,
-                old_pid: self.old.id(),
-                watcher: &self.watcher,
             },
             |progress| said.push(progress),
         );
         (result, said)
+    }
+
+    fn is_ready(&self) -> bool {
+        self.root.join("home/update/ready.json").exists()
+    }
+
+    fn install_ready(&self, current: &str) -> Result<bool, UpdateError> {
+        install_ready(&InstallReady {
+            installed: &self.root.join("apps/Kyra.app"),
+            config: &self.root.join("config"),
+            home: &self.root.join("home"),
+            current,
+            old_pid: self.old.id(),
+            watcher: &self.watcher,
+            at_opening: true,
+        })
+    }
+
+    /// Both halves, one after the other.
+    fn apply(&self, package: &Path) -> (Result<(), UpdateError>, Vec<Progress>) {
+        let (made, said) = self.make_ready(package);
+        let result = made.and_then(|()| self.install_ready("1.0.0"));
+        (result.map(|installed| assert!(installed)), said)
     }
 
     fn version(&self, app: &str) -> String {
@@ -284,4 +304,140 @@ fn a_failure_at_the_swap_or_before_it_leaves_the_installed_app_and_the_preferenc
     let (result, _) = mac.apply(&package);
     result.expect("installed");
     assert_eq!(fs::read_to_string(&preferences).expect("read"), "before");
+}
+
+#[test]
+fn a_version_made_ready_waits_without_touching_the_installed_app() {
+    let _one = one_test();
+    let mac = Mac::new();
+    let package = mac.package(true);
+    assert!(!mac.is_ready());
+    assert!(!mac.install_ready("1.0.0").expect("nothing to install"));
+
+    let (made, said) = mac.make_ready(&package);
+
+    made.expect("ready");
+    assert_eq!(steps(&said), [Step::Sign, Step::Install]);
+    assert_eq!(mac.version("Kyra.app"), "old");
+    assert!(!mac.root.join("home/update/pending.json").exists());
+    // As a later opening finds it: nothing but the disk says so.
+    assert!(mac.is_ready());
+    assert!(mac.install_ready("1.0.0").expect("installed"));
+    assert_eq!(mac.version("Kyra.app"), "new");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app", "Kyra.app.previous"]);
+    // Installed once: a version that is undone is not put in place again by the next opening.
+    assert!(!mac.is_ready());
+}
+
+#[test]
+fn a_ready_version_that_is_damaged_or_of_another_kyra_is_removed() {
+    let _one = one_test();
+    let mac = Mac::new();
+    let package = mac.package(true);
+    let new_app = || {
+        fs::read_dir(mac.root.join("apps"))
+            .expect("apps")
+            .map(|entry| entry.expect("entry").path())
+            .find(|path| !path.ends_with("Kyra.app"))
+            .expect("the ready version")
+            .join("Kyra.app")
+    };
+
+    mac.make_ready(&package).0.expect("ready");
+    fs::write(new_app().join("Contents/Resources/version"), "changed").expect("changed");
+    assert!(!mac.install_ready("1.0.0").expect("not installed"));
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    // "Later" promised it: the Kyra that opens instead says why it is not there.
+    let report = mac.root.join("home/update/undone.json");
+    let told = fs::read_to_string(&report).expect("a report");
+    assert!(
+        told.contains("1.1.0") && told.contains("not-put-in-place"),
+        "{told}"
+    );
+    fs::remove_file(&report).expect("told");
+
+    // Kyra was changed by hand for another version meanwhile.
+    mac.make_ready(&package).0.expect("ready");
+    assert!(!mac.install_ready("1.2.0").expect("not installed"));
+    assert!(!report.exists(), "nothing was promised to this version");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    assert_eq!(mac.version("Kyra.app"), "old");
+}
+
+#[test]
+fn a_kyra_ended_while_it_installed_leaves_nothing_behind_and_the_next_one_says_it() {
+    let _one = one_test();
+    let mac = Mac::new();
+    mac.make_ready(&mac.package(true)).0.expect("ready");
+    let update = mac.root.join("home/update");
+    // How it is while the version is being put in place.
+    fs::rename(update.join("ready.json"), update.join("ready.trying.json")).expect("as cut");
+
+    assert!(!mac.install_ready("1.0.0").expect("not installed"));
+
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    let told = fs::read_to_string(update.join("undone.json")).expect("a report");
+    assert!(told.contains("not-put-in-place"), "{told}");
+    fs::remove_file(update.join("undone.json")).expect("told");
+    assert!(!mac.install_ready("1.0.0").expect("nothing left"));
+    assert!(!update.join("undone.json").exists(), "told once");
+}
+
+#[test]
+fn a_ready_version_whose_record_names_no_signature_is_removed() {
+    let _one = one_test();
+    let mac = Mac::new();
+    mac.make_ready(&mac.package(true)).0.expect("ready");
+    let record = mac.root.join("home/update/ready.json");
+    let mut said: serde_json::Value =
+        serde_json::from_slice(&fs::read(&record).expect("a record")).expect("json");
+    said.as_object_mut()
+        .expect("an object")
+        .remove("seal")
+        .expect("a seal");
+    fs::write(&record, said.to_string()).expect("as an earlier Kyra wrote it");
+
+    assert!(!mac.install_ready("1.0.0").expect("not installed"));
+
+    assert_eq!(mac.version("Kyra.app"), "old");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    for name in ["ready.json", "ready.trying.json"] {
+        assert!(!record.with_file_name(name).exists(), "{name} stays");
+    }
+}
+
+#[test]
+fn a_ready_version_replaced_by_another_signed_app_is_not_put_in_place() {
+    let _one = one_test();
+    let mac = Mac::new();
+    mac.make_ready(&mac.package(true)).0.expect("ready");
+    let new_app = fs::read_dir(mac.root.join("apps"))
+        .expect("apps")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| !path.ends_with("Kyra.app"))
+        .expect("the ready version")
+        .join("Kyra.app");
+    fs::write(new_app.join("Contents/Resources/version"), "changed").expect("changed");
+    run(
+        "/usr/bin/codesign",
+        &["--force", "--sign", "-", text(&new_app)],
+    );
+
+    assert!(!mac.install_ready("1.0.0").expect("not installed"));
+
+    assert_eq!(mac.version("Kyra.app"), "old");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+}
+
+#[test]
+fn a_version_made_ready_again_takes_the_place_of_the_one_before() {
+    let _one = one_test();
+    let mac = Mac::new();
+    let package = mac.package(true);
+
+    mac.make_ready(&package).0.expect("ready");
+    mac.make_ready(&package).0.expect("ready again");
+
+    assert_eq!(mac.beside_the_app().len(), 2, "{:?}", mac.beside_the_app());
+    assert!(mac.is_ready());
 }

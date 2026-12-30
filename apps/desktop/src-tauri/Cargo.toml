@@ -1,6 +1,6 @@
 [package]
 name = "kyra-desktop"
-version = "0.3.2"
+version = "0.4.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -35,6 +35,8 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 semver = "1"
 minisign-verify = "0.3.2"
+# The config folder before there is an app to ask, as Tauri finds it.
+dirs = "7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The version Tauri uses: Copy and Paste go to its webview.

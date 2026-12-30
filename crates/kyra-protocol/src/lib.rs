@@ -17,7 +17,21 @@ pub const REPLAY_CHUNK: usize = 1024 * 1024;
 
 /// Version of the session service and its wire; raised when a release changes either.
 /// `scripts/update-manifest.sh` reads this line.
-pub const SERVICE_VERSION: u32 = 1;
+pub const SERVICE_VERSION: u32 = 2;
+
+/// Whether `program`, a path or a name, is a shell a person types in: one that waits is not at work.
+pub fn is_shell(program: &str) -> bool {
+    let name = |path: &str| {
+        let last = path.rsplit('/').next().unwrap_or(path);
+        last.trim_start_matches('-').to_owned()
+    };
+    let name = name(program);
+    let common = [
+        "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh",
+    ];
+    common.contains(&name.as_str())
+        || std::env::var("SHELL").is_ok_and(|own| own.rsplit('/').next() == Some(&name))
+}
 
 /// Raw bytes, serialized as standard-alphabet base64.
 #[derive(Debug, Clone, PartialEq)]

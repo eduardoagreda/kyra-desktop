@@ -140,11 +140,27 @@ pub fn sign(app: &Path, with: &Identity, own: &Path) -> Result<(), UpdateError> 
         Some(keychain) => own_identity::while_listed(keychain, both)?,
         None => both()?,
     };
+    verify(app)
+}
+
+/// Whether the signature of `app` holds for everything in it.
+pub fn verify(app: &Path) -> Result<(), UpdateError> {
     succeed(
         codesign(&["--verify", "--strict", "--deep"], app),
         "codesign --verify",
     )?;
     Ok(())
+}
+
+/// What names this very signing of `app`: another build, or the same one signed again by another identity, has
+/// another one.
+pub fn seal(app: &Path) -> Result<String, UpdateError> {
+    let shown = succeed(codesign(&["-dvvv"], app), "codesign -dvvv")?;
+    String::from_utf8_lossy(&shown.stderr)
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .map(str::to_owned)
+        .ok_or_else(|| UpdateError::Sign("codesign does not name the signature of the app".into()))
 }
 
 #[cfg(test)]

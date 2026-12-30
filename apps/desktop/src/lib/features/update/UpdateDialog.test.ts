@@ -14,7 +14,6 @@ const OFFER: Offer = {
     { version: "0.3.1", en: "- The newer fix.", es: "- El arreglo nuevo." },
     { version: "0.3.0", en: "- The older change.", es: "- El cambio anterior." },
   ],
-  restartsService: false,
   canInstall: true,
 };
 
@@ -54,13 +53,13 @@ test("it does so in Spanish", () => {
 });
 
 for (const [lang, warning, noInstall] of [
-  ["en", "This version restarts the session service: your terminals will be closed.", "Kyra cannot install this version by itself on this computer."],
-  ["es", "Esta versión reinicia el servicio de sesiones: tus terminales se cerrarán.", "Kyra no puede instalar esta versión por sí sola en este equipo."],
+  ["en", "Before it restarts, Kyra tells you: the restart closes your terminals and opens them again in the same folders.", "Kyra cannot install this version by itself on this computer."],
+  ["es", "Kyra te avisa antes de reiniciarse: el reinicio cierra tus terminales y las vuelve a abrir en las mismas carpetas.", "Kyra no puede instalar esta versión por sí sola en este equipo."],
 ] as const) {
-  test(`the warning shows only when the service restarts (${lang})`, () => {
-    expect(open(lang).dialog.textContent).not.toContain(warning);
+  test(`it says that the restart closes the terminals only where Kyra installs (${lang})`, () => {
+    expect(open(lang, { canInstall: false }).dialog.textContent).not.toContain(warning);
     unmount(app!);
-    expect(open(lang, { restartsService: true }).dialog.textContent).toContain(warning);
+    expect(open(lang).dialog.textContent).toContain(warning);
   });
 
   test(`where Kyra cannot install, it says so and has no button to (${lang})`, () => {

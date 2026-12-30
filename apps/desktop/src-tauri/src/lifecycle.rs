@@ -2,7 +2,11 @@
 
 use crate::daemon::{Attachments, DaemonClient};
 use anyhow::{anyhow, bail, Result};
-use kyra_protocol::{Message, Request, SessionInfo};
+use kyra_protocol::{is_shell, Message, Request, SessionInfo, SessionStatus, SpawnSpec};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::thread;
+use std::time::Duration;
 
 /// Closes every attach stream and sends nothing else: the sessions keep running in the daemon.
 pub fn on_app_exit(attachments: &Attachments) {
@@ -17,4 +21,112 @@ pub fn restore(client: &DaemonClient) -> Result<Vec<SessionInfo>> {
         Message::Error { code, message } => bail!("daemon error {code}: {message}"),
         other => return Err(anyhow!("unexpected daemon reply: {other:?}")),
     })
+}
+
+/// A lane that a restart of the session service closed, and the terminal that takes its place.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reopened {
+    pub was: String,
+    pub now: SessionInfo,
+}
+
+const LIST_TRIES: u32 = 3;
+const LIST_AGAIN: Duration = Duration::from_millis(500);
+
+/// What `list` answers, asked again after `wait` when it fails: what is not listed is not opened again.
+fn listed<T>(mut list: impl FnMut() -> Result<T>, wait: Duration) -> Result<T> {
+    for _ in 1..LIST_TRIES {
+        match list() {
+            Ok(all) => return Ok(all),
+            Err(error) => eprintln!("kyra: the terminals could not be listed: {error:#}"),
+        }
+        thread::sleep(wait);
+    }
+    list()
+}
+
+/// Restarts the session service and opens again, in the folder each one was in, the terminals that were running.
+/// What ran in them ended and is not run again. One that cannot be opened is left out: it stays as a lost lane.
+pub fn restart_and_reopen(client: &DaemonClient) -> Result<Vec<Reopened>> {
+    let before = listed(|| restore(client), LIST_AGAIN).unwrap_or_else(|error| {
+        // The window finds them missing after the restart, and says that they were lost.
+        eprintln!("kyra: the terminals could not be listed before the restart: {error:#}");
+        vec![]
+    });
+    client.restart()?;
+    let running = before
+        .into_iter()
+        .filter(|info| info.status == SessionStatus::Running);
+    Ok(running
+        .filter_map(|info| match reopen(client, &info) {
+            Ok(now) => Some(Reopened { was: info.id, now }),
+            Err(error) => {
+                eprintln!("kyra: a terminal was not opened again: {error:#}");
+                None
+            }
+        })
+        .collect())
+}
+
+/// The lane's own shell, or the person's for a lane opened to run a command: that one is never run twice.
+fn shell_of(command: &[String]) -> Vec<String> {
+    let only_a_shell =
+        |args: &[String]| args.iter().all(|a| ["-l", "-i", "--login"].contains(&&**a));
+    match command {
+        [program, args @ ..] if is_shell(program) && only_a_shell(args) => command.to_vec(),
+        _ => {
+            let own = std::env::var("SHELL")
+                .ok()
+                .filter(|shell| !shell.is_empty());
+            vec![own.unwrap_or_else(|| "/bin/sh".into()), "-l".into()]
+        }
+    }
+}
+
+fn reopen(client: &DaemonClient, info: &SessionInfo) -> Result<SessionInfo> {
+    let spec = SpawnSpec {
+        command: shell_of(&info.command),
+        cwd: info.live_cwd.clone().unwrap_or_else(|| info.cwd.clone()),
+        // What a new terminal gets: the service does not tell what the lane was started with.
+        env: BTreeMap::from([
+            ("TERM".into(), "xterm-256color".into()),
+            ("COLORTERM".into(), "truecolor".into()),
+        ]),
+        cols: 80,
+        rows: 24,
+        title: info.title.clone(),
+    };
+    match client.request(Request::Create(spec))? {
+        Message::Created(info) => Ok(info),
+        Message::Error { code, message } => bail!("daemon error {code}: {message}"),
+        other => Err(anyhow!("unexpected daemon reply: {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_that_fails_is_asked_again_and_the_last_failure_is_answered() {
+        let mut asked = 0;
+        let mut after = |good: u32| {
+            asked = 0;
+            let found = listed(
+                || {
+                    asked += 1;
+                    if asked >= good {
+                        Ok(asked)
+                    } else {
+                        Err(anyhow!("no answer {asked}"))
+                    }
+                },
+                Duration::ZERO,
+            );
+            found.map_err(|error| error.to_string())
+        };
+        assert_eq!(after(1), Ok(1));
+        assert_eq!(after(3), Ok(3));
+        assert_eq!(after(9), Err("no answer 3".into()));
+    }
 }
