@@ -45,6 +45,7 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
     pause: {
       open: async (version) => void calls.push(`pause ${version}`),
       back: async () => void calls.push("pause again"),
+      later: () => {},
     },
     ready: (version) => ready.push(version),
     install: () => {

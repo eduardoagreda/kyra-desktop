@@ -2,7 +2,7 @@
 //! that it is put in place by this Kyra or by the next one that opens.
 
 use super::first_open::say;
-use super::sign::verify;
+use super::sign::{seal, verify};
 use super::{
     discard, install, installed_identity, is_release_version, sign, unpack, update_dir_in, Install,
     Progress, Step, UpdateError, Watcher, UPDATE,
@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 /// In the folder of the update, while a version waits.
 const READY: &str = "ready.json";
+/// The same record while the version is being put in place. Found at the start, that Kyra was ended half way.
+const TRYING: &str = "ready.trying.json";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Ready {
@@ -22,6 +24,8 @@ struct Ready {
     installed: PathBuf,
     new_app: PathBuf,
     package: PathBuf,
+    /// [`seal`] of the new app as it was signed here.
+    seal: String,
 }
 
 /// A downloaded and checked package, to be made ready for the place of the app at `installed`.
@@ -54,11 +58,13 @@ pub fn make_ready(update: &MakeReady<'_>, mut on: impl FnMut(Progress)) -> Resul
     if let Some(before) = take(&folder)? {
         discard(&before.new_app);
     }
+    let _ = fs::remove_file(folder.join(TRYING));
     step(Step::Sign);
     let identity = installed_identity(update.installed, update.signing)?;
     let new_app = unpack(update.package, update.installed)?;
     let made = sign(&new_app, &identity, update.signing).and_then(|()| {
         step(Step::Install);
+        let seal = seal(&new_app)?;
         record(
             &folder,
             &Ready {
@@ -67,6 +73,7 @@ pub fn make_ready(update: &MakeReady<'_>, mut on: impl FnMut(Progress)) -> Resul
                 installed: update.installed.into(),
                 new_app: new_app.clone(),
                 package: update.package.into(),
+                seal,
             },
         )
     });
@@ -74,6 +81,11 @@ pub fn make_ready(update: &MakeReady<'_>, mut on: impl FnMut(Progress)) -> Resul
         discard(&new_app);
     }
     made
+}
+
+/// Whether the new app is still the one signed here, whole.
+fn intact(ready: &Ready) -> bool {
+    verify(&ready.new_app).is_ok() && seal(&ready.new_app).is_ok_and(|now| now == ready.seal)
 }
 
 /// Whether it was made for the app at `installed`, of version `current`, and is there.
@@ -104,17 +116,28 @@ pub fn install_ready(update: &InstallReady<'_>) -> Result<bool, UpdateError> {
         return Ok(false);
     }
     let folder = update_dir_in(update.home)?;
+    let cut = read(&folder, TRYING);
     let Some(ready) = take(&folder)? else {
+        if let Some(cut) = cut.filter(|cut| cut.from == update.current && update.at_opening) {
+            say(&folder, cut.to, "not-put-in-place")?;
+        }
         return Ok(false);
     };
+    let done = put(update, &folder, &ready);
+    // Not tried again if it stays: it would only be told once more.
+    let _ = fs::remove_file(folder.join(TRYING));
+    done
+}
+
+fn put(update: &InstallReady<'_>, folder: &Path, ready: &Ready) -> Result<bool, UpdateError> {
     let tell = || {
         if update.at_opening {
-            if let Err(error) = say(&folder, ready.to.clone(), "not-put-in-place") {
+            if let Err(error) = say(folder, ready.to.clone(), "not-put-in-place") {
                 eprintln!("kyra: {error}");
             }
         }
     };
-    if !fits(&ready, update.installed, update.current) || verify(&ready.new_app).is_err() {
+    if !fits(ready, update.installed, update.current) || !intact(ready) {
         discard(&ready.new_app);
         // Of another version than the one that made it ready, the person changed Kyra: nothing was promised.
         if ready.from == update.current {
@@ -141,17 +164,29 @@ pub fn install_ready(update: &InstallReady<'_>) -> Result<bool, UpdateError> {
     Ok(true)
 }
 
-fn read(folder: &Path) -> Option<Ready> {
-    serde_json::from_slice(&fs::read(folder.join(READY)).ok()?).ok()
+fn read(folder: &Path, name: &str) -> Option<Ready> {
+    serde_json::from_slice(&fs::read(folder.join(name)).ok()?).ok()
 }
 
-/// The record, which is gone once it is answered. One that cannot be removed would be tried at every opening.
+/// The record, which is ready no more once it is answered: it stays as the one being tried until the caller is
+/// through with it. What an earlier try left half way is removed. A record that cannot be moved would be tried at
+/// every opening.
 fn take(folder: &Path) -> Result<Option<Ready>, UpdateError> {
-    let ready = read(folder);
-    match fs::remove_file(folder.join(READY)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(UpdateError::Swap(format!(
-            "cannot remove the record of the ready version: {error}"
-        ))),
+    let refused = |error| {
+        UpdateError::Swap(format!(
+            "cannot take the record of the ready version: {error}"
+        ))
+    };
+    if let Some(cut) = read(folder, TRYING) {
+        discard(&cut.new_app);
+    }
+    match fs::remove_file(folder.join(TRYING)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(refused(error)),
+        _ => {}
+    }
+    let ready = read(folder, READY);
+    match fs::rename(folder.join(READY), folder.join(TRYING)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(refused(error)),
         _ => Ok(ready),
     }
 }

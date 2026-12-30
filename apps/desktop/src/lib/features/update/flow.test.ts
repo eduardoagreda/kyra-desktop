@@ -136,3 +136,34 @@ test("an agent that worked after it saved, while another was still saving, is as
   expect(calls).not.toContain("install");
   expect(calls).toContain("write A");
 });
+
+test("another version started while the pause waits behind a dialog takes that pause away", async () => {
+  const calls: string[] = [];
+  let pause: Pause | null = null;
+  const { preparing, installing } = createUpdateFlow({
+    sessions: async () => [],
+    laneName: () => "",
+    input: async () => {},
+    request: () => "",
+    now: () => Date.now(),
+    timers: { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t as number) },
+    notify: () => {},
+    download: (version) => (calls.push(`download ${version}`), version === "0.3.1" ? Promise.resolve() : new Promise(() => {})),
+    prepare: async () => {},
+    install: async () => void calls.push("install"),
+    ready: () => {},
+    visible: () => false,
+    showPause: (next) => (pause = next),
+    toast: () => 0,
+    dismiss: () => {},
+    showPreparation: () => {},
+    showProgress: () => {},
+  });
+  await installing.update("0.3.1");
+  await preparing.refresh();
+  await vi.advanceTimersByTimeAsync(5 * STEP_SEEN_MS);
+  expect(pause).not.toBeNull();
+  void installing.update("0.3.2");
+  expect(calls).toEqual(["download 0.3.1", "download 0.3.2"]);
+  expect(pause).toBeNull();
+});

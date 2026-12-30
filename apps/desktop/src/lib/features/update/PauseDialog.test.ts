@@ -27,7 +27,7 @@ const press = (dialog: HTMLElement, key: string) => dialog.dispatchEvent(new Key
 
 test("it says when it restarts, what that closes and what Later does, in both languages", () => {
   const { dialog, buttons } = open();
-  for (const text of ["Kyra 0.3.1 is ready", "Kyra will restart in 10 seconds.", "Your 3 terminals will be closed", "the next time you open Kyra"]) expect(dialog.textContent).toContain(text);
+  for (const text of ["Kyra 0.3.1 is ready", "Kyra will restart in 10 seconds.", "Your 3 terminals will be closed", "the next time you open Kyra and your terminals close then"]) expect(dialog.textContent).toContain(text);
   expect(buttons.map((b) => b.textContent)).toEqual(["Later", "Restart now"]);
   const es = open({ seconds: 1, terminals: 1 }, "es");
   for (const text of ["Kyra 0.3.1 está lista", "Kyra se reiniciará en 1 segundo.", "Tu terminal se cerrará"]) expect(es.dialog.textContent).toContain(text);

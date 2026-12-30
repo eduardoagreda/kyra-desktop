@@ -152,6 +152,17 @@ pub fn verify(app: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
+/// What names this very signing of `app`: another build, or the same one signed again by another identity, has
+/// another one.
+pub fn seal(app: &Path) -> Result<String, UpdateError> {
+    let shown = succeed(codesign(&["-dvvv"], app), "codesign -dvvv")?;
+    String::from_utf8_lossy(&shown.stderr)
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .map(str::to_owned)
+        .ok_or_else(|| UpdateError::Sign("codesign does not name the signature of the app".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

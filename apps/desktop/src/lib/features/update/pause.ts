@@ -110,9 +110,8 @@ export function createPause(deps: PauseDeps) {
     },
     /** The version stays ready: it opens when the person comes back to this, or when Kyra is opened again. */
     later() {
-      if (pause === null) return;
       halt();
-      put(null);
+      if (pause !== null) put(null);
     },
     async now() {
       if (pause === null) return;

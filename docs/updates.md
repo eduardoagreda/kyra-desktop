@@ -264,9 +264,10 @@ apart.
 Once the agents have saved, the package is unpacked beside the installed app, signed and verified,
 and `update/ready.json` of Kyra's data folder notes it. Nothing of the installed Kyra changes. It is
 put in place by the restart, or at the next start of Kyra before any window opens. The note is
-removed before the new version is put in place, so one that cannot be is tried once, and Kyra opens
-as it was. A version that is no longer newer than the one that runs, that was made ready for another
-installed app, or whose signature no longer verifies is not put in place. When Kyra was opening, it
+taken before the new version is put in place, so one that cannot be is tried once, and Kyra opens
+as it was. While that goes on it is `ready.trying.json`: a Kyra that finds it was ended half way,
+removes what was unpacked and says that the version was not installed. A version that is no longer newer than the one that runs, that was made ready for another
+installed app, or whose signature no longer verifies or is not the one Kyra made is not put in place. When Kyra was opening, it
 says once that the version was not installed.
 
 ## What an update keeps, and how the app is swapped

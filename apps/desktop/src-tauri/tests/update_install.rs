@@ -365,6 +365,48 @@ fn a_ready_version_that_is_damaged_or_of_another_kyra_is_removed() {
 }
 
 #[test]
+fn a_kyra_ended_while_it_installed_leaves_nothing_behind_and_the_next_one_says_it() {
+    let _one = one_test();
+    let mac = Mac::new();
+    mac.make_ready(&mac.package(true)).0.expect("ready");
+    let update = mac.root.join("home/update");
+    // How it is while the version is being put in place.
+    fs::rename(update.join("ready.json"), update.join("ready.trying.json")).expect("as cut");
+
+    assert!(!mac.install_ready("1.0.0").expect("not installed"));
+
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    let told = fs::read_to_string(update.join("undone.json")).expect("a report");
+    assert!(told.contains("not-put-in-place"), "{told}");
+    fs::remove_file(update.join("undone.json")).expect("told");
+    assert!(!mac.install_ready("1.0.0").expect("nothing left"));
+    assert!(!update.join("undone.json").exists(), "told once");
+}
+
+#[test]
+fn a_ready_version_replaced_by_another_signed_app_is_not_put_in_place() {
+    let _one = one_test();
+    let mac = Mac::new();
+    mac.make_ready(&mac.package(true)).0.expect("ready");
+    let new_app = fs::read_dir(mac.root.join("apps"))
+        .expect("apps")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| !path.ends_with("Kyra.app"))
+        .expect("the ready version")
+        .join("Kyra.app");
+    fs::write(new_app.join("Contents/Resources/version"), "changed").expect("changed");
+    run(
+        "/usr/bin/codesign",
+        &["--force", "--sign", "-", text(&new_app)],
+    );
+
+    assert!(!mac.install_ready("1.0.0").expect("not installed"));
+
+    assert_eq!(mac.version("Kyra.app"), "old");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+}
+
+#[test]
 fn a_version_made_ready_again_takes_the_place_of_the_one_before() {
     let _one = one_test();
     let mac = Mac::new();

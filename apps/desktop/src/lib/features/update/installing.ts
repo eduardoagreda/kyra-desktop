@@ -13,7 +13,7 @@ export type InstallingDeps = {
   install: () => Promise<void>;
   /** The last step was on screen for its moment. */
   seen: () => Promise<void>;
-  pause: { open: (version: string) => Promise<void>; back: () => Promise<void> };
+  pause: { open: (version: string) => Promise<void>; back: () => Promise<void>; later: () => void };
   /** The version that waits for a restart, or null. */
   ready: (version: string | null) => void;
   /** The steps with the agents: `start` begins them or brings their dialog back, and rejects when they cannot begin. */
@@ -113,6 +113,8 @@ export function createInstalling(deps: InstallingDeps) {
         return deps.pause.back();
       }
       if (phase !== "idle" && phase !== "paused") return progress.show();
+      // The pause of another version may wait behind a dialog: its restart is no longer to come.
+      deps.pause.later();
       version = wanted;
       await download();
     },
