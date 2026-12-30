@@ -141,6 +141,12 @@ for (const [lang, done, failed, goOn] of [
   });
 }
 
+test("a lane that could not be asked yet says so", () => {
+  // It got busy right before the write: a later look asks it.
+  expect(open(saving({ pending: [] })).lines()).toContain("cli · claude not asked yet");
+  expect(open(saving({ pending: [] }), "es").lines()).toContain("cli · claude todavía sin pedir");
+});
+
 test("with only lanes not asked there is Go on", () => {
   expect(open(saving({ pending: [], unasked: ["u"] })).buttons()).toEqual(["Ask it too", "Hide", "Go on"]);
 });

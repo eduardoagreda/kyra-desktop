@@ -1,13 +1,11 @@
 <!-- A card at the bottom right that says how something goes. It blocks nothing: it takes no focus and no key. -->
-<script module lang="ts">
-  /** The room the card takes at the corner, which the toasts leave free. */
-  export const CARD_ROOM = "--k-card-room";
-</script>
-
 <script lang="ts">
   import type { Snippet } from "svelte";
 
   let { id, title, children, buttons }: { id: string; title: string; children: Snippet; buttons: Snippet } = $props();
+
+  /** The room the card takes at the corner. The styles of Toasts.svelte read it by this name, to stay above. */
+  const CARD_ROOM = "--k-card-room";
 
   let height = $state(0);
   $effect(() => {

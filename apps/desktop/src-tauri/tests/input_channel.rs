@@ -226,6 +226,34 @@ fn a_write_to_an_attached_session_goes_behind_what_was_typed() {
     assert_eq!(fake.input_connections().len(), 1);
 }
 
+/// The person changes lanes while the agents are written to: at each round the writes go on until the session is
+/// detached, so that it is detached in the middle of one.
+#[test]
+fn a_write_is_not_lost_when_the_session_is_detached_meanwhile() {
+    let fake = FakeDaemon::start();
+    let (client, attachments) = attached(&fake);
+    let mut sent = Vec::new();
+    for _ in 0..2000 {
+        attachments
+            .attach(&client, ID.into(), |_| true)
+            .expect("attach");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_micros(200));
+                attachments.detach(ID);
+            });
+            while attachments.contains(ID) {
+                let data = payload(sent.len());
+                attachments
+                    .write(&client, ID, data.clone())
+                    .expect("written");
+                sent.push(data);
+            }
+        });
+    }
+    assert_eq!(fake.inputs(), sent);
+}
+
 #[test]
 fn an_input_confirmed_late_is_not_failed_and_later_inputs_keep_its_connection_and_order() {
     let fake = FakeDaemon::start();

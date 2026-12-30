@@ -148,7 +148,8 @@ a recognized agent, all at once: to save now what it learned in this session, be
 about to update. The text is the same for every agent, each saves with what it has, and Settings
 lets the person edit it. Kyra takes an agent as done when it goes from working back to done or
 idle. One that has not finished after 2 minutes is named in the card, which lets the person go
-on. Every agent must have been asked before the install starts.
+on. Every agent must have been asked before the install starts, but for those the person goes on
+without: the ones of unknown state and the ones Kyra could not write to.
 
 A program Kyra does not recognize as an agent, or an agent the shell runs in the background, has
 no place to be asked: Kyra cannot type to it. The card lists what it can see of them and says

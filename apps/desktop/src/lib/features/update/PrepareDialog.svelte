@@ -36,7 +36,7 @@
     return view.needs.includes(a.id) ? t("update.state.needs") : t("update.state.working");
   };
   type Saving = Extract<Preparation["step"], { at: "saving" }>;
-  type Says = { icon: "done" | "running" | "pending" | "warning"; text: string | null };
+  type Says = { icon: "done" | "running" | "pending" | "warning"; text: string };
   /** What the card says of a lane. A lane that failed is also pending while it is tried again. */
   const saved = (step: Saving, a: LaneAgent): Says => {
     if (a.kind === "other") return { icon: "pending", text: t("update.notAsked") };
@@ -44,7 +44,7 @@
     if (step.done.includes(a.id)) return { icon: "done", text: t("update.state.saved") };
     if (step.late.includes(a.id) || step.passed.includes(a.id)) return { icon: "warning", text: t("update.state.late") };
     if (step.pending.includes(a.id)) return { icon: "running", text: t("update.state.saving") };
-    return a.kind === "unknown" ? { icon: "warning", text: t("update.state.unknown") } : { icon: "pending", text: null };
+    return a.kind === "unknown" ? { icon: "warning", text: t("update.state.unknown") } : { icon: "pending", text: t("update.state.notYet") };
   };
 
   // A key never chooses to stop or to go on: the dialog can come up while the person types.
@@ -80,7 +80,7 @@
         <li>
           <StateIcon state={says.icon} />
           <span class="who">{a.lane} · {a.name}</span>
-          {#if says.text !== null}<span class="says">{says.text}</span>{/if}
+          <span class="says">{says.text}</span>
           {#if step.unasked.includes(a.id)}
             <button type="button" onclick={() => onAskToo([a.id])}>{t("update.askToo")}</button>
           {/if}

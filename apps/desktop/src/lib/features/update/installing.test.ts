@@ -27,6 +27,7 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
   const installs: ReturnType<typeof held>[] = [];
   const shown: (Progress | null)[] = [];
   const toasts: ToastOptions[] = [];
+  const dismissed: number[] = [];
   const installing = createInstalling({
     download: (version) => {
       calls.push(`download ${version}`);
@@ -45,9 +46,9 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
     },
     show: (progress) => shown.push(progress),
     toast: (_message, options) => toasts.push(options),
-    dismiss: vi.fn(),
+    dismiss: (id) => void dismissed.push(id),
   });
-  return { installing, calls, downloads, installs, toasts, last: () => shown.at(-1)! };
+  return { installing, calls, downloads, installs, toasts, dismissed, last: () => shown.at(-1)! };
 }
 
 /** Downloaded, with the look at the agents under way. */
@@ -151,8 +152,10 @@ test("the agents coming on screen take the toast of a hidden progress away, and 
   c.installing.hide();
   c.downloads[0].resolve();
   await settled();
+  expect(c.dismissed).toEqual([]);
   c.installing.prepared(at("saving"));
   expect(c.last()).toMatchObject({ hidden: false });
+  expect(c.dismissed).toEqual([1]);
   c.installing.prepared({ ...at("saving"), shown: false });
   c.installing.hide();
   expect(c.toasts).toHaveLength(2);
