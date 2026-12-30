@@ -204,7 +204,7 @@ impl Session {
     }
 
     /// The shell's pid and the foreground leader when it is not the shell; `None` once the session ended.
-    fn live_front(&self) -> Option<(libc::pid_t, Option<libc::pid_t>)> {
+    fn live_front(&self) -> Option<(u32, Option<u32>)> {
         // `has_exited` is set at reap, before `status` changes: the pid may already be someone else's.
         if relock(&self.shared).status != SessionStatus::Running || self.process.has_exited() {
             return None;

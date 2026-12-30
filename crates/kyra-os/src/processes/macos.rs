@@ -1,16 +1,17 @@
-//! Reads another process's working directory and executable from the kernel: macOS's `libproc` here, `/proc` in
-//! `linux.rs`.
+//! The table of processes and what each one is, from macOS's `libproc`.
 
-#[cfg(target_os = "linux")]
-pub use super::linux::{phys_footprint, process_cwd, process_name, process_table};
-#[cfg(not(target_os = "linux"))]
+use super::basename;
+#[cfg(target_os = "macos")]
+use super::ProcessEntry;
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
-pub fn process_cwd(pid: libc::pid_t) -> Option<PathBuf> {
+pub(super) fn process_cwd(pid: u32) -> Option<PathBuf> {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
 
+    let pid = libc::pid_t::try_from(pid).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
     // SAFETY: the buffer is a zeroed `proc_vnodepathinfo` of exactly `size` bytes.
@@ -41,7 +42,8 @@ pub fn process_cwd(pid: libc::pid_t) -> Option<PathBuf> {
 /// The plain program name, as `ps -o comm` shows it: argv[0]'s basename, so a symlinked install reads
 /// `claude` rather than its versioned target. Falls back to the executable's path when argv is unreadable.
 #[cfg(target_os = "macos")]
-pub fn process_name(pid: libc::pid_t) -> Option<String> {
+pub(super) fn process_name(pid: u32) -> Option<String> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
     procargs(pid)
         .and_then(|buf| name_from_procargs(&buf))
         .or_else(|| executable_name(pid))
@@ -116,23 +118,9 @@ fn name_from_procargs(buf: &[u8]) -> Option<String> {
     basename(argv0)
 }
 
-pub(super) fn basename(path: &[u8]) -> Option<String> {
-    let name = path.rsplit(|&b| b == b'/').next()?;
-    let name = std::str::from_utf8(name).ok()?;
-    (!name.is_empty()).then(|| name.to_string())
-}
-
-/// One row of the kernel's process table: enough to walk a process tree and its groups.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessEntry {
-    pub pid: libc::pid_t,
-    pub ppid: libc::pid_t,
-    pub pgid: libc::pid_t,
-}
-
 /// Every process the kernel lists, read once; a process that vanishes mid-read is left out.
 #[cfg(target_os = "macos")]
-pub fn process_table() -> Vec<ProcessEntry> {
+pub(super) fn process_table() -> Vec<ProcessEntry> {
     // SAFETY: a null buffer asks only for the number of pids.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let Ok(count) = usize::try_from(count) else {
@@ -175,56 +163,22 @@ fn process_entry(pid: libc::pid_t) -> Option<ProcessEntry> {
     // SAFETY: the kernel filled all `size` bytes.
     let info = unsafe { info.assume_init() };
     Some(ProcessEntry {
-        pid,
-        ppid: libc::pid_t::try_from(info.pbi_ppid).ok()?,
-        pgid: libc::pid_t::try_from(info.pbi_pgid).ok()?,
+        pid: u32::try_from(pid).ok()?,
+        ppid: info.pbi_ppid,
+        pgid: info.pbi_pgid,
     })
 }
 
 /// Physical memory footprint of `pid` in bytes, as Activity Monitor's "Memory" column counts it.
 #[cfg(target_os = "macos")]
-pub fn phys_footprint(pid: libc::pid_t) -> Option<u64> {
+pub(super) fn phys_footprint(pid: u32) -> Option<u64> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
     // SAFETY: the buffer is a zeroed `rusage_info_v2`, the struct `RUSAGE_INFO_V2` fills.
     let read =
         unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
     // SAFETY: on success the kernel filled the struct.
     (read == 0).then(|| unsafe { usage.assume_init() }.ri_phys_footprint)
-}
-
-/// Every process below `root` in `table`, children before grandchildren; `root` itself is not included.
-pub fn descendants(table: &[ProcessEntry], root: libc::pid_t) -> Vec<ProcessEntry> {
-    let mut found: Vec<ProcessEntry> = Vec::new();
-    let mut parents = vec![root];
-    while let Some(parent) = parents.pop() {
-        for entry in table.iter().filter(|e| e.ppid == parent && e.pid != root) {
-            if !found.iter().any(|f| f.pid == entry.pid) {
-                found.push(*entry);
-                parents.push(entry.pid);
-            }
-        }
-    }
-    found
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn process_table() -> Vec<ProcessEntry> {
-    vec![]
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn phys_footprint(_pid: libc::pid_t) -> Option<u64> {
-    None
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn process_cwd(_pid: libc::pid_t) -> Option<PathBuf> {
-    None
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn process_name(_pid: libc::pid_t) -> Option<String> {
-    None
 }
 
 #[cfg(test)]
@@ -271,59 +225,6 @@ mod tests {
                 .count(),
             4
         );
-    }
-
-    fn entry(pid: libc::pid_t, ppid: libc::pid_t) -> ProcessEntry {
-        ProcessEntry {
-            pid,
-            ppid,
-            pgid: pid,
-        }
-    }
-
-    #[test]
-    fn descendants_are_the_whole_subtree_and_nothing_beside_it() {
-        // 1 -> 10 (shell) -> 20 (agent) -> 30, 31 -> 40; 11 is the shell's sibling, 21 the agent's.
-        let table = [
-            entry(10, 1),
-            entry(11, 1),
-            entry(20, 10),
-            entry(21, 10),
-            entry(30, 20),
-            entry(31, 20),
-            entry(40, 31),
-        ];
-        let mut pids: Vec<_> = descendants(&table, 20).iter().map(|e| e.pid).collect();
-        pids.sort_unstable();
-        assert_eq!(pids, vec![30, 31, 40]);
-        assert_eq!(descendants(&table, 40).len(), 0);
-    }
-
-    #[test]
-    fn a_ppid_cycle_does_not_loop_or_repeat() {
-        let table = [entry(20, 30), entry(30, 20), entry(31, 30)];
-        let mut pids: Vec<_> = descendants(&table, 20).iter().map(|e| e.pid).collect();
-        pids.sort_unstable();
-        assert_eq!(pids, vec![30, 31]);
-    }
-
-    #[test]
-    fn this_process_is_in_the_table_with_a_footprint() {
-        let me = libc::pid_t::try_from(std::process::id()).unwrap();
-        let table = process_table();
-        // SAFETY: plain syscalls without arguments.
-        let (ppid, pgid) = unsafe { (libc::getppid(), libc::getpgrp()) };
-        let mine: Vec<_> = table.iter().filter(|e| e.pid == me).collect();
-        assert_eq!(
-            mine,
-            vec![&ProcessEntry {
-                pid: me,
-                ppid,
-                pgid
-            }]
-        );
-        assert!(table.len() > 1, "more than this process runs");
-        assert!(phys_footprint(me).unwrap_or(0) > 0);
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! What `process.rs` reads from macOS's `libproc`, read from `/proc`.
+//! What `macos.rs` reads from macOS's `libproc`, read from `/proc`.
 
-use super::process::{basename, ProcessEntry};
+use super::{basename, ProcessEntry};
 #[cfg(target_os = "linux")]
 use std::{fs, path::PathBuf};
 
@@ -9,7 +9,7 @@ use std::{fs, path::PathBuf};
 const DELETED: &str = " (deleted)";
 
 #[cfg(target_os = "linux")]
-pub fn process_cwd(pid: libc::pid_t) -> Option<PathBuf> {
+pub(super) fn process_cwd(pid: u32) -> Option<PathBuf> {
     let folder = fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
     let is_gone = folder.to_string_lossy().ends_with(DELETED) && !folder.exists();
     (!is_gone).then_some(folder)
@@ -17,7 +17,7 @@ pub fn process_cwd(pid: libc::pid_t) -> Option<PathBuf> {
 
 /// argv[0]'s basename, as on macOS. A process without arguments, or that hides them, has the kernel's short name.
 #[cfg(target_os = "linux")]
-pub fn process_name(pid: libc::pid_t) -> Option<String> {
+pub(super) fn process_name(pid: u32) -> Option<String> {
     let argv = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     name_from_cmdline(&argv).or_else(|| {
         let comm = fs::read(format!("/proc/{pid}/comm")).ok()?;
@@ -27,7 +27,7 @@ pub fn process_name(pid: libc::pid_t) -> Option<String> {
 
 /// Every process the kernel lists, read once; a process that vanishes mid-read is left out.
 #[cfg(target_os = "linux")]
-pub fn process_table() -> Vec<ProcessEntry> {
+pub(super) fn process_table() -> Vec<ProcessEntry> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return vec![];
     };
@@ -42,7 +42,7 @@ pub fn process_table() -> Vec<ProcessEntry> {
 /// Memory of `pid` in bytes, with what it shares split among those that share it, so that adding up a process tree
 /// counts nothing twice. Resident memory where the kernel does not say the rest.
 #[cfg(target_os = "linux")]
-pub fn phys_footprint(pid: libc::pid_t) -> Option<u64> {
+pub(super) fn phys_footprint(pid: u32) -> Option<u64> {
     let read = |file: &str| fs::read_to_string(format!("/proc/{pid}/{file}")).ok();
     let shared = read("smaps_rollup").and_then(|text| kib_of(&text, &["Pss:", "SwapPss:"]));
     let kib = shared.or_else(|| kib_of(&read("status")?, &["VmRSS:", "VmSwap:"]))?;
@@ -56,14 +56,19 @@ fn name_from_cmdline(argv: &[u8]) -> Option<String> {
 
 /// `/proc/<pid>/stat`: `pid (name) state ppid pgid …`. The name may hold blanks and parentheses, so it ends at the
 /// last one.
-fn entry_from_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcessEntry> {
+fn entry_from_stat(pid: u32, stat: &[u8]) -> Option<ProcessEntry> {
     let end = stat.iter().rposition(|&b| b == b')')?;
     let rest = std::str::from_utf8(&stat[end + 1..]).ok()?;
     let mut fields = rest.split_ascii_whitespace().skip(1);
+    // The kernel says -1 for the group of a process that is all but gone: 0 here, which no one signals either.
+    let mut number = || {
+        let number: i32 = fields.next()?.parse().ok()?;
+        Some(number.max(0).unsigned_abs())
+    };
     Some(ProcessEntry {
         pid,
-        ppid: fields.next()?.parse().ok()?,
-        pgid: fields.next()?.parse().ok()?,
+        ppid: number()?,
+        pgid: number()?,
     })
 }
 

@@ -1,0 +1,153 @@
+//! The processes of the machine: who runs, below whom, and what each one is.
+
+use std::path::PathBuf;
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
+mod unix;
+
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(target_os = "macos")]
+use macos as system;
+
+/// One row of the kernel's process table: enough to walk a process tree and its groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessEntry {
+    pub pid: u32,
+    pub ppid: u32,
+    pub pgid: u32,
+}
+
+/// Every process the kernel lists, read once; a process that vanishes mid-read is left out.
+pub fn process_table() -> Vec<ProcessEntry> {
+    system::process_table()
+}
+
+/// The plain program name of `pid`: argv[0]'s basename.
+pub fn process_name(pid: u32) -> Option<String> {
+    system::process_name(pid)
+}
+
+/// The folder `pid` works in; `None` when it cannot be read.
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    system::process_cwd(pid)
+}
+
+/// The memory `pid` takes, in bytes.
+pub fn phys_footprint(pid: u32) -> Option<u64> {
+    system::phys_footprint(pid)
+}
+
+/// Every process below `root` in `table`, children before grandchildren; `root` itself is not included.
+pub fn descendants(table: &[ProcessEntry], root: u32) -> Vec<ProcessEntry> {
+    let mut found: Vec<ProcessEntry> = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for entry in table.iter().filter(|e| e.ppid == parent && e.pid != root) {
+            if !found.iter().any(|f| f.pid == entry.pid) {
+                found.push(*entry);
+                parents.push(entry.pid);
+            }
+        }
+    }
+    found
+}
+
+/// Whether there is a process `pid`, for waiting until one is gone: someone else's counts, and so does one that ended
+/// and nobody collected. [`crate::ending::is_running`] differs: it counts this user's alone. A number that cannot be
+/// signalled answers false.
+pub fn exists(pid: u32) -> bool {
+    unix::exists(pid)
+}
+
+/// The last part of a path, as a program is named.
+fn basename(path: &[u8]) -> Option<String> {
+    let name = path.rsplit(|&b| b == b'/').next()?;
+    let name = std::str::from_utf8(name).ok()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ended::Ended;
+    use crate::pid::signalable;
+    use std::process::Command;
+
+    fn entry(pid: u32, ppid: u32) -> ProcessEntry {
+        ProcessEntry {
+            pid,
+            ppid,
+            pgid: pid,
+        }
+    }
+
+    #[test]
+    fn descendants_are_the_whole_subtree_and_nothing_beside_it() {
+        // 1 -> 10 (shell) -> 20 (agent) -> 30, 31 -> 40; 11 is the shell's sibling, 21 the agent's.
+        let table = [
+            entry(10, 1),
+            entry(11, 1),
+            entry(20, 10),
+            entry(21, 10),
+            entry(30, 20),
+            entry(31, 20),
+            entry(40, 31),
+        ];
+        let mut pids: Vec<_> = descendants(&table, 20).iter().map(|e| e.pid).collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![30, 31, 40]);
+        assert_eq!(descendants(&table, 40).len(), 0);
+    }
+
+    #[test]
+    fn a_ppid_cycle_does_not_loop_or_repeat() {
+        let table = [entry(20, 30), entry(30, 20), entry(31, 30)];
+        let mut pids: Vec<_> = descendants(&table, 20).iter().map(|e| e.pid).collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![30, 31]);
+    }
+
+    #[test]
+    fn this_process_is_in_the_table_with_a_footprint() {
+        let me = std::process::id();
+        let table = process_table();
+        // SAFETY: plain syscalls without arguments.
+        let (ppid, pgid) = unsafe { (libc::getppid(), libc::getpgrp()) };
+        let (ppid, pgid) = (ppid.try_into().unwrap(), pgid.try_into().unwrap());
+        let mine: Vec<_> = table.iter().filter(|e| e.pid == me).collect();
+        assert_eq!(
+            mine,
+            vec![&ProcessEntry {
+                pid: me,
+                ppid,
+                pgid
+            }]
+        );
+        assert!(table.len() > 1, "more than this process runs");
+        assert!(phys_footprint(me).unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn one_that_ended_exists_until_it_is_collected() {
+        let mut child = Ended(Command::new("/bin/sleep").arg("5").spawn().expect("sleep"));
+        let pid = child.0.id();
+        assert!(exists(pid));
+        child.0.kill().expect("kill");
+        assert!(exists(pid), "nobody collected it");
+        child.0.wait().expect("wait");
+        assert!(!exists(pid));
+    }
+
+    #[test]
+    fn a_number_that_is_no_process_is_never_signalled() {
+        for pid in [0, u32::MAX] {
+            // Checked first: with the guard broken, the call below would reach every process of the person.
+            assert_eq!(signalable(pid), None, "{pid}");
+            assert!(!exists(pid), "{pid}");
+        }
+    }
+}

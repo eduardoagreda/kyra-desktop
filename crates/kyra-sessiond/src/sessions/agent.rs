@@ -20,10 +20,10 @@ pub fn is_agent(name: &str) -> bool {
 /// What a stop signals: the agent's process group, plus every descendant that left it for a group of its own.
 #[derive(Debug, PartialEq)]
 pub struct StopPlan {
-    pub group: libc::pid_t,
-    pub strays: Vec<libc::pid_t>,
+    pub group: u32,
+    pub strays: Vec<u32>,
     /// Every process expected gone afterwards: the leader and all its descendants.
-    pub members: Vec<libc::pid_t>,
+    pub members: Vec<u32>,
 }
 
 /// Plans the stop of `leader`'s tree from one table snapshot. `None` when the leader is the shell or shares
@@ -33,7 +33,7 @@ pub fn plan_stop(
     leader: ProcessEntry,
     shell: ProcessEntry,
 ) -> Option<StopPlan> {
-    let unsafe_pid = |pid: libc::pid_t| pid <= 1 || pid == shell.pid || pid == shell.pgid;
+    let unsafe_pid = |pid: u32| pid <= 1 || pid == shell.pid || pid == shell.pgid;
     if unsafe_pid(leader.pid) || unsafe_pid(leader.pgid) {
         return None;
     }
@@ -53,7 +53,7 @@ pub fn plan_stop(
 }
 
 /// Summed physical footprint of `leader` and its descendants, in KiB; unreadable processes are skipped.
-pub fn footprint_kib(table: &[ProcessEntry], leader: libc::pid_t) -> u64 {
+pub fn footprint_kib(table: &[ProcessEntry], leader: u32) -> u64 {
     std::iter::once(leader)
         .chain(place::descendants(table, leader).iter().map(|e| e.pid))
         .filter_map(place::phys_footprint)
@@ -76,7 +76,7 @@ pub fn execute(plan: &StopPlan) {
 
 fn signal_plan(plan: &StopPlan, sig: libc::c_int) {
     // SAFETY: plain syscall; `plan_stop` guarantees the group is neither the shell's nor init's.
-    if unsafe { libc::killpg(plan.group, sig) } == -1 {
+    if unsafe { libc::killpg(system_pid(plan.group), sig) } == -1 {
         log_unless_gone(&format!("group {}", plan.group), sig);
     }
     for &pid in &plan.strays {
@@ -84,11 +84,16 @@ fn signal_plan(plan: &StopPlan, sig: libc::c_int) {
     }
 }
 
-fn signal(pid: libc::pid_t, sig: libc::c_int) {
+fn signal(pid: u32, sig: libc::c_int) {
     // SAFETY: plain syscall on a pid `plan_stop` took from the agent's own tree.
-    if unsafe { libc::kill(pid, sig) } == -1 {
+    if unsafe { libc::kill(system_pid(pid), sig) } == -1 {
         log_unless_gone(&format!("pid {pid}"), sig);
     }
+}
+
+/// The number as the system takes it. One that does not fit would be -1, every process: it becomes one of no process.
+fn system_pid(pid: u32) -> libc::pid_t {
+    libc::pid_t::try_from(pid).unwrap_or(libc::pid_t::MAX)
 }
 
 fn log_unless_gone(target: &str, sig: libc::c_int) {
@@ -98,7 +103,7 @@ fn log_unless_gone(target: &str, sig: libc::c_int) {
     }
 }
 
-fn wait_gone(pids: &[libc::pid_t], within: Duration) -> bool {
+fn wait_gone(pids: &[u32], within: Duration) -> bool {
     let start = Instant::now();
     loop {
         if !pids.iter().any(|&pid| alive(pid)) {
@@ -112,10 +117,11 @@ fn wait_gone(pids: &[libc::pid_t], within: Duration) -> bool {
 }
 
 /// A zombie still counts: its parent has not reaped it yet.
-fn alive(pid: libc::pid_t) -> bool {
+fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks existence and permission.
     unsafe {
-        libc::kill(pid, 0) == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        libc::kill(system_pid(pid), 0) == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 }
 
@@ -123,7 +129,7 @@ fn alive(pid: libc::pid_t) -> bool {
 mod tests {
     use super::*;
 
-    fn entry(pid: libc::pid_t, ppid: libc::pid_t, pgid: libc::pid_t) -> ProcessEntry {
+    fn entry(pid: u32, ppid: u32, pgid: u32) -> ProcessEntry {
         ProcessEntry { pid, ppid, pgid }
     }
 

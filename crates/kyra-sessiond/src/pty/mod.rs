@@ -99,13 +99,14 @@ impl PtyProcess {
         sigkill_outcome(rc, io::Error::last_os_error())
     }
 
-    pub fn pid(&self) -> Option<libc::pid_t> {
-        self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// Leader of the terminal's foreground process group (the shell itself while it waits at a prompt).
-    pub fn foreground_pid(&self) -> Option<libc::pid_t> {
-        lock(&self.master).process_group_leader()
+    pub fn foreground_pid(&self) -> Option<u32> {
+        let leader = lock(&self.master).process_group_leader()?;
+        u32::try_from(leader).ok()
     }
 
     pub fn has_exited(&self) -> bool {

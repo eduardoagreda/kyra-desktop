@@ -12,6 +12,7 @@ pub mod ending;
 pub mod lock;
 mod pid;
 pub mod private;
+pub mod processes;
 
 /// The step that failed, in front of the system's own error.
 #[derive(Debug)]

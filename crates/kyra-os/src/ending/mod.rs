@@ -10,6 +10,7 @@ pub fn ask(pid: u32) -> io::Result<()> {
 }
 
 /// Whether `pid` is a process of this user that is alive; one that ended and nobody collected still counts.
+/// [`crate::processes::exists`] differs: it counts someone else's too.
 pub fn is_running(pid: u32) -> bool {
     unix::is_running(pid)
 }
