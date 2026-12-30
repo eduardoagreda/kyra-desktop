@@ -25,8 +25,8 @@ A system notification: the dialog already opens once per version. A count of the
 
 ## Approaches
 
-1. **The `online` event of the window (chosen).** The same few lines on macOS and Linux. It must be seen working in a
-   real window, with the network turned off and on.
-2. The system's own monitor (Network framework, NetworkManager). Firmer, and different code for each system. It takes
-   the place of the first one if that does not hold.
+1. **The `online` event of the window (chosen for Linux).** A few lines. On macOS it does not come: in a real window,
+   with the network turned off and on, nothing was heard. On Linux it has not been tried yet.
+2. **The system's own monitor (chosen for macOS).** The Network framework tells when there is a network, and Kyra
+   passes on to its window only that it came back.
 3. Trying more often after a failure. It asks on a clock, and still learns late.

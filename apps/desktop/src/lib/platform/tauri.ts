@@ -127,6 +127,13 @@ export const DAEMON_RESTARTED_EVENT = "daemon-restarted";
 export const onDaemonRestarted = (handler: () => void): Promise<UnlistenFn> =>
   listen(DAEMON_RESTARTED_EVENT, () => handler());
 
+/** The network came back. Only macOS sends it: its window has no `online` event that comes. */
+export const NETWORK_BACK_EVENT = "network-back";
+
+/** Calls `handler` each time the network comes back; resolves to the function that stops listening. */
+export const onNetworkBack = (handler: () => void): Promise<UnlistenFn> =>
+  listen(NETWORK_BACK_EVENT, () => handler());
+
 /** Running sessions with an agent (`claude`, `codex`) in front, and what each weighs. */
 export const agentSummary = () => call<AgentInfo[]>("agent_summary");
 /** Stops the agent in front of `id` and its processes; the lane's shell keeps running. */

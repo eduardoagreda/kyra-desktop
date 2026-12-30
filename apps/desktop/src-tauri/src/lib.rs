@@ -5,6 +5,7 @@ pub mod daemon;
 pub mod lifecycle;
 pub mod lost;
 pub mod menu;
+mod network;
 pub mod review;
 pub mod update;
 pub mod worktree_memory;
@@ -20,6 +21,9 @@ use tauri::{Emitter, Manager, RunEvent};
 
 /// Emitted when a request found the daemon gone and a new one was started; its sessions are lost.
 pub const DAEMON_RESTARTED_EVENT: &str = "daemon-restarted";
+
+/// Emitted when the network comes back, on macOS.
+pub const NETWORK_BACK_EVENT: &str = "network-back";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -43,6 +47,10 @@ pub fn run() {
                 .with_on_respawn(move || {
                     let _ = handle.emit(DAEMON_RESTARTED_EVENT, ());
                 });
+            let handle = app.handle().clone();
+            network::on_back(move || {
+                let _ = handle.emit(NETWORK_BACK_EVENT, ());
+            });
             app.manage(update_commands::Updating::default());
             app.manage(AppState {
                 client: Arc::new(client),

@@ -17,6 +17,7 @@
     onOpenSettings,
     onFocusFolder,
     onDaemonRestarted,
+    onNetworkBack,
     onQuitRequested,
     onToggleReview,
     openUrl,
@@ -652,7 +653,12 @@
       [() => serviceMismatch.check(), () => updates.auto()],
     );
     const networkBack = () => void updates.networkBack();
+    // The window tells it on Linux, and the system on macOS.
     window.addEventListener("online", networkBack);
+    const stopNetworkListening = onNetworkBack(networkBack).catch((cause) => {
+      console.error("the network coming back is not heard", cause);
+      return () => {};
+    });
     const refresh = () => {
       workspace.attend(true);
       void updates.cameToFront();
@@ -734,6 +740,7 @@
       window.removeEventListener("online", networkBack);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("blur", away);
+      stopNetworkListening.then((stop) => stop());
       stopRestartListening.then((stop) => stop());
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());

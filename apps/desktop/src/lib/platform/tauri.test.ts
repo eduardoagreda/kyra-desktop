@@ -15,6 +15,8 @@ const {
   NEW_TERMINAL_EVENT,
   FOCUS_FOLDER_EVENT,
   DAEMON_RESTARTED_EVENT,
+  NETWORK_BACK_EVENT,
+  onNetworkBack,
   CommandRefused,
   OPEN_SETTINGS_EVENT,
   QUIT_REQUESTED_EVENT,
@@ -322,5 +324,18 @@ describe("update wiring", () => {
     invoke.mockReset().mockResolvedValue("new");
     await expect(updateIdentity()).resolves.toBe("new");
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(["update_identity"]);
+  });
+});
+
+describe("onNetworkBack", () => {
+  it("listens to the backend's event until it is stopped", async () => {
+    listeners.clear();
+    let times = 0;
+    const stop = await onNetworkBack(() => times++);
+    listeners.get(NETWORK_BACK_EVENT)!();
+    expect(NETWORK_BACK_EVENT).toBe("network-back");
+    expect(times).toBe(1);
+    stop();
+    expect(listeners.size).toBe(0);
   });
 });
