@@ -2,9 +2,10 @@
 # Publishes the version the files say, with its section of CHANGELOG.md: its tag and its release on GitHub.
 #   scripts/release.sh                 publishes it when this push changed it; CI runs it on each push to main, with
 #                                      the commit pushed in GITHUB_SHA and the one main was at before in BEFORE
-#   scripts/release.sh --assets <dir>  the same, and attaches to the release every file in <dir>; when the release of
-#                                      this commit is there already, it uploads them over the ones it has, and when the
-#                                      release there is not known to be of this commit, it fails
+#   scripts/release.sh --assets <dir>  the same, and attaches to the release every file in <dir>, which has to hold
+#                                      what was built for every system; when the release of this commit is there
+#                                      already, it uploads them over the ones it has, and when the release there is not
+#                                      known to be of this commit, it fails
 #   scripts/release.sh --changed       exits 0 when this push changed the version, 1 when it did not and 2 when it
 #                                      cannot tell; it reads BEFORE
 #   scripts/release.sh --notes         prints the text it would publish, and fails when the version has none
@@ -71,6 +72,16 @@ was="$(version_before)"
 if [ "$was" = "$version" ]; then
   echo "release: this push leaves the version at $version, nothing to publish"
   exit 0
+fi
+
+# A release carries what was built for every system or is not made.
+if [ -n "$assets" ]; then
+  missing=
+  for file in "Kyra-$version-macos-aarch64.app.tar.gz" "Kyra-$version-macos-aarch64.app.tar.gz.sig" update.json \
+    "Kyra-$version-linux-x86_64.deb" "Kyra-$version-linux-aarch64.deb"; do
+    [ -f "$assets/$file" ] || { echo "release: there is no file $file in $assets" >&2; missing=yes; }
+  done
+  [ -z "$missing" ] || exit 1
 fi
 
 # Asked as a list, so that GitHub not answering is a failure and never "not published yet".
