@@ -54,7 +54,7 @@ uses the crate converts it at its own edge where a type of today is public (`Dae
 | `processes` | The table of processes, and of one: name, folder, memory | `libproc`, `/proc` (`place/`) | Toolhelp and the process's own data |
 | `stop` | Ends a program and all it started, and never the shell: asking first and waiting (an agent), or at once (`git`) | Process groups (`sessions/agent.rs`, `review/git.rs`) | Table of processes (an agent); job object (`git`) |
 | `run` | Runs a program to its end with a limit of time and of output, and leaves nothing of it running | `poll`, `waitid`, pipes that do not block (`review/git.rs`) | Threads that read; job object |
-| `open` | Opens a file without following a link, and says which file it is, to know it again | `O_NOFOLLOW`, device and inode (`review/file.rs`, `changes.rs`, `docs.rs`, `reviewed.rs`) | Reparse points not followed, volume and file number |
+| `files` | Opens a file without following a link; when it changed and whether it is a program; a path as `git` writes it, and back | `O_NOFOLLOW`, change time, mode bits, bytes of a path (`review/file.rs`, `changes.rs`, `docs.rs`, `reviewed.rs`, `watch.rs`, `in_main.rs`) | Reparse points not followed, change time, extension, UTF-8 with `/` |
 | `detached` | Starts the service so that it outlives who started it and inherits nothing of theirs | `setsid`, descriptors closed (`entry.rs`, `daemon/client.rs`) | Creation flags, no inherited handles |
 | `ending` | Asks the service to end, and lets the service say its last words | SIGTERM (`shutdown.rs`, `daemon/client.rs`) | A named event; the close of the session of Windows |
 
