@@ -49,8 +49,8 @@ works, and you decide.
 - Kyra asks for its latest release when it opens, when the network comes back and when its window comes to the front, at most once an hour. When there is a newer one, it shows what each version in between brought.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
-- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself.
-- On a Kyra installed from its `.deb`, "Download" opens the page of the release: you download the new `.deb`, install it and open Kyra again. On Arch, or built from source, the notice only says there is a new version.
+- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. On Arch, or built from source, Kyra says it cannot install the version by itself.
+- On a Kyra installed from its `.deb`, "Download" opens the page of the release: you download the new `.deb`, install it, then close Kyra and open it again.
 - Before installing, the agents in your lanes are asked to save what they learned; while some are working, you choose to wait for them or to stop them. A card in the corner says how it goes, and Kyra stays free to use meanwhile.
 - An update that was not completed keeps its package: the next one to that version checks it again instead of downloading it.
 - Once ready, an update counts ten seconds before Kyra restarts, or waits until the next time you open it. Your terminals are opened again in their folders, and your preferences are kept. A new version that does not open within a minute is undone: the earlier one comes back and says so.
@@ -82,9 +82,10 @@ download the file of your computer's processor: `Kyra-<version>-linux-x86_64.deb
 sudo apt install ./Kyra-<version>-linux-x86_64.deb
 ```
 
-To remove it, first close your terminals in Kyra, since the process that holds them outlives the app, and quit it. Then:
+To remove it, quit Kyra first. The process that holds your terminals outlives the app, and ending it closes them:
 
 ```sh
+pkill -u "$USER" -x kyra-sessiond
 sudo apt remove kyra
 ```
 

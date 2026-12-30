@@ -140,8 +140,8 @@ test("where Kyra cannot install, nothing is said about permissions", () => {
 const PAGE = "https://github.com/eduardoagreda/kyra-desktop/releases/tag/v0.3.1";
 
 for (const [lang, buttonTexts, how, noInstall] of [
-  ["en", ["Later", "Download"], "Download the .deb, install it and open Kyra again. Your terminals stay open meanwhile.", "Kyra cannot install this version by itself on this computer."],
-  ["es", ["Más tarde", "Descargar"], "Descarga el .deb, instálalo y vuelve a abrir Kyra. Tus terminales siguen abiertas mientras tanto.", "Kyra no puede instalar esta versión por sí sola en este equipo."],
+  ["en", ["Later", "Download"], "Download the .deb, install it, then close Kyra and open it again. Your terminals stay open meanwhile.", "Kyra cannot install this version by itself on this computer."],
+  ["es", ["Más tarde", "Descargar"], "Descarga el .deb, instálalo, cierra Kyra y vuelve a abrirla. Tus terminales siguen abiertas mientras tanto.", "Kyra no puede instalar esta versión por sí sola en este equipo."],
 ] as const) {
   test(`a Kyra from a .deb has Download, which says how to update (${lang})`, () => {
     const { dialog, buttons, onDownload, onUpdate, onClose } = open(lang, { canInstall: false, download: PAGE });

@@ -174,9 +174,9 @@ changes, as on a Mac.
 
 - **Installed from its `.deb`** (dpkg lists the program that runs among the files of `kyra`), the
   notice has "Download", which opens the page of that release in the browser. The person downloads
-  the `.deb` of their processor, installs it with `sudo apt install ./<file>` and opens Kyra again.
+  the `.deb` of their processor, installs it with `sudo apt install ./<file>`, closes Kyra and opens it again.
   The terminals stay open meanwhile. If the session service that holds them is of another version
-  than the new Kyra expects, Kyra says so and asks before restarting it.
+  than the new Kyra expects, Kyra says so and asks before restarting it. With the same version, the service goes on as it was.
 - **On Arch, or built from source,** the notice only says there is a new version. It is built again
   the way it was installed.
 
