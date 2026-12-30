@@ -1,11 +1,15 @@
 //! Code for one system stays in this crate, or in one of the places written here.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// What gives away code written for one system.
-const MARKS: [&str; 3] = ["std::os::unix", "libc::", "target_os"];
+/// What gives away code written for one system, wherever it is in a line.
+const WORDS: [&str; 4] = ["libc::", "target_os", "target_family", "windows_sys"];
+/// The mark of anything of `std::os`, also when `use std::{…}` leaves only `os::` in its line.
+const STD_OS: &str = "std::os";
+/// The mark of a condition on `unix` or `windows`, in `cfg(…)`, `cfg!(…)` or `cfg_attr(…)`, however deep.
+const CONDITION: &str = "cfg(unix)";
 
 /// Folders whose files may hold any of them.
 const FOLDERS: [(&str, &str); 2] = [
@@ -79,23 +83,22 @@ fn code_for_one_system_is_only_where_it_is_expected() {
     }
     assert!(!files.is_empty(), "no file read under {}", root.display());
 
-    let mut found = BTreeSet::new();
+    // The first line of each mark in each file.
+    let mut found = BTreeMap::new();
     for file in &files {
         let text = fs::read_to_string(root.join(file)).expect("source");
-        // The tests at the end of a file may ask what they like of their system.
-        for line in text.lines().take_while(|l| !l.starts_with("#[cfg(test)]")) {
-            for mark in MARKS.iter().filter(|&&mark| line.contains(mark)) {
-                found.insert((file.as_str(), *mark));
-            }
+        for (mark, line) in marks(&text) {
+            found.entry((file.as_str(), mark)).or_insert(line);
         }
     }
 
     let unexpected: Vec<_> = found
         .iter()
-        .filter(|&&(file, mark)| {
+        .filter(|&(&(file, mark), _)| {
             !FOLDERS.iter().any(|&(folder, _)| file.starts_with(folder))
                 && !FILES.iter().any(|&(f, m, _)| (f, m) == (file, mark))
         })
+        .map(|((file, mark), line)| format!("{file}:{line}: {mark}"))
         .collect();
     assert!(
         unexpected.is_empty(),
@@ -105,17 +108,161 @@ fn code_for_one_system_is_only_where_it_is_expected() {
 
     let folders = FOLDERS
         .iter()
-        .filter(|&&(folder, _)| !found.iter().any(|&(file, _)| file.starts_with(folder)))
+        .filter(|&&(folder, _)| !found.keys().any(|&(file, _)| file.starts_with(folder)))
         .copied();
     let listed = FILES
         .iter()
-        .filter(|&&(file, mark, _)| !found.contains(&(file, mark)))
+        .filter(|&&(file, mark, _)| !found.contains_key(&(file, mark)))
         .map(|&(file, _, why)| (file, why));
     let unneeded: Vec<_> = folders.chain(listed).collect();
     assert!(
         unneeded.is_empty(),
         "nothing for one system there any more, so take it out of the list: {unneeded:?}"
     );
+}
+
+/// The marks in `text` and the line of each, but for those of its modules of tests, which may ask what they like of
+/// their system.
+fn marks(text: &str) -> Vec<(&'static str, usize)> {
+    let mut found = Vec::new();
+    let code = without_tests(text);
+    for (at, line) in code.lines().enumerate() {
+        let words = WORDS.iter().filter(|&&word| line.contains(word));
+        found.extend(words.map(|&word| (word, at + 1)));
+        if line.contains(STD_OS) || has_word(line, "os::") {
+            found.push((STD_OS, at + 1));
+        }
+    }
+    for (start, _) in code.match_indices("cfg") {
+        let rest = &code[start..];
+        let is_one = ["cfg(", "cfg!(", "cfg_attr("]
+            .iter()
+            .any(|open| rest.starts_with(open));
+        if is_one
+            && ["unix", "windows"]
+                .iter()
+                .any(|word| has_word(&condition(rest), word))
+        {
+            found.push((CONDITION, code[..start].matches('\n').count() + 1));
+        }
+    }
+    found
+}
+
+/// `text` with the lines of each `#[cfg(test)] mod … { … }` empty, up to its closing brace in the first column.
+fn without_tests(text: &str) -> String {
+    let mut code = String::new();
+    let mut lines = text.lines().peekable();
+    let mut inside = false;
+    while let Some(line) = lines.next() {
+        let opens =
+            |next: &&str| next.split_whitespace().any(|word| word == "mod") && next.ends_with('{');
+        if inside {
+            inside = line != "}";
+        } else if line == "#[cfg(test)]" && lines.peek().is_some_and(opens) {
+            inside = true;
+        } else {
+            code.push_str(line);
+        }
+        code.push('\n');
+    }
+    code
+}
+
+/// What is between the first parenthesis of `text` and the one that closes it, without what is in quotes.
+fn condition(text: &str) -> String {
+    let (mut depth, mut quoted) = (0, false);
+    let mut inner = String::new();
+    for c in text.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if c == ')' && !quoted && depth == 0 {
+            break;
+        }
+        if depth > 0 && !quoted {
+            inner.push(c);
+        }
+    }
+    inner
+}
+
+/// Whether `text` has `word`, not as the end or the beginning of a longer name.
+fn has_word(text: &str, word: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(is_name) && (word.ends_with(':') || !after.is_some_and(is_name))
+    })
+}
+
+#[test]
+fn every_way_of_writing_for_one_system_is_seen() {
+    let ways = [
+        (STD_OS, "use std::os::unix::fs::MetadataExt;"),
+        (STD_OS, "use std::os::windows::fs::MetadataExt;"),
+        (STD_OS, "use std::os::fd::AsRawFd;"),
+        (STD_OS, "    let fd: std::os::raw::c_int = 0;"),
+        (STD_OS, "use std::os;"),
+        (STD_OS, "use std::{fs, os::unix::fs::MetadataExt};"),
+        (
+            STD_OS,
+            "use std::{os::{fd::AsRawFd, unix::fs::MetadataExt}};",
+        ),
+        (
+            STD_OS,
+            "use std::{\n    fs,\n    os::unix::fs::MetadataExt,\n};",
+        ),
+        (CONDITION, "#[cfg(unix)]"),
+        (CONDITION, "#[cfg(windows)]"),
+        (CONDITION, "#[cfg(not(unix))]"),
+        (CONDITION, "#[cfg(not(windows))]"),
+        (CONDITION, "    if cfg!(unix) {"),
+        (CONDITION, "    if cfg!(windows) {"),
+        (CONDITION, "    if cfg!(not(windows)) {"),
+        (CONDITION, "#[cfg(all(test, unix))]"),
+        (CONDITION, "#[cfg(any(feature = \"a\", not(windows)))]"),
+        (
+            CONDITION,
+            "#[cfg(all(\n    debug_assertions,\n    windows,\n))]",
+        ),
+        (CONDITION, "#[cfg_attr(windows, path = \"other.rs\")]"),
+        ("target_family", "#[cfg(target_family = \"unix\")]"),
+        ("target_os", "#[cfg(any(target_os = \"linux\", test))]"),
+        ("windows_sys", "use windows_sys::Win32::Foundation::HANDLE;"),
+        ("libc::", "    unsafe { libc::getpid() };"),
+    ];
+    for (mark, code) in ways {
+        assert!(marks(code).iter().any(|&(m, _)| m == mark), "{code}");
+    }
+    let others = [
+        "use kyra_os::files::path_in;",
+        "#[cfg(test)]",
+        "#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]",
+        "mod unix;",
+        "let windows = config(unix);",
+    ];
+    for code in others {
+        assert_eq!(marks(code), [], "{code}");
+    }
+}
+
+#[test]
+fn only_the_modules_of_tests_are_left_out() {
+    let module = "#[cfg(test)]\nmod tests {\n    use std::os::unix::fs::MetadataExt;\n    fn a() {\n    }\n}\n";
+    assert_eq!(marks(module), []);
+    let after =
+        format!("{module}\nfn b() {{\n    libc::getpid();\n}}\n{module}#[cfg(unix)]\nmod c;\n");
+    assert_eq!(marks(&after), [("libc::", 9), (CONDITION, 17)]);
+    // What is only for the tests and is no module of them is read.
+    let alone =
+        "#[cfg(test)]\nmod ended;\n\nuse std::os::fd::RawFd;\n#[cfg(test)]\nuse libc::pid_t;\n";
+    assert_eq!(marks(alone), [(STD_OS, 4), ("libc::", 6)]);
 }
 
 /// Every `.rs` under `folder`, as a path from `root` written with `/`.
