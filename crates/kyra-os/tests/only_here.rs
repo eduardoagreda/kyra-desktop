@@ -9,7 +9,7 @@ const WORDS: [&str; 4] = ["libc::", "target_os", "target_family", "windows_sys"]
 /// The mark of anything of `std::os`, also when `use std::{…}` leaves only `os::` in its line.
 const STD_OS: &str = "std::os";
 /// The mark of a condition on `unix` or `windows`, in `cfg(…)`, `cfg!(…)` or `cfg_attr(…)`, however deep.
-const CONDITION: &str = "cfg(unix)";
+const CONDITION: &str = "a condition on unix or windows";
 
 /// Folders whose files may hold any of them.
 const FOLDERS: [(&str, &str); 2] = [
@@ -74,8 +74,14 @@ fn code_for_one_system_is_only_where_it_is_expected() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut sources = vec!["apps/desktop/src-tauri/src".to_string()];
     for entry in fs::read_dir(root.join("crates")).expect("crates") {
-        let name = entry.expect("entry").file_name();
-        sources.push(format!("crates/{}/src", name.to_string_lossy()));
+        let entry = entry.expect("entry");
+        // What the Finder leaves there is no crate.
+        if entry.path().join("src").is_dir() {
+            sources.push(format!(
+                "crates/{}/src",
+                entry.file_name().to_string_lossy()
+            ));
+        }
     }
     let mut files = Vec::new();
     for folder in &sources {

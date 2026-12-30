@@ -4,6 +4,9 @@
 use std::fmt;
 use std::io;
 
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("kyra-os has no code for this system yet: each piece needs a file for it");
+
 pub mod channel;
 pub mod detached;
 #[cfg(test)]

@@ -128,11 +128,15 @@ mod tests {
         }
     }
 
-    /// Starts `script` in a group of its own and ends it as an agent is ended: how it went, and how long it took.
-    /// The script writes a line once it is ready to be asked.
-    fn end_one(script: &str, grace: Duration) -> (ExitStatus, Duration) {
-        // No system gives a process a number this high: it stands for a shell and is nobody's.
-        let shell = entry(1_000_000_000, 1, 1_000_000_000);
+    /// No system gives a process a number this high: it stands for a shell and is nobody's.
+    const NOBODYS: ProcessEntry = ProcessEntry {
+        pid: 1_000_000_000,
+        ppid: 1,
+        pgid: 1_000_000_000,
+    };
+
+    /// Starts `script` in a group of its own. It writes a line once it is ready to be asked.
+    fn in_a_group(script: &str) -> Ended {
         let mut child = Ended(
             Command::new("/bin/sh")
                 .args(["-c", script])
@@ -143,9 +147,15 @@ mod tests {
         );
         let mut stdout = child.0.stdout.take().expect("stdout");
         stdout.read_exact(&mut [0]).expect("ready");
+        child
+    }
+
+    /// Ends `script` as an agent is ended: how it went, and how long it took.
+    fn end_one(script: &str, grace: Duration) -> (ExitStatus, Duration) {
+        let mut child = in_a_group(script);
         let pid = child.0.id();
         let leader = entry(pid, std::process::id(), pid);
-        let plan = plan(&[shell, leader], leader, shell);
+        let plan = plan(&[NOBODYS, leader], leader, NOBODYS);
         // Checked first: nothing but the child may be signalled.
         let only_the_child = StopPlan {
             group: pid,
@@ -177,6 +187,28 @@ mod tests {
         let (status, took) = end_one("trap '' TERM; echo; exec /bin/sleep 30", grace);
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert!(took >= grace, "{took:?}");
+    }
+
+    #[test]
+    fn one_that_left_the_group_is_ended_too() {
+        let ready = "echo; exec /bin/sleep 30";
+        let (mut agent, mut stray) = (in_a_group(ready), in_a_group(ready));
+        let (pid, left) = (agent.0.id(), stray.0.id());
+        let leader = entry(pid, std::process::id(), pid);
+        // The table says that the agent started it.
+        let plan =
+            plan(&[NOBODYS, leader, entry(left, pid, left)], leader, NOBODYS).expect("a plan");
+        // Checked first: nothing but the two may be signalled.
+        assert_eq!((plan.group, &plan.strays), (pid, &vec![left]));
+        assert!(plan
+            .members
+            .iter()
+            .all(|&member| [pid, left].contains(&member)));
+        let collector = thread::spawn(move || (agent.0.wait(), stray.0.wait()));
+        end(&plan, Duration::from_secs(5), &|_| {});
+        let (agent, stray) = collector.join().expect("thread");
+        assert_eq!(agent.expect("wait").signal(), Some(libc::SIGTERM));
+        assert_eq!(stray.expect("wait").signal(), Some(libc::SIGTERM));
     }
 
     #[test]
