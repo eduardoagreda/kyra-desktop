@@ -4,9 +4,8 @@
 
 use super::client::connect;
 use anyhow::{anyhow, bail, Context, Result};
+use kyra_os::channel::Stream;
 use kyra_protocol::{read_frame, write_frame, Bytes, Message, Request, SessionId};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -23,11 +22,11 @@ struct Job {
 #[derive(Default)]
 struct Shared {
     closed: AtomicBool,
-    stream: Mutex<Option<UnixStream>>,
+    stream: Mutex<Option<Stream>>,
 }
 
 impl Shared {
-    fn stream(&self) -> MutexGuard<'_, Option<UnixStream>> {
+    fn stream(&self) -> MutexGuard<'_, Option<Stream>> {
         self.stream.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -40,7 +39,7 @@ impl Drop for Closer {
         self.0.closed.store(true, Ordering::SeqCst);
         if let Some(stream) = self.0.stream().as_ref() {
             // Fails only when the socket is already closed, which is the state we want.
-            let _ = stream.shutdown(Shutdown::Both);
+            let _ = stream.close();
         }
     }
 }
@@ -140,7 +139,7 @@ fn write_in_order(socket: &Path, id: &SessionId, queue: &Receiver<Job>, shared: 
 /// A failed send never reached the PTY, so it is retried once on a new connection. A failed reply
 /// read is not retried: the daemon may already have written the bytes, and a resend would type them twice.
 fn deliver(
-    conn: &mut Option<UnixStream>,
+    conn: &mut Option<Stream>,
     socket: &Path,
     request: &Request,
     shared: &Shared,
@@ -173,7 +172,7 @@ fn deliver(
 }
 
 fn send(
-    conn: &mut Option<UnixStream>,
+    conn: &mut Option<Stream>,
     socket: &Path,
     request: &Request,
     shared: &Shared,
@@ -186,7 +185,7 @@ fn send(
 }
 
 /// A blocking connection whose copy is published, so closing the channel can always unblock it.
-fn open_connection(socket: &Path, shared: &Shared) -> Result<UnixStream> {
+fn open_connection(socket: &Path, shared: &Shared) -> Result<Stream> {
     let stream = connect(socket)?;
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(None)?;

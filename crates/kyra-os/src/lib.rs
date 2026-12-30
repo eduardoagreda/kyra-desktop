@@ -4,6 +4,7 @@
 use std::fmt;
 use std::io;
 
+pub mod channel;
 pub mod lock;
 pub mod private;
 

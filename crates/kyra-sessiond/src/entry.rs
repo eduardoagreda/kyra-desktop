@@ -4,12 +4,12 @@
 
 use crate::paths::kyra_home;
 use anyhow::{bail, Context, Result};
+use kyra_os::channel::{self, Stream};
 use kyra_protocol::{read_frame, write_frame, Message, Request, SpawnSpec};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -144,20 +144,15 @@ fn create(open: Open) -> Result<Message, Failure> {
 
 /// The daemon's socket, starting a daemon only when none listens there (no socket, or refused).
 /// Any other error, such as a socket this user may not use, is reported as is.
-fn connect() -> Result<UnixStream> {
+fn connect() -> Result<Stream> {
     let home = kyra_home();
     if !home.is_absolute() {
         bail!("Kyra home must be an absolute path, got {}", home.display());
     }
     let socket = home.join("sessiond.sock");
-    let stream = match UnixStream::connect(&socket) {
+    let stream = match Stream::connect(&socket) {
         Ok(stream) => stream,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
-        {
+        Err(error) if channel::is_nobody_there(&error) => {
             start_daemon(&home)?;
             wait_for(&socket)?
         }
@@ -170,10 +165,10 @@ fn connect() -> Result<UnixStream> {
     Ok(stream)
 }
 
-fn wait_for(socket: &Path) -> Result<UnixStream> {
+fn wait_for(socket: &Path) -> Result<Stream> {
     let start = Instant::now();
     loop {
-        match UnixStream::connect(socket) {
+        match Stream::connect(socket) {
             Ok(stream) => return Ok(stream),
             Err(error) if start.elapsed() >= START_WAIT => {
                 return Err(error).context("the session service did not start")
