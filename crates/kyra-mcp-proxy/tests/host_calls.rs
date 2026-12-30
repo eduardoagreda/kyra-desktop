@@ -361,6 +361,9 @@ async fn a_call_of_the_host_that_takes_too_long_fails() {
 async fn a_connector_replaced_while_its_secrets_are_read_does_not_get_the_call() {
     let f = fixture();
     accept::accept_declared(&f.proxy, "db").await;
+    // Started by a listing: a server a call starts is listed again on its
+    // own, which reads the secrets too and could be what `hold` stops.
+    f.proxy.refresh_tools("db").await.unwrap();
     let client = connect(&f.proxy).await;
     let read = || client.call_tool(CallToolRequestParams::new("db__read"));
     read().await.unwrap();
