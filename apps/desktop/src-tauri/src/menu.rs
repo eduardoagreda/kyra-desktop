@@ -2,7 +2,7 @@
 //! and Cmd+Q asks the frontend to confirm instead of quitting. On Linux the shortcuts are Ctrl+Shift, as in other
 //! terminals, and the menu has no item whose shortcut the programs in the terminal need.
 
-use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Runtime};
 
 #[cfg(target_os = "macos")]
@@ -172,6 +172,16 @@ fn mac_layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
     ]
 }
 
+/// What About shows. macOS has its own panel, which reads the app; GTK shows nothing unless it is told what.
+fn about(package: &tauri::PackageInfo) -> Option<AboutMetadata<'static>> {
+    (!cfg!(target_os = "macos")).then(|| AboutMetadata {
+        name: Some(package.name.clone()),
+        version: Some(package.version.to_string()),
+        icon: Some(tauri::include_image!("icons/128x128.png")),
+        ..AboutMetadata::default()
+    })
+}
+
 /// Builds `layout` with Tauri's items in `lang`; needs a running app, so only `layout` and the texts are unit-tested.
 pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R>> {
     let app_name = app.package_info().name.clone();
@@ -187,8 +197,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R
         let mut submenu = SubmenuBuilder::new(app, title(&name, lang));
         for entry in entries {
             submenu = match (entry, es(entry)) {
-                (Entry::About, Some(text)) => submenu.about_with_text(text, None),
-                (Entry::About, None) => submenu.about(None),
+                (Entry::About, Some(text)) => {
+                    submenu.about_with_text(text, about(app.package_info()))
+                }
+                (Entry::About, None) => submenu.about(about(app.package_info())),
                 (Entry::Settings, _) => submenu.item(
                     &MenuItemBuilder::with_id(OPEN_SETTINGS_ID, custom(entry, "Settings…".into()))
                         .accelerator(OPEN_SETTINGS_ACCELERATOR)
@@ -377,6 +389,20 @@ mod tests {
         ] {
             assert!(all.contains(&kept), "{kept:?}");
         }
+    }
+
+    #[test]
+    fn about_says_the_version_where_the_system_does_not() {
+        let package = tauri::PackageInfo {
+            name: "Kyra".into(),
+            version: "0.7.0".parse().expect("a version"),
+            authors: "",
+            description: "",
+            crate_name: "",
+        };
+        let said = about(&package).map(|about| (about.name, about.version));
+        let expected = (Some("Kyra".to_owned()), Some("0.7.0".to_owned()));
+        assert_eq!(said, (!cfg!(target_os = "macos")).then_some(expected));
     }
 
     #[test]
