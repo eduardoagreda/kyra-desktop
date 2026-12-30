@@ -401,6 +401,9 @@ fn a_ready_version_whose_record_names_no_signature_is_removed() {
 
     assert_eq!(mac.version("Kyra.app"), "old");
     assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    for name in ["ready.json", "ready.trying.json"] {
+        assert!(!record.with_file_name(name).exists(), "{name} stays");
+    }
 }
 
 #[test]
