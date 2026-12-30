@@ -805,6 +805,8 @@
                 {sessionId}
                 exited={lane?.status !== "running"}
                 onExited={(code) => workspace.exited(sessionId, code)}
+                folder={lane?.liveCwd ?? lane?.cwd ?? home}
+                onOpenDoc={() => {}}
                 opacity={prefs.windowOpacity}
               />
             {/key}
