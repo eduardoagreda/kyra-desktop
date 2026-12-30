@@ -3,6 +3,24 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.6.0
+
+### Kyra knows when there is no internet
+
+- Without an internet connection for three seconds, a notice says so and stays. When the connection is back, another one
+  in green says it and goes by itself. A Wi-Fi that is connected to a router with no internet is not told.
+
+### A new version is found sooner
+
+- Kyra looks for a new version when it opens, when the connection comes back and when you return to its window, at most
+  once an hour. Before, it looked when it opened and once a day.
+- Enter no longer closes the notice of a new version, which may come up while you type. "Later" and Esc do.
+- That notice does not open over an update under way.
+
+### Notices
+
+- A notice that stays until you close it is no longer the first to go when several come together.
+
 ## 0.5.0
 
 ### A document, straight from the terminal
