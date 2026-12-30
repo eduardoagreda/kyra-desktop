@@ -3,6 +3,21 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.3.2
+
+- Before an update, every agent Kyra recognizes in your lanes is asked to save what it learned. Until now only the one
+  in the lane on screen could be asked: the others left the window stuck at "Saving what was learned", flickering.
+- While they save, and while the update goes on, Kyra stays free to use: a card in the corner says how each agent and
+  each step is going. Hidden, it comes back when it needs you and when the install starts.
+- An agent that could not be asked is named, tried again, and no longer holds the update: you can go on without it.
+- An update you did not complete keeps what it downloaded, also when Kyra closes. The next "Update" to that version
+  checks the package again and uses it; it is downloaded again only when it does not pass the check.
+- Settings is ordered in three tabs, Appearance, Quitting and Updates, with names and choices aligned. The mark of an
+  available version opens it at Updates.
+
+An update is carried out by the version you have, so the one that brings you to 0.3.2 still goes the earlier way. Before
+you press "Update", let the agents in the other lanes save and quit them, and leave one at most, in the lane on screen.
+
 ## 0.3.1
 
 Nothing changes in how Kyra looks or works. The part that talks to connectors, which Roshi-Dot uses too, lets the app

@@ -15,7 +15,7 @@ const AGENTS: LaneAgent[] = [
   { id: "f", lane: "cli", name: "claude", kind: "free" },
   { id: "v", lane: "notes", name: "vim", kind: "other" },
 ];
-const KEPT = { asked: [], askedAt: {}, done: [], passed: [], seen: {}, interrupted: [], skipped: [] };
+const KEPT = { asked: [], askedAt: {}, done: [], passed: [], seen: {}, interrupted: [], skipped: [], failed: [], leftOut: [] };
 const choose = (more: Partial<Extract<Step, { at: "choose" }>> = {}): Step => ({ at: "choose", agents: AGENTS, kept: KEPT, ...more });
 const saving = (more: Partial<Extract<Step, { at: "saving" }>> = {}): Step => ({ at: "saving", ...KEPT, pending: ["f"], late: [], unasked: [], agents: AGENTS, ...more });
 
@@ -29,11 +29,11 @@ afterEach(() => {
 function open(step: Step, lang: Lang = "en", agents = AGENTS, needs = ["b"]) {
   if (app) unmount(app);
   setLanguage(lang);
-  const calls = { onWait: vi.fn(), onStop: vi.fn(), onAskToo: vi.fn(), onGoOn: vi.fn(), onKeepWaiting: vi.fn() };
+  const calls = { onWait: vi.fn(), onStop: vi.fn(), onAskToo: vi.fn(), onGoOn: vi.fn(), onHide: vi.fn() };
   const view: Preparation = { step, agents, needs, shown: true };
   app = mount(PrepareDialog, { target: document.body, props: { view, ...calls } });
   flushSync();
-  const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+  const dialog = document.querySelector<HTMLElement>("[role=dialog], [role=region]")!;
   const lines = () => [...dialog.querySelectorAll("li")].map((li) => li.textContent!.replace(/\s+/g, " ").trim());
   const buttons = () => [...dialog.querySelectorAll("button")].map((b) => b.textContent!.trim());
   const press = (text: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent!.trim() === text)!.click();
@@ -94,33 +94,61 @@ for (const [lang, stopping, left, not] of [
   });
 }
 
-for (const [lang, title, late, unasked, ask, goOn, keep] of [
-  ["en", "Saving what was learned…", "api has not finished saving.", "docs · claude · state unknown", "Ask it too", "Go on", "Keep waiting"],
-  ["es", "Guardando lo aprendido…", "api no terminó de guardar.", "docs · claude · estado desconocido", "Pedirle también", "Continuar", "Seguir esperando"],
+for (const [lang, title, late, unasked, ask, goOn, hide] of [
+  ["en", "Saving what was learned…", "api · claude not finished", "docs · claude state unknown", "Ask it too", "Go on", "Hide"],
+  ["es", "Guardando lo aprendido…", "api · claude sin terminar", "docs · claude estado desconocido", "Pedirle también", "Continuar", "Ocultar"],
 ] as const) {
   test(`saving names who is awaited, who is late and who was not asked (${lang})`, () => {
     const plain = open(saving(), lang);
     expect(plain.dialog.querySelector("h2")!.textContent).toBe(title);
-    expect(plain.lines().slice(0, 1)).toEqual(["cli · claude"]);
-    expect(plain.buttons()).toEqual([]);
+    expect(plain.lines()).toContain(`cli · claude ${lang === "en" ? "saving" : "guardando"}`);
+    expect(plain.buttons()).toEqual([hide]);
+    // It blocks nothing: the person goes on using Kyra, keys included.
+    expect(plain.dialog.getAttribute("role")).toBe("region");
+    expect(document.querySelector("[aria-modal], .backdrop")).toBeNull();
+    expect(plain.dialog.contains(document.activeElement)).toBe(false);
     plain.key("Enter");
     plain.key("Escape");
     expect(plain.called()).toEqual([]);
 
     const d = open(saving({ late: ["a"], unasked: ["u"] }), lang);
-    expect(d.text()).toContain(late);
+    expect(d.lines()).toContain(late);
     expect(d.lines()).toContain(`${unasked} ${ask}`);
-    expect(d.buttons()).toEqual([ask, keep, goOn]);
+    expect(d.buttons()).toEqual([ask, hide, goOn]);
     d.press(ask);
-    d.press(keep);
+    d.press(hide);
     d.press(goOn);
-    expect(d.called()).toEqual(["onAskToo", "onGoOn", "onKeepWaiting"]);
+    expect(d.called()).toEqual(["onAskToo", "onGoOn", "onHide"]);
     expect(d.calls.onAskToo).toHaveBeenCalledWith(["u"]);
   });
 }
 
-test("with only lanes not asked there is Go on, and nothing to keep waiting for", () => {
-  expect(open(saving({ pending: [], unasked: ["u"] })).buttons()).toEqual(["Ask it too", "Go on"]);
+for (const [lang, done, failed, goOn] of [
+  ["en", "saved", "could not be asked", ["Hide", "Go on"]],
+  ["es", "listo", "no se le pudo pedir", ["Ocultar", "Continuar"]],
+] as const) {
+  test(`saving keeps who finished in the list, and offers to go on without who could not be asked (${lang})`, () => {
+    const agents: LaneAgent[] = [
+      { id: "x", lane: "api", name: "claude", kind: "free" },
+      { id: "y", lane: "web", name: "claude", kind: "free" },
+    ];
+    // While it is tried again it is also pending: it is still named as the one that could not be asked.
+    for (const pending of [[], ["y"]]) {
+      const d = open(saving({ agents, pending, asked: ["x"], done: ["x"], failed: ["y"] }), lang, agents, []);
+      expect(d.lines()).toEqual([`api · claude ${done}`, `web · claude ${failed}`]);
+      expect(d.buttons()).toEqual(goOn);
+    }
+  });
+}
+
+test("a lane that could not be asked yet says so", () => {
+  // It got busy right before the write: a later look asks it.
+  expect(open(saving({ pending: [] })).lines()).toContain("cli · claude not asked yet");
+  expect(open(saving({ pending: [] }), "es").lines()).toContain("cli · claude todavía sin pedir");
+});
+
+test("with only lanes not asked there is Go on", () => {
+  expect(open(saving({ pending: [], unasked: ["u"] })).buttons()).toEqual(["Ask it too", "Hide", "Go on"]);
 });
 
 test("once everything is saved, or while it waits, there is no dialog: the install has its own", () => {

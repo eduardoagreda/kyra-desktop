@@ -31,7 +31,8 @@
   .toasts {
     position: fixed;
     right: 16px;
-    bottom: 16px;
+    /* Above the card of an update, when there is one: FloatingCard.svelte sets its room. */
+    bottom: calc(16px + var(--k-card-room, 0px));
     z-index: 10;
     display: flex;
     flex-direction: column;

@@ -1,6 +1,9 @@
-<!-- The steps before installing an update: who is still working, and what was asked to save. -->
+<!-- The steps before installing an update: a dialog asks what to do with who is still working; a card, which leaves Kyra
+     free, says how each agent is saving. -->
 <script lang="ts">
+  import FloatingCard from "../dialog/FloatingCard.svelte";
   import NotesDialog from "../dialog/NotesDialog.svelte";
+  import StateIcon from "./StateIcon.svelte";
   import { t } from "../../i18n/language.svelte";
   import type { LaneAgent } from "./agents";
   import type { Preparation } from "./preparing";
@@ -11,90 +14,87 @@
     onStop,
     onAskToo,
     onGoOn,
-    onKeepWaiting,
+    onHide,
   }: {
     view: Preparation;
     onWait: () => void;
     onStop: () => void;
     onAskToo: (ids: string[]) => void;
     onGoOn: () => void;
-    onKeepWaiting: () => void;
+    onHide: () => void;
   } = $props();
 
   const step = $derived(view.step);
-  const title = $derived(step.at === "choose" ? t("update.choose.title") : t("update.saving"));
   const of = (ids: string[]) => view.agents.filter((a) => ids.includes(a.id));
   const names = (ids: string[]) =>
     of(ids)
       .map((a) => a.lane)
       .join(", ");
-  const others = $derived(view.agents.filter((a) => a.kind === "other"));
   const state = (a: LaneAgent) => {
     if (a.kind === "other") return t("update.notAsked");
     if (a.kind === "unknown") return t("update.state.unknown");
     return view.needs.includes(a.id) ? t("update.state.needs") : t("update.state.working");
   };
+  type Saving = Extract<Preparation["step"], { at: "saving" }>;
+  type Says = { icon: "done" | "running" | "pending" | "warning"; text: string };
+  /** What the card says of a lane. A lane that failed is also pending while it is tried again. */
+  const saved = (step: Saving, a: LaneAgent): Says => {
+    if (a.kind === "other") return { icon: "pending", text: t("update.notAsked") };
+    if (step.failed.includes(a.id) || step.leftOut.includes(a.id)) return { icon: "warning", text: t("update.state.failed") };
+    if (step.done.includes(a.id)) return { icon: "done", text: t("update.state.saved") };
+    if (step.late.includes(a.id) || step.passed.includes(a.id)) return { icon: "warning", text: t("update.state.late") };
+    if (step.pending.includes(a.id)) return { icon: "running", text: t("update.state.saving") };
+    return a.kind === "unknown" ? { icon: "warning", text: t("update.state.unknown") } : { icon: "pending", text: t("update.state.notYet") };
+  };
 
   // A key never chooses to stop or to go on: the dialog can come up while the person types.
   const confirm = () => {};
-  const cancel = () => {
-    if (step.at === "choose") onWait();
-  };
 </script>
 
-{#snippet row(a: LaneAgent, says: string | null)}
-  <span>{a.lane} · {a.name}{says === null ? "" : ` · ${says}`}</span>
-{/snippet}
-
-<!-- Waiting has no dialog, and once it is ready the install has its own. -->
-{#if step.at !== "waiting" && step.at !== "ready"}
-  <NotesDialog id="prepare-title" {title} notes={[]} onConfirm={confirm} onCancel={cancel}>
+<!-- Waiting has nothing on screen, and once it is ready the install has its own. -->
+{#if step.at === "choose"}
+  <NotesDialog id="prepare-title" title={t("update.choose.title")} notes={[]} onConfirm={confirm} onCancel={onWait}>
     {#snippet intro()}
-      {#if step.at === "choose"}
-        <ul>
-          {#each view.agents.filter((a) => a.kind !== "free") as a (a.id)}
-            <li>{@render row(a, state(a))}</li>
-          {/each}
-        </ul>
-        {#if step.stopping}
-          {#if step.stopping.ids.length > 0}<p>{t("update.stopping", { lanes: names(step.stopping.ids) })}</p>{/if}
-          {#each of(step.stopping.notInterrupted) as a (a.id)}<p>{t("update.notInterrupted", { lane: a.lane })}</p>{/each}
-        {/if}
-        {#each of(step.notStopped ?? []) as a (a.id)}<p>{t("update.notStopped", { lane: a.lane })}</p>{/each}
-        <p class="note">{t("update.background")}</p>
-      {:else if step.at === "saving"}
-        <ul>
-          {#each of(step.pending) as a (a.id)}
-            <li>{@render row(a, null)}</li>
-          {/each}
-          {#each of(step.unasked) as a (a.id)}
-            <li>
-              {@render row(a, t("update.state.unknown"))}
-              <button type="button" onclick={() => onAskToo([a.id])}>{t("update.askToo")}</button>
-            </li>
-          {/each}
-          {#each others as a (a.id)}
-            <li>{@render row(a, state(a))}</li>
-          {/each}
-        </ul>
-        {#each of(step.late) as a (a.id)}<p class="warning">{t("update.late", { lane: a.lane })}</p>{/each}
-        <p class="note">{t("update.background")}</p>
+      <ul>
+        {#each view.agents.filter((a) => a.kind !== "free") as a (a.id)}
+          <li>{a.lane} · {a.name} · {state(a)}</li>
+        {/each}
+      </ul>
+      {#if step.stopping}
+        {#if step.stopping.ids.length > 0}<p>{t("update.stopping", { lanes: names(step.stopping.ids) })}</p>{/if}
+        {#each of(step.stopping.notInterrupted) as a (a.id)}<p>{t("update.notInterrupted", { lane: a.lane })}</p>{/each}
       {/if}
+      {#each of(step.notStopped ?? []) as a (a.id)}<p>{t("update.notStopped", { lane: a.lane })}</p>{/each}
+      <p class="note">{t("update.background")}</p>
     {/snippet}
     {#snippet buttons()}
-      {#if step.at === "choose"}
-        <button type="button" class="primary" onclick={onWait}>{t("update.wait")}</button>
-        <button type="button" onclick={onStop}>{t("update.stop")}</button>
-      {:else if step.at === "saving"}
-        {#if step.late.length > 0}
-          <button type="button" class="primary" onclick={onKeepWaiting}>{t("update.keepWaiting")}</button>
-        {/if}
-        {#if step.late.length > 0 || step.unasked.length > 0}
-          <button type="button" onclick={onGoOn}>{t("update.goOn")}</button>
-        {/if}
-      {/if}
+      <button type="button" class="primary" onclick={onWait}>{t("update.wait")}</button>
+      <button type="button" onclick={onStop}>{t("update.stop")}</button>
     {/snippet}
   </NotesDialog>
+{:else if step.at === "saving"}
+  <FloatingCard id="prepare-title" title={t("update.saving")}>
+    <ul>
+      {#each view.agents as a (a.id)}
+        {@const says = saved(step, a)}
+        <li>
+          <StateIcon state={says.icon} />
+          <span class="who">{a.lane} · {a.name}</span>
+          <span class="says">{says.text}</span>
+          {#if step.unasked.includes(a.id)}
+            <button type="button" onclick={() => onAskToo([a.id])}>{t("update.askToo")}</button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    <p class="note">{t("update.background")}</p>
+    {#snippet buttons()}
+      <button type="button" onclick={onHide}>{t("update.progress.hide")}</button>
+      {#if step.late.length > 0 || step.unasked.length > 0 || step.failed.length > 0}
+        <button type="button" class="primary" onclick={onGoOn}>{t("update.goOn")}</button>
+      {/if}
+    {/snippet}
+  </FloatingCard>
 {/if}
 
 <style>
@@ -106,14 +106,16 @@
   }
   li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin: 4px 0;
+    gap: 4px 8px;
+    margin: 6px 0;
     overflow-wrap: anywhere;
   }
+  /* Too wide for the line, it goes under it, at the same edge. */
   li button {
     flex: none;
+    margin-left: auto;
     padding: 2px 10px;
     border: 1px solid var(--k-border);
     border-radius: 4px;
@@ -123,11 +125,16 @@
   p {
     margin: 4px 0;
   }
-  .warning {
-    font-weight: 600;
+  .who {
+    flex: 1 0 auto;
+    max-width: calc(100% - 24px);
+  }
+  .says {
+    color: var(--k-muted);
   }
   .note {
-    margin-top: 12px;
+    margin-top: 10px;
     color: var(--k-muted);
+    font-size: 12px;
   }
 </style>

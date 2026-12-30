@@ -186,6 +186,17 @@ pub async fn session_input(
     blocking(move || attachments.input(&client, &id, data)).await
 }
 
+/// Writes to a session whose terminal may not be on screen.
+#[tauri::command]
+pub async fn session_write(
+    state: State<'_, AppState>,
+    id: String,
+    data: Vec<u8>,
+) -> Result<(), CommandError> {
+    let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
+    blocking(move || attachments.write(&client, &id, data)).await
+}
+
 #[tauri::command]
 pub async fn session_resize(
     state: State<'_, AppState>,

@@ -1,4 +1,5 @@
-<!-- How an update goes: its steps, and why it ended when it failed. Hiding it decides nothing: the update goes on. -->
+<!-- How an update goes: a card with its steps, which leaves Kyra free, and a dialog with why when it failed. Hiding the
+     card decides nothing: the update goes on. -->
 <script module lang="ts">
   /** The longest a press holds the button while the issue is being opened: long enough that a slow opening has ended,
    * so no second issue is opened, and one that never ends does not leave the button dead. */
@@ -6,9 +7,11 @@
 </script>
 
 <script lang="ts">
+  import FloatingCard from "../dialog/FloatingCard.svelte";
   import NotesDialog from "../dialog/NotesDialog.svelte";
+  import StateIcon from "./StateIcon.svelte";
   import { language, t } from "../../i18n/language.svelte";
-  import { steps, type Progress } from "./progress";
+  import { rows, type Progress } from "./progress";
 
   let {
     view,
@@ -47,37 +50,53 @@
     }
   }
 
-  const title = $derived(view.failure ? t("update.progress.failedTitle") : t("update.progress.title", { version: view.version }));
   const megabytes = (bytes: number) =>
     (bytes / (1024 * 1024)).toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  const leave = () => (view.failure ? onClose() : onHide());
+  // Not Enter: a failure can come up while the person types, and must be read.
+  const confirm = () => {};
 </script>
 
-<NotesDialog id="progress-title" {title} notes={[]} onConfirm={leave} onCancel={leave}>
-  {#snippet intro()}
-    <ul>
-      {#each steps(view) as { step, state } (step)}
-        <li class={state}>
-          <span>{t(`update.step.${step}`)} · {t(`update.stepState.${state}`)}</span>
-          {#if step === "download" && state === "running"}
-            <progress max={view.total || undefined} value={view.total ? view.done : undefined}></progress>
-            {#if view.total}<span class="bytes">{t("update.progress.bytes", { done: megabytes(view.done), total: megabytes(view.total) })}</span>{/if}
-          {/if}
-        </li>
-      {/each}
-    </ul>
-    {#if view.failure}
-      <p class="why" role="alert">{t(view.failure.message)}</p>
+{#snippet list()}
+  <ul>
+    {#each rows(view) as { row, state } (row)}
+      <li class={state}>
+        <StateIcon {state} />
+        <span>{t(`update.step.${row}`)}</span>
+        <span class="state">{t(`update.stepState.${state}`)}</span>
+        {#if row === "download" && state === "running"}
+          <progress max={view.total || undefined} value={view.total ? view.done : undefined}></progress>
+          {#if view.total}<span class="bytes">{t("update.progress.bytes", { done: megabytes(view.done), total: megabytes(view.total) })}</span>{/if}
+        {:else if row === "download" && state === "done" && view.total}
+          <span class="bytes">{t("update.progress.size", { total: megabytes(view.total) })}</span>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+{#if view.failure}
+  {@const failure = view.failure}
+  <NotesDialog id="progress-title" title={t("update.progress.failedTitle")} notes={[]} onConfirm={confirm} onCancel={onClose}>
+    {#snippet intro()}
+      {@render list()}
+      <p class="why" role="alert">{t(failure.message)}</p>
       <p>{t("update.failed.unchanged")}</p>
       {#if onReport}<p class="hint">{t("update.report.hint")}</p>{/if}
       {#if notOpened}<p class="not-opened" role="alert">{t("update.report.failed")}</p>{/if}
-    {/if}
-  {/snippet}
-  {#snippet buttons()}
-    {#if view.failure && onReport}<button type="button" onclick={report}>{t("update.report.button")}</button>{/if}
-    <button type="button" class="primary" onclick={leave}>{view.failure ? t("update.progress.close") : t("update.progress.hide")}</button>
-  {/snippet}
-</NotesDialog>
+    {/snippet}
+    {#snippet buttons()}
+      {#if onReport}<button type="button" onclick={report}>{t("update.report.button")}</button>{/if}
+      <button type="button" class="primary" onclick={onClose}>{t("update.progress.close")}</button>
+    {/snippet}
+  </NotesDialog>
+{:else}
+  <FloatingCard id="progress-title" title={t("update.progress.title", { version: view.version })}>
+    {@render list()}
+    {#snippet buttons()}
+      <button type="button" onclick={onHide}>{t("update.progress.hide")}</button>
+    {/snippet}
+  </FloatingCard>
+{/if}
 
 <style>
   ul {
@@ -86,8 +105,8 @@
     list-style: none;
   }
   li {
+    position: relative;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin: 6px 0;
@@ -98,9 +117,36 @@
   li.failed {
     color: var(--k-danger);
   }
+  /* The mark says it on screen; the words are for a screen reader. */
+  .state {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   progress {
     flex: 1;
-    min-width: 120px;
+    min-width: 60px;
+    height: 6px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--k-raised);
+    overflow: hidden;
+    appearance: none;
+    accent-color: var(--k-accent);
+  }
+  progress::-webkit-progress-bar {
+    background: var(--k-raised);
+  }
+  progress::-webkit-progress-value {
+    border-radius: 3px;
+    background: var(--k-accent);
+  }
+  /* Its size is not known: a bar at work with no end. */
+  progress:indeterminate {
+    background: color-mix(in srgb, var(--k-accent) 45%, var(--k-raised));
   }
   p {
     margin: 4px 0;
@@ -108,6 +154,11 @@
   .why {
     margin-top: 12px;
     font-weight: 600;
+  }
+  .bytes {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .bytes,
   .hint {

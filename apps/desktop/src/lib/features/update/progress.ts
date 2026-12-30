@@ -15,6 +15,8 @@ export type Progress = {
   completed: number;
   /** Null between the download and the install, and once it ended. */
   running: UpdateStep | null;
+  /** The agents saved what they learned, or the person went on without them. */
+  saved: boolean;
   /** Bytes of the download; a `total` of 0 is one not known. */
   done: number;
   total: number;
@@ -26,6 +28,7 @@ export const startProgress = (version: string): Progress => ({
   version,
   completed: 0,
   running: "download",
+  saved: false,
   done: 0,
   total: 0,
   failure: null,
@@ -47,6 +50,9 @@ export function reported(p: Progress, event: UpdateProgressEvent): Progress {
 /** `update_download` resolved: the package is here and checked. */
 export const downloaded = (p: Progress): Progress => (over(p) ? p : { ...p, completed: Math.max(p.completed, UPDATE_STEPS.indexOf("sign")), running: null });
 
+/** The steps with the agents are through. */
+export const saved = (p: Progress): Progress => (over(p) ? p : { ...p, saved: true });
+
 /** `update_install` resolved. */
 export const installed = (p: Progress): Progress => (over(p) ? p : { ...p, completed: UPDATE_STEPS.length, running: null });
 
@@ -59,6 +65,22 @@ export const steps = (p: Progress): { step: UpdateStep; state: StepState }[] =>
     if (p.failure && i === p.completed) return { step, state: "failed" };
     return { step, state: p.running === step ? "running" : "pending" };
   });
+
+export type Row = "download" | "save" | "sign" | "install";
+
+/** What is drawn: the check is part of the download, and the agents saving stands between the download and the signing. */
+export function rows(p: Progress): { row: Row; state: StepState }[] {
+  const [download, check, sign, install] = steps(p).map((s) => s.state);
+  const here = check === "done";
+  const through = p.saved || sign === "running" || sign === "done";
+  const save: StepState = through ? "done" : !here ? "pending" : p.failure ? "failed" : "running";
+  return [
+    { row: "download", state: here ? "done" : download === "failed" || check === "failed" ? "failed" : "running" },
+    { row: "save", state: save },
+    { row: "sign", state: save === "failed" ? "pending" : sign },
+    { row: "install", state: install },
+  ];
+}
 
 export type ProgressDeps = {
   show: (progress: Progress | null) => void;
@@ -94,6 +116,11 @@ export function createProgress(deps: ProgressDeps) {
     deps.shown?.();
   }
 
+  /** The agents' card is on screen, and says how it goes: no toast is needed to come back. */
+  function reveal() {
+    if (progress?.hidden) set({ ...progress, hidden: false });
+  }
+
   return {
     current: () => progress,
     start(version: string) {
@@ -101,6 +128,7 @@ export function createProgress(deps: ProgressDeps) {
     },
     report: (event: UpdateProgressEvent) => change((p) => reported(p, event)),
     downloaded: () => change(downloaded),
+    saved: () => change(saved),
     installed: () => change(installed),
     /** What `update_download` or `update_install` rejected with. */
     fail: (cause: unknown) => change((p) => failed(p, updateFailure(cause))),
@@ -111,6 +139,7 @@ export function createProgress(deps: ProgressDeps) {
       toast = deps.toast(t("update.progress.toast", { version: progress.version }), { sticky: true, action });
     },
     show,
+    reveal,
     close: () => set(null),
   };
 }

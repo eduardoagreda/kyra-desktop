@@ -6,7 +6,7 @@ import type { SessionInfo } from "../../platform/protocol";
 import type { ReviewTimers } from "../review/review";
 import { INTERRUPT, laneAgents, type LaneAgent } from "./agents";
 import { ASK_ENTER_MS, askBytes } from "./ask";
-import { prepare, type Event, type Kept, type Step } from "./prepare";
+import { prepare, unaskedUnknown, type Event, type Kept, type Step } from "./prepare";
 
 /** Two looks closer than this are one look as far as an agent finishing goes. */
 export const LOOK_APART_MS = 4_000;
@@ -33,8 +33,12 @@ export type PreparingDeps = {
   notify: (message: string) => void;
 };
 
+/** How the asks of a step went: `failed` are the lanes the write itself failed for; one that was no longer fit to be
+ * written to is in neither. */
+type Asked = { sent: string[]; failed: string[] };
+
 /** What was not written did not happen: that lane is asked, or interrupted, at a later look. */
-function unwritten(step: Step, asks: string[], interrupts: string[]): Step {
+function unwritten(step: Step, asks: string[], interrupts: string[], asked: Asked): Step {
   if (step.at === "ready") return step;
   const without = (ids: string[], gone: string[]) => ids.filter((id) => !gone.includes(id));
   const strip = <T extends Kept>(kept: T): T => ({
@@ -42,8 +46,12 @@ function unwritten(step: Step, asks: string[], interrupts: string[]): Step {
     asked: without(kept.asked, asks),
     askedAt: Object.fromEntries(Object.entries(kept.askedAt).filter(([id]) => !asks.includes(id))),
     interrupted: without(kept.interrupted, interrupts),
+    failed: [...without(kept.failed, [...asked.sent, ...asked.failed]), ...asked.failed],
   });
-  if (step.at === "saving") return { ...strip(step), pending: without(step.pending, asks) };
+  if (step.at === "saving") {
+    const kept = strip(step);
+    return { ...kept, pending: without(step.pending, asks), unasked: unaskedUnknown(step.agents, kept) };
+  }
   return { ...step, kept: strip(step.kept) };
 }
 
@@ -60,13 +68,30 @@ export function createPreparing(deps: PreparingDeps) {
   let step: Step | null = null;
   let seen: { agents: LaneAgent[]; needs: string[] } = { agents: [], needs: [] };
   let shown = false;
-  /** "Keep waiting" hid the dialog: it comes back once nobody is late. */
-  let keeping = false;
+  /** What was known when the card of the saving was hidden: it comes back when something new needs the person. */
+  let hidden: { ids: string[]; moving: boolean } | null = null;
   /** When the last look that counts was taken. */
   let counted = 0;
   /** Looks and writes run one after another. */
   let queue: Promise<unknown> = Promise.resolve();
   let jobs = 0;
+
+  /** What the saving needs of the person, and whether some agent is still expected to finish by itself. */
+  const needed = (saving: Extract<Step, { at: "saving" }>) => ({
+    ids: [...saving.late, ...saving.unasked, ...saving.failed],
+    moving: saving.late.length > 0 || saving.pending.some((id) => !saving.failed.includes(id)),
+  });
+
+  function comeBack() {
+    if (hidden === null || step === null) return;
+    const before = hidden;
+    if (step.at === "saving") {
+      const now = needed(step);
+      if (now.ids.every((id) => before.ids.includes(id)) && (now.moving || !before.moving)) return;
+    }
+    shown = true;
+    hidden = null;
+  }
 
   const publish = () => deps.show(step && { step, ...seen, shown });
   const listFailed = (cause: unknown) => deps.notify(t("workspace.error.list", { error: cause instanceof Error ? cause.message : String(cause) }));
@@ -104,7 +129,7 @@ export function createPreparing(deps: PreparingDeps) {
           await deps.input(agent.id, bytes(agent));
           return [agent.id];
         } catch (cause) {
-          console.error("session_input failed", cause);
+          console.error("session_write failed", cause);
           return [];
         }
       }),
@@ -113,18 +138,26 @@ export function createPreparing(deps: PreparingDeps) {
   }
 
   /** Every text, then every Enter, each only to a lane that is still fit for it. */
-  async function ask(ids: string[], unknownToo: boolean): Promise<string[]> {
+  async function ask(ids: string[], unknownToo: boolean): Promise<Asked> {
     const kinds: LaneAgent["kind"][] = unknownToo ? ["free", "unknown"] : ["free"];
     const [line, enter] = askBytes(deps.request());
-    const typed = await write(await fit(ids, kinds), () => line);
-    if (typed.length === 0) return [];
+    const failed: string[] = [];
+    const type = async (to: string[], bytes: Uint8Array) => {
+      const lanes = await fit(to, kinds);
+      const written = await write(lanes, () => bytes);
+      failed.push(...lanes.map((a) => a.id).filter((id) => !written.includes(id)));
+      return written;
+    };
+    const typed = await type(ids, line);
+    if (typed.length === 0) return { sent: [], failed };
     await new Promise<void>((resolve) => void deps.timers.setTimer(resolve, ASK_ENTER_MS));
-    return write(await fit(typed, kinds), () => enter);
+    return { sent: await type(typed, enter), failed };
   }
 
-  /** Whether everything it meant to write was written. */
+  /** Whether everything it meant to write was written, but for the lanes already named as failing. */
   async function apply(event: Event): Promise<boolean> {
     const before = step?.at;
+    const failing = step?.at === "saving" ? step.failed : [];
     const next = prepare(step, event);
     step = next.step;
     const asks: string[] = [];
@@ -134,29 +167,27 @@ export function createPreparing(deps: PreparingDeps) {
       else if (effect.kind === "interrupt") interrupts.push(effect.id);
       else {
         shown = effect.kind === "show";
-        keeping = false;
+        hidden = null;
       }
     }
     if (step.at === "ready" && before !== "ready") shown = true;
-    if (keeping && (step.at !== "saving" || step.late.length === 0)) {
-      shown = true;
-      keeping = false;
-    }
+    comeBack();
     publish();
     if (asks.length === 0 && interrupts.length === 0) return true;
 
-    const sent = asks.length > 0 ? await ask(asks, event.kind === "askToo") : [];
+    const asked = asks.length > 0 ? await ask(asks, event.kind === "askToo") : { sent: [], failed: [] };
     const stopped = interrupts.length > 0 ? await write(await fit(interrupts, ["busy"]), (a) => INTERRUPT[a.name]) : [];
     counted = deps.now();
-    const notAsked = asks.filter((id) => !sent.includes(id));
+    const notAsked = asks.filter((id) => !asked.sent.includes(id));
     const notStopped = interrupts.filter((id) => !stopped.includes(id));
-    step = unwritten(step, notAsked, notStopped);
+    step = unwritten(step, notAsked, notStopped, asked);
+    comeBack();
     publish();
-    return notAsked.length === 0 && notStopped.length === 0;
+    return notAsked.every((id) => failing.includes(id)) && notStopped.length === 0;
   }
 
   /** A look at the lanes, as the clock's or as the person's asking for the dialog back; whether all it meant to write
-   * was written. */
+   * was written, as `apply` counts it. */
   async function tick(kind: "tick" | "back" = "tick"): Promise<boolean> {
     seen = await look();
     if (step === null) return true;
@@ -198,7 +229,7 @@ export function createPreparing(deps: PreparingDeps) {
           // Asked for early: the wait ends now, at the time it is.
           if (step.at === "waiting") await tick("back");
           shown = true;
-          keeping = false;
+          hidden = null;
           publish();
         } catch (cause) {
           listFailed(cause);
@@ -228,11 +259,11 @@ export function createPreparing(deps: PreparingDeps) {
     askToo: (ids: string[]) => act(() => ({ kind: "askToo", ids, now: deps.now() })),
     goOn: () => act(() => ({ kind: "goOn" }), true),
 
-    /** Keeps waiting for the late agents, out of the way. */
-    keepWaiting() {
-      if (step?.at !== "saving" || step.late.length === 0) return;
+    /** Takes the card of the saving out of the way; the saving goes on. */
+    hide() {
+      if (step?.at !== "saving") return;
       shown = false;
-      keeping = true;
+      hidden = needed(step);
       publish();
     },
 

@@ -3,6 +3,24 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.3.2
+
+- Antes de una actualización se le pide a cada agente que Kyra reconoce en tus carriles que guarde lo que aprendió.
+  Hasta ahora solo se le podía pedir al del carril en pantalla: los demás dejaban la ventana trabada en "Guardando lo
+  aprendido", parpadeando.
+- Mientras guardan, y mientras avanza la actualización, Kyra queda libre para usarse: una tarjeta en la esquina dice cómo
+  va cada agente y cada paso. Si se oculta, vuelve cuando te necesita y cuando empieza la instalación.
+- Un agente al que no se le pudo pedir queda nombrado, se vuelve a intentar y ya no detiene la actualización: puedes
+  continuar sin él.
+- Una actualización que no completaste conserva lo que descargó, también si Kyra se cierra. El siguiente "Actualizar" a
+  esa versión comprueba otra vez el paquete y lo usa; solo se descarga de nuevo si no pasa la comprobación.
+- Ajustes está ordenado en tres pestañas, con los nombres y las opciones alineados. La marca de una versión disponible lo
+  abre en la de actualizaciones.
+
+Una actualización la lleva a cabo la versión que tienes, así que la que te trae a la 0.3.2 todavía va de la forma
+anterior. Antes de pulsar "Actualizar", deja que los agentes de los demás carriles guarden y ciérralos; que quede uno como
+máximo, en el carril en pantalla.
+
 ## 0.3.1
 
 Nada cambia en cómo se ve ni en cómo funciona Kyra. La parte que habla con los conectores, que también usa Roshi-Dot,

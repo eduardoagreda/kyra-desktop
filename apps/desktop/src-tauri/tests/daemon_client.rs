@@ -96,7 +96,10 @@ fn helper_spawn_session_and_wait() {
         .expect("create");
     let pid = client.spawned_pid().expect("the helper starts the daemon");
     let marker = home.parent().expect("parent").join("ready");
-    std::fs::write(marker, pid.to_string()).expect("marker");
+    // Under its name only once it is whole: the test reads it as soon as it is there.
+    let partial = marker.with_extension("partial");
+    std::fs::write(&partial, pid.to_string()).expect("marker");
+    std::fs::rename(partial, marker).expect("marker in place");
     loop {
         sleep(Duration::from_secs(1));
     }
