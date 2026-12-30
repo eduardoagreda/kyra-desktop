@@ -165,6 +165,133 @@ describe("a letter an input method composed by itself", () => {
     expect(settled()).toEqual(["á"]);
   });
 
+  /** A to Z, which xterm sends from the keypress and lets through to the textarea. */
+  function capital(letter: string) {
+    press(letter, letter.charCodeAt(0));
+    const typed = new KeyboardEvent("keypress", { key: letter, bubbles: true, cancelable: true });
+    Object.defineProperty(typed, "charCode", { value: letter.charCodeAt(0) });
+    textarea.dispatchEvent(typed);
+    edit("beforeinput", "insertText", letter);
+    textarea.setRangeText(letter, textarea.selectionStart, textarea.selectionEnd, "end");
+    edit("input", "insertText", letter);
+  }
+  /** What xterm does with a selection on Linux, and with a right click. */
+  function select(text: string) {
+    textarea.value = text;
+    textarea.select();
+  }
+  /** A composition that shows each of `shown` and is then given up. */
+  function givenUp(...shown: string[]) {
+    fire("compositionstart", "");
+    const { value } = textarea;
+    for (const data of shown) {
+      fire("compositionupdate", data);
+      textarea.value = value + data;
+    }
+    textarea.value = value;
+    fire("compositionend", "");
+  }
+
+  for (const [name, key, code, bytes] of [
+    ["a plain key", "b", 66, "b"],
+    ["Enter", "Enter", 13, "\r"],
+  ] as const) {
+    it(`does not send again the capitals before it when ${name} comes right after`, () => {
+      open(true);
+      capital("A");
+      capital("B");
+      vi.runAllTimers();
+      deadKey("á");
+      press(key, code);
+      expect(settled()).toEqual(["A", "B", "á", bytes]);
+    });
+  }
+
+  it("does not send what was selected before it", () => {
+    open(true);
+    select("rm -rf x");
+    deadKey("á");
+    press("b", 66);
+    expect(settled()).toEqual(["á", "b"]);
+  });
+
+  it("does not send again a capital typed between two of them", () => {
+    open(true);
+    deadKey("á");
+    capital("A");
+    deadKey("é");
+    expect(settled()).toEqual(["á", "A", "é"]);
+  });
+
+  it("sends nothing of a dead key given up after a capital", () => {
+    open(true);
+    capital("A");
+    vi.runAllTimers();
+    givenUp("´");
+    press("b", 66);
+    expect(settled()).toEqual(["A", "b"]);
+  });
+
+  it("does not send what is selected while a dead key waits, when it is given up", () => {
+    open(true);
+    fire("compositionstart", "");
+    fire("compositionupdate", "´");
+    vi.runAllTimers();
+    select("rm -rf x");
+    fire("compositionend", "");
+    expect(settled()).toEqual([]);
+  });
+
+  it("does not send what is selected right after a dead key was given up", () => {
+    open(true);
+    givenUp("´");
+    select("rm -rf x");
+    expect(settled()).toEqual([]);
+    givenUp("´");
+    select("rm -rf x");
+    press("b", 66);
+    expect(settled()).toEqual(["b"]);
+  });
+
+  it("leaves a selection where Copy of the menu reads it until something is typed", () => {
+    open(true);
+    capital("A");
+    select("copied");
+    vi.runAllTimers();
+    expect(textarea.value.slice(textarea.selectionStart, textarea.selectionEnd)).toBe("copied");
+  });
+
+  it("arrives in the order typed in any history", () => {
+    let seed = 7;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let history = 0; history < 100; history++) {
+      open(true);
+      const typed: string[] = [];
+      const steps: string[] = [];
+      for (let step = 0; step < 12; step++) {
+        const letter = "áñü日"[random(4)];
+        const [name, arrives, act] = (
+          [
+            ["b", "b", () => press("b", 66)],
+            ["A", "A", () => capital("A")],
+            ["Enter", "\r", () => press("Enter", 13)],
+            ["ibus", letter, () => commit(letter)],
+            ["no key", letter, () => commit(letter, { key: false })],
+            ["dead key", letter, () => deadKey(letter)],
+            ["given up", "", () => givenUp("n", "ni")],
+            ["selection", "", () => select("selected")],
+          ] as const
+        )[random(8)];
+        act();
+        steps.push(name);
+        if (arrives) typed.push(arrives);
+        if (random(3) === 0) vi.runAllTimers();
+      }
+      expect(settled(), steps.join(", ")).toEqual(typed);
+      term.dispose();
+    }
+  });
+
   it("is left to xterm outside Linux", () => {
     open(false);
     const seen: string[] = [];

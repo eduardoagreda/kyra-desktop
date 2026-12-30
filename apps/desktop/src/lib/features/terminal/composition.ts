@@ -19,10 +19,10 @@ export function composeAtEnd(textarea: HTMLTextAreaElement) {
 const TAKEN = 229;
 
 /**
- * Sends at once what an input method (ibus, Ubuntu's own) or a dead key commits, and leaves the textarea as it was.
+ * Sends at once what an input method (ibus, Ubuntu's own) or a dead key commits, and leaves nothing in the textarea.
  * In a window of wry WebKitGTK says that a composition ended without having said it started, or ends an empty one just
- * before. xterm looks for the text of one a moment later, by where it started: it sent letters again, and lost the
- * last one when another key came first. Now it finds nothing there to send.
+ * before. xterm sends the text of one a moment later, by where it started and ended: it lost the last letter when
+ * another key came first, and sent again what the textarea still had, as the capitals typed or a selection.
  */
 export function typeCommitted(term: Terminal, linux = onLinux()) {
   const around = term.element;
@@ -30,26 +30,42 @@ export function typeCommitted(term: Terminal, linux = onLinux()) {
   if (!linux || !around || !textarea) return;
   let composing = false;
   let taken = false;
-  let value = "";
+  /** xterm has yet to look for the text of a composition that ended. */
+  let ending = false;
   // On the element around the textarea and in the capture phase: before xterm's own listeners.
   const before = <K extends keyof HTMLElementEventMap>(type: K, listener: (event: HTMLElementEventMap[K]) => void) =>
     around.addEventListener(type, listener, true);
-  before("compositionstart", () => (composing = true));
+  // A selection stays there for the menu's Copy until something is typed.
+  const empty = () => (textarea.value = "");
+  /** Just before xterm looks: a selection made since the end would go to the shell. */
+  const settle = () => {
+    if (ending && !composing) empty();
+    ending = false;
+  };
+  before("compositionstart", () => {
+    composing = true;
+    empty();
+  });
   before("compositionend", (event) => {
     // One that did start is xterm's to end: it takes away what it shows of it.
-    if (!composing) event.stopPropagation();
+    if (composing) {
+      ending = true;
+      setTimeout(settle, 0);
+    } else event.stopPropagation();
     composing = false;
+    empty();
   });
   before("keydown", (event) => {
     taken = !composing && event.keyCode === TAKEN;
     if (taken) event.stopPropagation();
+    else settle();
   });
-  before("beforeinput", () => (value = textarea.value));
   before("input", (event) => {
     const { inputType, data } = event as InputEvent;
-    if (!data || !(inputType === "insertFromComposition" || (taken && inputType === "insertText"))) return;
+    const committed = inputType === "insertFromComposition" || (taken && inputType === "insertText");
+    if (committed || !composing) empty();
+    if (!committed || !data) return;
     event.stopPropagation();
-    textarea.value = value;
     term.input(data);
   });
 }
