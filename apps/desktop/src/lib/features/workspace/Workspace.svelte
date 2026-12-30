@@ -83,7 +83,7 @@
   import { createElsewhere } from "../review/elsewhere";
   import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
-  import { createNetworkNotice } from "../network/notice";
+  import { createNetworkNotice, followNetwork } from "../network/notice";
   import { createReview, realTimers } from "../review/review";
   import WorktreePicker from "../review/WorktreePicker.svelte";
   import ReviewArea from "../review/ReviewArea.svelte";
@@ -100,7 +100,7 @@
   import PrepareDialog from "../update/PrepareDialog.svelte";
   import type { Preparation } from "../update/preparing";
   import { createUpdateFlow } from "../update/flow";
-  import { progressOnScreen, underWay } from "../update/installing";
+  import { progressOnScreen } from "../update/installing";
   import type { Progress } from "../update/progress";
   import PauseDialog from "../update/PauseDialog.svelte";
   import type { Pause } from "../update/pause";
@@ -392,6 +392,8 @@
   /** The update under way, from "Update" on. */
   let progress = $state.raw<Progress | null>(null);
   const progressShown = $derived(progressOnScreen(progress, preparation) && (progress?.failure === null || mayShowOffer(inTheWay)));
+  /** From "Update" until its pause is on screen, and from the end of the pause on. */
+  let updateUnderWay = $state(false);
   /** The new version is ready, and Kyra is about to restart. */
   let pause = $state.raw<Pause | null>(null);
   /** The version that waits for a restart. */
@@ -399,7 +401,7 @@
   const pauseShown = $derived(pause !== null && mayShowOffer(inTheWay));
   /** An update asks or tells something in a dialog; its cards, with how it goes, leave Kyra free. */
   const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null) || pauseShown);
-  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !underWay(progress)) && !updateDialog && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !updateUnderWay) && !updateDialog && mayShowOffer(inTheWay));
   // Those dialogs and cards also go by themselves, and take the focus with them.
   let drawn = "";
   $effect(() => {
@@ -425,6 +427,7 @@
     dismiss: toasts.dismiss,
     showPreparation: (next) => (preparation = next),
     showProgress: (next) => (progress = next),
+    underWay: (yes) => (updateUnderWay = yes),
   });
   function startUpdate(found: Offer) {
     updates.close(found);
@@ -663,15 +666,7 @@
     // The window tells it on Linux, and the system on macOS.
     window.addEventListener("offline", networkAway);
     window.addEventListener("online", networkBack);
-    const stopNetworkListening = onNetwork((up) => (up ? networkBack() : networkAway())).catch((cause) => {
-      console.error("the network is not heard", cause);
-      return () => {};
-    });
-    // Kyra may have opened without one, before anything here listened.
-    void stopNetworkListening.then(networkGone).then(
-      (gone) => gone && networkAway(),
-      (cause) => console.error("network_gone failed", cause),
-    );
+    const unfollowNetwork = followNetwork({ listen: onNetwork, gone: networkGone }, (up) => (up ? networkBack() : networkAway()));
     const refresh = () => {
       workspace.attend(true);
       void updates.cameToFront();
@@ -755,7 +750,7 @@
       window.removeEventListener("online", networkBack);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("blur", away);
-      stopNetworkListening.then((stop) => stop());
+      unfollowNetwork();
       stopRestartListening.then((stop) => stop());
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());

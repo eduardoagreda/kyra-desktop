@@ -135,4 +135,11 @@ describe("toasts", () => {
     toasts.busy(99, true);
     expect(changes.length).toBe(before);
   });
+
+  it("a sticky toast is not the one that leaves while another would go by itself", () => {
+    const toasts = make();
+    toasts.push("stays", { sticky: true });
+    for (const message of ["a", "b", "c"]) toasts.push(message);
+    expect(toasts.list().map((t) => t.message)).toEqual(["stays", "b", "c"]);
+  });
 });

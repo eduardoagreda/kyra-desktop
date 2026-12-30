@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { realTimers } from "../review/review";
 import { createToasts, TOAST_MS, type Toast } from "../toasts/toasts";
-import { createNetworkNotice, GONE_AFTER_MS } from "./notice";
+import { createNetworkNotice, followNetwork, GONE_AFTER_MS } from "./notice";
 
 let shown: Toast[] = [];
 beforeEach(() => {
@@ -75,4 +75,73 @@ test("nothing is told after it stops", () => {
   network.stop();
   vi.advanceTimersByTime(GONE_AFTER_MS);
   expect(messages()).toEqual([]);
+});
+
+/** The system's news, sent by hand, and the answer to whether there is no network. */
+function source() {
+  let send = (_up: boolean) => {};
+  let answer = (_gone: boolean) => {};
+  const order: string[] = [];
+  const deps = {
+    listen: vi.fn(async (handler: (up: boolean) => void) => {
+      order.push("listen");
+      send = handler;
+      return () => void order.push("stop");
+    }),
+    gone: vi.fn(() => {
+      order.push("ask");
+      return new Promise<boolean>((resolve) => (answer = resolve));
+    }),
+  };
+  return { deps, order, send: (up: boolean) => send(up), answer: (gone: boolean) => answer(gone) };
+}
+const settled = () => vi.advanceTimersByTimeAsync(0);
+
+test("a network that was gone before Kyra listened is asked for, after listening", async () => {
+  const { deps, order, answer, send } = source();
+  const told: boolean[] = [];
+  const stop = followNetwork(deps, (up) => told.push(up));
+  await settled();
+  answer(true);
+  await settled();
+  send(true);
+  expect(told).toEqual([false, true]);
+  stop();
+  await settled();
+  expect(order).toEqual(["listen", "ask", "stop"]);
+});
+
+test("an answer that comes after newer news is not told", async () => {
+  const { deps, answer, send } = source();
+  const told: boolean[] = [];
+  followNetwork(deps, (up) => told.push(up));
+  await settled();
+  send(true);
+  answer(true);
+  await settled();
+  expect(told).toEqual([true]);
+});
+
+test("an answer is not told after it stops, nor that there is a network", async () => {
+  const told: boolean[] = [];
+  for (const [gone, stops] of [[true, true], [false, false]]) {
+    const { deps, answer } = source();
+    const stop = followNetwork(deps, (up) => told.push(up));
+    await settled();
+    if (stops) stop();
+    answer(gone);
+    await settled();
+  }
+  expect(told).toEqual([]);
+});
+
+test("when it cannot listen it does not ask: nothing would tell of the return", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { deps } = source();
+  deps.listen.mockRejectedValue(new Error("no events"));
+  followNetwork(deps, () => {})();
+  await settled();
+  expect(deps.gone).not.toHaveBeenCalled();
+  expect(error).toHaveBeenCalledTimes(1);
+  error.mockRestore();
 });

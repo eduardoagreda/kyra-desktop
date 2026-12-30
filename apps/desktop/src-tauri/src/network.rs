@@ -16,6 +16,7 @@ impl Network {
     }
 
     /// Keeps what the system said; whether it is something new.
+    #[cfg(any(target_os = "macos", test))]
     fn changed(&self, up: bool) -> bool {
         self.gone.swap(!up, Ordering::SeqCst) == up
     }
@@ -23,7 +24,7 @@ impl Network {
 
 /// Calls `told` each time the network goes (false) or comes back (true), from another thread, until the process ends.
 #[cfg(target_os = "macos")]
-pub fn watch(told: impl Fn(bool) + 'static) -> Network {
+pub fn watch(told: impl Fn(bool) + Send + 'static) -> Network {
     let network = Network::default();
     let kept = network.clone();
     macos::watch(move |up| {
@@ -35,7 +36,7 @@ pub fn watch(told: impl Fn(bool) + 'static) -> Network {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn watch(_told: impl Fn(bool) + 'static) -> Network {
+pub fn watch(_told: impl Fn(bool) + Send + 'static) -> Network {
     Network::default()
 }
 
@@ -71,7 +72,7 @@ mod macos {
     }
 
     /// Tells `report` whether there is a network: now, and each time it changes. The calls come one at a time.
-    pub fn watch(report: impl Fn(bool) + 'static) {
+    pub fn watch(report: impl Fn(bool) + Send + 'static) {
         let handler = RcBlock::new(move |path: *mut c_void| {
             // SAFETY: the system hands over a path that is good for as long as this call.
             report(unsafe { nw_path_get_status(path) } == SATISFIED);

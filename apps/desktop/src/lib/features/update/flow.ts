@@ -7,7 +7,7 @@ import { createPause, type Pause, type PauseDeps } from "./pause";
 import type { Progress } from "./progress";
 
 export type UpdateFlowDeps = Omit<PreparingDeps, "show"> &
-  Pick<InstallingDeps, "download" | "prepare" | "install" | "ready" | "toast" | "dismiss"> &
+  Pick<InstallingDeps, "download" | "prepare" | "install" | "ready" | "underWay" | "toast" | "dismiss"> &
   Pick<PauseDeps, "visible"> & {
     showPause: (pause: Pause | null) => void;
     showPreparation: (preparation: Preparation | null) => void;

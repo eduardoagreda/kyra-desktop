@@ -25,6 +25,8 @@ up until the next day, and it never learns that the network came back. It should
   none, or until it is closed. Also when Kyra opens without a network, on macOS.
 - When it comes back, "Internet connection restored" takes its place, with a green edge, and goes after 6 seconds.
 - A cut of less than 3 seconds shows nothing: changing from one Wi-Fi to another is one.
+- It is about the route the system has: a Wi-Fi whose router has no internet is not told. A route the system would only
+  open when something asks for it, as some VPNs do, counts as none.
 - The switch in Settings is about looking for versions, and does not turn this off.
 
 ## Non-goals
@@ -36,5 +38,5 @@ A system notification: the dialog already opens once per version. A count of the
 1. **The `online` event of the window (chosen for Linux).** A few lines. On macOS it does not come: in a real window,
    with the network turned off and on, nothing was heard. On Linux it has not been tried yet.
 2. **The system's own monitor (chosen for macOS).** The Network framework tells when there is a network, and Kyra
-   passes on to its window only that it came back.
+   passes on to its window that it went or came back.
 3. Trying more often after a failure. It asks on a clock, and still learns late.

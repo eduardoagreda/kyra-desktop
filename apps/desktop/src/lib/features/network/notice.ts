@@ -42,3 +42,34 @@ export function createNetworkNotice(deps: NetworkNoticeDeps) {
     stop,
   };
 }
+
+export type NetworkSource = {
+  /** Calls `handler` each time the network goes or comes back; resolves to the function that stops listening. */
+  listen: (handler: (up: boolean) => void) => Promise<() => void>;
+  /** Whether there is no network now. */
+  gone: () => Promise<boolean>;
+};
+
+/** Tells `told` what the system says, and first whether Kyra opened without a network; returns what stops it. */
+export function followNetwork(source: NetworkSource, told: (up: boolean) => void): () => void {
+  /** The answer is old once there is newer news, or nobody to tell. */
+  let answered = false;
+  const listening = source.listen((up) => {
+    answered = true;
+    told(up);
+  });
+  // Without news of the return, a notice that there is no network would stay: then it is not asked.
+  listening
+    .then(source.gone)
+    .then((gone) => {
+      if (gone && !answered) told(false);
+    })
+    .catch((cause) => console.error("the network is not followed", cause));
+  return () => {
+    answered = true;
+    listening.then(
+      (stop) => stop(),
+      () => {},
+    );
+  };
+}
