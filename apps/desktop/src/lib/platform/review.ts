@@ -96,8 +96,6 @@ export type DocSource = "worktree" | "main";
 export type DocEntry = {
   /** Relative to the checkout, in composed Unicode form. */
   path: string;
-  /** Where the branch renamed it from. */
-  oldPath: string | null;
   source: DocSource;
   /** Names this branch or worktree, or shares its SOL number. */
   matches: boolean;
@@ -111,14 +109,20 @@ export type DocEntry = {
   stamp: string;
 };
 
-/** What a document is compared with: the base, the main checkout's copy, the worktree's, or what was seen at first open. */
-export type Against = "base" | "main" | "worktree" | "opened";
+export type DocView = { text: string };
 
-export type DocView = {
+/** A document opened by its path, from any folder. */
+export type LooseDoc = {
+  path: string;
+  /** The top folder of its checkout, else the folder it is in. */
+  root: string;
+  /** Its path from `root`. */
+  name: string;
+  /** The folder name of the main checkout of its repo; null outside git. */
+  repo: string | null;
+  /** Changes whenever the file does. */
+  stamp: string;
   text: string;
-  /** Null: nothing to compare with, so nothing is highlighted. An empty text: the document is all new. */
-  before: string | null;
-  against: Against | null;
 };
 
 /** The checkout a lane reviews in a repo, and who decided it: the author in the picker, or Kyra following the agent. */

@@ -10,13 +10,13 @@
 //! disk holds. Contents never reach an error message.
 
 use super::changes::{ChangeKind, Changes};
-use super::file::{check_base, inside, read_disk, Disk, WHOLE_FILE_LIMIT};
+use super::file::{inside, read_disk, Disk};
 use super::git::{Git, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
 use kyra_gitdir::Repo;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -28,9 +28,6 @@ const FOLDERS: [&str; 2] = ["odd", "docs"];
 const MAX_DOCS: usize = 2000;
 /// A document names a branch or worktree in these first lines, or not at all.
 const HEADER_LINES: usize = 15;
-/// What the baselines of one lane may hold, in text.
-const BASELINE_LIMIT: usize = 8 * 1024 * 1024;
-
 /// The checkout a document is read from.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -45,8 +42,6 @@ pub enum DocSource {
 pub struct DocEntry {
     /// Relative to the checkout, in composed Unicode form.
     pub path: String,
-    /// Where the branch renamed it from, as git prints it.
-    pub old_path: Option<String>,
     pub source: DocSource,
     /// Names this branch or worktree, or shares its SOL number.
     pub matches: bool,
@@ -58,31 +53,14 @@ pub struct DocEntry {
     pub not_in_main: bool,
     /// Changes whenever the copies on disk do.
     pub stamp: String,
-    /// Git tracks it in the reviewed checkout. Kept off the wire: it only decides what the first open remembers.
+    /// Git tracks it in the reviewed checkout. Kept off the wire: it only decides how it is listed.
     #[serde(skip)]
     pub versioned: bool,
-}
-
-/// What a document is compared with.
-#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Against {
-    /// The text it had where the branch left the main branch.
-    Base,
-    /// The copy in the main checkout.
-    Main,
-    /// The copy in the reviewed checkout.
-    Worktree,
-    /// The text seen when the lane's review first opened.
-    Opened,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct DocView {
     pub text: String,
-    /// `None`: there is nothing to compare with, so nothing is highlighted.
-    pub before: Option<String>,
-    pub against: Option<Against>,
 }
 
 /// A copy of a document in one checkout.
@@ -97,10 +75,6 @@ struct Found {
 
 fn composed(text: &str) -> String {
     text.nfc().collect()
-}
-
-fn decomposed(text: &str) -> String {
-    text.nfd().collect()
 }
 
 /// `git <exact names> <rest>`: names are matched as the bytes git has, not recomposed.
@@ -338,13 +312,13 @@ impl Names {
     }
 }
 
-/// The changed `.md` files of the branch that are still there, by composed path, with the path they were renamed from.
-fn changed_docs(changes: &Changes) -> BTreeMap<String, Option<String>> {
+/// The changed `.md` files of the branch that are still there, by composed path.
+fn changed_docs(changes: &Changes) -> BTreeSet<String> {
     changes
         .files
         .iter()
         .filter(|file| file.kind != ChangeKind::Deleted && file.path.ends_with(".md"))
-        .map(|file| (composed(&file.path), file.old_path.clone()))
+        .map(|file| composed(&file.path))
         .collect()
 }
 
@@ -362,13 +336,13 @@ fn copy_of(root: &Path, key: &str) -> Option<Found> {
 /// `changes` with what `docs` lists moved to `documents`, so nothing is shown twice. What it cannot list, like a deleted document, stays.
 pub fn only_code(git: &Git, root: &Path, mut changes: Changes) -> Result<Changes> {
     let mut documents = changed_docs(&changes);
-    if documents.keys().any(|key| !is_document(key, true)) {
+    if documents.iter().any(|key| !is_document(key, true)) {
         let tracked = tracked_docs(git, root)?;
-        documents.retain(|key, _| is_document(key, tracked.contains(key)));
+        documents.retain(|key| is_document(key, tracked.contains(key)));
     }
-    documents.retain(|key, _| copy_of(root, key).is_some());
+    documents.retain(|key| copy_of(root, key).is_some());
     (changes.documents, changes.files) = changes.files.into_iter().partition(|file| {
-        file.kind != ChangeKind::Deleted && documents.contains_key(&composed(&file.path))
+        file.kind != ChangeKind::Deleted && documents.contains(&composed(&file.path))
     });
     Ok(changes)
 }
@@ -389,7 +363,7 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
     let changed = changed_docs(changes);
     let mut here = scan(current);
     let missing: Vec<&String> = changed
-        .keys()
+        .iter()
         .filter(|key| !here.contains_key(*key))
         .collect();
     for key in missing {
@@ -460,14 +434,13 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
             (None, None) => continue,
         };
         // A new worktree gives every file a new date: only what the branch changed is recent among the versioned.
-        let touched = !versioned || (changed.contains_key(key) && !of_repo);
+        let touched = !versioned || (changed.contains(key) && !of_repo);
         candidates.push(Candidate {
             entry: DocEntry {
                 path: key.clone(),
-                old_path: changed.get(key).cloned().flatten(),
                 source,
                 matches: false,
-                changed: changed.contains_key(key) && !of_repo,
+                changed: changed.contains(key) && !of_repo,
                 recent_ms: touched.then_some(recent_from),
                 not_in_main: false,
                 stamp,
@@ -528,187 +501,12 @@ pub fn root_of(repo: &Repo, source: DocSource) -> PathBuf {
     }
 }
 
-/// Does git track `rel` in `root`?
-fn is_tracked(git: &Git, root: &Path, rel: &str) -> Result<bool> {
-    let (together, apart) = (composed(rel), decomposed(rel));
-    let paths = [together.as_bytes(), apart.as_bytes()];
-    let paths = if together == apart {
-        &paths[..1]
-    } else {
-        &paths[..]
-    };
-    let out = git.run_on(root, &exact(&["ls-files", "-z", "--"]), paths)?;
-    Ok(!out.is_empty())
-}
-
-/// The text of `rel` at `base`, or `None` when the base has no such file. Only what fits in `WHOLE_FILE_LIMIT`.
-fn text_at(git: &Git, root: &Path, base: &str, rel: &str) -> Result<Option<String>> {
-    for name in [composed(rel), decomposed(rel)] {
-        let listed = git.run_on(
-            root,
-            &exact(&["ls-tree", "-z", base, "--"]),
-            &[name.as_bytes()],
-        )?;
-        // "<mode> blob <id>\t<path>", one record per match.
-        let id = listed.split(|byte| *byte == 0).find_map(|record| {
-            let (info, path) = record.split_at(record.iter().position(|b| *b == b'\t')?);
-            let info = lossy(info);
-            let mut fields = info.split(' ');
-            let (kind, id) = (fields.nth(1)?, fields.next()?);
-            (kind == "blob" && &path[1..] == name.as_bytes()).then(|| id.to_owned())
-        });
-        if let Some(id) = id {
-            let head = git.run_head(root, &["cat-file", "blob", &id], WHOLE_FILE_LIMIT as usize)?;
-            return Ok(Some(lossy(&head.bytes)));
-        }
-    }
-    Ok(None)
-}
-
-/// A document, and what it is compared with. A versioned one is compared with the base; an unversioned one with its
-/// copy in the other checkout, else with `opened`: the text seen when the lane's review first opened (`Some("")` for
-/// one born after that), or `None` when that is not known. `old_path` is where a renamed document was, so it does not
-/// show as all new.
-pub fn doc_view(
-    git: &Git,
-    repo: &Repo,
-    base: &str,
-    entry_path: &str,
-    old_path: Option<&str>,
-    source: DocSource,
-    opened: Option<&str>,
-) -> Result<DocView> {
-    check_base(base)?;
+/// The text of a document, as it is in the checkout `source` names.
+pub fn doc_view(repo: &Repo, path: &str, source: DocSource) -> Result<DocView> {
     let root = root_of(repo, source);
-    inside(&root, entry_path)?;
-    if let Some(old) = old_path {
-        inside(&root, old)?;
-    }
-    let rel = composed(entry_path);
-    let Some(text) = read_text(&root, &rel)? else {
-        bail!("{entry_path:?} is not a document that can be read");
-    };
-    let reviewed = root == repo.current.root;
-    if reviewed && is_tracked(git, &root, &rel)? {
-        let mut before = text_at(git, &root, base, &rel)?;
-        if before.is_none() {
-            before = old_path
-                .map(|old| text_at(git, &root, base, &composed(old)))
-                .transpose()?
-                .flatten();
-        }
-        return Ok(DocView {
-            text,
-            before: Some(before.unwrap_or_default()),
-            against: Some(Against::Base),
-        });
-    }
-    let (other, against) = match source {
-        DocSource::Worktree => (repo.main_root.clone(), Against::Main),
-        DocSource::Main => (repo.current.root.clone(), Against::Worktree),
-    };
-    let copy = if other == root {
-        None
-    } else {
-        read_text(&other, &rel).ok().flatten()
-    };
-    let (before, against) = match (copy, opened) {
-        (Some(copy), _) => (Some(copy), Some(against)),
-        (None, Some(opened)) => (Some(opened.to_owned()), Some(Against::Opened)),
-        (None, None) => (None, None),
-    };
-    Ok(DocView {
-        text,
-        before,
-        against,
-    })
-}
-
-/// What one lane's checkout held when its review first opened: the text of each unversioned document.
-#[derive(Default)]
-pub struct Opened {
-    texts: BTreeMap<String, String>,
-    /// Documents that were there, whose text was not kept. They are unknown, not new.
-    unkept: BTreeSet<String>,
-}
-
-impl Opened {
-    /// Reads the unversioned documents of `entries` from where each is shown.
-    pub fn read(repo: &Repo, entries: &[DocEntry]) -> Opened {
-        let mut opened = Opened::default();
-        for entry in entries.iter().filter(|entry| !entry.versioned) {
-            match read_text(&root_of(repo, entry.source), &entry.path) {
-                Ok(Some(text)) => {
-                    opened.texts.insert(entry.path.clone(), text);
-                }
-                _ => {
-                    opened.unkept.insert(entry.path.clone());
-                }
-            }
-        }
-        opened
-    }
-}
-
-/// Text of every unversioned document when a lane's review first opened; at most 8 MiB per lane. Kept in memory, per
-/// lane and checkout, until `forget`.
-#[derive(Default)]
-pub struct Baselines {
-    lanes: HashMap<String, LaneBaselines>,
-}
-
-#[derive(Default)]
-struct LaneBaselines {
-    roots: HashMap<PathBuf, Opened>,
-    bytes: usize,
-}
-
-impl Baselines {
-    /// Has this lane's review opened this checkout before?
-    pub fn knows(&self, lane: &str, root: &Path) -> bool {
-        self.lanes
-            .get(lane)
-            .is_some_and(|lane| lane.roots.contains_key(root))
-    }
-
-    /// Remembers what the first open saw, unless one is known. What does not fit in the lane's cap is unknown.
-    pub fn keep(&mut self, lane: &str, root: &Path, mut opened: Opened) {
-        let lane = self.lanes.entry(lane.to_owned()).or_default();
-        if lane.roots.contains_key(root) {
-            return;
-        }
-        let texts = std::mem::take(&mut opened.texts);
-        for (path, text) in texts {
-            if lane.bytes + text.len() <= BASELINE_LIMIT {
-                lane.bytes += text.len();
-                opened.texts.insert(path, text);
-            } else {
-                opened.unkept.insert(path);
-            }
-        }
-        lane.roots.insert(root.to_owned(), opened);
-    }
-
-    /// The text `path` had at the first open: `Some("")` when it was not there, `None` when that is not known.
-    pub fn text_at_open(&self, lane: &str, root: &Path, path: &str) -> Option<String> {
-        let opened = self.lanes.get(lane)?.roots.get(root)?;
-        let path = composed(path);
-        if opened.unkept.contains(&path) {
-            return None;
-        }
-        Some(opened.texts.get(&path).cloned().unwrap_or_default())
-    }
-
-    pub fn forget(&mut self, lane: &str) {
-        self.lanes.remove(lane);
-    }
-
-    /// Starts `root`'s first-open texts again, for every lane: they are seen anew at the next listing.
-    pub fn forget_root(&mut self, root: &Path) {
-        for lane in self.lanes.values_mut() {
-            if let Some(opened) = lane.roots.remove(root) {
-                lane.bytes -= opened.texts.values().map(String::len).sum::<usize>();
-            }
-        }
+    inside(&root, path)?;
+    match read_text(&root, &composed(path))? {
+        Some(text) => Ok(DocView { text }),
+        None => bail!("{path:?} is not a document that can be read"),
     }
 }

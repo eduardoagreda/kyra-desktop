@@ -14,6 +14,7 @@ export const NOT_A_REPO = "Not a git repository";
 export const UNREADABLE = "Could not read the changes. Kyra will try again when something changes.";
 export const NOT_MARKED = "Could not mark the changes as reviewed.";
 export const DOCS_UNREADABLE = "Could not read the documents. Kyra will try again when something changes.";
+export const LOOSE_UNREADABLE = "Could not read the document. It may be gone, be too large, or Kyra may not have access to its folder.";
 export const RETRY = "Could not read the changes. Kyra will try again.";
 export const PENDING = "Looking for changes…";
 export const LOOKING = "Looking for this terminal's checkout…";
@@ -24,6 +25,7 @@ const SAYINGS: Record<string, MessageKey> = {
   [UNREADABLE]: "review.unreadable",
   [NOT_MARKED]: "review.notMarked",
   [DOCS_UNREADABLE]: "review.docsUnreadable",
+  [LOOSE_UNREADABLE]: "review.looseUnreadable",
   [RETRY]: "review.retry",
   [PENDING]: "review.pending",
   [LOOKING]: "review.looking",
@@ -44,11 +46,19 @@ export const hasCode = ({ changes }: Pick<LaneReview, "changes">): boolean =>
 export const isOfLane = ({ matches, changed }: DocEntry): boolean => matches || changed;
 
 /**
- * Whether the review has anything to take space for: changes, or a document that belongs to the lane. A document that
- * does not belong to it never makes the review appear by itself.
+ * Whether the checkout has anything to show: changes, or a document that belongs to the lane. A document that does not
+ * belong to it never makes the review appear by itself.
  */
-export const hasView = ({ changes, docs }: Pick<LaneReview, "changes" | "docs">): boolean =>
+export const hasReview = ({ changes, docs }: Pick<LaneReview, "changes" | "docs">): boolean =>
   hasCode({ changes }) || docs.some(isOfLane);
+
+/** Whether a document was asked for by its path: it is on screen, or why it is not. */
+export const hasLoose = ({ loose, looseProblem }: Pick<LaneReview, "loose" | "looseProblem">): boolean =>
+  loose !== null || looseProblem !== null;
+
+/** Whether the review has anything to take space for: what the checkout has, or a document opened by its path. */
+export const hasView = (lane: Pick<LaneReview, "changes" | "docs" | "loose" | "looseProblem">): boolean =>
+  hasReview(lane) || hasLoose(lane);
 
 export const heading = (base: Base, whole = false): string => {
   if (whole) return base.label === null ? t("review.heading.allUncommitted") : t("review.heading.wholeBranch", { base: base.label });

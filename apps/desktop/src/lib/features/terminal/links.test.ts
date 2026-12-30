@@ -42,11 +42,29 @@ describe("a web address in the terminal", () => {
 describe("a hyperlink a program printed in the terminal", () => {
   it("opens with Cmd held, and not on a click alone", () => {
     const open = vi.fn(() => Promise.resolve());
-    const { activate } = hyperlinkHandler(open, () => {});
+    const { activate } = hyperlinkHandler(open, () => {}, () => {});
 
     activate(click(), "https://example.com");
     activate(click({ metaKey: true }), "https://example.com/page");
 
     expect(open.mock.calls).toEqual([["https://example.com/page"]]);
+  });
+
+  it("to a document of this computer is handed over as its path, and to anything else does nothing", () => {
+    const open = vi.fn(() => Promise.resolve());
+    const openDoc = vi.fn();
+    const handler = hyperlinkHandler(open, () => {}, openDoc);
+    // Without it xterm shows no link for an address that is not of the web.
+    expect(handler.allowNonHttpProtocols).toBe(true);
+
+    handler.activate(click(), "file:///r/a.md");
+    expect(openDoc).not.toHaveBeenCalled();
+    for (const uri of ["file:///r/el%20dise%C3%B1o.md", "file://my-mac/r/B.MD#L3", "file:///r/a.txt", "file:///r/%zz.md", "javascript:alert(1)//a.md", "vscode://file/r/a.md", "not an address.md"]) {
+      handler.activate(click({ metaKey: true }), uri);
+    }
+    expect(openDoc.mock.calls).toEqual([["/r/el diseño.md"], ["/r/B.MD"]]);
+    expect(open).not.toHaveBeenCalled();
+    handler.activate(click({ metaKey: true }), "https://example.com/README.md");
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });

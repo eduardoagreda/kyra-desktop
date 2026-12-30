@@ -13,7 +13,7 @@ Kyra shows the code they change next to the document where it was decided.
 Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
 works, and you decide.
 
-> **Status:** early, version 0.4.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> **Status:** early, version 0.5.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
 > runs on Linux. To install it the first time you build it from source; on a Mac with Apple Silicon, an installed Kyra then
 > takes each new version from its release.
 
@@ -25,6 +25,7 @@ works, and you decide.
 - Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later).
 - A separate process holds the terminals, so they keep running when the app closes.
 - A web address a terminal shows opens in the browser with Cmd+click (Ctrl+click on Linux), and so does a link a program prints with its own text.
+- The path of a Markdown file in a terminal, of any folder, opens it with Cmd+click (Ctrl+click on Linux), rendered above the terminal.
 - If that process stops, the lanes it had stay in the list, in gray, with the folder each one was in.
 - Another program of yours can open a lane in a folder, with a name and a command: see [`docs/lane-entry.md`](docs/lane-entry.md).
 
@@ -36,7 +37,7 @@ works, and you decide.
 - Opening the document of an issue (`SOL-1234`) takes the review to its code, in every repository that has a worktree for it, each one a click away in its own color.
 
 **Documents beside the code**
-- The Markdown files of the work (`odd/`, `docs/`) with tables, images, Mermaid diagrams and what changed in them.
+- The Markdown files of the work (`odd/`, `docs/`) with tables, images and Mermaid diagrams.
 - Side by side with the code, or one at a time.
 - All the documentation the repository versions, in a tree of its folders: over the document, beside it or in the left column, as chosen in Settings.
 - The captures and videos of the end-to-end tests, found by the issue number (`SOL-1234`) in the branch or worktree name.
@@ -61,7 +62,7 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 | Go to folder | Cmd+L | Ctrl+Shift+L |
 | Show or hide the review | Cmd+D | Ctrl+Shift+D |
 | Close the terminal | Cmd+W | Ctrl+Shift+W |
-| Open a web address in a terminal | Cmd+click | Ctrl+click |
+| Open a web address or a document in a terminal | Cmd+click | Ctrl+click |
 | Settings | Cmd+, | Ctrl+Shift+, |
 | Quit | Cmd+Q | Ctrl+Shift+Q |
 

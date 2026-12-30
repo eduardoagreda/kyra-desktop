@@ -34,7 +34,7 @@ beforeEach(() => {
   review = {
     open: true, root: "/r", docRoot: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
-    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
+    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null, loose: null, looseProblem: null,
   };
   app = mount(ReviewArea, {
     target: document.body,
@@ -176,7 +176,7 @@ test("when marking empties the review the button is gone and the keyboard goes b
   app = mount(ReviewArea, { target: document.body, props: { review, failed: false, onOpen() {}, onScrolled() {}, onFocusLost() {}, onMark: async () => {}, ...docHandlers } });
 });
 
-const matching = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" } as const;
+const matching = { path: "odd/a.md", source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" } as const;
 const markButtons = () => [...document.querySelectorAll("button")].filter((b) => b.textContent === "Mark as reviewed");
 
 test("with code and no documents it says there are none, next to the code", async () => {
@@ -189,7 +189,7 @@ test("with code and no documents it says there are none, next to the code", asyn
 test("with documents and no code they have the whole area, and there is nothing to mark", async () => {
   await change({
     changes: changes(), file: null, docs: [matching],
-    doc: { entry: matching, view: { text: "# Plan", before: null, against: null }, scrollTop: 0, chosen: false },
+    doc: { entry: matching, view: { text: "# Plan" }, scrollTop: 0, chosen: false },
   });
   expect(document.querySelector(".changes")).toBeNull();
   expect(markButtons()).toHaveLength(0);
@@ -199,7 +199,7 @@ test("with documents and no code they have the whole area, and there is nothing 
 });
 
 test("with only documents changed they can be marked, and the keyboard goes to the document once they are", async () => {
-  const doc = { entry: matching, view: { text: "# Plan", before: null, against: null }, scrollTop: 0, chosen: false };
+  const doc = { entry: matching, view: { text: "# Plan" }, scrollTop: 0, chosen: false };
   await change({ changes: { ...changes(), documents: [entry("odd/a.md")] }, file: null, docs: [matching], doc });
   expect(document.querySelector(".changes")).toBeNull();
   expect(markButtons()).toHaveLength(1);
@@ -222,7 +222,7 @@ test("the code and the documents come back together when changes arrive again", 
 });
 
 const docOf = (path: string) => ({
-  entry: { ...matching, path }, view: { text: `# ${path}`, before: null, against: null }, scrollTop: 0, chosen: false,
+  entry: { ...matching, path }, view: { text: `# ${path}` }, scrollTop: 0, chosen: false,
 });
 const article = () => document.querySelector<HTMLElement>("article.doc");
 
@@ -311,4 +311,18 @@ test("the review, its list and its code are in Spanish when the language is, and
   expect(document.querySelector("button[aria-label='Cambio anterior']")).not.toBeNull();
   await change({ problem: "Not a git repository" });
   expect(document.querySelector("[role=alert]")?.textContent).toBe("No es un repositorio git");
+});
+
+const loose = { doc: { path: "/p/a.md", root: "/p", name: "a.md", repo: null, stamp: "1", text: "# Plan" }, scrollTop: 0 };
+
+test("a document opened by its path in a lane without a repo does not say there is none", async () => {
+  await change({ root: null, docRoot: null, changes: null, file: null, problem: "Not a git repository", loose });
+  expect(document.body.textContent).toContain("Plan");
+  expect(document.body.textContent).not.toContain("Not a git repository");
+});
+
+test("a document opened by its path leaves the code where it is", async () => {
+  await change({ loose });
+  expect(button("a.txt")).not.toBeNull();
+  expect(document.querySelector("article.doc h1")?.textContent).toBe("Plan");
 });

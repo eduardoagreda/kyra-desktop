@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
 import { en } from "../../i18n/messages/review";
 import type { ChangedFile } from "../../platform/review";
-import { drawnFiles, groups, LOOKING, NO_CHANGES, NOT_A_REPO, PENDING, RETRY, say, hasCode, hasView, heading, inMainText, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals, wholeLabel } from "./files";
+import { drawnFiles, groups, LOOKING, NO_CHANGES, NOT_A_REPO, PENDING, RETRY, say, hasCode, hasReview, hasView, heading, inMainText, LIST_ROW_PX, nameParts, problemOf, scrollToShow, totals, wholeLabel } from "./files";
 
 afterEach(() => setLanguage("en"));
 
@@ -82,14 +82,14 @@ test("with a base that is not the usual one the texts do not say 'vs' or 'this b
 
 test("the review has something to show with changes, or with a document that matches the lane", () => {
   const changes = { base: { commit: "c", label: null, unusual: false }, head: "h", documents: [], files: [entry("a")] };
-  const doc = (matches: boolean) => ({ path: "odd/a.md", oldPath: null, source: "worktree", matches, changed: false, recentMs: null, notInMain: false, stamp: "1" }) as const;
-  expect(hasView({ changes, docs: [] })).toBe(true);
-  expect(hasView({ changes: null, docs: [doc(false), doc(true)] })).toBe(true);
-  expect(hasView({ changes: { ...changes, files: [] }, docs: [doc(true)] })).toBe(true);
-  expect(hasView({ changes: { ...changes, files: [] }, docs: [doc(false)] })).toBe(false);
+  const doc = (matches: boolean) => ({ path: "odd/a.md", source: "worktree", matches, changed: false, recentMs: null, notInMain: false, stamp: "1" }) as const;
+  expect(hasReview({ changes, docs: [] })).toBe(true);
+  expect(hasReview({ changes: null, docs: [doc(false), doc(true)] })).toBe(true);
+  expect(hasReview({ changes: { ...changes, files: [] }, docs: [doc(true)] })).toBe(true);
+  expect(hasReview({ changes: { ...changes, files: [] }, docs: [doc(false)] })).toBe(false);
   // Changed by the branch, so it is not among the changes: without it here nobody would see it.
-  expect(hasView({ changes: { ...changes, files: [] }, docs: [{ ...doc(false), changed: true }] })).toBe(true);
-  expect(hasView({ changes: null, docs: [] })).toBe(false);
+  expect(hasReview({ changes: { ...changes, files: [] }, docs: [{ ...doc(false), changed: true }] })).toBe(true);
+  expect(hasReview({ changes: null, docs: [] })).toBe(false);
 });
 
 test("the switch says what it shows: without a main branch to compare with, only what has no commit", () => {
@@ -127,4 +127,11 @@ test("what the review says is in the language on screen; what is not its own sta
   setLanguage("en");
   for (const text of [NOT_A_REPO, RETRY, PENDING, LOOKING, NO_CHANGES]) expect(say(text)).toBe(text);
   expect(Object.values(en)).toContain(NO_CHANGES);
+});
+
+test("a document opened by its path, or why it could not be, is something to show by itself", () => {
+  const doc = { path: "/p/a.md", root: "/p", name: "a.md", repo: null, stamp: "1", text: "" };
+  expect(hasView({ changes: null, docs: [], loose: { doc, scrollTop: 0 }, looseProblem: null })).toBe(true);
+  expect(hasView({ changes: null, docs: [], loose: null, looseProblem: "no" })).toBe(true);
+  expect(hasView({ changes: null, docs: [], loose: null, looseProblem: null })).toBe(false);
 });

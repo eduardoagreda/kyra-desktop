@@ -10,8 +10,8 @@
   import DocTree from "./DocTree.svelte";
   import EvidencePane from "./EvidencePane.svelte";
   import { label, onlyPlace, placeIn, type EvidenceBackend } from "./evidence";
-  import { isOfLane } from "./files";
-  import type { LaneReview, DocPlace } from "./review";
+  import { hasLoose, isOfLane } from "./files";
+  import type { LaneReview, LooseHandlers, DocPlace, OpenDoc } from "./review";
 
   let {
     review,
@@ -22,6 +22,7 @@
     evidence: backend = null,
     tree = "popover",
     picked = 0,
+    byPath = null,
   }: {
     review: LaneReview;
     /** A document was picked in the list or by a link. */
@@ -35,18 +36,36 @@
     tree?: TreePlace;
     /** Counts the documents picked in the left column: each one takes the place of the evidence. */
     picked?: number;
+    /** For the document opened by its path. */
+    byPath?: LooseHandlers | null;
   } = $props();
 
   // Each part on its own: a scroll changes only the place of the document, and must not reach the list.
   const docs = $derived(review.docs);
   const doc = $derived(review.doc);
-  const openPath = $derived(doc?.entry.path ?? null);
+  /** A document asked for by its path is in the place of the one of the list. */
+  const isByPath = $derived(hasLoose(review));
+  const looseDoc = $derived(review.loose?.doc ?? null);
+  /** As a document of the list, which is what draws it. */
+  const loose = $derived<OpenDoc | null>(
+    review.loose && {
+      entry: {
+        path: review.loose.doc.path, source: "worktree", matches: false, changed: false, recentMs: null,
+        notInMain: false, stamp: review.loose.doc.stamp,
+      },
+      view: review.loose.doc,
+      scrollTop: review.loose.scrollTop,
+      place: review.loose.place,
+      chosen: true,
+    },
+  );
+  const openPath = $derived(isByPath ? null : (doc?.entry.path ?? null));
   const unseenPaths = $derived(review.unseenDocs.join("\0"));
   const unseen = $derived(new Set(unseenPaths.split("\0")));
   const paths = $derived(docs.map((entry) => entry.path));
   const matching = $derived(docs.some(isOfLane));
   /** What the lane would have shown only because it is the latest, not because it belongs to it. */
-  const guess = $derived(doc !== null && !matching && doc.entry.path === docs[0]?.path);
+  const guess = $derived(!isByPath && doc !== null && !matching && doc.entry.path === docs[0]?.path);
   const sourceName = (source: DocSource) => t(source === "worktree" ? "docs.source.worktree" : "docs.source.main");
 
   /** No document has this path. */
@@ -73,7 +92,7 @@
     }
   }
   $effect(() => {
-    isEvidenceOpen = root !== null && placeIn(root).open;
+    isEvidenceOpen = root !== null && placeIn(root).open && !untrack(() => isByPath);
     void untrack(look);
   });
   let lastPicked = untrack(() => picked);
@@ -104,7 +123,8 @@
     isTreeOpen = false;
     header?.querySelector<HTMLElement>("button.current")?.focus();
   }
-  const title = $derived(showsEvidence && evidence ? label(evidence) : (openPath ?? t("docs.choose")));
+  const title = $derived(showsEvidence && evidence ? label(evidence) : (looseDoc?.name ?? openPath ?? t("docs.choose")));
+  const hint = $derived(showsEvidence ? title : (looseDoc?.path ?? title));
 
   function pick(value: string) {
     isTreeOpen = false;
@@ -112,6 +132,11 @@
     if (root !== null) placeIn(root).open = isEvidenceOpen;
     if (isEvidenceOpen) void look();
     else onOpen(value);
+  }
+  function closeEvidence() {
+    if (!isByPath) return pick(openPath ?? "");
+    isEvidenceOpen = false;
+    if (root !== null) placeIn(root).open = false;
   }
 </script>
 
@@ -130,23 +155,27 @@
 {/snippet}
 
 <div class="documents" class:beside={tree === "beside" && (docs.length > 0 || evidence)} role="region" aria-label={t("docs.region")}>
-  {#if docs.length > 0 || evidence}
+  {#if docs.length > 0 || evidence || looseDoc}
     <header bind:this={header}>
-      {#if tree === "popover"}
-        <button type="button" class="current" aria-expanded={isTreeOpen} title={title} onfocus={() => void look()} onclick={toggleTree}>
+      {#if tree === "popover" && (docs.length > 0 || evidence)}
+        <button type="button" class="current" aria-expanded={isTreeOpen} title={hint} onfocus={() => void look()} onclick={toggleTree}>
           <span>{title}</span><span class="caret" aria-hidden="true">{isTreeOpen ? "▴" : "▾"}</span>
         </button>
       {:else}
-        <span class="current" title={title}>{title}</span>
+        <span class="current" title={hint}>{title}</span>
         {#if tree === "sidebar" && evidence}
-          <button type="button" class="quiet" onclick={() => pick(showsEvidence ? (openPath ?? "") : EVIDENCE)}>
+          <button type="button" class="quiet" onclick={() => (showsEvidence ? closeEvidence() : pick(EVIDENCE))}>
             {showsEvidence ? t("docs.backToDocument") : label(evidence)}
           </button>
         {/if}
       {/if}
       {#if showsEvidence && evidence}
         {#if onlyPlace(evidence)}<span class="mark">{onlyPlace(evidence)}</span>{/if}
-      {:else if doc}
+      {:else if looseDoc}
+        {#if looseDoc.repo !== null && looseDoc.repo !== byPath?.repo}
+          <span class="mark from" title={looseDoc.root}>{t("docs.from", { name: looseDoc.repo })}</span>
+        {/if}
+      {:else if doc && !isByPath}
         {#if from}<span class="mark from" title={review.docRoot}>{t("docs.from", { name: from })}</span>{/if}
         <span class="mark">{sourceName(doc.entry.source)}</span>
         {#if doc.entry.notInMain}<span class="mark warn">{t("docs.notInMain")}</span>{/if}
@@ -159,7 +188,7 @@
     {#if guess && !showsEvidence}<p class="guess" role="note">{t("docs.guess")}</p>{/if}
   {/if}
   {#if tree === "beside" && (docs.length > 0 || evidence)}<nav class="side" aria-label={t("docs.regionOfRepo")}>{@render treeOf()}</nav>{/if}
-  {#if review.docsProblem}<p class="problem" role="alert">{say(review.docsProblem)}</p>{/if}
+  {#if review.docsProblem && !isByPath}<p class="problem" role="alert">{say(review.docsProblem)}</p>{/if}
   {#if showsEvidence && evidence && root !== null && backend}
     {@const at = root}
     {@const ask = backend}
@@ -171,6 +200,20 @@
         onPlay={(path) => ask.play(at, path)}
       />
     {/key}
+  {:else if loose}
+    {@const path = loose.entry.path}
+    {#key path}
+      <DocText
+        doc={loose}
+        paths={null}
+        onScrolled={(top, place) => byPath?.onScrolled(path, top, place)}
+        onOpen={(target) => byPath?.onLink(target)}
+        {onWeb}
+        loadImage={async (_source, _path, href) => byPath?.loadImage(path, href) ?? null}
+      />
+    {/key}
+  {:else if review.looseProblem}
+    <p class="problem" role="alert">{say(review.looseProblem)}</p>
   {:else if doc}
     {#key openPath}
       <DocText

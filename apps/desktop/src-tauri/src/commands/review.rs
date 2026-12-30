@@ -3,13 +3,12 @@
 
 use super::session::{blocking, CommandError};
 use crate::review::changes::changes;
-use crate::review::docs::{
-    doc_view, docs, only_code, root_of, Baselines, DocEntry, DocSource, DocView, Opened,
-};
+use crate::review::docs::{doc_view, docs, only_code, root_of, DocEntry, DocSource, DocView};
 use crate::review::elsewhere::{neighbours, sol_code, sols_of, work, Neighbour, SolCode, Work};
 use crate::review::evidence::{self, evidence, Evidence};
 use crate::review::image::image;
 use crate::review::in_main::{in_main, InMain};
+use crate::review::loose::{self, LooseDoc};
 use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
 use crate::review::{file_view, Changes, FileView, Git, ReviewWatcher};
 use anyhow::{bail, Context, Result};
@@ -55,7 +54,6 @@ pub struct ReviewState {
     /// The list each checkout's last `review_changes` made, until its documents are listed. By checkout, so a slow
     /// answer for one never replaces another's.
     listed: Arc<Mutex<HashMap<PathBuf, Changes>>>,
-    baselines: Arc<Mutex<Baselines>>,
     /// What stays to be read in each checkout. Without a folder it lives only as long as the process.
     reviewed: Arc<Reviewed>,
     /// The evidence folders the last listing of each checkout found: nothing outside them is read or opened.
@@ -148,8 +146,7 @@ impl ReviewState {
         Ok(code)
     }
 
-    /// Marks what was on screen as reviewed (see `reviewed::mark`), and starts the documents' first-open texts of the
-    /// checkout again.
+    /// Marks what was on screen as reviewed (see `reviewed::mark`).
     pub fn mark(&self, root: &str, head: Option<&str>, shown: &[Shown]) -> Result<()> {
         let root = checkout_at(root)?.current.root;
         mark(&self.git()?, &root, &self.reviewed, head, shown)?;
@@ -157,14 +154,13 @@ impl ReviewState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&root);
-        self.baselines().forget_root(&root);
         Ok(())
     }
 
     /// The documents of `root`. A refresh lists the changes once: this uses the list `changes` just made for `root`, or
-    /// makes one when there is none. The first listing for a lane remembers the unversioned documents as they are.
+    /// makes one when there is none.
     /// No lock is held while git runs or a file is read.
-    pub fn docs(&self, lane: &str, root: &str) -> Result<Vec<DocEntry>> {
+    pub fn docs(&self, root: &str) -> Result<Vec<DocEntry>> {
         let repo = checkout_at(root)?;
         let git = self.git()?;
         let reused = self
@@ -176,44 +172,12 @@ impl ReviewState {
             Some(list) => list,
             None => remembered_listing(&git, &repo.current.root, &self.reviewed, &mut || {})?.0,
         };
-        let entries = docs(&git, &repo, &list)?;
-        let known = self.baselines().knows(lane, &repo.current.root);
-        if !known {
-            let opened = Opened::read(&repo, &entries);
-            self.baselines().keep(lane, &repo.current.root, opened);
-        }
-        Ok(entries)
+        docs(&git, &repo, &list)
     }
 
-    /// One document. Without a `base` it is compared with the usual one of `root`: the documents of a checkout may be
-    /// read from another one than the code under review, which has no changes of its own to give a base.
-    pub fn doc(
-        &self,
-        lane: &str,
-        root: &str,
-        base: Option<&str>,
-        path: &str,
-        old_path: Option<&str>,
-        source: DocSource,
-    ) -> Result<DocView> {
-        let repo = checkout_at(root)?;
-        let opened = self
-            .baselines()
-            .text_at_open(lane, &repo.current.root, path);
-        let git = self.git()?;
-        let usual = match base {
-            Some(_) => None,
-            None => Some(crate::review::changes::base(&git, &repo.current.root)?.commit),
-        };
-        doc_view(
-            &git,
-            &repo,
-            base.or(usual.as_deref()).unwrap_or_default(),
-            path,
-            old_path,
-            source,
-            opened.as_deref(),
-        )
+    /// The text of one document of `root`.
+    pub fn doc(&self, root: &str, path: &str, source: DocSource) -> Result<DocView> {
+        doc_view(&checkout_at(root)?, path, source)
     }
 
     /// An image of the document `doc_path`, read from the checkout `source` names (see `review::image`).
@@ -291,17 +255,6 @@ impl ReviewState {
             sols: sols.into_iter().collect(),
             code: code.collect(),
         }
-    }
-
-    /// Drops what the lane's first open saw.
-    pub fn forget(&self, lane: &str) {
-        self.baselines().forget(lane);
-    }
-
-    fn baselines(&self) -> std::sync::MutexGuard<'_, Baselines> {
-        self.baselines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn file(
@@ -424,35 +377,21 @@ pub async fn review_file(
 #[tauri::command]
 pub async fn review_docs(
     state: State<'_, ReviewState>,
-    lane_id: String,
     root: String,
 ) -> Result<Vec<DocEntry>, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.docs(&lane_id, &root)).await
+    blocking(move || state.docs(&root)).await
 }
 
 #[tauri::command]
 pub async fn review_doc(
     state: State<'_, ReviewState>,
-    lane_id: String,
     root: String,
-    base: Option<String>,
     path: String,
-    old_path: Option<String>,
     source: DocSource,
 ) -> Result<DocView, CommandError> {
     let state = state.inner().clone();
-    blocking(move || {
-        state.doc(
-            &lane_id,
-            &root,
-            base.as_deref(),
-            &path,
-            old_path.as_deref(),
-            source,
-        )
-    })
-    .await
+    blocking(move || state.doc(&root, &path, source)).await
 }
 
 /// An image a document refers to, as a data URL for an `<img>`; `None` when there is nothing to show.
@@ -466,6 +405,41 @@ pub async fn review_image(
 ) -> Result<Option<String>, CommandError> {
     let state = state.inner().clone();
     blocking(move || state.image(&root, source, &doc_path, &href)).await
+}
+
+/// The documents `written` names for someone in `folder`, in the same order; `None` where there is none. Opens no file.
+#[tauri::command]
+pub async fn review_find_docs(
+    folder: String,
+    written: Vec<String>,
+) -> Result<Vec<Option<String>>, CommandError> {
+    blocking(move || {
+        let home = std::env::home_dir();
+        let find = |written: &String| {
+            let found = loose::find(Path::new(&folder), home.as_deref(), written)?;
+            Some(found.to_str()?.to_owned())
+        };
+        Ok(written.iter().map(find).collect())
+    })
+    .await
+}
+
+/// The document at `path`, wherever it is; `None` when it is still as `seen`.
+#[tauri::command]
+pub async fn review_read_doc(
+    path: String,
+    seen: Option<String>,
+) -> Result<Option<LooseDoc>, CommandError> {
+    blocking(move || loose::read(Path::new(&path), seen.as_deref())).await
+}
+
+/// An image the document at `path` refers to, as `review_image` gives it.
+#[tauri::command]
+pub async fn review_loose_image(
+    path: String,
+    href: String,
+) -> Result<Option<String>, CommandError> {
+    blocking(move || loose::image(Path::new(&path), &href)).await
 }
 
 /// What the end-to-end tests of the SOL of `root` left on disk, the latest run first.
@@ -567,20 +541,6 @@ fn hand_over(program: &str, argument: &OsStr, patience: Duration) -> anyhow::Res
         bail!("{program} could not open it");
     }
     Ok(())
-}
-
-/// The lane is gone: what its first open saw is no longer needed.
-#[tauri::command]
-pub async fn review_forget(
-    state: State<'_, ReviewState>,
-    lane_id: String,
-) -> Result<(), CommandError> {
-    let state = state.inner().clone();
-    blocking(move || {
-        state.forget(&lane_id);
-        Ok(())
-    })
-    .await
 }
 
 /// Sends `()` into `channel` whenever the review of `root` may have changed. Replaces any earlier watch.

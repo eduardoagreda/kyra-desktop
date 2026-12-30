@@ -8,12 +8,12 @@
   import type { DocSource } from "../../platform/review";
   import DocPane from "./DocPane.svelte";
   import Divider from "../workspace/Divider.svelte";
-  import { hasCode, heading, inMainText, problemOf, say, totals } from "./files";
+  import { hasCode, hasLoose, heading, inMainText, NOT_A_REPO, problemOf, say, totals } from "./files";
   import { language, t } from "../../i18n/language.svelte";
   import { focusAfter, isHeld, type Place } from "./focus";
   import { MAX_SHARE, MIN_SHARE, shareAt, stepShare } from "./layout";
   import type { EvidenceBackend } from "./evidence";
-  import type { DocPlace, LaneReview } from "./review";
+  import type { DocPlace, LaneReview, LooseHandlers } from "./review";
 
   let {
     review,
@@ -36,6 +36,7 @@
     tree = "popover",
     picked = 0,
     codeRepo = null,
+    byPath = null,
   }: {
     review: LaneReview;
     /** The lane's checkout could not be looked for. */
@@ -68,6 +69,8 @@
     picked?: number;
     /** The repo of the code on screen and its color, when the lane's SOL has code in more than one repo. */
     codeRepo?: { name: string; color: string } | null;
+    /** For the document opened by its path. */
+    byPath?: LooseHandlers | null;
   } = $props();
 
   // Each part on its own, so that a scroll, which changes only the place of the file, does not reach the list.
@@ -80,7 +83,11 @@
   const total = $derived(totals(changes?.files ?? []));
   const date = $derived(new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }));
   const inMain = $derived(changes && inMainText(changes.base, review.inMain, (ms) => date.format(ms)));
-  const problem = $derived(problemOf(review, failed));
+  /** A document opened by its path needs no repo around the lane. */
+  const problem = $derived.by(() => {
+    const found = problemOf(review, failed);
+    return found === NOT_A_REPO && hasLoose(review) ? null : found;
+  });
   const hideCode = $derived(stacked && pane === "docs");
   /** Without code the documents are alone and always show. */
   const hideDocs = $derived(stacked && withCode && pane === "code");
@@ -205,7 +212,7 @@
     />
   {/if}
   <div class="docs" class:hidden={hideDocs} inert={hideDocs}>
-    <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} {evidence} {tree} {picked} />
+    <DocPane {review} onOpen={onOpenDoc} onScrolled={onDocScrolled} {onWeb} {loadImage} {evidence} {tree} {picked} {byPath} />
   </div>
 </div>
 

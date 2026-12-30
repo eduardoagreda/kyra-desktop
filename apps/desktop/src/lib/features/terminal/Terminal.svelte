@@ -7,6 +7,7 @@
   import { terminalThemeAt } from "../../platform/glass";
   import { terminalFont, terminalScrollbar } from "../../platform/theme";
   import {
+    docFind,
     openUrl,
     sessionAttach,
     sessionDetach,
@@ -15,6 +16,7 @@
     sessionResize,
   } from "../../platform/tauri";
   import { composeAtEnd } from "./composition";
+  import { docLinkProvider } from "./doclinks";
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
   import { lineJump, wordJump } from "./keys";
@@ -28,11 +30,17 @@
     sessionId,
     exited,
     onExited,
+    folder,
+    onOpenDoc,
     opacity = 100,
   }: {
     sessionId: string;
     exited: boolean;
     onExited: (code: number | null) => void;
+    /** Where its shell is: a short path is looked for from here. */
+    folder: string;
+    /** The user opened the document at this path, which may still be being looked for. */
+    onOpenDoc: (at: string | Promise<string | null>) => void;
     /** The window's opacity in percent; below 100 the terminal must be created again to let the desktop through. */
     opacity?: number;
   } = $props();
@@ -53,9 +61,12 @@
 
   onMount(() => {
     const openFailed = (error: unknown) => console.error("open_url failed", error);
+    const findDocs = (written: string[]) => docFind(folder, written);
+    // The path of a link may not exist, or name a file by another path than its own.
+    const openPrinted = (written: string) => onOpenDoc(findDocs([written]).then(([path]) => path));
     const term = new Terminal({
       scrollback: 10000,
-      linkHandler: hyperlinkHandler(openUrl, openFailed),
+      linkHandler: hyperlinkHandler(openUrl, openFailed, openPrinted),
       theme: terminalThemeAt(opacity),
       allowTransparency: opacity < 100,
       ...terminalFont,
@@ -68,6 +79,7 @@
     term.loadAddon(fit);
     // The backend opens only `http` and `https`, whatever the terminal printed.
     term.loadAddon(new WebLinksAddon(linkHandler(openUrl, openFailed)));
+    const docLinks = term.registerLinkProvider(docLinkProvider(term, findDocs, (path) => onOpenDoc(path)));
     term.open(host);
     measureLettersExactly(term);
     if (term.textarea) composeAtEnd(term.textarea);
@@ -119,6 +131,7 @@
     return () => {
       session.dispose();
       observer.disconnect();
+      docLinks.dispose();
       input.dispose();
       binary.dispose();
       resize.dispose();

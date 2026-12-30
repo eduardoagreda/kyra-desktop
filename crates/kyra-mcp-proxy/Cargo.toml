@@ -1,6 +1,6 @@
 [package]
 name = "kyra-mcp-proxy"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "A generic MCP proxy: one MCP endpoint in front of many local and remote MCP servers."
 

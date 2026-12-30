@@ -2,9 +2,7 @@
 
 use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::review::changes::changes;
-use kyra_desktop_lib::review::docs::{
-    doc_view, docs, sol_numbers, Against, DocEntry, DocSource, DocView,
-};
+use kyra_desktop_lib::review::docs::{doc_view, docs, sol_numbers, DocEntry, DocSource, DocView};
 use kyra_desktop_lib::review::reviewed::Shown;
 use kyra_desktop_lib::review::Git;
 use kyra_gitdir::repo_at;
@@ -53,19 +51,8 @@ fn paths(list: &[DocEntry]) -> Vec<&str> {
     list.iter().map(|e| e.path.as_str()).collect()
 }
 
-fn view(
-    checkout: &Path,
-    path: &str,
-    old_path: Option<&str>,
-    source: DocSource,
-    opened: Option<&str>,
-) -> anyhow::Result<DocView> {
-    let repo = repo_at(checkout).expect("a checkout");
-    let base = changes(&git(), &repo.current.root)
-        .expect("changes")
-        .base
-        .commit;
-    doc_view(&git(), &repo, &base, path, old_path, source, opened)
+fn view(checkout: &Path, path: &str, source: DocSource) -> anyhow::Result<DocView> {
+    doc_view(&repo_at(checkout).expect("a checkout"), path, source)
 }
 
 fn age(path: &Path, seconds_ago: u64) {
@@ -291,122 +278,21 @@ fn a_new_worktrees_fresh_mtimes_do_not_make_versioned_docs_recent() {
 }
 
 #[test]
-fn a_versioned_doc_compares_with_the_base_and_an_ignored_one_with_its_other_copy() {
+fn a_document_is_only_its_text() {
     let repo = project();
     let wt = repo.worktree("feature");
     fs::write(wt.join("docs/guide.md"), "# Guide, edited\n").unwrap();
-    let versioned = view(&wt, "docs/guide.md", None, DocSource::Worktree, None).unwrap();
-    assert_eq!(versioned.text, "# Guide, edited\n");
-    assert_eq!(versioned.before.as_deref(), Some("# Guide\n"));
-    assert_eq!(versioned.against, Some(Against::Base));
-
+    let shown = view(&wt, "docs/guide.md", DocSource::Worktree).unwrap();
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap(),
+        serde_json::json!({ "text": "# Guide, edited\n" })
+    );
+    // Each copy is read from the checkout it is asked of.
     write_aged(repo.path(), "odd/plan.md", "main copy\n", 100);
     write_aged(&wt, "odd/plan.md", "worktree copy\n", 50);
-    let here = view(
-        &wt,
-        "odd/plan.md",
-        None,
-        DocSource::Worktree,
-        Some("seen first\n"),
-    )
-    .unwrap();
-    assert_eq!(
-        (here.text.as_str(), here.before.as_deref()),
-        ("worktree copy\n", Some("main copy\n"))
-    );
-    assert_eq!(here.against, Some(Against::Main));
-    let there = view(&wt, "odd/plan.md", None, DocSource::Main, None).unwrap();
-    assert_eq!(
-        (there.text.as_str(), there.before.as_deref()),
-        ("main copy\n", Some("worktree copy\n"))
-    );
-    assert_eq!(there.against, Some(Against::Worktree));
-}
-
-#[test]
-fn a_versioned_doc_read_without_a_base_compares_with_the_usual_base_of_its_checkout() {
-    let repo = project();
-    let wt = repo.worktree("feature");
-    fs::write(wt.join("docs/guide.md"), "# Guide, edited\n").unwrap();
-    let state = ReviewState::default();
-    let root = wt.to_str().unwrap();
-    let none = state
-        .doc(
-            "lane",
-            root,
-            None,
-            "docs/guide.md",
-            None,
-            DocSource::Worktree,
-        )
-        .unwrap();
-    assert_eq!(none.text, "# Guide, edited\n");
-    assert_eq!(none.before.as_deref(), Some("# Guide\n"));
-    assert_eq!(none.against, Some(Against::Base));
-    let base = base_of(&wt);
-    let given = state
-        .doc(
-            "lane",
-            root,
-            Some(&base),
-            "docs/guide.md",
-            None,
-            DocSource::Worktree,
-        )
-        .unwrap();
-    assert_eq!(
-        (given.text, given.before, given.against),
-        (none.text, none.before, none.against)
-    );
-}
-
-#[test]
-fn without_another_copy_it_compares_with_the_text_seen_at_first_open() {
-    let repo = project();
-    let wt = repo.worktree("feature");
-    write_aged(&wt, "odd/plan.md", "now\n", 10);
-    let shown = view(
-        &wt,
-        "odd/plan.md",
-        None,
-        DocSource::Worktree,
-        Some("then\n"),
-    )
-    .unwrap();
-    assert_eq!(shown.before.as_deref(), Some("then\n"));
-    assert_eq!(shown.against, Some(Against::Opened));
-    let unknown = view(&wt, "odd/plan.md", None, DocSource::Worktree, None).unwrap();
-    assert_eq!((unknown.before, unknown.against), (None, None));
-}
-
-#[test]
-fn a_document_born_after_the_first_open_is_all_new() {
-    let repo = project();
-    let wt = repo.worktree("feature");
-    let wt_text = wt.to_str().unwrap();
-    let state = ReviewState::default();
-    state.docs("lane", wt_text).expect("first open");
-    write_aged(&wt, "odd/born.md", "late\n", 10);
-    let shown = state
-        .doc(
-            "lane",
-            wt_text,
-            Some(&base_of(&wt)),
-            "odd/born.md",
-            None,
-            DocSource::Worktree,
-        )
-        .unwrap();
-    assert_eq!(shown.before.as_deref(), Some(""));
-    assert_eq!(shown.against, Some(Against::Opened));
-}
-
-fn base_of(checkout: &Path) -> String {
-    let repo = repo_at(checkout).expect("a checkout");
-    changes(&git(), &repo.current.root)
-        .expect("changes")
-        .base
-        .commit
+    let text = |source| view(&wt, "odd/plan.md", source).unwrap().text;
+    assert_eq!(text(DocSource::Worktree), "worktree copy\n");
+    assert_eq!(text(DocSource::Main), "main copy\n");
 }
 
 #[test]
@@ -423,43 +309,8 @@ fn a_document_path_outside_the_checkout_is_refused() {
         "./docs/guide.md",
         ".git/config",
     ] {
-        assert!(
-            view(&wt, bad, None, DocSource::Worktree, None).is_err(),
-            "{bad}"
-        );
+        assert!(view(&wt, bad, DocSource::Worktree).is_err(), "{bad}");
     }
-    assert!(view(
-        &wt,
-        "docs/guide.md",
-        Some("../x.md"),
-        DocSource::Worktree,
-        None
-    )
-    .is_err());
-}
-
-#[test]
-fn a_renamed_document_compares_with_its_old_text() {
-    let repo = versioned_project();
-    let wt = repo.worktree("feature");
-    kyra_git(&wt, &["mv", "odd/guide.md", "odd/manual.md"]);
-    fs::write(wt.join("odd/manual.md"), "# Guide\nmore\n").unwrap();
-    git_add_commit(&wt, "odd/manual.md");
-    let repo_at_wt = repo_at(&wt).unwrap();
-    let list = changes(&git(), &repo_at_wt.current.root).unwrap();
-    let renamed = docs(&git(), &repo_at_wt, &list).unwrap();
-    let manual = entry(&renamed, "odd/manual.md");
-    assert_eq!(manual.old_path.as_deref(), Some("odd/guide.md"));
-    let shown = view(
-        &wt,
-        "odd/manual.md",
-        manual.old_path.as_deref(),
-        DocSource::Worktree,
-        None,
-    )
-    .unwrap();
-    assert_eq!(shown.before.as_deref(), Some("# Guide\n"));
-    assert_eq!(shown.against, Some(Against::Base));
 }
 
 #[test]
@@ -481,10 +332,7 @@ fn a_document_under_a_linked_folder_is_not_read() {
         paths(&list)
     );
     for path in ["odd/linked/secret.md", "odd/link.md"] {
-        assert!(
-            view(&wt, path, None, DocSource::Worktree, None).is_err(),
-            "{path}"
-        );
+        assert!(view(&wt, path, DocSource::Worktree).is_err(), "{path}");
     }
     // Neither is a linked `odd/` itself.
     let other = repo.worktree("other");
@@ -510,7 +358,7 @@ fn an_accented_document_is_paired_in_both_unicode_forms() {
     assert_eq!(found[0].path, composed);
     assert_eq!(found[0].source, DocSource::Main);
     // Opened by its real name on the disk, which holds it apart.
-    let shown = view(&wt, composed, None, DocSource::Main, None).unwrap();
+    let shown = view(&wt, composed, DocSource::Main).unwrap();
     assert_eq!(shown.text, "same\n");
 }
 
@@ -537,87 +385,21 @@ fn a_refresh_reuses_the_list_review_changes_just_made_for_that_root() {
     state.changes(wt_text).expect("changes");
     // Made after the list: a changed document outside `odd/` and `docs/`, which only the list names.
     fs::write(wt.join("LATE.md"), "late\n").unwrap();
-    let reused = state.docs("lane", wt_text).unwrap();
+    let reused = state.docs(wt_text).unwrap();
     assert!(
         reused.iter().all(|e| e.path != "LATE.md"),
         "the list was made again"
     );
     // The list is used once; without one, or with another root's, the answer is made fresh.
-    let fresh = state.docs("lane", wt_text).unwrap();
+    let fresh = state.docs(wt_text).unwrap();
     assert!(fresh.iter().any(|e| e.path == "LATE.md"));
     fs::write(other.join("OTHER.md"), "other\n").unwrap();
     state.changes(other_text).expect("changes");
     fs::write(wt.join("LATER.md"), "later\n").unwrap();
-    let fresh = state.docs("lane", wt_text).unwrap();
+    let fresh = state.docs(wt_text).unwrap();
     assert!(fresh.iter().any(|e| e.path == "LATER.md"));
-    let reused = state.docs("lane", other_text).unwrap();
+    let reused = state.docs(other_text).unwrap();
     assert!(reused.iter().any(|e| e.path == "OTHER.md"));
-}
-
-#[test]
-fn baselines_are_kept_per_lane_and_dropped_by_forget() {
-    let repo = project();
-    let wt = repo.worktree("feature");
-    let wt_text = wt.to_str().unwrap();
-    let base = base_of(&wt);
-    write_aged(&wt, "odd/plan.md", "one\n", 100);
-    let state = ReviewState::default();
-    state.docs("a", wt_text).unwrap();
-    fs::write(wt.join("odd/plan.md"), "two\n").unwrap();
-    let before = |lane: &str| {
-        state
-            .doc(
-                lane,
-                wt_text,
-                Some(&base),
-                "odd/plan.md",
-                None,
-                DocSource::Worktree,
-            )
-            .unwrap()
-            .before
-    };
-    assert_eq!(before("a").as_deref(), Some("one\n"));
-    assert_eq!(before("b"), None, "another lane has seen nothing");
-    state.forget("a");
-    assert_eq!(before("a"), None);
-    state.docs("a", wt_text).unwrap();
-    assert_eq!(before("a").as_deref(), Some("two\n"), "a new first open");
-}
-
-#[test]
-fn a_baseline_over_its_cap_is_never_taken_for_a_new_document() {
-    let repo = project();
-    let wt = repo.worktree("feature");
-    let wt_text = wt.to_str().unwrap();
-    let base = base_of(&wt);
-    // 5 x 1.9 MiB: four fit in 8 MiB, the last does not.
-    let big = "x".repeat(1_900_000);
-    for n in 0..5 {
-        write_aged(&wt, &format!("odd/big-{n}.md"), &big, 100 - n);
-    }
-    let state = ReviewState::default();
-    state.docs("lane", wt_text).unwrap();
-    let before = |path: &str| {
-        state
-            .doc(
-                "lane",
-                wt_text,
-                Some(&base),
-                path,
-                None,
-                DocSource::Worktree,
-            )
-            .unwrap()
-            .before
-    };
-    let kept = (0..5)
-        .filter(|n| before(&format!("odd/big-{n}.md")).is_some())
-        .count();
-    assert_eq!(kept, 4);
-    // A document born later is new; one whose text was not kept is not.
-    write_aged(&wt, "odd/born.md", "late\n", 10);
-    assert_eq!(before("odd/born.md").as_deref(), Some(""));
 }
 
 /// The paths the code list shows for `checkout`.
@@ -725,9 +507,5 @@ fn a_mark_takes_the_documents_shown_with_it() {
     assert_eq!(shown.len(), 2);
     state.mark(root, list.head.as_deref(), &shown).unwrap();
     assert!(state.changes(root).unwrap().documents.is_empty());
-    assert!(state
-        .docs("a", root)
-        .unwrap()
-        .iter()
-        .all(|doc| !doc.changed));
+    assert!(state.docs(root).unwrap().iter().all(|doc| !doc.changed));
 }

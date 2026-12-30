@@ -31,10 +31,12 @@ const {
   preferencesSave,
   reviewChanges,
   reviewInMain,
+  docFind,
+  docImage,
+  docRead,
   reviewDoc,
   reviewDocs,
   reviewFile,
-  reviewForget,
   reviewRepos,
   reviewUnwatch,
   reviewWatch,
@@ -235,11 +237,11 @@ describe("review commands", () => {
     await reviewInMain("/r");
     await reviewFile("/r", "HEAD", "b.ts", "a.ts");
     await reviewFile("/r", "HEAD", "b.ts", null);
-    await reviewDocs("l1", "/r");
-    await reviewDoc("l1", "/r", "HEAD", "odd/a.md", "odd/b.md", "main");
-    await reviewDoc("l1", "/r", "HEAD", "odd/a.md", null, "worktree");
-    await reviewDoc("l1", "/r", null, "odd/a.md", null, "worktree");
-    await reviewForget("l1");
+    await reviewDocs("/r");
+    await reviewDoc("/r", "odd/a.md", "main");
+    await docFind("/r", ["a.md"]);
+    await docRead("/r/a.md", "1:2");
+    await docImage("/r/a.md", "x.png");
     await reviewUnwatch();
     expect(invoke.mock.calls).toEqual([
       ["review_repos", { folders: ["/r", "/s"] }],
@@ -248,11 +250,11 @@ describe("review commands", () => {
       ["review_in_main", { root: "/r" }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: "a.ts" }],
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: null }],
-      ["review_docs", { laneId: "l1", root: "/r" }],
-      ["review_doc", { laneId: "l1", root: "/r", base: "HEAD", path: "odd/a.md", oldPath: "odd/b.md", source: "main" }],
-      ["review_doc", { laneId: "l1", root: "/r", base: "HEAD", path: "odd/a.md", oldPath: null, source: "worktree" }],
-      ["review_doc", { laneId: "l1", root: "/r", base: null, path: "odd/a.md", oldPath: null, source: "worktree" }],
-      ["review_forget", { laneId: "l1" }],
+      ["review_docs", { root: "/r" }],
+      ["review_doc", { root: "/r", path: "odd/a.md", source: "main" }],
+      ["review_find_docs", { folder: "/r", written: ["a.md"] }],
+      ["review_read_doc", { path: "/r/a.md", seen: "1:2" }],
+      ["review_loose_image", { path: "/r/a.md", href: "x.png" }],
       ["review_unwatch", undefined],
     ]);
   });
