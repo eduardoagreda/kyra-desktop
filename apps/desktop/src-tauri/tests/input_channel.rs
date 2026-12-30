@@ -226,6 +226,10 @@ fn a_write_to_an_attached_session_goes_behind_what_was_typed() {
     assert_eq!(fake.input_connections().len(), 1);
 }
 
+/// A round seldom detaches between the two halves of a write. With this many, a write that looks twice at whether the
+/// session is attached fails in close to half of the runs; with 200, in one of five.
+const ROUNDS: usize = 2000;
+
 /// The person changes lanes while the agents are written to: at each round the writes go on until the session is
 /// detached, so that it is detached in the middle of one.
 #[test]
@@ -233,7 +237,7 @@ fn a_write_is_not_lost_when_the_session_is_detached_meanwhile() {
     let fake = FakeDaemon::start();
     let (client, attachments) = attached(&fake);
     let mut sent = Vec::new();
-    for _ in 0..2000 {
+    for _ in 0..ROUNDS {
         attachments
             .attach(&client, ID.into(), |_| true)
             .expect("attach");
