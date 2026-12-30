@@ -147,7 +147,7 @@ function joined(base: string, path: string): string | null {
  * What a click on a link does. `fromPath`: the document it is in. `docs`: the paths in the list. Only http and https
  * leave the app, and only a document that is in the list opens in place; anything else does nothing.
  */
-export function linkTarget(href: string, fromPath: string, docs: string[]): Link {
+export function linkTarget(href: string, fromPath: string, docs: string[] | null): Link {
   const none: Link = { kind: "none" };
   if (WEB.test(href)) return { kind: "web", url: href };
   if (!isRelative(href)) return none;
@@ -159,6 +159,7 @@ export function linkTarget(href: string, fromPath: string, docs: string[]): Link
     return none;
   }
   const resolved = target === "" || path.includes("\\") ? null : joined(fromPath.slice(0, fromPath.lastIndexOf("/") + 1), path);
+  if (docs === null) return resolved !== null && /\.md$/i.test(resolved) ? { kind: "doc", path: `/${resolved}` } : none;
   // The list holds composed Unicode; a link may not.
   const found = resolved === null ? undefined : docs.find((doc) => doc === resolved.normalize("NFC"));
   return found === undefined ? none : { kind: "doc", path: found };

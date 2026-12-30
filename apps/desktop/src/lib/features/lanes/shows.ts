@@ -6,14 +6,14 @@ import { repoColor } from "../../platform/theme";
 /** `code`: the repo whose code the review shows, in that repo's color when a SOL has code in several. */
 export type LaneShow = { code: { name: string; color: string | null } | null; doc: boolean };
 
-type Reviewed = { open: boolean; root: string | null; changes: { files: unknown[] } | null; doc: unknown };
+type Reviewed = { open: boolean; root: string | null; changes: { files: unknown[] } | null; doc: unknown; loose?: unknown };
 
 const baseName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
 
 /** `repo`: the name of the repo the lane reviews; `sol`: where the code of the lane's SOL is, if it has one. */
 export function laneShow(review: Reviewed | undefined, repo: string | null, sol: { code: SolRepo[] } | null): LaneShow {
   if (!review?.open) return { code: null, doc: false };
-  const doc = review.doc !== null;
+  const doc = review.doc !== null || !!review.loose;
   const { root, changes } = review;
   if (root === null || !changes || changes.files.length === 0) return { code: null, doc };
   const index = sol?.code.findIndex((code) => code.checkout.root === root) ?? -1;

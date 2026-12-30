@@ -176,7 +176,7 @@ test("an offered follow waits for the author; accepting it switches the lane tha
   const review = createReview(
     {
       changes: async () => changes, file: async () => view, inMain: async () => null, mark: async () => {}, watch: async () => {},
-      unwatch: async () => {}, docs: async () => [], doc: async () => ({ text: "" }),
+      readLoose: async () => null, unwatch: async () => {}, docs: async () => [], doc: async () => ({ text: "" }),
     },
     () => {},
     { setTimer: () => 0, clearTimer: () => {} },

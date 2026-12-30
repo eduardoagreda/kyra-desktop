@@ -4,8 +4,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setLanguage } from "../../i18n/language.svelte";
 import type { DocEntry } from "../../platform/review";
 import DocPane from "./DocPane.svelte";
+import { LOOSE_UNREADABLE } from "./files";
 import { renderBlocks } from "./markdown";
-import type { LaneReview, OpenDoc, DocPlace } from "./review";
+import type { LaneReview, LooseHandlers, OpenDoc, OpenLoose, DocPlace } from "./review";
 
 vi.mock("./markdown", async (original) => {
   const real = await original<typeof import("./markdown")>();
@@ -22,7 +23,7 @@ const open = (path: string, text: string, over: Partial<OpenDoc> = {}): OpenDoc 
 });
 const lane = (over: Partial<LaneReview> = {}): LaneReview => ({
   open: true, root: "/r", docRoot: "/r", changes: null, file: null, unseen: [], problem: null, loading: false, answered: true,
-  docs: [entry("odd/a.md"), entry("odd/b.md")], doc: open("odd/a.md", "# A"), unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
+  docs: [entry("odd/a.md"), entry("odd/b.md")], doc: open("odd/a.md", "# A"), unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null, loose: null, looseProblem: null,
   ...over,
 });
 
@@ -34,6 +35,8 @@ let places: (DocPlace | null)[];
 let web: string[];
 let images: { source: string; path: string; href: string }[];
 let answer: (href: string) => string | null;
+let looseRepo = $state<string | null>(null);
+let looseCalls: unknown[][];
 let near: { target: Element; fire: () => void }[];
 
 beforeEach(() => {
@@ -44,6 +47,8 @@ beforeEach(() => {
   images = [];
   answer = () => null;
   near = [];
+  looseRepo = "r";
+  looseCalls = [];
   mermaid.renderMermaid.mockReset();
   mermaid.renderMermaid.mockResolvedValue({ svg: '<svg data-drawn="yes"></svg>' });
   // happy-dom has no layout: each image is near when the test says so.
@@ -67,6 +72,14 @@ beforeEach(() => {
     props: {
       get review() {
         return review;
+      },
+      get byPath(): LooseHandlers {
+        return {
+          repo: looseRepo,
+          onLink: (path) => looseCalls.push(["link", path]),
+          onScrolled: (path, top) => looseCalls.push(["scroll", path, top]),
+          loadImage: async (path, href) => (looseCalls.push(["image", path, href]), null),
+        };
       },
       onOpen: (path: string) => opened.push(path),
       onScrolled: (path: string, top: number, place: DocPlace | null) => {
@@ -477,4 +490,54 @@ test("the texts of the documents are in Spanish when the language is Spanish", a
   await change(lane({ docs: [], doc: null, docsAnswered: false }));
   expect(document.querySelector("[role=region]")?.getAttribute("aria-label")).toBe("Documentos");
   expect(document.body.textContent).toContain("Buscando documentos…");
+});
+
+const loose = (over: Partial<OpenLoose["doc"]> = {}): OpenLoose => ({
+  doc: { path: "/x/other/docs/plan.md", root: "/x/other", name: "docs/plan.md", repo: "other", stamp: "1", text: "# Plan", ...over },
+  scrollTop: 0,
+});
+const header = () => document.querySelector(".documents > header")?.textContent ?? "";
+
+test("a document opened by its path takes the pane, with its name and the repo it is from", async () => {
+  await change(lane({ loose: loose() }));
+  expect(document.querySelector("article.doc h1")?.textContent).toBe("Plan");
+  expect(document.querySelectorAll("article.doc")).toHaveLength(1);
+  expect(header()).toContain("docs/plan.md");
+  expect(header()).toContain("From other");
+  expect(header()).not.toContain("worktree");
+  looseRepo = "other";
+  flushSync();
+  expect(header()).not.toContain("From");
+});
+
+test("one that is in no repo, in a lane with no documents, has only its name, with nothing to pick from", async () => {
+  looseRepo = null;
+  await change(lane({ root: null, docRoot: null, docs: [], doc: null, loose: loose({ repo: null, name: "plan.md" }) }));
+  expect(header().trim()).toBe("plan.md");
+  expect(document.querySelector("header button")).toBeNull();
+  expect(text()).not.toContain("No feature documents");
+});
+
+test("its links, its images and its place go by its path", async () => {
+  await change(lane({ loose: loose({ text: "[b](b.md) [web](https://example.com/x)\n\n![pic](p.png)" }) }));
+  for (const link of document.querySelectorAll("article.doc a")) click(link);
+  expect(web).toEqual(["https://example.com/x"]);
+  expect(opened).toEqual([]);
+  near.at(-1)!.fire();
+  pane().dispatchEvent(new Event("scroll"));
+  await tick();
+  expect(looseCalls).toContainEqual(["link", "/x/other/docs/b.md"]);
+  expect(looseCalls).toContainEqual(["image", "/x/other/docs/plan.md", "p.png"]);
+  expect(looseCalls).toContainEqual(["scroll", "/x/other/docs/plan.md", 0]);
+  expect(images).toEqual([]);
+  expect(scrolled).toEqual([]);
+});
+
+test("one that cannot be read says so in the pane, in the language on screen", async () => {
+  await change(lane({ looseProblem: LOOSE_UNREADABLE }));
+  expect(document.querySelector("[role=alert]")?.textContent).toBe(LOOSE_UNREADABLE);
+  expect(document.querySelector("article.doc")).toBeNull();
+  setLanguage("es");
+  flushSync();
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("No se pudo leer el documento");
 });

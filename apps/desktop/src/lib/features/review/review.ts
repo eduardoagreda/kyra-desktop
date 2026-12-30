@@ -1,8 +1,8 @@
 // The review of each lane: what changed, the open file and the watch that keeps both fresh. No Svelte or Tauri
 // here; the app injects the backend, so every order of answers is testable.
 
-import type { ChangedFile, Changes, Checkout, DocEntry, DocSource, DocView, FileView, InMain, Line, ShownFile } from "../../platform/review";
-import { DOCS_UNREADABLE, hasCode, hasView, isOfLane, NOT_A_REPO, NOT_MARKED, UNREADABLE } from "./files";
+import type { ChangedFile, Changes, Checkout, DocEntry, DocSource, DocView, FileView, InMain, Line, LooseDoc, ShownFile } from "../../platform/review";
+import { DOCS_UNREADABLE, hasCode, hasReview, isOfLane, LOOSE_UNREADABLE, NOT_A_REPO, NOT_MARKED, UNREADABLE } from "./files";
 import { ROW_PX, changeStarts, keepPlace } from "./window";
 
 export type OpenFile = {
@@ -24,6 +24,19 @@ export type OpenDoc = {
   place?: DocPlace | null;
   /** The author picked it; a newer document never takes its place. */
   chosen: boolean;
+};
+
+/** A document opened by its path, of any folder: it is not of the checkout, and stays when that one changes. */
+export type OpenLoose = { doc: LooseDoc; scrollTop: number; place?: DocPlace | null };
+
+/** What the pane does with a document opened by its path. */
+export type LooseHandlers = {
+  /** The repo of the lane: a document of any other says which one it is from. */
+  repo: string | null;
+  /** A link to another document was clicked. */
+  onLink: (path: string) => void;
+  onScrolled: (path: string, scrollTop: number, place: DocPlace | null) => void;
+  loadImage: (path: string, href: string) => Promise<string | null>;
 };
 
 export type LaneReview = {
@@ -56,6 +69,9 @@ export type LaneReview = {
   whole: boolean;
   /** How much of the whole branch is in the main one; null until it is known, or when there is nothing to say. */
   inMain: InMain | null;
+  /** The document opened by its path; it is shown before `doc`. */
+  loose: OpenLoose | null;
+  looseProblem: string | null;
 };
 
 export type ReviewState = { lanes: Record<string, LaneReview> };
@@ -67,6 +83,8 @@ export type ReviewBackend = {
   mark(root: string, head: string | null, files: ShownFile[]): Promise<void>;
   docs(root: string): Promise<DocEntry[]>;
   doc(root: string, path: string, source: DocSource): Promise<DocView>;
+  /** Null when the document is still the one with the stamp `seen`. */
+  readLoose(path: string, seen: string | null): Promise<LooseDoc | null>;
   watch(root: string, onChange: () => void): Promise<void>;
   unwatch(): Promise<void>;
 };
@@ -180,7 +198,7 @@ const nothingRead = (root: string | null, docRoot: string | null = root) => ({
 });
 
 /** Something the reader may be in the middle of. A file can stay open with nothing to review, when no area is drawn. */
-const isBeingRead = (lane: LaneReview) => lane.open && hasView(lane) && (lane.file !== null || lane.doc !== null);
+const isBeingRead = (lane: LaneReview) => lane.open && hasReview(lane) && (lane.file !== null || lane.doc !== null);
 
 /** Committing a file changes nothing that has to be looked at again, so `uncommitted` doesn't count. */
 function sameChange(a: ChangedFile, b: ChangedFile): boolean {
@@ -243,6 +261,8 @@ export function createReview(
   let session: Session | null = null;
   /** The reads under way, one chain per checkout: two reads of git never overlap there. */
   const chains = new Map<string, Promise<void>>();
+  /** By lane: the last document asked for by its path. Apart from the memory, which goes with the checkout. */
+  const looseAsked = new Map<string, symbol>();
 
   const busy = (s: Session) => s.listDue || s.fileDue || s.reading;
 
@@ -557,23 +577,66 @@ export function createReview(
     update(laneId, {});
   }
 
+  /** Shows the review of `laneId`, or hides it. */
+  function toggle(laneId: string) {
+    const lane = state.lanes[laneId];
+    if (lane) {
+      update(laneId, { open: !lane.open, looseProblem: null });
+    } else {
+      const here = onScreen?.laneId === laneId;
+      const read = here
+        ? nothingRead(onScreen!.root, onScreen!.docRoot)
+        : { ...nothingOfCode(null), problem: null, ...nothingOfDocs, docRoot: null };
+      memories.set(laneId, freshMemory());
+      state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], unseenDocs: [], loading: false, answered: false, docsAnswered: false, loose: null, looseProblem: null } } };
+      update(laneId, {});
+    }
+    sync();
+  }
+
   return {
     state: () => state,
 
-    toggle(laneId: string) {
-      const lane = state.lanes[laneId];
-      if (lane) {
-        update(laneId, { open: !lane.open });
-      } else {
-        const here = onScreen?.laneId === laneId;
-        const read = here
-          ? nothingRead(onScreen!.root, onScreen!.docRoot)
-          : { ...nothingOfCode(null), problem: null, ...nothingOfDocs, docRoot: null };
-        memories.set(laneId, freshMemory());
-        state = { lanes: { ...state.lanes, [laneId]: { ...read, open: true, unseen: [], unseenDocs: [], loading: false, answered: false, docsAnswered: false } } };
-        update(laneId, {});
+    toggle,
+
+    /** Opens the document at `path` in `laneId`, and its review if it is hidden; resolves once it was read or could not be. */
+    async openLoose(laneId: string, path: string): Promise<void> {
+      if (!state.lanes[laneId]) toggle(laneId);
+      const asked = Symbol();
+      looseAsked.set(laneId, asked);
+      const show = (patch: Pick<LaneReview, "loose" | "looseProblem">) => {
+        // Another one was asked for, or the lane is gone.
+        if (looseAsked.get(laneId) !== asked) return;
+        update(laneId, { open: true, ...patch });
+        sync();
+      };
+      try {
+        const doc = await backend.readLoose(path, null);
+        if (!doc) return;
+        const before = state.lanes[laneId]?.loose;
+        const same = before?.doc.path === doc.path;
+        show({ loose: same ? { ...before!, doc } : { doc, scrollTop: 0 }, looseProblem: null });
+      } catch (error) {
+        console.error("review_read_doc failed", error);
+        show({ loose: null, looseProblem: LOOSE_UNREADABLE });
       }
-      sync();
+    },
+
+    /** Reads again the document `laneId` opened by its path, if it changed. One that cannot be read any more stays. */
+    async refreshLoose(laneId: string): Promise<void> {
+      const lane = state.lanes[laneId];
+      if (!lane?.open || !lane.loose) return;
+      const { path, stamp } = lane.loose.doc;
+      const doc = await backend.readLoose(path, stamp).catch(() => null);
+      const now = state.lanes[laneId]?.loose;
+      if (doc && now?.doc.path === path && now.doc.stamp === stamp) update(laneId, { loose: { ...now, doc } });
+    },
+
+    /** The user scrolled the document `path`, opened by its path in `laneId`. */
+    looseScrolled(laneId: string, path: string, scrollTop: number, place: DocPlace | null = null) {
+      const loose = state.lanes[laneId]?.loose;
+      if (loose?.doc.path !== path || loose.scrollTop === scrollTop) return;
+      update(laneId, { loose: { ...loose, scrollTop, place } });
     },
 
     /**
@@ -646,6 +709,8 @@ export function createReview(
       const lane = onScreen && state.lanes[onScreen.laneId];
       const entry = lane?.docs.find((doc) => doc.path === path);
       if (!lane?.open || !entry || !session) return;
+      looseAsked.delete(onScreen!.laneId);
+      if (lane.loose || lane.looseProblem) update(onScreen!.laneId, { loose: null, looseProblem: null });
       const memory = memories.get(onScreen!.laneId)!;
       memory.docChosen = path;
       memory.docChanged.delete(path);
@@ -709,6 +774,7 @@ export function createReview(
       const known = laneId in state.lanes;
       state = { lanes };
       memories.delete(laneId);
+      looseAsked.delete(laneId);
       if (onScreen?.laneId === laneId) onScreen = null;
       sync();
       if (known) onChange(state);

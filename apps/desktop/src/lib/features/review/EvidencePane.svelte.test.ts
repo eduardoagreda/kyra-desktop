@@ -32,7 +32,7 @@ let observers: { target: Element; say: (isIntersecting: boolean) => void }[];
 const lane = (root: string, docs = [entry]): LaneReview => ({
   open: true, root, docRoot: root, changes: null, file: null, unseen: [], problem: null, loading: false, answered: true, docs,
   doc: docs.length === 0 ? null : { entry, view: { text: "# A" }, scrollTop: 0, chosen: false },
-  unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
+  unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null, loose: null, looseProblem: null,
 });
 const settle = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -239,4 +239,33 @@ test("the evidence is in Spanish when the language is Spanish", async () => {
   await pick("Evidencia · SOL-1234");
   expect(document.querySelector(".evidence")?.getAttribute("aria-label")).toBe("Evidencia");
   expect(document.querySelector("section h2 span")?.textContent).toMatch(/3 capturas/);
+});
+
+const byPath = { doc: { path: "/p/plan.md", root: "/p", name: "plan.md", repo: null, stamp: "1", text: "# Plan" }, scrollTop: 0 };
+
+test("the evidence gives way to a document opened by its path, and can be picked over it", async () => {
+  await start();
+  await pick("Evidence · SOL-1234");
+  expect(document.querySelector(".evidence")).not.toBeNull();
+  review = { ...review, loose: byPath };
+  picked++;
+  await settle();
+  expect(document.querySelector(".evidence")).toBeNull();
+  expect(document.querySelector("article.doc h1")?.textContent).toBe("Plan");
+  place = "sidebar";
+  await settle();
+  await click("Evidence · SOL-1234");
+  expect(document.querySelector(".evidence")).not.toBeNull();
+  await click("Back to the document");
+  expect(document.querySelector("article.doc h1")?.textContent).toBe("Plan");
+  expect(opened).toEqual([]);
+});
+
+test("evidence left open in a hidden review does not cover a document opened by its path", async () => {
+  await start();
+  await pick("Evidence · SOL-1234");
+  unmount(app);
+  await start({ ...review, loose: byPath });
+  expect(document.querySelector(".evidence")).toBeNull();
+  expect(document.querySelector("article.doc h1")?.textContent).toBe("Plan");
 });

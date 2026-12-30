@@ -32,7 +32,7 @@ function harness(
       inMain: async () => null,
       mark: async () => {},
       watch: async (root) => void watched.push(root),
-      unwatch: async () => void watched.push("-"),
+      readLoose: async () => null, unwatch: async () => void watched.push("-"),
       docs: async () => docs,
       doc: async () => ({ text: "" }),
     },

@@ -18,8 +18,8 @@
     loadImage,
   }: {
     doc: OpenDoc;
-    /** Every document the lane can read: where a link may open in place. */
-    paths: string[];
+    /** Every document the lane can read: where a link may open in place. Null for one opened by its full path. */
+    paths: string[] | null;
     onScrolled: (scrollTop: number, place: DocPlace | null) => void;
     onOpen: (path: string) => void;
     onWeb: (url: string) => void;

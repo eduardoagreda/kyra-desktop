@@ -6,6 +6,9 @@
     appDefaults,
     appVersion,
     appQuit,
+    docFind,
+    docImage,
+    docRead,
     folderSuggestions,
     lostDismiss,
     lostSessions,
@@ -72,7 +75,7 @@
   import changelogEn from "../../../../../../CHANGELOG.md?raw";
   import changelogEs from "../../../../../../CHANGELOG.es.md?raw";
   import { language, setLanguage } from "../../i18n/language.svelte";
-  import { hasCode, say, wholeLabel } from "../review/files";
+  import { hasCode, hasLoose, say, wholeLabel } from "../review/files";
   import { isHeld, returnsToTerminal } from "../review/focus";
   import type { Pane } from "../review/layout";
   import { createElsewhere } from "../review/elsewhere";
@@ -145,6 +148,7 @@
       mark: reviewMark,
       docs: reviewDocs,
       doc: reviewDoc,
+      readLoose: docRead,
       watch: reviewWatch,
       unwatch: reviewUnwatch,
     },
@@ -314,6 +318,23 @@
     const codeRoot = space.area?.root;
     if (lane && codeRoot) void solPath.opened(lane.id, lane.home.current.root, codeRoot, path);
   }
+  /** Opens the document at `path`, of any folder, above the terminal of `laneId`. */
+  async function openByPath(laneId: string, path: string) {
+    await review.openLoose(laneId, path);
+    // The review may have been hidden: then nobody knew what is on screen.
+    onScreen.refresh();
+    panes = { ...panes, [laneId]: "docs" };
+    if (laneId === shown) docsPicked++;
+  }
+  /** A link of a document may name one that is not there: then nothing happens. */
+  async function followLink(laneId: string, path: string) {
+    try {
+      const [found] = await docFind("/", [path]);
+      if (found) await openByPath(laneId, found);
+    } catch (cause) {
+      console.error("review_find_docs failed", cause);
+    }
+  }
   function goToCode(code: SolRepo) {
     if (shown === null) return;
     following.go(shown, code.repo, code.checkout.root);
@@ -454,6 +475,17 @@
     return lane ? laneName(lane, home) : t("workspace.terminalFallback");
   };
   const shown = $derived(current.view.shown);
+  /** How often the document opened by its path is looked at: nothing tells when a file outside the checkout changes. */
+  const LOOSE_REFRESH_MS = 2_000;
+  const looseLane = $derived(shown !== null && space.area?.loose ? shown : null);
+  $effect(() => {
+    const laneId = looseLane;
+    if (laneId === null) return;
+    return startAutoRefresh(() => review.refreshLoose(laneId), pageVisibility, {
+      every: (fn, ms) => setInterval(fn, ms),
+      stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+    }, LOOSE_REFRESH_MS);
+  });
   const sol = $derived.by(() => {
     void solVersion;
     return shown === null ? null : solPath.of(shown);
@@ -746,7 +778,7 @@
         <h2>{t("workspace.documents")}</h2>
         <DocTree
           docs={columnDocs.docs}
-          openPath={columnDocs.doc?.entry.path ?? null}
+          openPath={hasLoose(columnDocs) ? null : (columnDocs.doc?.entry.path ?? null)}
           unseen={new Set(columnDocs.unseenDocs)}
           onPick={pickFromColumn}
         />
@@ -788,6 +820,12 @@
               tree={prefs.docTree}
               {codeRepo}
               picked={docsPicked}
+              byPath={{
+                repo: following.reviewedRepo(shown),
+                onLink: (path) => void followLink(shown, path),
+                onScrolled: (path, top, place) => review.looseScrolled(shown, path, top, place),
+                loadImage: docImage,
+              }}
             />
           {/key}
         {/if}
@@ -806,7 +844,7 @@
                 exited={lane?.status !== "running"}
                 onExited={(code) => workspace.exited(sessionId, code)}
                 folder={lane?.liveCwd ?? lane?.cwd ?? home}
-                onOpenDoc={() => {}}
+                onOpenDoc={(path) => void openByPath(sessionId, path)}
                 opacity={prefs.windowOpacity}
               />
             {/key}

@@ -27,3 +27,8 @@ test("the code of a SOL in several repos is named and colored by its repo, as in
   const alone = { sol: "SOL-1234", code: [solRepo("/x/web", "/x/web-1234")] };
   expect(laneShow(review({ root: "/x/web-1234" }), "api", alone).code).toEqual({ name: "web", color: null });
 });
+
+test("a document opened by its path counts as the document of the lane", () => {
+  expect(laneShow(review({ root: null, changes: null, loose: {} }), null, null)).toEqual({ code: null, doc: true });
+  expect(laneShow(review({ open: false, loose: {} }), "api", null)).toEqual({ code: null, doc: false });
+});

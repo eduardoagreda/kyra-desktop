@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, InMain, Line, ShownFile } from "../../platform/review";
+import type { ChangedFile, Changes, DocEntry, DocSource, DocView, FileView, InMain, Line, LooseDoc, ShownFile } from "../../platform/review";
 import { createReview, type ReviewState } from "./review";
+import { LOOSE_UNREADABLE } from "./files";
 import { ROW_PX } from "./window";
 
 const PROBLEM = "Could not read the changes. Kyra will try again when something changes.";
@@ -33,6 +34,7 @@ function harness() {
   const docLists: Pending<DocEntry[]>[] = [];
   const docViews: (Pending<DocView> & { path: string; source: DocSource })[] = [];
   const mains: Pending<InMain | null>[] = [];
+  const loose: { path: string; seen: string | null; resolve: (doc: LooseDoc | null) => void; reject: (error: Error) => void }[] = [];
   const watches: (Pending<void> & { notify: () => void })[] = [];
   const marks: (Pending<void> & { head: string | null; files: ShownFile[] })[] = [];
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
@@ -70,6 +72,7 @@ function harness() {
       docs: (root) => new Promise<DocEntry[]>((resolve, reject) => docLists.push({ root, resolve, reject })),
       doc: (root, path, source) =>
         new Promise<DocView>((resolve, reject) => docViews.push({ root, path, source, resolve, reject })),
+      readLoose: (path, seen) => new Promise<LooseDoc | null>((resolve, reject) => loose.push({ path, seen, resolve, reject })),
     },
     (state) => {
       states.push(state);
@@ -109,6 +112,7 @@ function harness() {
     await answerFile(view);
   }
   return {
+    loose,
     review, lane, lists, files, watches, marks, timers, states, hooks, answerList, answerFile, notify, opened,
     docLists, docViews, mains, answerDocs, answerDoc,
     mostAtOnce: () => mostAtOnce,
@@ -1423,4 +1427,154 @@ test("without a docRoot, another root resets the documents as before", async () 
   h.review.show("a", "/rootB");
   expect(h.lane()).toMatchObject({ root: "/rootB", docRoot: "/rootB", docs: [], doc: null, changes: null, docsAnswered: false });
   expect(h.docViews.at(-1)).toMatchObject({ root: "/rootA" });
+});
+
+const looseDoc = (path: string, text = "# Plan", stamp = "1"): LooseDoc => ({
+  path, root: "/p", name: path.split("/").at(-1)!, repo: null, stamp, text,
+});
+
+/** Lane `a` in a folder without a repository, with the document at `/p/a.md` open. */
+async function withLoose() {
+  const h = harness();
+  h.review.show("a", null);
+  h.review.toggle("a");
+  void h.review.openLoose("a", "/p/a.md");
+  h.loose[0].resolve(looseDoc("/p/a.md"));
+  await tick();
+  return h;
+}
+
+test("a document opened by its path is shown in a lane without a repository", async () => {
+  const h = await withLoose();
+  expect(h.loose[0]).toMatchObject({ path: "/p/a.md", seen: null });
+  expect(h.lane()).toMatchObject({ open: true, looseProblem: null, loose: { doc: { path: "/p/a.md", text: "# Plan" }, scrollTop: 0 } });
+});
+
+test("opening a document by its path opens a hidden review", async () => {
+  const h = harness();
+  h.review.show("a", null);
+  h.review.toggle("a");
+  h.review.toggle("a");
+  void h.review.openLoose("a", "/p/a.md");
+  h.loose[0].resolve(looseDoc("/p/a.md"));
+  await tick();
+  expect(h.lane().open).toBe(true);
+});
+
+test("hiding the review and showing it again keeps the document and its place, and so does opening it again", async () => {
+  const h = await withLoose();
+  h.review.looseScrolled("a", "/p/a.md", 120, { key: "k", offset: -4 });
+  h.review.toggle("a");
+  h.review.show(null, null);
+  h.review.toggle("a");
+  h.review.show("a", null);
+  const place = { scrollTop: 120, place: { key: "k", offset: -4 } };
+  expect(h.lane()).toMatchObject({ open: true, loose: place });
+  void h.review.openLoose("a", "/p/a.md");
+  h.loose.at(-1)!.resolve(looseDoc("/p/a.md", "# Other", "2"));
+  await tick();
+  expect(h.lane().loose).toMatchObject({ ...place, doc: { text: "# Other" } });
+});
+
+test("a change of folder or checkout keeps the document opened by its path", async () => {
+  const h = await withLoose();
+  h.review.show("a", "/r");
+  h.review.show("a", "/other");
+  expect(h.lane()).toMatchObject({ root: "/other", loose: { doc: { path: "/p/a.md" } } });
+});
+
+test("of two clicks the last one stays, whichever is read first", async () => {
+  for (const order of [[1, 2], [2, 1]]) {
+    const h = await withLoose();
+    void h.review.openLoose("a", "/p/b.md");
+    void h.review.openLoose("a", "/p/c.md");
+    for (const i of order) {
+      h.loose[i].resolve(looseDoc(h.loose[i].path));
+      await tick();
+    }
+    expect(h.lane().loose!.doc.path).toBe("/p/c.md");
+  }
+});
+
+test("a document picked in the tree takes the place of the one opened by its path, even of one still being read", async () => {
+  const h = harness();
+  await h.opened([entry("a.ts")]);
+  const picked: DocEntry = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" };
+  await h.answerDocs([picked]);
+  await h.answerDoc({ text: "# A" });
+  void h.review.openLoose("a", "/p/a.md");
+  h.loose[0].resolve(looseDoc("/p/a.md"));
+  await tick();
+  expect(h.lane().loose).not.toBeNull();
+  void h.review.openLoose("a", "/p/b.md");
+  void h.review.openDoc("odd/a.md");
+  h.loose[1].resolve(looseDoc("/p/b.md"));
+  await tick();
+  expect(h.lane()).toMatchObject({ loose: null, doc: { entry: { path: "odd/a.md" } } });
+});
+
+test("a change on disk of a document opened by its path is shown, and keeps the place", async () => {
+  const h = await withLoose();
+  h.review.looseScrolled("a", "/p/a.md", 80, null);
+  void h.review.refreshLoose("a");
+  expect(h.loose[1]).toMatchObject({ path: "/p/a.md", seen: "1" });
+  h.loose[1].resolve(null);
+  await tick();
+  expect(h.lane().loose!.doc.text).toBe("# Plan");
+  void h.review.refreshLoose("a");
+  h.loose[2].resolve(looseDoc("/p/a.md", "# New", "2"));
+  await tick();
+  expect(h.lane().loose).toMatchObject({ doc: { text: "# New", stamp: "2" }, scrollTop: 80 });
+});
+
+test("a refresh that ends after another document was opened changes nothing", async () => {
+  const h = await withLoose();
+  void h.review.refreshLoose("a");
+  void h.review.openLoose("a", "/p/b.md");
+  h.loose[2].resolve(looseDoc("/p/b.md"));
+  await tick();
+  h.loose[1].resolve(looseDoc("/p/a.md", "# New", "2"));
+  await tick();
+  expect(h.lane().loose!.doc.path).toBe("/p/b.md");
+});
+
+test("a document opened by its path that goes away keeps its text", async () => {
+  const h = await withLoose();
+  void h.review.refreshLoose("a");
+  h.loose[1].reject(new Error("gone"));
+  await tick();
+  expect(h.lane()).toMatchObject({ loose: { doc: { text: "# Plan" } }, looseProblem: null });
+});
+
+test("a document that cannot be read says so until the review is hidden or another one opens", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const h = await withLoose();
+  void h.review.openLoose("a", "/p/big.md");
+  h.loose[1].reject(new Error("too large"));
+  await tick();
+  expect(h.lane()).toMatchObject({ open: true, loose: null, looseProblem: LOOSE_UNREADABLE });
+  h.review.toggle("a");
+  expect(h.lane().looseProblem).toBeNull();
+  void h.review.openLoose("a", "/p/big.md");
+  h.loose[2].reject(new Error("too large"));
+  await tick();
+  void h.review.openLoose("a", "/p/a.md");
+  h.loose[3].resolve(looseDoc("/p/a.md"));
+  await tick();
+  expect(h.lane()).toMatchObject({ loose: { doc: { path: "/p/a.md" } }, looseProblem: null });
+});
+
+test("a document opened by its path does not hold back the switch to a new worktree", async () => {
+  const h = await withLoose();
+  const checkout = { root: "/w", name: null, branch: "b", detached: null, activityMs: 0 };
+  expect(h.review.offer("a", checkout)).toBe(false);
+});
+
+test("a lane that is gone gets no document", async () => {
+  const h = await withLoose();
+  void h.review.openLoose("a", "/p/b.md");
+  h.review.forget("a");
+  h.loose[1].resolve(looseDoc("/p/b.md"));
+  await tick();
+  expect(h.review.state().lanes).toEqual({});
 });

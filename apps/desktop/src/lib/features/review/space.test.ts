@@ -8,7 +8,7 @@ afterEach(() => void vi.useRealTimers());
 const entry = { path: "a", oldPath: null, kind: "modified", uncommitted: true, added: 1, removed: 0, stamp: "1" } as const;
 const lane = (files: number | null, over: Partial<LaneReview> = {}): LaneReview => ({
   open: true, root: "/r", docRoot: "/r", file: null, unseen: [], problem: null, loading: false, answered: true,
-  docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
+  docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null, loose: null, looseProblem: null,
   changes: files === null ? null : { base: { commit: "c", label: null, unusual: false }, head: "h", documents: [], files: Array(files).fill(entry) },
   ...over,
 });
@@ -248,4 +248,14 @@ test("documents that could not be listed are said, not taken for having nothing"
   h.update("a", lane(0, { docsProblem: "Could not read the documents." }), false);
   h.announce();
   expect(h.now().notice).toBe("Could not read the documents.");
+});
+
+test("a document opened by its path brings the area at once, with nothing said about changes", () => {
+  const h = harness();
+  h.update("a", lane(null, { root: null, docRoot: null, problem: "Not a git repository" }), false);
+  h.announce();
+  const loose = { doc: { path: "/p/a.md", root: "/p", name: "a.md", repo: null, stamp: "1", text: "" }, scrollTop: 0 };
+  const shown = lane(null, { root: null, docRoot: null, problem: "Not a git repository", loose });
+  h.update("a", shown, false);
+  expect(h.now()).toEqual({ area: shown, notice: null });
 });

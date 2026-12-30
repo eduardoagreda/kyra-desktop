@@ -34,7 +34,7 @@ beforeEach(() => {
   review = {
     open: true, root: "/r", docRoot: "/r", changes: changes(entry("a.txt"), entry("b.txt")), file: open("a.txt"),
     unseen: [], problem: null, loading: false, answered: true,
-    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
+    docs: [], doc: null, unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null, loose: null, looseProblem: null,
   };
   app = mount(ReviewArea, {
     target: document.body,
@@ -311,4 +311,18 @@ test("the review, its list and its code are in Spanish when the language is, and
   expect(document.querySelector("button[aria-label='Cambio anterior']")).not.toBeNull();
   await change({ problem: "Not a git repository" });
   expect(document.querySelector("[role=alert]")?.textContent).toBe("No es un repositorio git");
+});
+
+const loose = { doc: { path: "/p/a.md", root: "/p", name: "a.md", repo: null, stamp: "1", text: "# Plan" }, scrollTop: 0 };
+
+test("a document opened by its path in a lane without a repo does not say there is none", async () => {
+  await change({ root: null, docRoot: null, changes: null, file: null, problem: "Not a git repository", loose });
+  expect(document.body.textContent).toContain("Plan");
+  expect(document.body.textContent).not.toContain("Not a git repository");
+});
+
+test("a document opened by its path leaves the code where it is", async () => {
+  await change({ loose });
+  expect(button("a.txt")).not.toBeNull();
+  expect(document.querySelector("article.doc h1")?.textContent).toBe("Plan");
 });
