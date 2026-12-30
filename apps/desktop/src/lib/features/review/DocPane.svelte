@@ -50,7 +50,7 @@
   const loose = $derived<OpenDoc | null>(
     review.loose && {
       entry: {
-        path: review.loose.doc.path, oldPath: null, source: "worktree", matches: false, changed: false, recentMs: null,
+        path: review.loose.doc.path, source: "worktree", matches: false, changed: false, recentMs: null,
         notInMain: false, stamp: review.loose.doc.stamp,
       },
       view: review.loose.doc,

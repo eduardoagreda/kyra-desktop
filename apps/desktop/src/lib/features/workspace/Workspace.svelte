@@ -318,23 +318,21 @@
     const codeRoot = space.area?.root;
     if (lane && codeRoot) void solPath.opened(lane.id, lane.home.current.root, codeRoot, path);
   }
-  /** Opens the document at `path`, of any folder, above the terminal of `laneId`. */
-  async function openByPath(laneId: string, path: string) {
-    await review.openLoose(laneId, path);
+  /** Opens the document at `at`, of any folder, above the terminal of `laneId`. One still being looked for may not be
+   * there: then nothing happens. */
+  async function openByPath(laneId: string, at: string | Promise<string | null>) {
+    try {
+      if (!(await review.openLoose(laneId, at))) return;
+    } catch (cause) {
+      console.error("review_find_docs failed", cause);
+      return;
+    }
     // The review may have been hidden: then nobody knew what is on screen.
     onScreen.refresh();
     panes = { ...panes, [laneId]: "docs" };
     if (laneId === shown) docsPicked++;
   }
-  /** A link of a document may name one that is not there: then nothing happens. */
-  async function followLink(laneId: string, path: string) {
-    try {
-      const [found] = await docFind("/", [path]);
-      if (found) await openByPath(laneId, found);
-    } catch (cause) {
-      console.error("review_find_docs failed", cause);
-    }
-  }
+  const followLink = (laneId: string, path: string) => openByPath(laneId, docFind("/", [path]).then(([found]) => found));
   function goToCode(code: SolRepo) {
     if (shown === null) return;
     following.go(shown, code.repo, code.checkout.root);
@@ -844,7 +842,7 @@
                 exited={lane?.status !== "running"}
                 onExited={(code) => workspace.exited(sessionId, code)}
                 folder={lane?.liveCwd ?? lane?.cwd ?? home}
-                onOpenDoc={(path) => void openByPath(sessionId, path)}
+                onOpenDoc={(at) => void openByPath(sessionId, at)}
                 opacity={prefs.windowOpacity}
               />
             {/key}

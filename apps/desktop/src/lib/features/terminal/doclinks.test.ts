@@ -82,6 +82,41 @@ describe("the link of a document in the terminal", () => {
     expect(h.find).toHaveBeenCalledTimes(1);
   });
 
+  it("covers a path with spaces: absolute, at home, quoted or escaped", async () => {
+    const whole = async (text: string, path: string, shownPath = path) => {
+      const h = await shown(text, 80);
+      h.find.mockImplementation(async (written) => written.map((each) => (each === path ? "/real.md" : null)));
+      const links = (await h.links(1))!;
+      expect(links.map((link) => link.text)).toEqual([path]);
+      const start = text.indexOf(shownPath) + 1;
+      expect(links[0].range).toEqual({ start: { x: start, y: 1 }, end: { x: start + shownPath.length - 1, y: 1 } });
+    };
+    await whole("see /Users/x/My Docs/a b.md:3 now", "/Users/x/My Docs/a b.md");
+    await whole("see ~/My Docs/a.md", "~/My Docs/a.md");
+    await whole('see "My Docs/a.md"', "My Docs/a.md");
+    await whole("see My\\ Docs/a.md", "My Docs/a.md", "My\\ Docs/a.md");
+  });
+
+  it("covers a name with brackets", async () => {
+    for (const path of ["docs/notes(1).md", "[slug].md", "(app)/page.md"]) {
+      const h = await shown(`see ${path}`);
+      h.find.mockImplementation(async (written) => written.map((each) => (each === path ? "/real.md" : null)));
+      expect((await h.links(1))!.map((link) => link.text)).toEqual([path]);
+    }
+  });
+
+  it("of the ways to read a path, is the longest that exists", async () => {
+    const h = await shown("see /x/My Docs/a.md");
+    h.find.mockImplementation(async (written) => written.map((each) => (each === "/x/My Docs/a.md" || each === "Docs/a.md" ? `/r/${each}` : null)));
+    expect((await h.links(1))!.map((link) => link.text)).toEqual(["/x/My Docs/a.md"]);
+  });
+
+  it("covers a path with spaces the terminal wrapped, from its first row too", async () => {
+    const h = await shown("/x/My Long Docs/a.md", 8);
+    h.find.mockImplementation(async (written) => written.map((each) => (each === "/x/My Long Docs/a.md" ? "/real.md" : null)));
+    expect((await h.links(1))![0].range).toEqual({ start: { x: 1, y: 1 }, end: { x: 4, y: 3 } });
+  });
+
   it("is none when the disk could not be asked", async () => {
     const h = await shown("a.md");
     h.find.mockRejectedValueOnce(new Error("no"));

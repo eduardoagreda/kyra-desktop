@@ -7,7 +7,7 @@ import DocPane from "./DocPane.svelte";
 import type { LaneReview } from "./review";
 
 const item = (name: string, test: string | null = null) => ({ name, path: `/e/${name}`, test });
-const entry: DocEntry = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" };
+const entry: DocEntry = { path: "odd/a.md", source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" };
 const found: Evidence = {
   sols: ["1234"],
   runs: [

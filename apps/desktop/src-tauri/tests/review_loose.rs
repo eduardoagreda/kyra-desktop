@@ -1,6 +1,7 @@
 //! A document found by the path a terminal shows, and read with nothing but that path.
 
 use kyra_desktop_lib::review::loose::{find, image, read};
+use kyra_desktop_lib::review::WHOLE_FILE_LIMIT;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -137,4 +138,22 @@ fn an_image_outside_the_root_is_not_read() {
     assert!(image(&doc, "in.png").unwrap().is_some());
     assert_eq!(image(&doc, "../out.png").unwrap(), None);
     assert!(image(&root.join("a.txt"), "out.png").is_err());
+}
+
+#[test]
+fn a_document_over_the_limit_is_refused_and_not_cut() {
+    let (_dir, root) = folder(&[]);
+    let limit = WHOLE_FILE_LIMIT as usize;
+    write(&root, "fits.md", &"a".repeat(limit));
+    write(&root, "big.md", &"a".repeat(limit + 1));
+    let fits = read(&root.join("fits.md"), None).unwrap().unwrap();
+    assert_eq!(fits.text.len(), limit);
+    assert!(read(&root.join("big.md"), None).is_err());
+}
+
+#[test]
+fn a_binary_file_named_as_a_document_is_refused() {
+    let (_dir, root) = folder(&[]);
+    fs::write(root.join("a.md"), b"PK\x03\x04\0\0").unwrap();
+    assert!(read(&root.join("a.md"), None).is_err());
 }

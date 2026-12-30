@@ -868,7 +868,7 @@ test("without a review on screen, marking asks for nothing", async () => {
 // ---- documents ----
 
 function docEntry(path: string, over: Partial<DocEntry> = {}): DocEntry {
-  return { path, oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over };
+  return { path, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over };
 }
 const docText = (text: string): DocView => ({ text });
 
@@ -1496,10 +1496,24 @@ test("of two clicks the last one stays, whichever is read first", async () => {
   }
 });
 
+test("a document still being looked for keeps the turn of its click, and one that is not there changes nothing", async () => {
+  const h = await withLoose();
+  let found!: (path: string | null) => void;
+  const slow = h.review.openLoose("a", new Promise((done) => (found = done)));
+  expect(await h.review.openLoose("a", Promise.resolve(null))).toBe(false);
+  const last = h.review.openLoose("a", "/p/c.md");
+  h.loose[1].resolve(looseDoc("/p/c.md"));
+  expect(await last).toBe(true);
+  found("/p/b.md");
+  expect(await slow).toBe(false);
+  expect(h.loose).toHaveLength(2);
+  expect(h.lane().loose!.doc.path).toBe("/p/c.md");
+});
+
 test("a document picked in the tree takes the place of the one opened by its path, even of one still being read", async () => {
   const h = harness();
   await h.opened([entry("a.ts")]);
-  const picked: DocEntry = { path: "odd/a.md", oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" };
+  const picked: DocEntry = { path: "odd/a.md", source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1" };
   await h.answerDocs([picked]);
   await h.answerDoc({ text: "# A" });
   void h.review.openLoose("a", "/p/a.md");

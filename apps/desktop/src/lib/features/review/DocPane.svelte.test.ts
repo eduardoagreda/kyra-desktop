@@ -16,7 +16,7 @@ const mermaid = vi.hoisted(() => ({ renderMermaid: vi.fn() }));
 vi.mock("./mermaid", () => mermaid);
 
 const entry = (path: string, over: Partial<DocEntry> = {}): DocEntry => ({
-  path, oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over,
+  path, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over,
 });
 const open = (path: string, text: string, over: Partial<OpenDoc> = {}): OpenDoc => ({
   entry: entry(path), view: { text }, scrollTop: 0, chosen: false, ...over,

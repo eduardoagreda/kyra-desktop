@@ -4,25 +4,39 @@
 import type { IBufferRange, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
 import { opensLink } from "./links";
 
-/** Between two paths: blanks, quotes, what draws boxes, and what joins a path to what is before it. */
-const RUNS = /[^\s"'`“”‘’«»<>|,;=\u2500-\u257f]+/gu;
+/** Between two paths: blanks a `\` does not escape, quotes, what draws boxes, and what joins a path to what is before it. */
+const RUNS = /(?:\\ |[^\s"'`“”‘’«»<>|,;=\u2500-\u257f])+/gu;
 /** The `(` after a word or a `]`, as in `Update(docs/a.md)` and `[the plan](docs/a.md)`: the path starts after it. */
 const CALLED = /[\p{L}\p{N}_\]]\(/gu;
 const BEFORE = /^[([{*@:!?]+/;
 /** Up to the first `.md` that ends a name: not `.mdx`, `.md.bak` nor a folder `x.md/`. */
 const DOCUMENT = /^.*?[^/]\.md(?!\.?[\p{L}\p{N}_/-])/iu;
+/** Where a path with spaces may start: after a quote, or at a `/` or `~/` that begins a word. */
+const STARTS = /(?<=["'`“‘«])[^\s"'`”’»]|(?<=^|[\s([{])~?\//gu;
+/** The starts looked at before a path, the nearest ones: each is one more question to the disk. */
+const MAX_STARTS = 6;
 /** The rows of a wrapped line looked at on each side of the one asked for. */
 const ROWS = 40;
 
-export type Candidate = { path: string; start: number; end: number };
+export type Candidate = {
+  path: string;
+  start: number;
+  end: number;
+  /** The same end read from further back, the longest first: a path with spaces, or with brackets in a name. */
+  longer: { path: string; start: number }[];
+};
+
+const unescaped = (path: string) => path.replaceAll("\\ ", " ");
 
 /** What may be the path of a document in `text`, and where. */
 export function candidates(text: string): Candidate[] {
   const found: Candidate[] = [];
+  const starts = [...text.matchAll(STARTS)].map((match) => match.index);
   for (const run of text.matchAll(RUNS)) {
     if (run[0].includes("://")) continue;
     let start = run.index;
     let rest = run[0];
+    const unopened = start + (BEFORE.exec(rest)?.[0].length ?? 0);
     const drop = (length: number) => {
       start += length;
       rest = rest.slice(length);
@@ -31,7 +45,13 @@ export function candidates(text: string): Candidate[] {
     if (called) drop(called.index + called[0].length);
     drop(BEFORE.exec(rest)?.[0].length ?? 0);
     const path = DOCUMENT.exec(rest)?.[0];
-    if (path) found.push({ path, start, end: start + path.length });
+    if (!path) continue;
+    const end = start + path.length;
+    const before = starts.filter((each) => each < run.index).slice(-MAX_STARTS);
+    const longer = [...new Set([...before, run.index, unopened])]
+      .filter((each) => each < start)
+      .map((each) => ({ path: unescaped(text.slice(each, end)), start: each }));
+    found.push({ path: unescaped(path), start, end, longer });
   }
   return found;
 }
@@ -80,18 +100,24 @@ export function docLinkProvider(
   return {
     provideLinks(y, callback) {
       const { text, cells } = lineAt(term, y);
-      const named = candidates(text).map(({ path, start, end }) => {
-        const [first, last] = [cells[start], cells[end - 1]];
-        const range: IBufferRange = { start: { x: first.from, y: first.y }, end: { x: last.to, y: last.y } };
-        return { path, range };
+      const reach = (start: number, end: number): IBufferRange => ({
+        start: { x: cells[start].from, y: cells[start].y },
+        end: { x: cells[end - 1].to, y: cells[end - 1].y },
       });
-      const here = named.filter(({ range }) => range.start.y <= y && y <= range.end.y);
+      const isHere = (range: IBufferRange) => range.start.y <= y && y <= range.end.y;
+      const here = candidates(text)
+        .map(({ path, start, end, longer }) => [...longer, { path, start }].map((way) => ({ path: way.path, range: reach(way.start, end) })))
+        .filter((ways) => isHere(ways[0].range));
       if (here.length === 0) return callback(undefined);
-      find(here.map(({ path }) => path)).then(
+      find(here.flatMap((ways) => ways.map(({ path }) => path))).then(
         (paths) => {
-          const links = here.flatMap(({ path, range }, i): ILink[] => {
-            const real = paths[i];
-            if (!real) return [];
+          let asked = 0;
+          const links = here.flatMap((ways): ILink[] => {
+            const reals = paths.slice(asked, (asked += ways.length));
+            const which = reals.findIndex((real) => real);
+            const real = reals[which];
+            if (!real || !isHere(ways[which].range)) return [];
+            const { path, range } = ways[which];
             return [{ range, text: path, activate: (event) => opensLink(event) && open(real) }];
           });
           callback(links.length > 0 ? links : undefined);

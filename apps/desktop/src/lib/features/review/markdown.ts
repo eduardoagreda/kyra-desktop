@@ -27,11 +27,14 @@ const WEB = /^https?:\/\//i;
 /** A path in the same checkout as the document, as written: no scheme, and not from the root of a host or the disk. */
 const isRelative = (href: string) => href !== "" && !SCHEME.test(href) && !href.startsWith("/") && !href.includes("\\");
 
+/** A document by its full path on the disk. Followed only from a document opened by its own path. */
+const isFullPath = (href: string) => /^\/(?!\/)[^\\?#]*\.md(?:[?#]|$)/i.test(href);
+
 md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
   const token = tokens[idx];
   const href = String(token.attrGet("href") ?? "");
   // The address is kept for the click to route; `#` is what a click would follow if nobody did.
-  const attrs: [string, string][] = WEB.test(href) || isRelative(href) ? [["href", "#"], ["data-href", href]] : [];
+  const attrs: [string, string][] = WEB.test(href) || isRelative(href) || isFullPath(href) ? [["href", "#"], ["data-href", href]] : [];
   token.attrs = attrs;
   return self.renderToken(tokens, idx, options);
 };
@@ -150,7 +153,8 @@ function joined(base: string, path: string): string | null {
 export function linkTarget(href: string, fromPath: string, docs: string[] | null): Link {
   const none: Link = { kind: "none" };
   if (WEB.test(href)) return { kind: "web", url: href };
-  if (!isRelative(href)) return none;
+  const full = docs === null && isFullPath(href);
+  if (!full && !isRelative(href)) return none;
   const target = href.split(/[?#]/)[0];
   let path: string;
   try {
@@ -158,7 +162,7 @@ export function linkTarget(href: string, fromPath: string, docs: string[] | null
   } catch {
     return none;
   }
-  const resolved = target === "" || path.includes("\\") ? null : joined(fromPath.slice(0, fromPath.lastIndexOf("/") + 1), path);
+  const resolved = target === "" || path.includes("\\") ? null : joined(full ? "" : fromPath.slice(0, fromPath.lastIndexOf("/") + 1), path);
   if (docs === null) return resolved !== null && /\.md$/i.test(resolved) ? { kind: "doc", path: `/${resolved}` } : none;
   // The list holds composed Unicode; a link may not.
   const found = resolved === null ? undefined : docs.find((doc) => doc === resolved.normalize("NFC"));

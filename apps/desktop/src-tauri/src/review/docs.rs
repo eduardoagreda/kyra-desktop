@@ -42,8 +42,6 @@ pub enum DocSource {
 pub struct DocEntry {
     /// Relative to the checkout, in composed Unicode form.
     pub path: String,
-    /// Where the branch renamed it from, as git prints it.
-    pub old_path: Option<String>,
     pub source: DocSource,
     /// Names this branch or worktree, or shares its SOL number.
     pub matches: bool,
@@ -314,13 +312,13 @@ impl Names {
     }
 }
 
-/// The changed `.md` files of the branch that are still there, by composed path, with the path they were renamed from.
-fn changed_docs(changes: &Changes) -> BTreeMap<String, Option<String>> {
+/// The changed `.md` files of the branch that are still there, by composed path.
+fn changed_docs(changes: &Changes) -> BTreeSet<String> {
     changes
         .files
         .iter()
         .filter(|file| file.kind != ChangeKind::Deleted && file.path.ends_with(".md"))
-        .map(|file| (composed(&file.path), file.old_path.clone()))
+        .map(|file| composed(&file.path))
         .collect()
 }
 
@@ -338,13 +336,13 @@ fn copy_of(root: &Path, key: &str) -> Option<Found> {
 /// `changes` with what `docs` lists moved to `documents`, so nothing is shown twice. What it cannot list, like a deleted document, stays.
 pub fn only_code(git: &Git, root: &Path, mut changes: Changes) -> Result<Changes> {
     let mut documents = changed_docs(&changes);
-    if documents.keys().any(|key| !is_document(key, true)) {
+    if documents.iter().any(|key| !is_document(key, true)) {
         let tracked = tracked_docs(git, root)?;
-        documents.retain(|key, _| is_document(key, tracked.contains(key)));
+        documents.retain(|key| is_document(key, tracked.contains(key)));
     }
-    documents.retain(|key, _| copy_of(root, key).is_some());
+    documents.retain(|key| copy_of(root, key).is_some());
     (changes.documents, changes.files) = changes.files.into_iter().partition(|file| {
-        file.kind != ChangeKind::Deleted && documents.contains_key(&composed(&file.path))
+        file.kind != ChangeKind::Deleted && documents.contains(&composed(&file.path))
     });
     Ok(changes)
 }
@@ -365,7 +363,7 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
     let changed = changed_docs(changes);
     let mut here = scan(current);
     let missing: Vec<&String> = changed
-        .keys()
+        .iter()
         .filter(|key| !here.contains_key(*key))
         .collect();
     for key in missing {
@@ -436,14 +434,13 @@ pub fn docs(git: &Git, repo: &Repo, changes: &Changes) -> Result<Vec<DocEntry>> 
             (None, None) => continue,
         };
         // A new worktree gives every file a new date: only what the branch changed is recent among the versioned.
-        let touched = !versioned || (changed.contains_key(key) && !of_repo);
+        let touched = !versioned || (changed.contains(key) && !of_repo);
         candidates.push(Candidate {
             entry: DocEntry {
                 path: key.clone(),
-                old_path: changed.get(key).cloned().flatten(),
                 source,
                 matches: false,
-                changed: changed.contains_key(key) && !of_repo,
+                changed: changed.contains(key) && !of_repo,
                 recent_ms: touched.then_some(recent_from),
                 not_in_main: false,
                 stamp,

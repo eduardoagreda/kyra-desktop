@@ -3,7 +3,7 @@
 //! protected folder is opened, and pointing at a path must not do that. Reading comes only after a click.
 
 use super::changes::stamp;
-use super::file::{read_disk, Disk};
+use super::file::{is_binary, read_disk, Disk};
 use super::image;
 use anyhow::{bail, Context, Result};
 use kyra_gitdir::repo_at;
@@ -45,22 +45,26 @@ pub fn find(folder: &Path, home: Option<&Path>, written: &str) -> Option<PathBuf
 
 /// The document at `path`, or `None` when it is still as `seen`, the stamp of an earlier answer.
 pub fn read(path: &Path, seen: Option<&str>) -> Result<Option<LooseDoc>> {
-    let place = Place::of(path)?;
-    // Before the text, so a change that comes in between is read the next time.
-    let stamp = stamp(&place.path);
+    let path = real_document(path)?;
+    // Before the text, so a change that comes in between is read the next time. And before the repo, which is several
+    // files more: this is asked every two seconds.
+    let stamp = stamp(&path);
     if seen == Some(stamp.as_str()) {
         return Ok(None);
     }
+    let place = Place::of(&path)?;
     let disk = read_disk(&place.root, &place.path)
         .with_context(|| format!("could not read {}", place.path.display()))?;
-    if !matches!(disk, Disk::File { .. }) {
+    let (bytes, cut) = disk.bytes();
+    // Half a document would look like the whole one.
+    if !matches!(disk, Disk::File { .. }) || cut || is_binary(bytes) {
         bail!(
             "{} is not a document that can be read",
             place.path.display()
         );
     }
     Ok(Some(LooseDoc {
-        text: String::from_utf8_lossy(disk.bytes().0).into_owned(),
+        text: String::from_utf8_lossy(bytes).into_owned(),
         path: text_of(&place.path)?,
         root: text_of(&place.root)?,
         name: place.name,
@@ -85,15 +89,7 @@ struct Place {
 
 impl Place {
     fn of(path: &Path) -> Result<Place> {
-        if !path.is_absolute() || !is_document(path) {
-            bail!("{} is not a document", path.display());
-        }
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("could not find {}", path.display()))?;
-        if !is_document(&path) {
-            bail!("{} is not a document", path.display());
-        }
+        let path = real_document(path)?;
         let folder = path.parent().context("a file has a folder")?;
         let repo = repo_at(folder).filter(|repo| path.starts_with(&repo.current.root));
         let root = repo
@@ -109,6 +105,17 @@ impl Place {
             repo,
         })
     }
+}
+
+/// The real path of the document at `path`.
+fn real_document(path: &Path) -> Result<PathBuf> {
+    let real = path
+        .canonicalize()
+        .with_context(|| format!("could not find {}", path.display()))?;
+    if !path.is_absolute() || !is_document(path) || !is_document(&real) {
+        bail!("{} is not a document", path.display());
+    }
+    Ok(real)
 }
 
 /// An existing `.md` file, in any letter case. Never opens it.

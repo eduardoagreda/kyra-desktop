@@ -96,8 +96,6 @@ export type DocSource = "worktree" | "main";
 export type DocEntry = {
   /** Relative to the checkout, in composed Unicode form. */
   path: string;
-  /** Where the branch renamed it from. */
-  oldPath: string | null;
   source: DocSource;
   /** Names this branch or worktree, or shares its SOL number. */
   matches: boolean;

@@ -82,7 +82,7 @@ test("with a base that is not the usual one the texts do not say 'vs' or 'this b
 
 test("the review has something to show with changes, or with a document that matches the lane", () => {
   const changes = { base: { commit: "c", label: null, unusual: false }, head: "h", documents: [], files: [entry("a")] };
-  const doc = (matches: boolean) => ({ path: "odd/a.md", oldPath: null, source: "worktree", matches, changed: false, recentMs: null, notInMain: false, stamp: "1" }) as const;
+  const doc = (matches: boolean) => ({ path: "odd/a.md", source: "worktree", matches, changed: false, recentMs: null, notInMain: false, stamp: "1" }) as const;
   expect(hasReview({ changes, docs: [] })).toBe(true);
   expect(hasReview({ changes: null, docs: [doc(false), doc(true)] })).toBe(true);
   expect(hasReview({ changes: { ...changes, files: [] }, docs: [doc(true)] })).toBe(true);

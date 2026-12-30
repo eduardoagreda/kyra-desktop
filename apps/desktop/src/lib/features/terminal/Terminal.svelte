@@ -39,8 +39,8 @@
     onExited: (code: number | null) => void;
     /** Where its shell is: a short path is looked for from here. */
     folder: string;
-    /** The user opened the document at this path. */
-    onOpenDoc: (path: string) => void;
+    /** The user opened the document at this path, which may still be being looked for. */
+    onOpenDoc: (at: string | Promise<string | null>) => void;
     /** The window's opacity in percent; below 100 the terminal must be created again to let the desktop through. */
     opacity?: number;
   } = $props();
@@ -63,11 +63,7 @@
     const openFailed = (error: unknown) => console.error("open_url failed", error);
     const findDocs = (written: string[]) => docFind(folder, written);
     // The path of a link may not exist, or name a file by another path than its own.
-    const openPrinted = (written: string) =>
-      void findDocs([written]).then(
-        ([path]) => path && onOpenDoc(path),
-        (error) => console.error("review_find_docs failed", error),
-      );
+    const openPrinted = (written: string) => onOpenDoc(findDocs([written]).then(([path]) => path));
     const term = new Terminal({
       scrollback: 10000,
       linkHandler: hyperlinkHandler(openUrl, openFailed, openPrinted),

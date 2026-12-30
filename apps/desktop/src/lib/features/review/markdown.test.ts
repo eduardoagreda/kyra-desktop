@@ -155,6 +155,9 @@ test("in a document opened by its path, a link to any other document gives its f
   const at = (href: string) => linkTarget(href, "/p/docs/a.md", null);
   expect(at("b.md#top")).toEqual({ kind: "doc", path: "/p/docs/b.md" });
   expect(at("../my%20plan.MD")).toEqual({ kind: "doc", path: "/p/my plan.MD" });
+  expect(at("/other/my%20b.md#top")).toEqual({ kind: "doc", path: "/other/my b.md" });
+  expect(render("[b](/other/b.md#top)").querySelector("a")!.dataset.href).toBe("/other/b.md#top");
+  expect(linkTarget("/other/b.md", "docs/a.md", ["other/b.md"])).toEqual({ kind: "none" });
   expect(at("https://example.com/a.md")).toEqual({ kind: "web", url: "https://example.com/a.md" });
-  for (const href of ["b.txt", "#top", "../../../a.md", "file:///p/b.md"]) expect(at(href)).toEqual({ kind: "none" });
+  for (const href of ["/other/b.txt", "//host/b.md", "b.txt", "#top", "../../../a.md", "file:///p/b.md"]) expect(at(href)).toEqual({ kind: "none" });
 });

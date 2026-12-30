@@ -261,8 +261,10 @@ export function createReview(
   let session: Session | null = null;
   /** The reads under way, one chain per checkout: two reads of git never overlap there. */
   const chains = new Map<string, Promise<void>>();
-  /** By lane: the last document asked for by its path. Apart from the memory, which goes with the checkout. */
-  const looseAsked = new Map<string, symbol>();
+  /** The clicks on a document, counted, and by lane the last one that counts: a slow answer to an earlier one is
+   * dropped. Apart from the memory, which goes with the checkout. */
+  let clicks = 0;
+  const lastClick = new Map<string, number>();
 
   const busy = (s: Session) => s.listDue || s.fileDue || s.reading;
 
@@ -599,26 +601,33 @@ export function createReview(
 
     toggle,
 
-    /** Opens the document at `path` in `laneId`, and its review if it is hidden; resolves once it was read or could not be. */
-    async openLoose(laneId: string, path: string): Promise<void> {
+    /**
+     * Opens the document at `at` in `laneId`, and its review if it is hidden. `at` may still be being looked for: its turn
+     * is the one of the click, and when there is none nothing changes. Resolves once it was read or could not be, with
+     * whether it is what the lane shows.
+     */
+    async openLoose(laneId: string, at: string | Promise<string | null>): Promise<boolean> {
+      const click = ++clicks;
+      const path = typeof at === "string" ? at : await at;
+      if (path === null || (lastClick.get(laneId) ?? 0) > click) return false;
+      lastClick.set(laneId, click);
       if (!state.lanes[laneId]) toggle(laneId);
-      const asked = Symbol();
-      looseAsked.set(laneId, asked);
       const show = (patch: Pick<LaneReview, "loose" | "looseProblem">) => {
         // Another one was asked for, or the lane is gone.
-        if (looseAsked.get(laneId) !== asked) return;
+        if (lastClick.get(laneId) !== click) return false;
         update(laneId, { open: true, ...patch });
         sync();
+        return true;
       };
       try {
         const doc = await backend.readLoose(path, null);
-        if (!doc) return;
+        if (!doc) return false;
         const before = state.lanes[laneId]?.loose;
         const same = before?.doc.path === doc.path;
-        show({ loose: same ? { ...before!, doc } : { doc, scrollTop: 0 }, looseProblem: null });
+        return show({ loose: same ? { ...before!, doc } : { doc, scrollTop: 0 }, looseProblem: null });
       } catch (error) {
         console.error("review_read_doc failed", error);
-        show({ loose: null, looseProblem: LOOSE_UNREADABLE });
+        return show({ loose: null, looseProblem: LOOSE_UNREADABLE });
       }
     },
 
@@ -709,7 +718,7 @@ export function createReview(
       const lane = onScreen && state.lanes[onScreen.laneId];
       const entry = lane?.docs.find((doc) => doc.path === path);
       if (!lane?.open || !entry || !session) return;
-      looseAsked.delete(onScreen!.laneId);
+      lastClick.set(onScreen!.laneId, ++clicks);
       if (lane.loose || lane.looseProblem) update(onScreen!.laneId, { loose: null, looseProblem: null });
       const memory = memories.get(onScreen!.laneId)!;
       memory.docChosen = path;
@@ -774,7 +783,7 @@ export function createReview(
       const known = laneId in state.lanes;
       state = { lanes };
       memories.delete(laneId);
-      looseAsked.delete(laneId);
+      lastClick.set(laneId, ++clicks);
       if (onScreen?.laneId === laneId) onScreen = null;
       sync();
       if (known) onChange(state);
