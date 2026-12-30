@@ -3,6 +3,32 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.4.0
+
+### An update that ends when you say
+
+- Each step of an update stays on screen long enough to be read, signing included.
+- With the new version ready, Kyra says that it will restart in ten seconds and how many terminals that closes, with
+  "Restart now" and "Later". While something runs in a lane, or an agent works, nothing is counted: it waits for you.
+- After "Later", the mark under the lanes says that the version is ready and brings the restart back. If you close Kyra
+  first, the next time you open it the new version is the one that opens, with no question. Your terminals close then,
+  with whatever runs in them.
+- An agent that worked after it saved what it learned is asked again before a restart from Kyra.
+
+### Lanes that open again
+
+- Every update restarts the session service, so nothing goes on running from the version that was replaced.
+- The terminals that were open are opened again in the folders they were in, instead of staying in gray. What ran in
+  them ends and is not run again: a lane that was opened to run a program comes back as a terminal in its folder.
+
+### Safer to leave for later
+
+- A version that waits is checked again before it is put in place: it must be the very one Kyra signed. One that cannot
+  be put in place is tried once, and Kyra opens as it was and says so.
+
+An update is carried out by the version you have, so the one that brings you to 0.4.0 does not pause yet: it restarts as
+soon as it is installed. Your terminals are already opened again after it.
+
 ## 0.3.2
 
 - Before an update, every agent Kyra recognizes in your lanes is asked to save what it learned. Until now only the one

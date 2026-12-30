@@ -13,7 +13,7 @@ Kyra shows the code they change next to the document where it was decided.
 Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
 works, and you decide.
 
-> **Status:** early, version 0.3.2. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> **Status:** early, version 0.4.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
 > runs on Linux. To install it the first time you build it from source; on a Mac with Apple Silicon, an installed Kyra then
 > takes each new version from its release.
 
@@ -42,7 +42,7 @@ works, and you decide.
 - The captures and videos of the end-to-end tests, found by the issue number (`SOL-1234`) in the branch or worktree name.
 
 **New versions**
-- Kyra asks for its latest release when it opens and once a day while it stays open. When there is a newer one, it shows what each version in between brought, and says when it restarts the session service.
+- Kyra asks for its latest release when it opens and once a day while it stays open. When there is a newer one, it shows what each version in between brought.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
 - On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself.
