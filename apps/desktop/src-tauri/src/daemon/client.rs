@@ -3,13 +3,10 @@
 use super::InputChannel;
 use anyhow::{bail, Context, Result};
 use kyra_os::channel::Stream;
+use kyra_os::{detached, ending, private, step_of};
 use kyra_protocol::{read_frame, write_frame, FrameError, Message, Request, SessionId};
 use serde::Serialize;
-use std::fs::{DirBuilder, OpenOptions};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
@@ -322,19 +319,14 @@ fn start_daemon(home: &Path, bin: &Path, socket: &Path) -> Result<Started> {
     }
 }
 
-/// Sends SIGTERM to the service `pid` and waits for the process to be gone: while it lives it may
-/// still hold the socket or the instance lock.
+/// Asks the service `pid` to end and waits for the process to be gone: while it lives it may still hold the
+/// socket or the instance lock.
 fn terminate(pid: libc::pid_t) -> Result<()> {
-    // SAFETY: plain syscall on the process that just answered on this client's socket.
-    if unsafe { libc::kill(pid, libc::SIGTERM) } == -1 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(error).context("cannot stop the session service");
-        }
-    }
+    // The process that just answered on this client's socket.
+    let pid = u32::try_from(pid).context("cannot stop the session service")?;
+    ending::ask(pid).context("cannot stop the session service")?;
     let start = Instant::now();
-    // SAFETY: signal 0 only probes for existence.
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    while ending::is_running(pid) {
         if start.elapsed() >= STOP_DEADLINE {
             bail!("the session service did not stop, so no other was started");
         }
@@ -404,38 +396,18 @@ impl Drop for AttachHandle {
 
 /// Starts `bin serve` in its own session so it outlives this process; stdio goes to `sessiond.log`.
 fn spawn_daemon(home: &Path, bin: &Path) -> Result<u32> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(home)
-        .with_context(|| format!("cannot create {}", home.display()))?;
-    let log_path = home.join("sessiond.log");
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&log_path)
-        .with_context(|| format!("cannot open {}", log_path.display()))?;
-    let log_err = log.try_clone().context("cannot clone the daemon log")?;
-    let mut command = Command::new(bin);
-    command
-        .arg("serve")
-        .env("KYRA_HOME", home)
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(log_err);
-    // SAFETY: the closure only calls async-signal-safe `setsid` between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("cannot start {}", bin.display()))?;
+    private::create_folder(home).with_context(|| format!("cannot create {}", home.display()))?;
+    let log = home.join("sessiond.log");
+    let env = [("KYRA_HOME", home.as_os_str())];
+    let mut child = detached::start(bin, &["serve"], &env, &log).map_err(|error| {
+        let (step, cause) = step_of(error);
+        let what = match step {
+            Some("open") => format!("cannot open {}", log.display()),
+            Some("clone") => "cannot clone the daemon log".into(),
+            _ => format!("cannot start {}", bin.display()),
+        };
+        anyhow::Error::new(cause).context(what)
+    })?;
     let pid = child.id();
     // Reap the child when it exits (e.g. a second daemon losing the lock) so it never lingers as a zombie.
     std::thread::Builder::new()

@@ -5,7 +5,10 @@ use std::fmt;
 use std::io;
 
 pub mod channel;
+pub mod detached;
+pub mod ending;
 pub mod lock;
+mod pid;
 pub mod private;
 
 /// The step that failed, in front of the system's own error.
