@@ -68,6 +68,9 @@ export function createPreparing(deps: PreparingDeps) {
   let step: Step | null = null;
   let seen: { agents: LaneAgent[]; needs: string[] } = { agents: [], needs: [] };
   let shown = false;
+  /** The number of each agent's status at the last look, and at the look that found it had saved. */
+  let changes = new Map<string, number>();
+  let saved = new Map<string, number>();
   /** What was known when the card of the saving was hidden: it comes back when something new needs the person. */
   let hidden: { ids: string[]; moving: boolean } | null = null;
   /** When the last look that counts was taken. */
@@ -105,6 +108,7 @@ export function createPreparing(deps: PreparingDeps) {
 
   async function look(): Promise<typeof seen> {
     const sessions = await deps.sessions();
+    changes = new Map(sessions.flatMap((s) => (s.agent ? [[s.id, s.agent.change]] : [])));
     return {
       agents: laneAgents(sessions, deps.laneName),
       needs: sessions.filter((s) => s.agent?.state === "blocked").map((s) => s.id),
@@ -154,12 +158,22 @@ export function createPreparing(deps: PreparingDeps) {
     return { sent: await type(typed, enter), failed };
   }
 
+  /** An agent that saved is remembered as it was then: what it does while others save is not saved. */
+  function noteSaved(now: Step) {
+    const done = now.at === "ready" ? seen.agents.filter((a) => a.kind === "free").map((a) => a.id) : now.at === "saving" ? now.done : now.kept.done;
+    for (const id of done) {
+      const change = changes.get(id);
+      if (change !== undefined && !saved.has(id)) saved.set(id, change);
+    }
+  }
+
   /** Whether everything it meant to write was written, but for the lanes already named as failing. */
   async function apply(event: Event): Promise<boolean> {
     const before = step?.at;
     const failing = step?.at === "saving" ? step.failed : [];
     const next = prepare(step, event);
     step = next.step;
+    noteSaved(step);
     const asks: string[] = [];
     const interrupts: string[] = [];
     for (const effect of next.effects) {
@@ -221,6 +235,7 @@ export function createPreparing(deps: PreparingDeps) {
       serial(async () => {
         if (step === null) {
           seen = await look();
+          saved = new Map();
           counted = deps.now();
           await apply({ kind: "packageReady", agents: seen.agents, now: counted });
           return;
@@ -266,6 +281,9 @@ export function createPreparing(deps: PreparingDeps) {
       hidden = needed(step);
       publish();
     },
+
+    /** Each agent that saved, with the number its status had then. Kept after `close`. */
+    saved: (): ReadonlyMap<string, number> => saved,
 
     /** Closing the last step ends the preparation. */
     close() {

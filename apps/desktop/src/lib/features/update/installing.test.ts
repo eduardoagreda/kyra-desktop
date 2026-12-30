@@ -301,3 +301,16 @@ test("a restart that fails is told, nothing stays ready, and Update starts over"
   void c.installing.update("0.3.1");
   expect(c.calls.at(-1)).toBe("download 0.3.1");
 });
+
+test("a newer version that does not arrive leaves the ready one a restart away", async () => {
+  const c = await paused();
+  void c.installing.update("0.3.2");
+  c.downloads[1].reject(refusal("update_download", "network"));
+  await settled();
+  c.calls.length = 0;
+  void c.installing.update("0.3.1");
+  expect(c.calls).toEqual(["pause again"]);
+  expect(c.last()).toBeNull();
+  void c.installing.restart();
+  expect(c.calls).toEqual(["pause again", "install"]);
+});

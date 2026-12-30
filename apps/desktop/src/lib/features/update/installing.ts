@@ -105,7 +105,13 @@ export function createInstalling(deps: InstallingDeps) {
   return {
     /** "Update": starts, or shows the one under way. */
     async update(wanted: string): Promise<void> {
-      if (phase === "paused" && wanted === ready) return deps.pause.back();
+      if ((phase === "paused" || phase === "idle") && wanted === ready) {
+        // Also after a failure since: what is ready stays so.
+        progress.close();
+        version = wanted;
+        phase = "paused";
+        return deps.pause.back();
+      }
       if (phase !== "idle" && phase !== "paused") return progress.show();
       version = wanted;
       await download();

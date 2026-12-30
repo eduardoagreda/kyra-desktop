@@ -27,6 +27,7 @@ export function createUpdateFlow(deps: UpdateFlowDeps) {
   const pause = createPause({
     ...deps,
     show: deps.showPause,
+    saved: () => preparing.saved(),
     restart: () => void installing.restart(),
     again: () => void installing.saveAgain(),
   });

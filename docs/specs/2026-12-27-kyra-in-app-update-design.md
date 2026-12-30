@@ -243,7 +243,7 @@ worktrees and what was marked as reviewed. If the install fails the copy is put 
   version does not change. A service left running goes on from the copy of the app that the update
   removed, and macOS can then stop recognizing it as the app the person gave access to their folders.
 - Once the new version has opened, it restarts the service and opens again the terminals that were
-  running, each in the folder it was in. What ran in them ended; what the agents learned was saved
+  running, each in the folder it was in, with a shell. What ran in them ended and is not run again; what the agents learned was saved
   before. Lanes that had ended or were lost before stay as they were.
 - An app that finds a service of another version outside an update keeps working with it and shows
   one notice, with a "Restart the session service" action that says it closes the terminals. It

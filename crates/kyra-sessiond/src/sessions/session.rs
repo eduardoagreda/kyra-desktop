@@ -175,7 +175,11 @@ impl Session {
         info.live_cwd = front
             .and_then(place::process_cwd)
             .or_else(|| place::process_cwd(shell));
-        info.foreground = front.and_then(place::process_name);
+        // A lane opened for a program has it where the shell would be.
+        let front = front.or(Some(shell));
+        info.foreground = front
+            .and_then(place::process_name)
+            .filter(|name| front != Some(shell) || !kyra_protocol::is_shell(name));
         // A program caught while it dies has no name any more, and its last words no longer hold.
         let named = front.filter(|_| info.foreground.is_some());
         info.agent = relock(&self.status).status(named);

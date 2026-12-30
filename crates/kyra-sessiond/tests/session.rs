@@ -227,3 +227,16 @@ fn a_program_that_asks_is_answered_and_its_status_is_told_until_it_ends() {
     assert_eq!(status(), None, "the program ended without clearing it");
     spawned.session.kill().expect("kill");
 }
+
+#[test]
+fn a_lane_whose_own_process_is_a_program_names_it_and_one_that_is_a_shell_does_not() {
+    // As `open -- /bin/zsh -lc 'exec claude ...'` leaves it: the program took the shell's place.
+    let (program, _dir) = spawn("program", &["/bin/sh", "-c", "exec sleep 30"]);
+    let front = || program.session.located_info().foreground;
+    wait_until("the program", || front().as_deref() == Some("sleep"));
+    let (shell, _dir) = spawn("shell", &["/bin/sh", "-c", "echo up; read line"]);
+    shell.wait_for_output(b"up");
+    assert_eq!(shell.session.located_info().foreground, None);
+    program.session.kill().expect("kill");
+    shell.session.kill().expect("kill");
+}

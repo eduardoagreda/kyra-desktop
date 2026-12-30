@@ -593,7 +593,7 @@ fn moved_aside(pending: &Pending) -> bool {
 }
 
 /// Leaves the report that [`opened`] tells.
-fn say(folder: &Path, version: String, reason: &str) -> Result<(), UpdateError> {
+pub(super) fn say(folder: &Path, version: String, reason: &str) -> Result<(), UpdateError> {
     let report = Undone {
         version,
         reason: reason.into(),

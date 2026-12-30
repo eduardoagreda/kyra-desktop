@@ -21,10 +21,17 @@ function kindOf(session: SessionInfo, name: string): LaneAgent["kind"] {
   return state === "working" || state === "blocked" ? "busy" : "free";
 }
 
+/** What a lane opened to run a command runs, when nothing else is in front: a shell that was given work is not one
+ * that waits for the person. */
+function ownCommand({ command }: SessionInfo): string | null {
+  const waits = command.slice(1).every((arg) => ["-l", "-i", "--login"].includes(arg));
+  return waits ? null : command[0].split("/").at(-1)!;
+}
+
 /** The running sessions with a program in front of their shell; `foreground` is empty while the shell is. */
 export function laneAgents(sessions: SessionInfo[], laneName: (s: SessionInfo) => string): LaneAgent[] {
   return sessions.flatMap((session) => {
-    const name = session.foreground;
+    const name = session.foreground || ownCommand(session);
     if (session.status !== "Running" || !name) return [];
     return [{ id: session.id, lane: laneName(session), name, kind: kindOf(session, name) }];
   });

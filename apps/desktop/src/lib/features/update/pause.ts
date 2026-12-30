@@ -25,6 +25,8 @@ export type PauseDeps = {
   /** Whether the pause can be seen now: no other dialog is over it and the window is not hidden. */
   visible: () => boolean;
   show: (pause: Pause | null) => void;
+  /** The agents that saved, with the number their status had then. */
+  saved: () => ReadonlyMap<string, number>;
   restart: () => void;
   /** An agent worked since it saved: the steps with the agents again, which end in this pause. */
   again: () => void;
@@ -102,7 +104,8 @@ export function createPause(deps: PauseDeps) {
       version = ready;
       const sessions = await look();
       if (mine !== round) return;
-      saved = marks(sessions ?? []);
+      // Of one that was not seen to save, only what it does from now on is known.
+      saved = new Map([...marks(sessions ?? []), ...deps.saved()]);
       begin(sessions);
     },
     /** The version stays ready: it opens when the person comes back to this, or when Kyra is opened again. */

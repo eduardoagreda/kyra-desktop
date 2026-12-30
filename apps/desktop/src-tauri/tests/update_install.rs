@@ -126,6 +126,7 @@ impl Mac {
             current,
             old_pid: self.old.id(),
             watcher: &self.watcher,
+            at_opening: true,
         })
     }
 
@@ -346,10 +347,19 @@ fn a_ready_version_that_is_damaged_or_of_another_kyra_is_removed() {
     fs::write(new_app().join("Contents/Resources/version"), "changed").expect("changed");
     assert!(!mac.install_ready("1.0.0").expect("not installed"));
     assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+    // "Later" promised it: the Kyra that opens instead says why it is not there.
+    let report = mac.root.join("home/update/undone.json");
+    let told = fs::read_to_string(&report).expect("a report");
+    assert!(
+        told.contains("1.1.0") && told.contains("not-put-in-place"),
+        "{told}"
+    );
+    fs::remove_file(&report).expect("told");
 
     // Kyra was changed by hand for another version meanwhile.
     mac.make_ready(&package).0.expect("ready");
     assert!(!mac.install_ready("1.2.0").expect("not installed"));
+    assert!(!report.exists(), "nothing was promised to this version");
     assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
     assert_eq!(mac.version("Kyra.app"), "old");
 }

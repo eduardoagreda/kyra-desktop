@@ -132,7 +132,9 @@ fn open_ready_version(context: &tauri::Context) -> anyhow::Result<bool> {
     let current = context.package_info().version.to_string();
     // An earlier update that nothing watches is settled first, or the install would be refused.
     update::recover(&config, &kyra_home()?, &current)?;
-    Ok(update_commands::put_ready_in_place(&config, &current)?)
+    Ok(update_commands::put_ready_in_place(
+        &config, &current, true,
+    )?)
 }
 
 /// See [`update::recover`].

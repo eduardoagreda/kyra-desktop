@@ -86,3 +86,53 @@ test("after lanes that could not be listed, \"Update\" runs again through the sa
   expect(progress).toBeNull();
   expect(pause).toMatchObject({ version: "0.3.1" });
 });
+
+const agent = (id: string, state: string, change: number) =>
+  ({ id, command: ["/bin/zsh", "-l"], status: "Running", foreground: "claude", agent: { state, change, seen: true } }) as unknown as SessionInfo;
+
+test("an agent that worked after it saved, while another was still saving, is asked again before the restart", async () => {
+  let sessions = [agent("A", "idle", 1), agent("B", "idle", 1)];
+  const calls: string[] = [];
+  let pause: Pause | null = null;
+  const { preparing, installing, pause: restart } = createUpdateFlow({
+    sessions: async () => sessions,
+    laneName: (s) => s.id,
+    input: async (id) => void calls.push(`write ${id}`),
+    request: () => "",
+    now: () => Date.now(),
+    timers: { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t as number) },
+    notify: () => {},
+    download: async () => {},
+    prepare: async () => {},
+    install: async () => void calls.push("install"),
+    ready: () => {},
+    visible: () => true,
+    showPause: (next) => (pause = next),
+    toast: () => 0,
+    dismiss: () => {},
+    showPreparation: () => {},
+    showProgress: () => {},
+  });
+  const step = async (a: SessionInfo, b: SessionInfo) => {
+    sessions = [a, b];
+    await vi.advanceTimersByTimeAsync(5_000);
+    const looked = preparing.refresh();
+    await vi.advanceTimersByTimeAsync(500);
+    await looked;
+  };
+  void installing.update("1.1.0");
+  await vi.advanceTimersByTimeAsync(500);
+  await step(agent("A", "working", 2), agent("B", "working", 2));
+  await step(agent("A", "idle", 3), agent("B", "working", 2));
+  await step(agent("A", "working", 4), agent("B", "working", 2));
+  await step(agent("A", "idle", 5), agent("B", "working", 2));
+  await step(agent("A", "idle", 5), agent("B", "idle", 3));
+  await step(agent("A", "idle", 5), agent("B", "idle", 3));
+  await vi.advanceTimersByTimeAsync(5 * STEP_SEEN_MS);
+  expect(pause).not.toBeNull();
+  calls.length = 0;
+  void restart.now();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(calls).not.toContain("install");
+  expect(calls).toContain("write A");
+});

@@ -178,8 +178,8 @@ download or install runs at a time.
   version is ready and brings the pause back; closing Kyra and opening it again opens the new version,
   with no question. An agent that worked since it saved is asked again before a restart from Kyra.
 - **The lanes.** The restart ends what runs in the terminals. The new version opens again the lanes
-  that were running, each in the folder it was in; a lane that had ended or was lost before stays as
-  it was. A conversation with an agent is not resumed by itself.
+  that were running, each in the folder it was in, with a shell: a command a lane was opened to run is
+  not run again. A lane that had ended or was lost before stays as it was. A conversation with an agent is not resumed by itself.
 - **A failure** says which step ended and why, in a sentence, and that Kyra is as it was. "Update"
   starts over.
 - **Report this failure** opens a new issue of the repository in the browser, already written; the
@@ -266,7 +266,8 @@ and `update/ready.json` of Kyra's data folder notes it. Nothing of the installed
 put in place by the restart, or at the next start of Kyra before any window opens. The note is
 removed before the new version is put in place, so one that cannot be is tried once, and Kyra opens
 as it was. A version that is no longer newer than the one that runs, that was made ready for another
-installed app, or whose signature no longer verifies is not put in place.
+installed app, or whose signature no longer verifies is not put in place. When Kyra was opening, it
+says once that the version was not installed.
 
 ## What an update keeps, and how the app is swapped
 

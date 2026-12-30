@@ -20,6 +20,7 @@ function setup(first: SessionInfo[]) {
     timers: { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t as number) },
     visible: () => k.visible,
     show: (next) => (k.last = next),
+    saved: () => new Map(),
     restart: () => k.calls.push("restart"),
     again: () => k.calls.push("again"),
   });
@@ -111,4 +112,10 @@ test("an agent that worked since it saved is asked again, on Restart now and on 
   await pause.back();
   expect(k.calls).toEqual(["again", "again"]);
   expect(k.last).toBeNull();
+});
+
+test("a lane whose own command is the program keeps Kyra from restarting by itself", async () => {
+  const { k, pause } = setup([lane("a", { command: ["/bin/zsh", "-lc", "make all"], foreground: null })]);
+  await pause.open("0.3.1");
+  expect(k.last).toMatchObject({ seconds: null, working: ["a"] });
 });

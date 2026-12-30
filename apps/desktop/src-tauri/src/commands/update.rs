@@ -153,7 +153,7 @@ pub async fn update_install<R: Runtime>(
     let held = Arc::clone(&updating.0);
     tauri::async_runtime::spawn_blocking(move || {
         let _held = alone(&held)?;
-        if put_ready_in_place(&config, &current)? {
+        if put_ready_in_place(&config, &current, false)? {
             return Ok(());
         }
         Err(UpdateError::Swap("no version is ready".into()))
@@ -168,7 +168,11 @@ pub async fn update_install<R: Runtime>(
 
 /// Puts the version that is ready, if any, where the app this program runs from is. After `true` this process
 /// must end: the watcher opens the new version then.
-pub fn put_ready_in_place(config: &Path, current: &str) -> Result<bool, UpdateError> {
+pub fn put_ready_in_place(
+    config: &Path,
+    current: &str,
+    at_opening: bool,
+) -> Result<bool, UpdateError> {
     let home = kyra_home().map_err(|error| UpdateError::Swap(format!("{error:#}")))?;
     update::install_ready(&InstallReady {
         installed: &update::installed_app()?,
@@ -177,6 +181,7 @@ pub fn put_ready_in_place(config: &Path, current: &str) -> Result<bool, UpdateEr
         current,
         old_pid: std::process::id(),
         watcher: &Watcher::default(),
+        at_opening,
     })
 }
 

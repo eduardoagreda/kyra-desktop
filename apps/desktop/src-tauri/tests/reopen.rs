@@ -159,3 +159,32 @@ fn a_restart_opens_the_running_terminals_again_where_they_were() {
         assert_eq!(now.status, SessionStatus::Running);
     }
 }
+
+#[test]
+fn a_restart_opens_a_shell_where_a_lane_ran_a_command_and_does_not_run_it_again() {
+    let mut cleanup = Cleanup::new();
+    let client = DaemonClient::connect_or_spawn(&cleanup.home, &sessiond_bin()).expect("spawn");
+    cleanup.pids.extend(client.spawned_pid());
+    let folder = common::short_tmp();
+    let ran = folder.path().join("ran");
+    create(
+        &client,
+        shell_spec(&format!("echo run >> {}; sleep 30", ran.display())),
+    );
+    let runs = || {
+        std::fs::read_to_string(&ran)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    wait_for("the first run", || runs() == 1);
+
+    let reopened = restart_and_reopen(&client).expect("restarted");
+    cleanup.pids.extend(client.spawned_pid());
+
+    assert_eq!(reopened.len(), 1);
+    let command = &reopened[0].now.command;
+    assert_eq!(command[1..], ["-l"], "a login shell: {command:?}");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(runs(), 1);
+}

@@ -1,6 +1,7 @@
 //! A new version that is signed and waits for the restart: beside the installed app, with a record on disk, so
 //! that it is put in place by this Kyra or by the next one that opens.
 
+use super::first_open::say;
 use super::sign::verify;
 use super::{
     discard, install, installed_identity, is_release_version, sign, unpack, update_dir_in, Install,
@@ -91,6 +92,8 @@ pub struct InstallReady<'a> {
     pub current: &'a str,
     pub old_pid: u32,
     pub watcher: &'a Watcher,
+    /// Kyra is opening, with no window to tell a failure in: it is left for [`super::opened`] to tell.
+    pub at_opening: bool,
 }
 
 /// [`install`]s the version that is ready, if there is one for this app: true, and Kyra must end then. One of
@@ -100,11 +103,23 @@ pub fn install_ready(update: &InstallReady<'_>) -> Result<bool, UpdateError> {
     if !update.home.join(UPDATE).is_dir() {
         return Ok(false);
     }
-    let Some(ready) = take(&update_dir_in(update.home)?)? else {
+    let folder = update_dir_in(update.home)?;
+    let Some(ready) = take(&folder)? else {
         return Ok(false);
+    };
+    let tell = || {
+        if update.at_opening {
+            if let Err(error) = say(&folder, ready.to.clone(), "not-put-in-place") {
+                eprintln!("kyra: {error}");
+            }
+        }
     };
     if !fits(&ready, update.installed, update.current) || verify(&ready.new_app).is_err() {
         discard(&ready.new_app);
+        // Of another version than the one that made it ready, the person changed Kyra: nothing was promised.
+        if ready.from == update.current {
+            tell();
+        }
         return Ok(false);
     }
     install(&Install {
@@ -119,7 +134,8 @@ pub fn install_ready(update: &InstallReady<'_>) -> Result<bool, UpdateError> {
         restart_service: true,
         old_pid: update.old_pid,
         watcher: update.watcher,
-    })?;
+    })
+    .inspect_err(|_| tell())?;
     // Only disk space: the next download empties the folder too.
     let _ = fs::remove_file(&ready.package);
     Ok(true)
