@@ -87,7 +87,9 @@ pub fn check_within(
         return Ok(None);
     }
     let manifest = fetch(url, timeout).map_err(|error| format!("{error:#}"))?;
-    let from_deb = cfg!(target_os = "linux") && manifest::from_deb(Path::new(DPKG_INFO));
+    let from_deb = cfg!(target_os = "linux")
+        && std::env::current_exe()
+            .is_ok_and(|program| manifest::from_deb(Path::new(DPKG_INFO), &program));
     Ok(offer(&manifest, current, from_deb))
 }
 

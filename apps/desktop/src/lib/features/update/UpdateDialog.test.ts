@@ -163,3 +163,42 @@ for (const [lang, buttonTexts, how, noInstall] of [
     expect(dialog.textContent).not.toContain(how);
   });
 }
+
+const settled = async () => {
+  await new Promise((resolve) => setTimeout(resolve));
+  flushSync();
+};
+
+for (const [lang, said] of [
+  ["en", "The download page could not be opened in the browser. Open it yourself:"],
+  ["es", "No se pudo abrir la página de descarga en el navegador. Ábrela tú:"],
+] as const) {
+  test(`when the browser does not open, the dialog says so with the address, until a try that works (${lang})`, async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { dialog, buttons, onDownload, onClose } = open(lang, { canInstall: false, download: PAGE });
+    expect(dialog.textContent).not.toContain(said);
+    onDownload.mockRejectedValueOnce(new Error("no opener"));
+    buttons[1].click();
+    await settled();
+    const notice = dialog.querySelector("[role=alert]")!;
+    expect(notice.textContent).toContain(said);
+    expect(notice.querySelector(".address")!.textContent).toBe(PAGE);
+    expect(onClose).not.toHaveBeenCalled();
+    buttons[1].click();
+    await settled();
+    expect(dialog.querySelector("[role=alert]")).toBeNull();
+  });
+}
+
+test("a click while the page is being opened does nothing", async () => {
+  const { buttons, onDownload } = open("en", { canInstall: false, download: PAGE });
+  let opened = () => {};
+  onDownload.mockImplementationOnce(() => new Promise<void>((resolve) => (opened = resolve)));
+  buttons[1].click();
+  buttons[1].click();
+  expect(onDownload).toHaveBeenCalledTimes(1);
+  opened();
+  await settled();
+  buttons[1].click();
+  expect(onDownload).toHaveBeenCalledTimes(2);
+});

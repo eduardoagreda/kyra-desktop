@@ -110,7 +110,6 @@
   import UpdateMark from "../update/UpdateMark.svelte";
   import { mayOpenSettings, mayShowOffer } from "../update/offer";
   import { createUpdates } from "../update/updates";
-  import { openDownload } from "../update/download";
   import { afterOpening, sayOpened, undoneMessage } from "../update/opened";
   import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
@@ -475,9 +474,11 @@
     updates.close(found);
     void recoverTerminalFocus();
   }
-  function downloadUpdate(found: Offer) {
+  /** The dialog goes once the page is open; the version stays pending. */
+  async function downloadUpdate(found: Offer) {
     if (found.download === null) return;
-    void openDownload(found.download, { open: openUrl, close: () => closeUpdate(found), notify: toasts.push });
+    await openUrl(found.download);
+    closeUpdate(found);
   }
   const quit = createQuitFlow({
     agents: agentSummary,

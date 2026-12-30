@@ -95,16 +95,24 @@ fn release_page(version: &str) -> String {
     format!("{RELEASE_PAGES}/v{}", version.replace('+', "%2B"))
 }
 
-/// Whether dpkg, whose lists of installed files are in `info`, has Kyra's: `kyra.list`, or `kyra:<arch>.list`.
-pub(super) fn from_deb(info: &Path) -> bool {
+/// Whether `program`, the one that runs, is a file of Kyra's `.deb`: dpkg, whose lists of installed files are in
+/// `info`, names it in `kyra.list`, or `kyra:<arch>.list`.
+pub(super) fn from_deb(info: &Path, program: &Path) -> bool {
     let Ok(entries) = fs::read_dir(info) else {
         return false;
     };
+    // Linux answers this for a program whose file was replaced while it ran, as an upgrade does.
+    let program = program
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map_or(program, Path::new);
     entries.flatten().any(|entry| {
         let name = entry.file_name();
         name.to_str()
             .and_then(|name| name.strip_suffix(".list"))
             .is_some_and(|name| name.split_once(':').map_or(name, |(of, _)| of) == DEB)
+            && fs::read_to_string(entry.path())
+                .is_ok_and(|files| files.lines().any(|file| Path::new(file) == program))
     })
 }
 
@@ -153,18 +161,26 @@ mod tests {
     }
 
     #[test]
-    fn a_kyra_came_from_a_deb_when_dpkg_lists_its_files() {
-        let holding = |name: &str| {
+    fn a_kyra_came_from_a_deb_when_dpkg_lists_the_program_that_runs() {
+        const FILES: &str = "/.\n/usr\n/usr/bin\n/usr/bin/kyra-desktop\n/usr/bin/kyra-sessiond\n";
+        let asked = |list: &str, program: &str| {
             let info = tempfile::tempdir().expect("folder");
-            std::fs::write(info.path().join(name), "").expect("written");
-            from_deb(info.path())
+            std::fs::write(info.path().join(list), FILES).expect("written");
+            from_deb(info.path(), Path::new(program))
         };
-        assert!(holding("kyra.list"));
-        assert!(holding("kyra:arm64.list"));
-        assert!(!holding("kyra-tools.list"));
-        assert!(!holding("kyra.md5sums"));
+        let installed = "/usr/bin/kyra-desktop";
+        assert!(asked("kyra.list", installed));
+        assert!(asked("kyra:arm64.list", installed));
+        // Upgraded while it was open: the program that runs is no longer the one on disk.
+        assert!(asked("kyra.list", "/usr/bin/kyra-desktop (deleted)"));
+        assert!(!asked(
+            "kyra.list",
+            "/home/a/kyra/target/release/kyra-desktop"
+        ));
+        assert!(!asked("kyra-tools.list", installed));
+        assert!(!asked("kyra.md5sums", installed));
         let info = tempfile::tempdir().expect("folder");
-        assert!(!from_deb(&info.path().join("none")));
+        assert!(!from_deb(&info.path().join("none"), Path::new(installed)));
     }
 
     #[test]
