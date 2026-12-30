@@ -154,7 +154,8 @@ impl ServerHandler for Fake {
                 .append(true)
                 .open(path)
             {
-                let _ = writeln!(file, "call {}", std::process::id());
+                // In one write: a test that reads meanwhile never sees half a pid, which it may kill.
+                let _ = file.write_all(format!("call {}\n", std::process::id()).as_bytes());
             }
         }
         let number = |name: &str| {
@@ -226,7 +227,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .create(true)
             .append(true)
             .open(path)?;
-        writeln!(file, "start {}", std::process::id())?;
+        file.write_all(format!("start {}\n", std::process::id()).as_bytes())?;
     }
     if let Ok(text) = std::env::var("FAKE_STDERR") {
         let token = std::env::var("FAKE_TOKEN").unwrap_or_default();
