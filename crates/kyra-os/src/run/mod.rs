@@ -86,10 +86,12 @@ mod tests {
             output: 10,
             ..limits(PLENTY)
         };
-        let run = capture(&mut sh("yes"), "sh", &[], ten).expect("run");
-        assert_eq!(run.stdout, b"y\ny\ny\ny\ny\n");
+        // It ends by itself: with the signal broken, one that never stops would fill its pipe and be waited for ever.
+        let mut command = sh("echo 12345678901234567890; sleep 30");
+        let run = capture(&mut command, "sh", &[], ten).expect("run");
+        assert_eq!(run.stdout, b"1234567890");
         assert!(run.cut);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < PLENTY, "the cut ended it");
     }
 
     #[test]
@@ -108,11 +110,12 @@ mod tests {
         // What a run that timed out printed is not given back: the helper's number is also left in a file.
         let mut command = sh(r#"sleep 30 & echo $!; echo $! > "$0""#);
         command.arg(&file);
-        let time = Duration::from_millis(300);
+        // Long enough for the shell to start and leave the number on a loaded computer.
+        let time = Duration::from_secs(2);
         let error = capture(&mut command, "sh", &[], limits(time))
             .err()
             .expect("the output stays open");
-        assert_eq!(error.to_string(), "sh timed out after 300 ms");
+        assert_eq!(error.to_string(), "sh timed out after 2000 ms");
         let said = fs::read_to_string(&file).expect("its number");
         let helper: u32 = said.trim().parse().expect("a number");
         // Whoever adopted it collects it in a moment.

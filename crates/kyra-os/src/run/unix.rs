@@ -22,8 +22,7 @@ impl Tail {
         self.pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)
     }
 
-    /// The end of what it printed on stderr. Everyone who could hold that pipe is gone, unless one left the group:
-    /// it is not waited for long.
+    /// What `Captured::stderr` gives.
     pub(super) fn end(&mut self) -> &[u8] {
         let deadline = Instant::now() + Duration::from_millis(200);
         while self.pipe.is_some() && Instant::now() < deadline {
