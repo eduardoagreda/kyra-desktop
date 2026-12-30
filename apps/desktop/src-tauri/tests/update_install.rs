@@ -384,6 +384,26 @@ fn a_kyra_ended_while_it_installed_leaves_nothing_behind_and_the_next_one_says_i
 }
 
 #[test]
+fn a_ready_version_whose_record_names_no_signature_is_removed() {
+    let _one = one_test();
+    let mac = Mac::new();
+    mac.make_ready(&mac.package(true)).0.expect("ready");
+    let record = mac.root.join("home/update/ready.json");
+    let mut said: serde_json::Value =
+        serde_json::from_slice(&fs::read(&record).expect("a record")).expect("json");
+    said.as_object_mut()
+        .expect("an object")
+        .remove("seal")
+        .expect("a seal");
+    fs::write(&record, said.to_string()).expect("as an earlier Kyra wrote it");
+
+    assert!(!mac.install_ready("1.0.0").expect("not installed"));
+
+    assert_eq!(mac.version("Kyra.app"), "old");
+    assert_eq!(mac.beside_the_app(), ["Kyra.app"]);
+}
+
+#[test]
 fn a_ready_version_replaced_by_another_signed_app_is_not_put_in_place() {
     let _one = one_test();
     let mac = Mac::new();

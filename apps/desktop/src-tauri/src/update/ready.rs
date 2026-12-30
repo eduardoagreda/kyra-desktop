@@ -24,7 +24,8 @@ struct Ready {
     installed: PathBuf,
     new_app: PathBuf,
     package: PathBuf,
-    /// [`seal`] of the new app as it was signed here.
+    /// [`seal`] of the new app as it was signed here. A record without one is still read, so that what it left is removed.
+    #[serde(default)]
     seal: String,
 }
 

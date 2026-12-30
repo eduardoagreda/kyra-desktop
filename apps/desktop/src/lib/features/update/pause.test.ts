@@ -62,6 +62,16 @@ test("Later stops the count for good, and coming back counts from ten again", as
   expect(k.last).toMatchObject({ version: "0.3.1", seconds: 10 });
 });
 
+test("a pause taken away while the terminals are still being listed never appears nor restarts", async () => {
+  const { k, pause } = setup([]);
+  const opening = pause.open("0.3.1");
+  pause.later();
+  await opening;
+  await pass(60);
+  expect(k.last).toBeNull();
+  expect(k.calls).toEqual([]);
+});
+
 test("nothing is counted while the pause cannot be seen", async () => {
   const { k, pause } = setup([]);
   await pause.open("0.3.1");
