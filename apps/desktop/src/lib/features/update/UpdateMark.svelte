@@ -2,13 +2,22 @@
 <script lang="ts">
   import { t } from "../../i18n/language.svelte";
 
-  let { version, onOpen }: { version: string | null; onOpen: () => void } = $props();
+  let {
+    version,
+    ready = false,
+    onOpen,
+  }: {
+    version: string | null;
+    /** It only waits for the restart. */
+    ready?: boolean;
+    onOpen: () => void;
+  } = $props();
 </script>
 
 <!-- Always there: a screen reader only tells what changes in it. -->
 <div role="status">
   {#if version !== null}
-    <button type="button" onclick={onOpen}>{t("update.mark", { version })}</button>
+    <button type="button" onclick={onOpen}>{t(ready ? "update.mark.ready" : "update.mark", { version })}</button>
   {/if}
 </div>
 

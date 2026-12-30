@@ -24,7 +24,9 @@ const settled = () => new Promise<void>((resolve) => setTimeout(resolve));
 function controller(over: Partial<Parameters<typeof createInstalling>[0]["preparing"]> = {}) {
   const calls: string[] = [];
   const downloads: ReturnType<typeof held>[] = [];
+  const prepares: ReturnType<typeof held>[] = [];
   const installs: ReturnType<typeof held>[] = [];
+  const ready: (string | null)[] = [];
   const shown: (Progress | null)[] = [];
   const toasts: ToastOptions[] = [];
   const dismissed: number[] = [];
@@ -34,8 +36,19 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
       downloads.push(held());
       return downloads.at(-1)!.promise;
     },
-    install: (version) => {
-      calls.push(`install ${version}`);
+    prepare: (version) => {
+      calls.push(`make ready ${version}`);
+      prepares.push(held());
+      return prepares.at(-1)!.promise;
+    },
+    seen: async () => {},
+    pause: {
+      open: async (version) => void calls.push(`pause ${version}`),
+      back: async () => void calls.push("pause again"),
+    },
+    ready: (version) => ready.push(version),
+    install: () => {
+      calls.push("install");
       installs.push(held());
       return installs.at(-1)!.promise;
     },
@@ -48,7 +61,7 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
     toast: (_message, options) => toasts.push(options),
     dismiss: (id) => void dismissed.push(id),
   });
-  return { installing, calls, downloads, installs, toasts, dismissed, last: () => shown.at(-1)! };
+  return { installing, calls, downloads, prepares, installs, ready, toasts, dismissed, last: () => shown.at(-1)! };
 }
 
 /** Downloaded, with the look at the agents under way. */
@@ -107,7 +120,7 @@ test("Update, or Show on the toast, while the agents are looked at brings that b
   expect(c.calls).toEqual(["download 0.3.1", "prepare", "prepare", "prepare"]);
 });
 
-test("ready closes the preparation and installs, once", async () => {
+test("ready closes the preparation and makes the version ready, once, and Kyra waits in the pause", async () => {
   const c = await preparing();
   c.installing.prepared(at("choose"));
   c.installing.prepared(null);
@@ -116,18 +129,20 @@ test("ready closes the preparation and installs, once", async () => {
   c.installing.prepared(at("ready"));
   c.installing.prepared(at("ready"));
   await settled();
-  expect(c.calls).toEqual(["download 0.3.1", "prepare", "close preparation", "install 0.3.1"]);
+  expect(c.calls).toEqual(["download 0.3.1", "prepare", "close preparation", "make ready 0.3.1"]);
   // Under way: Update shows it and starts nothing.
   void c.installing.update("0.3.1");
   expect(c.calls).toHaveLength(4);
   c.installing.report({ step: "install", done: 0, total: 0 });
   expect(c.last()).toMatchObject({ running: "install" });
-  c.installs[0].resolve();
+  c.prepares[0].resolve();
   await settled();
-  expect(c.last()).toMatchObject({ completed: 4 });
+  expect(c.last()).toBeNull();
+  expect(c.ready.at(-1)).toBe("0.3.1");
+  expect(c.calls.slice(4)).toEqual(["pause 0.3.1"]);
 });
 
-test("a progress that was hidden comes back once the agents saved, as the install starts", async () => {
+test("a progress that was hidden comes back once the agents saved, as the version is made ready", async () => {
   const c = controller();
   void c.installing.update("0.3.1");
   c.installing.hide();
@@ -140,8 +155,8 @@ test("a progress that was hidden comes back once the agents saved, as the instal
   await settled();
   expect(c.last()).toMatchObject({ hidden: false });
   // Coming back is not a new look at the agents.
-  expect(c.calls).toEqual(["download 0.3.1", "prepare", "close preparation", "install 0.3.1"]);
-  // It can be hidden again while it installs.
+  expect(c.calls).toEqual(["download 0.3.1", "prepare", "close preparation", "make ready 0.3.1"]);
+  // It can be hidden again meanwhile.
   c.installing.hide();
   expect(c.last()).toMatchObject({ hidden: true });
 });
@@ -164,12 +179,12 @@ test("the agents coming on screen take the toast of a hidden progress away, and 
   expect(c.calls).toEqual(["download 0.3.1", "prepare", "prepare"]);
 });
 
-test("an install that fails brings the dialog back with why, and Update starts over", async () => {
+test("a version that cannot be made ready brings the dialog back with why, and Update starts over", async () => {
   const c = await preparing();
   c.installing.prepared(at("ready"));
   await settled();
   c.installing.hide();
-  c.installs[0].reject(refusal("update_install", "sign"));
+  c.prepares[0].reject(refusal("update_prepare", "sign"));
   await settled();
   expect(c.last()).toMatchObject({ hidden: false, failure: { message: "update.failed.sign" } });
   c.installing.close();
@@ -234,4 +249,55 @@ test("nothing is installed for steps that say ready while no update is at them",
   c.installing.prepared(at("ready"));
   await settled();
   expect(c.calls).toEqual(["download 0.3.1"]);
+});
+
+/** The version ready, in the pause. */
+async function paused() {
+  const c = await preparing();
+  c.installing.prepared(at("ready"));
+  await settled();
+  c.prepares[0].resolve();
+  await settled();
+  c.calls.length = 0;
+  return c;
+}
+
+test("the restart puts the ready version in place, once, and only from the pause", async () => {
+  const early = await preparing();
+  void early.installing.restart();
+  expect(early.calls).not.toContain("install");
+  const c = await paused();
+  void c.installing.restart();
+  void c.installing.restart();
+  expect(c.calls).toEqual(["install"]);
+});
+
+test("Update in the pause brings it back, and another version starts over", async () => {
+  const c = await paused();
+  void c.installing.update("0.3.1");
+  expect(c.calls).toEqual(["pause again"]);
+  void c.installing.update("0.3.2");
+  expect(c.calls).toEqual(["pause again", "download 0.3.2"]);
+});
+
+test("an agent that worked since is asked again, and the version is not made ready twice", async () => {
+  const c = await paused();
+  void c.installing.saveAgain();
+  await settled();
+  expect(c.calls).toEqual(["prepare"]);
+  expect(c.last()).toMatchObject({ completed: 2, saved: false });
+  c.installing.prepared(at("ready"));
+  await settled();
+  expect(c.calls).toEqual(["prepare", "close preparation", "pause 0.3.1"]);
+});
+
+test("a restart that fails is told, nothing stays ready, and Update starts over", async () => {
+  const c = await paused();
+  void c.installing.restart();
+  c.installs[0].reject(refusal("update_install", "sign"));
+  await settled();
+  expect(c.last()).toMatchObject({ hidden: false, failure: { message: "update.failed.sign" } });
+  expect(c.ready.at(-1)).toBeNull();
+  void c.installing.update("0.3.1");
+  expect(c.calls.at(-1)).toBe("download 0.3.1");
 });

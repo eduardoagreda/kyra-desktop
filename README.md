@@ -48,7 +48,7 @@ works, and you decide.
 - On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself.
 - Before installing, the agents in your lanes are asked to save what they learned; while some are working, you choose to wait for them or to stop them. A card in the corner says how it goes, and Kyra stays free to use meanwhile.
 - An update that was not completed keeps its package: the next one to that version checks it again instead of downloading it.
-- An update keeps your terminals and preferences. A new version that does not open within a minute is undone: the earlier one comes back and says so.
+- Once ready, an update counts ten seconds before Kyra restarts, or waits until the next time you open it. Your terminals are opened again in their folders, and your preferences are kept. A new version that does not open within a minute is undone: the earlier one comes back and says so.
 - A failed update can be reported as a GitHub issue already written, which you read and send from your browser.
 
 Kyra only reads your repositories. It never commits, fetches or writes in them.

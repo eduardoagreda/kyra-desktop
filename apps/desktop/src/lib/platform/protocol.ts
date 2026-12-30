@@ -103,7 +103,6 @@ export type Offer = {
   current: string;
   /** Of every version after `current` up to `version`, newest first. Text from the release, which nobody signs. */
   notes: { version: string; en: string; es: string }[];
-  restartsService: boolean;
   /** Whether this build can install it, or only say that it exists. */
   canInstall: boolean;
 };

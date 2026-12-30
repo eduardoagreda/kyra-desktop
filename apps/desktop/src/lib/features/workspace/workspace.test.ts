@@ -233,6 +233,20 @@ describe("workspace", () => {
     });
   });
 
+  it("the lanes an update opened again take the place of theirs, the shown one shown, and the others stay", async () => {
+    const { workspace } = await restored([info("old", false), info("a"), info("b")]);
+    workspace.reopened([
+      { was: "a", now: info("a2") },
+      { was: "b", now: info("b2") },
+    ]);
+    expect(workspace.state().lanes.lanes.map((l) => [l.id, l.status])).toEqual([
+      ["old", "exited"],
+      ["a2", "running"],
+      ["b2", "running"],
+    ]);
+    expect(workspace.state().view.shown).toBe("b2");
+  });
+
   describe("after the session service restarted", () => {
     it("running lanes the new service does not list are lost, and one notice counts them", async () => {
       const sessions = [info("a"), info("b"), info("x", false)];

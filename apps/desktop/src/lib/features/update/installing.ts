@@ -1,4 +1,5 @@
-// "Update" to the installed version: the download, then the look at the agents, then the install. One at a time.
+// "Update" to the installed version: the download, the look at the agents, the new version made ready, the pause and
+// the restart. One at a time.
 
 import type { ToastOptions } from "../toasts/toasts";
 import type { Preparation } from "./preparing";
@@ -6,8 +7,15 @@ import { createProgress, type Progress } from "./progress";
 
 export type InstallingDeps = {
   download: (version: string) => Promise<void>;
-  /** Kyra ends when it succeeds. */
-  install: (version: string) => Promise<void>;
+  /** Signs the new version and leaves it ready beside the installed one. */
+  prepare: (version: string) => Promise<void>;
+  /** Puts the ready version in place; Kyra ends when it succeeds. */
+  install: () => Promise<void>;
+  /** The last step was on screen for its moment. */
+  seen: () => Promise<void>;
+  pause: { open: (version: string) => Promise<void>; back: () => Promise<void> };
+  /** The version that waits for a restart, or null. */
+  ready: (version: string | null) => void;
   /** The steps with the agents: `start` begins them or brings their dialog back, and rejects when they cannot begin. */
   preparing: { start: () => Promise<void>; close: () => void };
   show: (progress: Progress | null) => void;
@@ -21,8 +29,10 @@ export const progressOnScreen = (progress: Progress | null, preparation: Prepara
   progress !== null && !progress.hidden && (preparation === null || progress.failure !== null);
 
 export function createInstalling(deps: InstallingDeps) {
-  let phase: "idle" | "downloading" | "preparing" | "installing" = "idle";
+  let phase: "idle" | "downloading" | "preparing" | "signing" | "paused" | "installing" = "idle";
   let version = "";
+  /** The version signed and on disk. */
+  let ready: string | null = null;
   const progress = createProgress({
     show: deps.show,
     toast: deps.toast,
@@ -60,9 +70,14 @@ export function createInstalling(deps: InstallingDeps) {
     await lookAtAgents();
   }
 
-  async function install() {
-    phase = "installing";
-    // Hidden while the agents saved, it comes back: Kyra is about to end and open again.
+  const setReady = (next: string | null) => {
+    ready = next;
+    deps.ready(next);
+  };
+
+  async function makeReady() {
+    phase = "signing";
+    // Hidden while the agents saved, it comes back: Kyra is about to ask for its restart.
     progress.saved();
     progress.show();
     try {
@@ -70,25 +85,57 @@ export function createInstalling(deps: InstallingDeps) {
       // (`apply` in preparing.ts): closing waits for that step to be through, or it would go on with nothing.
       await Promise.resolve();
       deps.preparing.close();
-      await deps.install(version);
-      progress.installed();
+      if (ready !== version) {
+        setReady(null);
+        await deps.prepare(version);
+      }
     } catch (cause) {
       phase = "idle";
       progress.fail(cause);
+      return;
     }
+    progress.installed();
+    await deps.seen();
+    setReady(version);
+    phase = "paused";
+    progress.close();
+    await deps.pause.open(version);
   }
 
   return {
     /** "Update": starts, or shows the one under way. */
     async update(wanted: string): Promise<void> {
-      if (phase !== "idle") return progress.show();
+      if (phase === "paused" && wanted === ready) return deps.pause.back();
+      if (phase !== "idle" && phase !== "paused") return progress.show();
       version = wanted;
       await download();
     },
-    /** What the steps with the agents say; once they are done, the install. */
+    /** The pause ended: Kyra restarts in the ready version. */
+    async restart(): Promise<void> {
+      if (phase !== "paused") return;
+      phase = "installing";
+      try {
+        await deps.install();
+      } catch (cause) {
+        // Nothing is ready after a failure: "Update" starts over.
+        phase = "idle";
+        setReady(null);
+        progress.resume(version);
+        progress.saved();
+        progress.fail(cause);
+      }
+    },
+    /** Some agent worked since it saved: they are asked again, and the pause comes back. */
+    async saveAgain(): Promise<void> {
+      if (phase !== "paused") return;
+      phase = "preparing";
+      progress.resume(version);
+      await lookAtAgents();
+    },
+    /** What the steps with the agents say; once they are done, the new version is made ready. */
     prepared(preparation: Preparation | null) {
       if (phase !== "preparing" || preparation === null) return;
-      if (preparation.step.at === "ready") void install();
+      if (preparation.step.at === "ready") void makeReady();
       else if (preparation.step.at === "saving" && preparation.shown) progress.reveal();
     },
     report: progress.report,

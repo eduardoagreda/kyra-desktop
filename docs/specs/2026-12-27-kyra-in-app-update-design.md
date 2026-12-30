@@ -22,8 +22,8 @@ agents work, an update must not cost the person what those agents learned.
   Mac signs it with its own, so macOS keeps treating it as the same app. A Mac with no identity
   of an Apple account gets a self-signed one, made on that Mac at no cost.
 - Before installing, every agent Kyra recognizes in a lane is asked to save what it learned.
-- Terminals survive an update unless the version says it must restart the session service, and
-  then the person is told before anything starts.
+- An update closes the terminals only after a pause that says so, and opens them again in their
+  folders.
 - A failed update leaves the installed Kyra exactly as it was.
 
 ## Non-goals
@@ -117,8 +117,8 @@ agents work, an update must not cost the person what those agents learned.
   while the person types in a terminal, so a keystroke must never decide for them; Settings is where
   a pending version lives.
 - **Update** starts the download.
-- When the version restarts the session service (see below), the dialog says before the person
-  chooses that its terminals will be closed.
+- The dialog says before the person chooses that the restart closes the terminals, that Kyra tells
+  before it, and that they are opened again.
 
 ### Downloading
 
@@ -172,7 +172,8 @@ terminal is on screen. Two looks less than 4 seconds apart count as one for deci
 that an agent finished. The request is typed as one line, and its Enter is sent 150 ms after the
 text. While the lanes cannot be listed nothing is written; only the 30 minutes of waiting still
 run out. A minimized or hidden Kyra does not look, so it goes on when it is seen again. Nothing
-of this is kept on disk: after Kyra closes, the offer starts over.
+of these steps is kept on disk: when Kyra closes in the middle of them, the offer starts over. Once
+the new version is ready, it is kept (see the pause).
 
 **Keys and the way back.** No key stops an agent or goes on: in the list of working agents Esc
 waits and Enter does nothing. A failure is told in a dialog that Esc closes and Enter does not: it
@@ -182,7 +183,7 @@ While they save, a card in the place of the progress keeps every agent with its 
 saved, not finished, could not be asked), and Kyra stays free, so that the person can go and look at
 each one. "Hide" takes the card away and leaves a notice that brings it back. It comes back by
 itself when something new needs the person, or when nothing is left but their answer. When every
-agent has saved, the card closes and the install starts; the card of the progress comes back then if
+agent has saved, the card closes and the new version is made ready; the card of the progress comes back then if
 it was hidden. When the lanes cannot be listed
 as these steps begin, the update ends with that failure and "Update" starts it over.
 
@@ -219,15 +220,31 @@ worktrees and what was marked as reviewed. If the install fails the copy is put 
   is what was kept deleted. The dialog does not open by itself again for that version; it stays
   pending like any version not installed.
 
+### The pause before the restart
+
+- Each step stays on screen for about a second, however fast it goes: a person has to see that the
+  version was signed and made ready.
+- Then Kyra says that it restarts in ten seconds and how many terminals that closes, with
+  **Restart now** and **Later**. Enter does nothing and Esc is Later: it can come up while the person
+  types. It counts only while it can be seen.
+- With something at work in a lane there is no count. It does not begin by itself when that ends:
+  the person restarts.
+- **Later** keeps the new version, signed, beside the installed one. The mark of the version says it
+  is ready and brings the pause back. The next time Kyra is opened it opens in the new version, with
+  no question and no pause: closing Kyra was the person's own choice of the moment.
+- An agent that worked after it saved is asked again before a restart from Kyra.
+
 ### The session service
 
 - The service gains a version of its own, raised when a release changes what the service does or
   how the app talks to it. The app asks the running service for it; a service too old to answer
   counts as older than any.
-- A release says which service version it carries. When it differs from the running one, the
-  update restarts the service: the dialog says so from the start, saving what was learned is not
-  optional, and after the install the lanes are listed for the person to open again.
-- When it does not differ, the service is left running and the terminals are untouched.
+- A release says which service version it carries. Every update restarts the service, also when that
+  version does not change. A service left running goes on from the copy of the app that the update
+  removed, and macOS can then stop recognizing it as the app the person gave access to their folders.
+- Once the new version has opened, it restarts the service and opens again the terminals that were
+  running, each in the folder it was in. What ran in them ended; what the agents learned was saved
+  before. Lanes that had ended or were lost before stay as they were.
 - An app that finds a service of another version outside an update keeps working with it and shows
   one notice, with a "Restart the session service" action that says it closes the terminals. It
   never refuses to open and never restarts the service by itself. The first version with this

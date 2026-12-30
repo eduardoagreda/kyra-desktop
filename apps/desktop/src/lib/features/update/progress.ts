@@ -53,7 +53,7 @@ export const downloaded = (p: Progress): Progress => (over(p) ? p : { ...p, comp
 /** The steps with the agents are through. */
 export const saved = (p: Progress): Progress => (over(p) ? p : { ...p, saved: true });
 
-/** `update_install` resolved. */
+/** `update_prepare` resolved: the new version is ready. */
 export const installed = (p: Progress): Progress => (over(p) ? p : { ...p, completed: UPDATE_STEPS.length, running: null });
 
 /** A failure is always told: a hidden dialog comes back. The first one stays, and what finished cannot fail. */
@@ -126,11 +126,15 @@ export function createProgress(deps: ProgressDeps) {
     start(version: string) {
       set(startProgress(version));
     },
+    /** The package is here already: the agents are what is left. */
+    resume(version: string) {
+      set(downloaded(startProgress(version)));
+    },
     report: (event: UpdateProgressEvent) => change((p) => reported(p, event)),
     downloaded: () => change(downloaded),
     saved: () => change(saved),
     installed: () => change(installed),
-    /** What `update_download` or `update_install` rejected with. */
+    /** What `update_download`, `update_prepare` or `update_install` rejected with. */
     fail: (cause: unknown) => change((p) => failed(p, updateFailure(cause))),
     hide() {
       if (progress === null || progress.hidden || over(progress)) return;

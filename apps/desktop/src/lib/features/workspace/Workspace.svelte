@@ -52,6 +52,7 @@
     updateInstallable,
     onUpdateProgress,
     updateOpened,
+    updatePrepare,
     worktreeMemoryLoad,
     worktreeMemorySave,
     glassWindow,
@@ -96,6 +97,8 @@
   import { createUpdateFlow } from "../update/flow";
   import { progressOnScreen } from "../update/installing";
   import type { Progress } from "../update/progress";
+  import PauseDialog from "../update/PauseDialog.svelte";
+  import type { Pause } from "../update/pause";
   import ProgressDialog from "../update/ProgressDialog.svelte";
   import { sendReport } from "../update/report";
   import UpdateDialog from "../update/UpdateDialog.svelte";
@@ -367,17 +370,22 @@
   /** The update under way, from "Update" on. */
   let progress = $state.raw<Progress | null>(null);
   const progressShown = $derived(progressOnScreen(progress, preparation) && (progress?.failure === null || mayShowOffer(inTheWay)));
+  /** The new version is ready, and Kyra is about to restart. */
+  let pause = $state.raw<Pause | null>(null);
+  /** The version that waits for a restart. */
+  let readyVersion = $state<string | null>(null);
+  const pauseShown = $derived(pause !== null && mayShowOffer(inTheWay));
   /** An update asks or tells something in a dialog; its cards, with how it goes, leave Kyra free. */
-  const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null));
+  const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null) || pauseShown);
   const offerShown = $derived(offerOpen && offer !== null && !updateDialog && mayShowOffer(inTheWay));
   // Those dialogs and cards also go by themselves, and take the focus with them.
   let drawn = "";
   $effect(() => {
-    const now = [prepareShown, progressShown, updateDialog].join();
+    const now = [prepareShown, progressShown, pauseShown, updateDialog].join();
     if (drawn !== "" && drawn !== now) void recoverTerminalFocus();
     drawn = now;
   });
-  const { preparing, installing } = createUpdateFlow({
+  const { preparing, installing, pause: restartPause } = createUpdateFlow({
     sessions: sessionList,
     laneName: (session) => titleOf(session.id),
     input: sessionWrite,
@@ -386,7 +394,11 @@
     timers: realTimers,
     notify: toasts.push,
     download: updateDownload,
+    prepare: updatePrepare,
     install: updateInstall,
+    ready: (version) => (readyVersion = version),
+    visible: () => pauseShown && pageVisibility.isVisible(),
+    showPause: (next) => (pause = next),
     toast: toasts.push,
     dismiss: toasts.dismiss,
     showPreparation: (next) => (preparation = next),
@@ -571,6 +583,9 @@
       () => seen && showNews(seen.version),
     ]);
     const checkingForUpdates = setInterval(() => void updates.auto(), CHECK_EVERY_MS);
+    /** Whether this opening is being told, and the service restarted in the meantime. */
+    let opening = false;
+    let restartedMeanwhile = false;
     void following.start();
     const restored = workspace.restore();
     // Once the language is known and the lanes are up. A new version restarts the session service here, when it
@@ -581,7 +596,17 @@
         sayOpened({
           list: sessionList,
           drawn: tick,
-          opened: updateOpened,
+          opened: async () => {
+            opening = true;
+            try {
+              const { undone, reopened } = await updateOpened();
+              workspace.reopened(reopened);
+              return undone;
+            } finally {
+              opening = false;
+              if (restartedMeanwhile) serviceRestarted();
+            }
+          },
           undone: (undone) => {
             changePreferences({ announcedVersion: undone.version });
             toasts.push(undoneMessage(undone), { sticky: true });
@@ -651,16 +676,22 @@
       return () => {};
     });
     const stopRestartListening = onDaemonRestarted(() => {
+      // The restart of an update: its lanes are being opened again, and are not lost.
+      if (opening) restartedMeanwhile = true;
+      else serviceRestarted();
+    }).catch((cause) => {
+      toasts.push(t("workspace.error.restart", { error: cause instanceof Error ? cause.message : String(cause) }));
+      return () => {};
+    });
+    function serviceRestarted() {
+      restartedMeanwhile = false;
       void workspace.daemonRestarted();
       const asked = restartDialog;
       // The question can go with the notice, and take the focus with it.
       void serviceMismatch.recheck().then(() => {
         if (asked && !restartDialog) void recoverTerminalFocus();
       });
-    }).catch((cause) => {
-      toasts.push(t("workspace.error.restart", { error: cause instanceof Error ? cause.message : String(cause) }));
-      return () => {};
-    });
+    }
     return () => {
       window.removeEventListener("focus", refresh);
       window.removeEventListener("blur", away);
@@ -695,7 +726,11 @@
     </form>
     <h2 class="heading">{t("workspace.terminals")}</h2>
     <LaneList {lanes} {home} shownId={shown} {reviewing} {shows} showsAs={prefs.laneShows} onSelect={selectLane} onClose={closeLane} />
-    <UpdateMark version={offer?.version ?? null} onOpen={() => openSettings("updates")} />
+    <UpdateMark
+      version={readyVersion ?? offer?.version ?? null}
+      ready={readyVersion !== null}
+      onOpen={() => (readyVersion === null ? openSettings("updates") : void installing.update(readyVersion))}
+    />
     <WorktreePicker
       {picker}
       {offered}
@@ -836,6 +871,10 @@
     onClose={() => putAway(installing.close())}
     onReport={() => sendReport(progress, { installed: appVersion, home, open: openUrl })}
   />
+{/if}
+
+{#if pause && pauseShown}
+  <PauseDialog view={pause} onNow={() => putAway(restartPause.now())} onLater={() => putAway(restartPause.later())} />
 {/if}
 
 {#if settingsOpen}
