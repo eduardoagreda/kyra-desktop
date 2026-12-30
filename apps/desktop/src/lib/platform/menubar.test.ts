@@ -13,6 +13,11 @@ describe("the menu bar of Linux, which GTK paints", () => {
     for (const [name, color] of written) expect([name, color]).toEqual([name, palette[name as keyof typeof palette]]);
   });
 
+  it("paints the bar and its menus, which GTK leaves see-through", () => {
+    const rule = /^menubar,\s*menubar menu \{([^}]*)\}/m.exec(css)?.[1];
+    expect(rule).toMatch(/^\s*background-color: @kyra_surface;$/m);
+  });
+
   it("writes no other color", () => {
     expect(css.replace(/@define-color .+/g, "")).not.toMatch(/#[0-9a-f]{3,}\b|rgba?\(/i);
   });

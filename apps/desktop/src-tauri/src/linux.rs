@@ -68,6 +68,8 @@ mod tests {
 
     #[test]
     fn the_shortcut_of_settings_is_ctrl_shift_and_the_key_that_writes_a_comma() {
+        // What the handler stands in for. What `unshifted` reads from a layout needs a screen: it is checked on one.
+        assert_eq!(menu::OPEN_SETTINGS_ACCELERATOR, "Ctrl+Shift+,");
         let both = ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK;
         let comma = Some(constants::comma);
         assert!(is_settings_shortcut(both, comma));
