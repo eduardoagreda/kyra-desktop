@@ -45,7 +45,7 @@ pub fn run() {
                 eprintln!("kyra: an update left unfinished was not settled: {error:#}");
             }
             #[cfg(target_os = "linux")]
-            linux::prepare_windows();
+            linux::prepare_windows(app.handle())?;
             let handle = app.handle().clone();
             let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?
                 .with_on_respawn(move || {
