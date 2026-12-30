@@ -54,9 +54,11 @@ mod tests {
     use super::*;
     use crate::ended::Ended;
     use crate::pid::signalable;
-    use std::io;
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::Command;
+    use std::io::{self, Read};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, ExitStatus, Stdio};
+    use std::thread;
+    use std::time::Instant;
 
     fn entry(pid: u32, ppid: u32, pgid: u32) -> ProcessEntry {
         ProcessEntry { pid, ppid, pgid }
@@ -123,6 +125,53 @@ mod tests {
                 assert_eq!(plan(&table(), leader, SHELL), None, "{leader:?}");
             }
         }
+    }
+
+    /// Starts `script` in a group of its own and ends it as an agent is ended: how it went, and how long it took.
+    /// The script writes a line once it is ready to be asked.
+    fn end_one(script: &str, grace: Duration) -> (ExitStatus, Duration) {
+        // No system gives a process a number this high: it stands for a shell and is nobody's.
+        let shell = entry(1_000_000_000, 1, 1_000_000_000);
+        let mut child = Ended(
+            Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdout(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .expect("sh"),
+        );
+        let mut stdout = child.0.stdout.take().expect("stdout");
+        stdout.read_exact(&mut [0]).expect("ready");
+        let pid = child.0.id();
+        let leader = entry(pid, std::process::id(), pid);
+        let plan = plan(&[shell, leader], leader, shell);
+        // Checked first: nothing but the child may be signalled.
+        let only_the_child = StopPlan {
+            group: pid,
+            strays: vec![],
+            members: vec![pid],
+        };
+        assert_eq!(plan, Some(only_the_child));
+        // One that nobody collected counts as alive.
+        let collector = thread::spawn(move || child.0.wait());
+        let start = Instant::now();
+        end(&plan.expect("a plan"), grace, &|_| {});
+        let took = start.elapsed();
+        (collector.join().expect("thread").expect("wait"), took)
+    }
+
+    #[test]
+    fn one_that_ends_when_asked_is_only_asked() {
+        let (status, _) = end_one("echo; exec /bin/sleep 30", Duration::from_secs(5));
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn one_that_ignores_the_request_is_ended_after_the_grace() {
+        let grace = Duration::from_millis(200);
+        let (status, took) = end_one("trap '' TERM; echo; exec /bin/sleep 30", grace);
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert!(took >= grace, "{took:?}");
     }
 
     #[test]

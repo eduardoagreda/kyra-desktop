@@ -112,6 +112,12 @@ mod tests {
     }
 
     #[test]
+    fn a_parent_and_a_group_of_minus_one_keep_the_row_with_zero() {
+        let entry = entry_from_stat(7, b"7 (a) Z -1 -1 0").unwrap();
+        assert_eq!((entry.pid, entry.ppid, entry.pgid), (7, 0, 0));
+    }
+
+    #[test]
     fn memory_adds_what_was_swapped_out() {
         let rollup =
             "55d0-7ffc ---p 0 00:00 0 [rollup]\nRss: 900 kB\nPss: 400 kB\nSwapPss: 20 kB\n";

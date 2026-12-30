@@ -140,6 +140,8 @@ Tauri 2 and Rust, with Svelte 5, TypeScript and xterm.js for the interface.
 | `crates/kyra-sessiond` | The session service, which holds the terminals |
 | `crates/kyra-protocol` | The messages between the two |
 | `crates/kyra-gitdir` | Finds the repository, branch and worktrees of a folder |
+| `crates/kyra-os` | What Kyra asks of the operating system |
+| `crates/kyra-mcp-proxy` | One MCP endpoint in front of many local and remote MCP servers, with a gate on the tools a client sees |
 | `docs/` | The design and the memory measurements |
 
 `docs/` is written in English. How versions are numbered is in [docs/versioning.md](docs/versioning.md).

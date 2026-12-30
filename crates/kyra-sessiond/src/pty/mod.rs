@@ -1,4 +1,4 @@
-//! Adapter over portable-pty: the only module that touches it.
+//! Adapter over portable-pty: nothing but this module and its `unix.rs` touches it.
 
 use anyhow::{bail, Context, Result};
 use kyra_protocol::SpawnSpec;

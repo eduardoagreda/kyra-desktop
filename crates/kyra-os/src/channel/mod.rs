@@ -193,6 +193,24 @@ mod tests {
     }
 
     #[test]
+    fn a_leftover_that_cannot_be_removed_is_told() {
+        let dir = folder();
+        let address = dir.path().join("s");
+        std::fs::create_dir(&address).expect("folder");
+        let error = Listener::bind(&address).expect_err("a folder is there");
+        assert!(
+            matches!(
+                error,
+                BindError::Failed {
+                    doing: "remove stale",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn only_its_owner_may_open_it() {
         let dir = folder();
         let address = dir.path().join("s");
