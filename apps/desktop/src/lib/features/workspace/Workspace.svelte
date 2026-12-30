@@ -105,7 +105,7 @@
   import { sendReport } from "../update/report";
   import UpdateDialog from "../update/UpdateDialog.svelte";
   import UpdateMark from "../update/UpdateMark.svelte";
-  import { CHECK_EVERY_MS, mayOpenSettings, mayShowOffer } from "../update/offer";
+  import { mayOpenSettings, mayShowOffer } from "../update/offer";
   import { createUpdates } from "../update/updates";
   import { afterOpening, sayOpened, undoneMessage } from "../update/opened";
   import { createServiceMismatch } from "../service/mismatch";
@@ -437,6 +437,8 @@
   }
   const updates = createUpdates({
     check: updateCheck,
+    enabled: () => prefs.checkUpdates,
+    now: () => Date.now(),
     announced: () => prefs.announcedVersion,
     save: changePreferences,
     pend: (found) => {
@@ -610,7 +612,6 @@
       // Before the steps below, so that the first check for a new version comes after "What's new" is up.
       () => seen && showNews(seen.version),
     ]);
-    const checkingForUpdates = setInterval(() => void updates.auto(), CHECK_EVERY_MS);
     /** Whether this opening is being told, and the service restarted in the meantime. */
     let opening = false;
     let restartedMeanwhile = false;
@@ -644,8 +645,11 @@
       // Once the language is known, so the notice speaks it, and after a restart of the service there may be.
       [() => serviceMismatch.check(), () => updates.auto()],
     );
+    const networkBack = () => void updates.networkBack();
+    window.addEventListener("online", networkBack);
     const refresh = () => {
       workspace.attend(true);
+      void updates.cameToFront();
       return workspace.refresh();
     };
     const away = () => workspace.attend(false);
@@ -721,6 +725,7 @@
       });
     }
     return () => {
+      window.removeEventListener("online", networkBack);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("blur", away);
       stopRestartListening.then((stop) => stop());
@@ -733,7 +738,6 @@
       onScreen.visible(false);
       following.visible(false);
       stopAutoRefresh();
-      clearInterval(checkingForUpdates);
       updates.stopRetries();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());

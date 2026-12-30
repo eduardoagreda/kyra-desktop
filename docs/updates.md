@@ -157,8 +157,8 @@ download or install runs at a time.
 
 ## What the person sees
 
-- **A newer version.** Kyra asks for one when it starts and once a day, unless the check is off in
-  Settings, where it can also be asked for. The dialog shows both versions and the notes of every
+- **A newer version.** Kyra asks for one when it starts, when the network comes back and when its window
+  comes to the front, at most once an hour, unless the check is off in Settings, where it can also be asked for. The dialog shows both versions and the notes of every
   version in between; closing it decides nothing, and the version stays named in Settings and at
   the foot of the lane list.
 - **Update**, offered only on a computer Kyra can install on (macOS on Apple Silicon). Elsewhere the

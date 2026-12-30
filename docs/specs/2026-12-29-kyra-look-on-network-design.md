@@ -1,0 +1,30 @@
+# Looking for a version when the network arrives: design
+
+## Intent
+
+Kyra looks for a new version when it opens and every 24 hours. Without a network it tries three times more and gives
+up until the next day, and it never learns that the network came back. It should find a version soon after there is one.
+
+## Behavior
+
+- Kyra looks by itself at three moments: when it opens, when the network comes back and when its window comes to the
+  front. They replace the 24 hour timer: nothing asks on a clock.
+- After a look that ended well, however it was asked, those moments do nothing for one hour.
+- A look of its own that fails says nothing and is tried again after 1, 5 and 30 minutes, since the system may say that
+  there is a network some seconds before it works. The network coming back does not wait for those tries. The window
+  coming to the front does, while there is one to come.
+- One look of its own at a time.
+- With the switch in Settings off, none of these moments looks, nor counts as a look.
+- "Check for updates" in Settings always looks, and says what happened.
+
+## Non-goals
+
+A system notification: the dialog already opens once per version. A count of the versions there are.
+
+## Approaches
+
+1. **The `online` event of the window (chosen).** The same few lines on macOS and Linux. It must be seen working in a
+   real window, with the network turned off and on.
+2. The system's own monitor (Network framework, NetworkManager). Firmer, and different code for each system. It takes
+   the place of the first one if that does not hold.
+3. Trying more often after a failure. It asks on a clock, and still learns late.
