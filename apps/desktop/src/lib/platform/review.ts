@@ -113,6 +113,20 @@ export type DocEntry = {
 
 export type DocView = { text: string };
 
+/** A document opened by its path, from any folder. */
+export type LooseDoc = {
+  path: string;
+  /** The top folder of its checkout, else the folder it is in. */
+  root: string;
+  /** Its path from `root`. */
+  name: string;
+  /** The folder name of the main checkout of its repo; null outside git. */
+  repo: string | null;
+  /** Changes whenever the file does. */
+  stamp: string;
+  text: string;
+};
+
 /** The checkout a lane reviews in a repo, and who decided it: the author in the picker, or Kyra following the agent. */
 export type Choice = { root: string; by: "author" | "kyra" };
 

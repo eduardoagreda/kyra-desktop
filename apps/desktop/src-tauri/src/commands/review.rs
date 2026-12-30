@@ -8,6 +8,7 @@ use crate::review::elsewhere::{neighbours, sol_code, sols_of, work, Neighbour, S
 use crate::review::evidence::{self, evidence, Evidence};
 use crate::review::image::image;
 use crate::review::in_main::{in_main, InMain};
+use crate::review::loose::{self, LooseDoc};
 use crate::review::reviewed::{mark, remembered_listing, Reviewed, Shown};
 use crate::review::{file_view, Changes, FileView, Git, ReviewWatcher};
 use anyhow::{bail, Context, Result};
@@ -404,6 +405,41 @@ pub async fn review_image(
 ) -> Result<Option<String>, CommandError> {
     let state = state.inner().clone();
     blocking(move || state.image(&root, source, &doc_path, &href)).await
+}
+
+/// The documents `written` names for someone in `folder`, in the same order; `None` where there is none. Opens no file.
+#[tauri::command]
+pub async fn review_find_docs(
+    folder: String,
+    written: Vec<String>,
+) -> Result<Vec<Option<String>>, CommandError> {
+    blocking(move || {
+        let home = std::env::home_dir();
+        let find = |written: &String| {
+            let found = loose::find(Path::new(&folder), home.as_deref(), written)?;
+            Some(found.to_str()?.to_owned())
+        };
+        Ok(written.iter().map(find).collect())
+    })
+    .await
+}
+
+/// The document at `path`, wherever it is; `None` when it is still as `seen`.
+#[tauri::command]
+pub async fn review_read_doc(
+    path: String,
+    seen: Option<String>,
+) -> Result<Option<LooseDoc>, CommandError> {
+    blocking(move || loose::read(Path::new(&path), seen.as_deref())).await
+}
+
+/// An image the document at `path` refers to, as `review_image` gives it.
+#[tauri::command]
+pub async fn review_loose_image(
+    path: String,
+    href: String,
+) -> Result<Option<String>, CommandError> {
+    blocking(move || loose::image(Path::new(&path), &href)).await
 }
 
 /// What the end-to-end tests of the SOL of `root` left on disk, the latest run first.

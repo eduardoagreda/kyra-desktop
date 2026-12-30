@@ -6,7 +6,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Effect, EffectState, getCurrentWindow } from "@tauri-apps/api/window";
 import { commandError } from "./errors";
 import type { AgentInfo, AttachEvent, Defaults, Offer, Preferences, SessionInfo, SpawnSpec, UpdateIdentity } from "./protocol";
-import type { Changes, DocEntry, DocSource, DocView, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Sol, Work, WorktreeMemory } from "./review";
+import type { Changes, DocEntry, DocSource, DocView, LooseDoc, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Sol, Work, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
 export type * from "./protocol";
@@ -175,6 +175,12 @@ export const reviewDoc = (root: string, path: string, source: DocSource) => call
  */
 export const reviewImage = (root: string, source: DocSource, docPath: string, href: string) =>
   call<string | null>("review_image", { root, source, docPath, href });
+/** The documents `written` names for someone in `folder`, in the same order; null where there is none. Opens no file. */
+export const docFind = (folder: string, written: string[]) => call<(string | null)[]>("review_find_docs", { folder, written });
+/** The document at `path`; null when it is still as `seen`, the stamp of an earlier answer. */
+export const docRead = (path: string, seen: string | null) => call<LooseDoc | null>("review_read_doc", { path, seen });
+/** An image the document at `path` refers to, as `reviewImage` gives it. */
+export const docImage = (path: string, href: string) => call<string | null>("review_loose_image", { path, href });
 /** What the end-to-end tests of the SOL of `root` left on disk. Empty when its branch and worktree name no SOL. */
 export const reviewEvidence = (root: string) => call<Evidence>("review_evidence", { root });
 /** A capture of the last `reviewEvidence` of `root`, as a data URL; null when there is nothing to show. */

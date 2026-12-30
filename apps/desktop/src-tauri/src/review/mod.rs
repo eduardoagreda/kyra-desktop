@@ -8,6 +8,7 @@ pub mod file;
 pub mod git;
 pub mod image;
 pub mod in_main;
+pub mod loose;
 pub mod reviewed;
 pub mod watch;
 

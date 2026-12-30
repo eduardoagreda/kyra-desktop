@@ -31,6 +31,9 @@ const {
   preferencesSave,
   reviewChanges,
   reviewInMain,
+  docFind,
+  docImage,
+  docRead,
   reviewDoc,
   reviewDocs,
   reviewFile,
@@ -236,6 +239,9 @@ describe("review commands", () => {
     await reviewFile("/r", "HEAD", "b.ts", null);
     await reviewDocs("/r");
     await reviewDoc("/r", "odd/a.md", "main");
+    await docFind("/r", ["a.md"]);
+    await docRead("/r/a.md", "1:2");
+    await docImage("/r/a.md", "x.png");
     await reviewUnwatch();
     expect(invoke.mock.calls).toEqual([
       ["review_repos", { folders: ["/r", "/s"] }],
@@ -246,6 +252,9 @@ describe("review commands", () => {
       ["review_file", { root: "/r", base: "HEAD", path: "b.ts", oldPath: null }],
       ["review_docs", { root: "/r" }],
       ["review_doc", { root: "/r", path: "odd/a.md", source: "main" }],
+      ["review_find_docs", { folder: "/r", written: ["a.md"] }],
+      ["review_read_doc", { path: "/r/a.md", seen: "1:2" }],
+      ["review_loose_image", { path: "/r/a.md", href: "x.png" }],
       ["review_unwatch", undefined],
     ]);
   });
