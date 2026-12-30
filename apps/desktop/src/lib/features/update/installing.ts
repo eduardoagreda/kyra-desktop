@@ -23,6 +23,9 @@ export type InstallingDeps = {
   dismiss: (id: number) => void;
 };
 
+/** From "Update" to its pause or its failure: "Update" on another version would only show this one. */
+export const underWay = (progress: Progress | null): boolean => progress !== null && progress.failure === null;
+
 /** The progress and the agents take the same place on screen: the agents go first, and a failure is told whatever else
  * there is. */
 export const progressOnScreen = (progress: Progress | null, preparation: Preparation | null): boolean =>

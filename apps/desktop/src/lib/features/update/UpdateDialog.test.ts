@@ -71,13 +71,13 @@ for (const [lang, warning, noInstall] of [
   });
 }
 
-test("Later, Esc and Enter only close it, and nothing updates", () => {
+test("Later and Esc only close it, and Enter does nothing: it comes up by itself, maybe while the person types", () => {
   const { dialog, buttons, onClose, onUpdate } = open();
   expect(document.activeElement).toBe(dialog);
   buttons[0].click();
   dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  expect(onClose).toHaveBeenCalledTimes(3);
+  expect(onClose).toHaveBeenCalledTimes(2);
   expect(onUpdate).not.toHaveBeenCalled();
 });
 
@@ -106,7 +106,7 @@ for (const [lang, written, update, later] of [
     expect(onUpdate).not.toHaveBeenCalled();
     buttons[1].click();
     expect(onUpdate).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 }
 

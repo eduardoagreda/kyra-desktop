@@ -21,10 +21,12 @@
     onUpdate: () => void;
   } = $props();
 
+  // Not Enter: the notice comes up by itself, maybe while the person types, and only once for each version.
+  const confirm = () => {};
   const notes = $derived(offer.notes.map((note) => ({ version: note.version, body: note[lang] })));
 </script>
 
-<NotesDialog id="update-title" title={t("update.title", { version: offer.version })} {notes} onConfirm={onClose} onCancel={onClose}>
+<NotesDialog id="update-title" title={t("update.title", { version: offer.version })} {notes} onConfirm={confirm} onCancel={onClose}>
   {#snippet intro()}
     <p>{t("update.current", { current: offer.current })}</p>
   {/snippet}

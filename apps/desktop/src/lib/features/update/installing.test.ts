@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { CommandRefused } from "../../platform/errors";
 import type { ToastOptions } from "../toasts/toasts";
-import { createInstalling, progressOnScreen } from "./installing";
+import { createInstalling, progressOnScreen, underWay } from "./installing";
 import type { Preparation } from "./preparing";
 import { startProgress, type Progress } from "./progress";
 
@@ -314,4 +314,12 @@ test("a newer version that does not arrive leaves the ready one a restart away",
   expect(c.last()).toBeNull();
   void c.installing.restart();
   expect(c.calls).toEqual(["pause again", "install"]);
+});
+
+test("an update is under way until it fails or goes to its pause, also with its cards hidden", () => {
+  const running = startProgress("0.6.0");
+  expect(underWay(running)).toBe(true);
+  expect(underWay({ ...running, hidden: true })).toBe(true);
+  expect(underWay({ ...running, failure: { message: "update.failed.sign", code: "sign", detail: null } })).toBe(false);
+  expect(underWay(null)).toBe(false);
 });

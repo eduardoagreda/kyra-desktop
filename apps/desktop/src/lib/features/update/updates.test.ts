@@ -233,3 +233,33 @@ test("a clock set back does not stop the looks", async () => {
   await updates.cameToFront();
   expect(deps.check).toHaveBeenCalledTimes(2);
 });
+
+test("the network that comes back during a look that then fails is looked for at once", async () => {
+  const { deps, updates } = failing();
+  let fail = (_cause: Error) => {};
+  deps.check.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+  const first = updates.auto();
+  await updates.networkBack();
+  expect(deps.check).toHaveBeenCalledTimes(1);
+  deps.check.mockResolvedValue(null);
+  fail(new Error("no network"));
+  await first;
+  expect(deps.check).toHaveBeenCalledTimes(2);
+  // That one answered: neither a retry nor another look follows.
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(deps.check).toHaveBeenCalledTimes(2);
+});
+
+test("the switch turned off during that look leaves nothing to look for", async () => {
+  const { deps, updates } = failing();
+  let fail = (_cause: Error) => {};
+  deps.check.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+  const first = updates.auto();
+  await updates.networkBack();
+  updates.stopRetries();
+  deps.enabled.mockReturnValue(false);
+  fail(new Error("no network"));
+  await first;
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(deps.check).toHaveBeenCalledTimes(1);
+});

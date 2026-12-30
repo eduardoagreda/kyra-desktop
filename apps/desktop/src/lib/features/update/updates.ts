@@ -28,6 +28,8 @@ export function createUpdates(deps: UpdatesDeps) {
   let started = false;
   /** A look of its own is under way. */
   let looking = false;
+  /** The network came back during the look under way. */
+  let cameBack = false;
   /** When the last look ended well, whoever asked. */
   let lookedAt: number | null = null;
   function stopRetries() {
@@ -50,16 +52,20 @@ export function createUpdates(deps: UpdatesDeps) {
     stopRetries();
     const mine = round;
     looking = true;
+    cameBack = false;
+    let again = false;
     try {
       const offer = await look(false);
       if (onOffer(offer, deps.announced(), false).show) deps.open(true);
     } catch (cause) {
       console.error("update_check failed", cause);
       const wait = CHECK_RETRY_MS[retry];
-      if (mine === round && wait !== undefined) waiting = deps.timers.setTimer(() => void check(retry + 1), wait);
+      again = mine === round && cameBack;
+      if (!again && mine === round && wait !== undefined) waiting = deps.timers.setTimer(() => void check(retry + 1), wait);
     } finally {
       looking = false;
     }
+    if (again) await check(0);
   }
 
   /** Whether a moment to look comes to something. With the clock set back, how long ago the last look was is not known. */
@@ -75,8 +81,9 @@ export function createUpdates(deps: UpdatesDeps) {
       started = true;
       if (deps.enabled()) await check(0);
     },
-    /** The network came back: a try that waits is made now. */
+    /** The network came back: a try that waits is made now, and one under way is made again if it fails. */
     async networkBack() {
+      cameBack = looking;
       if (due()) await check(0);
     },
     /** The window came to the front. It happens often, so a try that waits is left to its time. */

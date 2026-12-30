@@ -97,7 +97,7 @@
   import PrepareDialog from "../update/PrepareDialog.svelte";
   import type { Preparation } from "../update/preparing";
   import { createUpdateFlow } from "../update/flow";
-  import { progressOnScreen } from "../update/installing";
+  import { progressOnScreen, underWay } from "../update/installing";
   import type { Progress } from "../update/progress";
   import PauseDialog from "../update/PauseDialog.svelte";
   import type { Pause } from "../update/pause";
@@ -378,6 +378,8 @@
   let offer = $state.raw<Offer | null>(null);
   /** Its dialog is wanted on screen; it waits until no other is there. */
   let offerOpen = $state(false);
+  /** The person asked for it, in Settings. By itself it does not open over an update under way. */
+  let offerAsked = $state(false);
   /** What would be under or over a dialog about an update. */
   const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
   /** What will sign the new version, for what its dialog says; null while it is not known. */
@@ -394,7 +396,7 @@
   const pauseShown = $derived(pause !== null && mayShowOffer(inTheWay));
   /** An update asks or tells something in a dialog; its cards, with how it goes, leave Kyra free. */
   const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null) || pauseShown);
-  const offerShown = $derived(offerOpen && offer !== null && !updateDialog && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !underWay(progress)) && !updateDialog && mayShowOffer(inTheWay));
   // Those dialogs and cards also go by themselves, and take the focus with them.
   let drawn = "";
   $effect(() => {
@@ -450,11 +452,15 @@
         );
       }
     },
-    open: (open) => (offerOpen = open),
+    open: (open) => {
+      offerOpen = open;
+      if (!open) offerAsked = false;
+    },
     timers: realTimers,
   });
   /** "See what changed" in Settings: Settings closes to make room for the dialog. */
   function seeUpdate() {
+    offerAsked = true;
     if (offer) updates.see(offer);
     closeSettings();
   }

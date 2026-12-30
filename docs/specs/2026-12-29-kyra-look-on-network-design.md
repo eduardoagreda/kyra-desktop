@@ -13,7 +13,9 @@ up until the next day, and it never learns that the network came back. It should
 - A look of its own that fails says nothing and is tried again after 1, 5 and 30 minutes, since the system may say that
   there is a network some seconds before it works. The network coming back does not wait for those tries. The window
   coming to the front does, while there is one to come.
-- One look of its own at a time.
+- One look of its own at a time. If the network comes back during one that then fails, it looks again at once.
+- The notice opens by itself, maybe while the person types: Enter does nothing in it. Over an update under way it does
+  not open by itself.
 - With the switch in Settings off, none of these moments looks, nor counts as a look.
 - "Check for updates" in Settings always looks, and says what happened.
 
