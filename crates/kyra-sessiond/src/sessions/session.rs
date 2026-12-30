@@ -6,7 +6,9 @@ use super::status::{StatusTracker, ANSWER};
 use crate::place::{self, ProcessEntry};
 use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
 use anyhow::{Context, Result};
-use kyra_protocol::{AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec};
+use kyra_protocol::{
+    is_shell, AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec,
+};
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
@@ -177,9 +179,15 @@ impl Session {
             .or_else(|| place::process_cwd(shell));
         // A lane opened for a program has it where the shell would be.
         let front = front.or(Some(shell));
-        info.foreground = front
-            .and_then(place::process_name)
-            .filter(|name| front != Some(shell) || !kyra_protocol::is_shell(name));
+        info.foreground = front.and_then(place::process_name).and_then(|name| {
+            if front != Some(shell) || !is_shell(&name) {
+                return Some(name);
+            }
+            // The shell that reads a script the lane was opened for is not one that waits for the person.
+            let command = self.spec.command.first()?;
+            let script = command.rsplit('/').next().filter(|_| !is_shell(command))?;
+            Some(script.to_owned())
+        });
         // A program caught while it dies has no name any more, and its last words no longer hold.
         let named = front.filter(|_| info.foreground.is_some());
         info.agent = relock(&self.status).status(named);
