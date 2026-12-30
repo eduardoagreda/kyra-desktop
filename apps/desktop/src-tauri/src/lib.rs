@@ -3,6 +3,8 @@
 pub mod commands;
 pub mod daemon;
 pub mod lifecycle;
+#[cfg(target_os = "linux")]
+mod linux;
 pub mod lost;
 pub mod menu;
 mod network;
@@ -42,6 +44,8 @@ pub fn run() {
             if let Err(error) = recover_update(app.handle()) {
                 eprintln!("kyra: an update left unfinished was not settled: {error:#}");
             }
+            #[cfg(target_os = "linux")]
+            linux::prepare_windows();
             let handle = app.handle().clone();
             let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?
                 .with_on_respawn(move || {

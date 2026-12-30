@@ -1,4 +1,5 @@
-// Kyra's palette, sampled from docs/design/kyra-reference.png. The only place a color is written.
+// Kyra's palette, sampled from docs/design/kyra-reference.png. The only place a color is written,
+// but for the menu bar of Linux: src-tauri/src/menubar.css.
 export const palette = {
   canvas: "#17161f",
   surface: "#212130",

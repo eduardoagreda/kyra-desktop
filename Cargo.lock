@@ -2027,6 +2027,7 @@ dependencies = [
  "base64 0.23.1",
  "block2",
  "dirs",
+ "gtk",
  "kyra-gitdir",
  "kyra-os",
  "kyra-protocol",
