@@ -4,16 +4,15 @@
 //! content is not on this computer. Then the files are asked for in parts (`Comparison::in_parts`), so that only those
 //! are listed without counts.
 
-use super::file::{is_binary, open_regular, WHOLE_FILE_LIMIT};
+use super::file::{is_binary, WHOLE_FILE_LIMIT};
 use super::git::{Failed, Git, EXACT_NAMES};
 use anyhow::{Context, Result};
+use kyra_os::files::{changed_at, modified_nanos, open_regular, path_from_git, path_to_git};
+use kyra_os::private;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -655,7 +654,7 @@ fn touched_binaries(
 fn changed_since(path: &Path, started: SystemTime) -> bool {
     let started = started.duration_since(UNIX_EPOCH).unwrap_or_default();
     let started = (started.as_secs() as i64, i64::from(started.subsec_nanos()));
-    fs::symlink_metadata(path).map_or(true, |meta| (meta.ctime(), meta.ctime_nsec()) >= started)
+    fs::symlink_metadata(path).map_or(true, |meta| changed_at(&meta) >= started)
 }
 
 /// The binaries among the `files` the index lost that are as the base has them. `compared`, from an index without
@@ -737,12 +736,7 @@ impl BaseIndex {
         let path = std::env::temp_dir().join(format!("kyra-index-{}-{next}", std::process::id()));
         // Left by a process that was killed and had this one's id.
         let _ = fs::remove_file(&path);
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .context("could not create a temporary index")?;
+        let mut file = private::create_new(&path).context("could not create a temporary index")?;
         // From here on, dropping it removes the file.
         let index = BaseIndex {
             git: git.with_index(&path),
@@ -819,7 +813,7 @@ pub(super) fn lossy(bytes: &[u8]) -> String {
 }
 
 fn on_disk(root: &Path, path: &[u8]) -> PathBuf {
-    root.join(OsStr::from_bytes(path))
+    root.join(path_from_git(path))
 }
 
 /// The name, or a folder on the way to it, is not there any more.
@@ -957,7 +951,7 @@ fn untracked_paths(git: &Git, root: &Path) -> Result<BTreeSet<Vec<u8>>> {
 fn untracked_lines(path: &Path, budget: &mut u64) -> io::Result<Option<u32>> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
-        return Ok(count_lines(fs::read_link(path)?.as_os_str().as_bytes()));
+        return Ok(count_lines(&path_to_git(&fs::read_link(path)?)));
     }
     if !meta.is_file() || meta.len() > WHOLE_FILE_LIMIT {
         return Ok(None);
@@ -988,10 +982,7 @@ fn count_lines(bytes: &[u8]) -> Option<u32> {
 /// "<mtime ns>:<size>" of the entry itself (a link is not followed), or "gone".
 pub(super) fn stamp(path: &Path) -> String {
     match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            let nanos = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
-            format!("{nanos}:{}", meta.len())
-        }
+        Ok(meta) => format!("{}:{}", modified_nanos(&meta), meta.len()),
         Err(_) => "gone".to_owned(),
     }
 }

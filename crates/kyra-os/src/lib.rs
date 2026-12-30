@@ -9,6 +9,7 @@ pub mod detached;
 #[cfg(test)]
 mod ended;
 pub mod ending;
+pub mod files;
 pub mod lock;
 mod pid;
 pub mod private;

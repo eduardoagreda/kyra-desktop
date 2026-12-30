@@ -3,13 +3,12 @@
 //! fixed list, never git's output.
 
 use anyhow::{anyhow, bail, Context, Result};
+use kyra_os::files::{is_program, path_from_git};
 use kyra_os::run::{capture, Limits};
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -304,7 +303,7 @@ impl Git {
         }
         command
             .args(after)
-            .args(paths.iter().map(|path| OsStr::from_bytes(path)))
+            .args(paths.iter().map(|path| path_from_git(path)))
             .current_dir(dir)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -378,7 +377,7 @@ fn subcommand<'a>(args: &[&'a str]) -> (usize, &'a str) {
 }
 
 fn is_executable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && is_program(&meta))
 }
 
 /// Are the developer tools there, git included? The folder `xcode-select` names may be gone. An error when it gives no
@@ -415,6 +414,7 @@ fn cause(stderr: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn git_is_found_in_the_absolute_folders_of_path_after_the_usual_places() {

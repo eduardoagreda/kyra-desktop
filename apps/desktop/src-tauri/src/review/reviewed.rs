@@ -6,13 +6,11 @@ use super::changes::{commit_id, empty_tree, list, stamp, text, usual, Base, Chan
 use super::file::{read_disk, Disk, WHOLE_FILE_LIMIT};
 use super::git::Git;
 use anyhow::{bail, Result};
+use kyra_os::files::is_program;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 mod store;
@@ -298,7 +296,7 @@ pub(crate) fn remembered_listing(
 }
 
 fn on_disk(root: &Path, path: &str) -> PathBuf {
-    root.join(OsStr::from_bytes(path.as_bytes()))
+    root.join(path)
 }
 
 /// A stable name of what `path` holds now: a hash of its content and whether it can be run (a link is its target),
@@ -315,7 +313,7 @@ fn identity(root: &Path, path: &str) -> String {
         Ok(Disk::Missing) => "gone".to_owned(),
         Ok(Disk::Link(target)) => hash("link", &target),
         Ok(Disk::File { head, len }) if len <= WHOLE_FILE_LIMIT => {
-            let runs = fs::symlink_metadata(&abs).is_ok_and(|meta| meta.mode() & 0o111 != 0);
+            let runs = fs::symlink_metadata(&abs).is_ok_and(|meta| is_program(&meta));
             hash(if runs { "program" } else { "file" }, &head)
         }
         _ => format!("stamp:{}", stamp(&abs)),

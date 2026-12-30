@@ -18,11 +18,10 @@ use super::changes::{
 };
 use super::git::{Git, Head, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
+use kyra_os::files::{open_regular, path_to_git};
 use serde::Serialize;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Files above this size (on disk or in the base) are shown as changes with context only.
@@ -630,7 +629,7 @@ pub(super) fn read_disk_up_to(root: &Path, abs: &Path, limit: u64) -> io::Result
     };
     if meta.file_type().is_symlink() {
         return match fs::read_link(path) {
-            Ok(target) => Ok(Disk::Link(target.as_os_str().as_bytes().to_vec())),
+            Ok(target) => Ok(Disk::Link(path_to_git(&target).into_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Disk::Missing),
             Err(error) => Err(error),
         };
@@ -649,15 +648,6 @@ pub(super) fn read_disk_up_to(root: &Path, abs: &Path, limit: u64) -> io::Result
         head,
         len: meta.len(),
     })
-}
-
-/// Opens what was just seen to be a regular file.
-pub(super) fn open_regular(path: &Path) -> io::Result<File> {
-    // NOFOLLOW: the name may have become a link since. NONBLOCK: or a pipe, which would stall.
-    File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
 }
 
 pub(super) fn is_binary(bytes: &[u8]) -> bool {

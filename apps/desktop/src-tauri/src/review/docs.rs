@@ -14,11 +14,11 @@ use super::file::{inside, read_disk, Disk};
 use super::git::{Git, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
 use kyra_gitdir::Repo;
+use kyra_os::files::modified_nanos;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
@@ -95,7 +95,7 @@ fn found_at(root: &Path, rel: &str) -> Option<Found> {
     if !meta.is_file() {
         return None;
     }
-    let nanos = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
+    let nanos = modified_nanos(&meta);
     Some(Found {
         rel: rel.to_owned(),
         mtime_ms: u64::try_from(nanos / 1_000_000).unwrap_or(0),
