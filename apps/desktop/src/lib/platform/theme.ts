@@ -70,7 +70,7 @@ export const SURFACES = ["canvas", "surface", "raised"] as const;
 
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
-const onLinux = () => navigator.userAgent.includes("Linux");
+export const onLinux = () => navigator.userAgent.includes("Linux");
 
 /**
  * `:root` block exposing each palette color as `--k-<name>` for component styles, plus `--k-solid-<surface>`: a copy
