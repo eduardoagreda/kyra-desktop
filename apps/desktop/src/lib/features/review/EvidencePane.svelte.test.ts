@@ -31,7 +31,7 @@ let observers: { target: Element; say: (isIntersecting: boolean) => void }[];
 
 const lane = (root: string, docs = [entry]): LaneReview => ({
   open: true, root, docRoot: root, changes: null, file: null, unseen: [], problem: null, loading: false, answered: true, docs,
-  doc: docs.length === 0 ? null : { entry, view: { text: "# A", before: null, against: null }, scrollTop: 0, chosen: false },
+  doc: docs.length === 0 ? null : { entry, view: { text: "# A" }, scrollTop: 0, chosen: false },
   unseenDocs: [], docsProblem: null, docsAnswered: true, offered: null, whole: false, inMain: null,
 });
 const settle = async () => {

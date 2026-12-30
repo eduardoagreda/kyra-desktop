@@ -31,11 +31,10 @@
   const path = untrack(() => doc.entry.path);
   const source = $derived(doc.entry.source);
   const text = $derived(doc.view.text);
-  const before = $derived(doc.view.before);
   // Svelte may work out a derived value more than once for one change, and a big document takes a tenth of a second each.
-  let last: { text: string; before: string | null; blocks: Block[] } | null = null;
+  let last: { text: string; blocks: Block[] } | null = null;
   const blocks = $derived.by(() => {
-    if (last?.text !== text || last.before !== before) last = { text, before, blocks: renderBlocks(text, before) };
+    if (last?.text !== text) last = { text, blocks: renderBlocks(text) };
     return last.blocks;
   });
 
@@ -244,7 +243,7 @@
 >
   {#each blocks as block (block.key)}
     {#if block.mermaid !== null}
-      <div class="drawing" {@attach measured}><Diagram source={block.mermaid} changed={block.changed} onBusy={(by) => (diagrams += by)} /></div>
+      <div class="drawing" {@attach measured}><Diagram source={block.mermaid} onBusy={(by) => (diagrams += by)} /></div>
     {:else}
       <div class="block" class:skippable={isSkippable(block)} {@attach measured}>{@html block.html}</div>
     {/if}
@@ -395,10 +394,6 @@
   .doc :global(td > .value) {
     min-width: 0;
   }
-  /* A renamed column shows in its names, since its row is hidden. */
-  .doc :global(table:has(> thead > tr.changed) td::before) {
-    color: var(--k-added-text);
-  }
   .doc :global(img) {
     max-width: 100%;
     height: auto;
@@ -418,15 +413,5 @@
   .doc :global(hr) {
     border: 0;
     border-top: 1px solid var(--k-border);
-  }
-  /* What changed: the item, the row or the block, not the whole list or table. A fence marks its code, and its box shows it. */
-  .doc :global(.changed),
-  .doc :global(pre:has(> .changed)) {
-    background: var(--k-added-line);
-    box-shadow: inset 3px 0 0 var(--k-added-text);
-  }
-  .doc :global(pre > .changed) {
-    background: none;
-    box-shadow: none;
   }
 </style>

@@ -11,11 +11,9 @@
 
   let {
     source,
-    changed,
     onBusy,
   }: {
     source: string;
-    changed: boolean;
     /** 1 when it starts to be drawn, and -1 once it is, or is not needed any more. */
     onBusy: (by: 1 | -1) => void;
   } = $props();
@@ -45,7 +43,7 @@
   });
 </script>
 
-<div class="block diagram" class:changed>
+<div class="block diagram">
   {#if result && "svg" in result}
     <!-- Mermaid sanitises its own output in strict mode. -->
     <div class="svg" role="img" aria-label={t("docs.diagram")}>{@html result.svg}</div>

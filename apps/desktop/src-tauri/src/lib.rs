@@ -100,7 +100,6 @@ pub fn run() {
             review_commands::review_file,
             review_commands::review_docs,
             review_commands::review_doc,
-            review_commands::review_forget,
             review_commands::review_image,
             review_commands::review_evidence,
             review_commands::review_evidence_image,

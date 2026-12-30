@@ -111,15 +111,7 @@ export type DocEntry = {
   stamp: string;
 };
 
-/** What a document is compared with: the base, the main checkout's copy, the worktree's, or what was seen at first open. */
-export type Against = "base" | "main" | "worktree" | "opened";
-
-export type DocView = {
-  text: string;
-  /** Null: nothing to compare with, so nothing is highlighted. An empty text: the document is all new. */
-  before: string | null;
-  against: Against | null;
-};
+export type DocView = { text: string };
 
 /** The checkout a lane reviews in a repo, and who decided it: the author in the picker, or Kyra following the agent. */
 export type Choice = { root: string; by: "author" | "kyra" };

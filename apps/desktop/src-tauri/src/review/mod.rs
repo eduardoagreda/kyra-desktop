@@ -12,7 +12,7 @@ pub mod reviewed;
 pub mod watch;
 
 pub use changes::{Base, ChangeKind, ChangedFile, Changes};
-pub use docs::{doc_view, docs, Baselines, DocEntry, DocSource, DocView};
+pub use docs::{doc_view, docs, DocEntry, DocSource, DocView};
 pub use file::{file_view, inside, FileView, Line, LineKind, WHOLE_FILE_LIMIT};
 pub use git::Git;
 pub use watch::ReviewWatcher;

@@ -65,10 +65,8 @@ export type ReviewBackend = {
   file(root: string, base: string, path: string, oldPath: string | null): Promise<FileView>;
   inMain(root: string): Promise<InMain | null>;
   mark(root: string, head: string | null, files: ShownFile[]): Promise<void>;
-  docs(laneId: string, root: string): Promise<DocEntry[]>;
-  /** A null `base`: the backend works out the usual one of `root`, for documents of a checkout other than the code's. */
-  doc(laneId: string, root: string, base: string | null, path: string, oldPath: string | null, source: DocSource): Promise<DocView>;
-  forget(laneId: string): Promise<void>;
+  docs(root: string): Promise<DocEntry[]>;
+  doc(root: string, path: string, source: DocSource): Promise<DocView>;
   watch(root: string, onChange: () => void): Promise<void>;
   unwatch(): Promise<void>;
 };
@@ -114,12 +112,6 @@ type DocMemory = {
   docsKnown: boolean;
   /** The default as of the last listing. */
   docFirst: string | null;
-  /** The base the document on screen was read against; null when the backend worked it out. */
-  docBase: string | null;
-  /** Counts the marks: each starts the documents' comparison again. A mark does not move the base of another checkout. */
-  marks: number;
-  /** The marks there were when the document on screen was read. */
-  docMarks: number;
   /** Counts the reads of a document's text; an answer of another number is late. */
   docRead: number;
   /** The documents were listed, or could not be, since they came on screen. */
@@ -161,9 +153,6 @@ const freshDocMemory = (): DocMemory => ({
   docChanged: new Set(),
   docsKnown: false,
   docFirst: null,
-  docBase: null,
-  marks: 0,
-  docMarks: 0,
   docRead: 0,
   docsListed: false,
 });
@@ -405,29 +394,16 @@ export function createReview(
     return reading ?? entries[0];
   }
 
-  /** Whether the document on screen is `entry` as it is now, compared with what it is compared with now. */
-  function isCurrent({ doc, changes, root, docRoot }: LaneReview, memory: Memory, entry: DocEntry): boolean {
-    const apart = docRoot !== root;
-    return (
-      doc?.entry.path === entry.path &&
-      doc.entry.stamp === entry.stamp &&
-      // Documents of another checkout are compared with its own base, which neither the changes nor a mark move.
-      (apart ? memory.docBase === null : memory.docBase === (changes?.base.commit ?? null) && memory.docMarks === memory.marks)
-    );
-  }
+  /** Whether the document on screen is `entry` as it is now. */
+  const isCurrent = ({ doc }: LaneReview, entry: DocEntry) => doc?.entry.path === entry.path && doc.entry.stamp === entry.stamp;
 
   /** Reads the text of `entry` and puts it on screen if it is still the one wanted when it comes. */
   async function readDoc(s: Session, entry: DocEntry) {
     const memory = memories.get(s.laneId)!;
-    // Another checkout than the code's has changes of its own, which the backend works out: nothing to wait for.
-    const base = s.docRoot !== s.root ? null : state.lanes[s.laneId].changes?.base.commit;
-    // Without the changes there is nothing to compare with; their next answer asks again.
-    if (base === undefined) return;
     const read = ++memory.docRead;
-    const { marks } = memory;
     let view: DocView;
     try {
-      view = await backend.doc(s.laneId, s.docRoot, base, entry.path, entry.oldPath, entry.source);
+      view = await backend.doc(s.docRoot, entry.path, entry.source);
     } catch (error) {
       if (s !== session || read !== memory.docRead) return;
       console.error("review_doc failed", error);
@@ -440,8 +416,6 @@ export function createReview(
     // Meanwhile it went away.
     if (!docs.some(({ path }) => path === entry.path)) return;
     memory.docChanged.delete(entry.path);
-    memory.docBase = base;
-    memory.docMarks = marks;
     const same = open?.entry.path === entry.path;
     update(s.laneId, {
       doc: { entry, view, scrollTop: same ? open.scrollTop : 0, place: same ? open.place : null, chosen: memory.docChosen === entry.path },
@@ -453,7 +427,7 @@ export function createReview(
     const memory = memories.get(s.laneId)!;
     let entries: DocEntry[];
     try {
-      entries = await backend.docs(s.laneId, s.docRoot);
+      entries = await backend.docs(s.docRoot);
     } catch (error) {
       if (s !== session) return;
       s.docsAnswered = memory.docsListed = true;
@@ -483,7 +457,7 @@ export function createReview(
     for (const path of memory.docChanged) if (!entries.some((entry) => entry.path === path)) memory.docChanged.delete(path);
 
     const docs = sameEntries(before.docs, entries) ? before.docs : entries;
-    const unchanged = wanted !== undefined && isCurrent(before, memory, wanted);
+    const unchanged = wanted !== undefined && isCurrent(before, wanted);
     if (wanted === undefined) memory.docRead++;
     update(s.laneId, {
       docs,
@@ -678,7 +652,7 @@ export function createReview(
       if (lane.doc?.entry.path === path) {
         update(onScreen!.laneId, { doc: { ...lane.doc, chosen: true } });
         // What was on its way for it, if anything, was dropped when another one was asked for.
-        if (isCurrent(lane, memory, entry)) return;
+        if (isCurrent(lane, entry)) return;
       } else {
         update(onScreen!.laneId, {});
       }
@@ -695,7 +669,6 @@ export function createReview(
       if (!s || !shown || state.lanes[s.laneId].whole) return;
       // Only the uncommitted files need a stamp: the base moves up to the commit shown, and that clears the rest.
       const files = [...shown.files, ...shown.documents].filter((file) => file.uncommitted).map(({ path, stamp }) => ({ path, stamp }));
-      const memory = memories.get(s.laneId)!;
       try {
         await backend.mark(s.root, shown.head, files);
       } catch (error) {
@@ -703,8 +676,6 @@ export function createReview(
         if (s !== session) return;
         return update(s.laneId, { problem: NOT_MARKED });
       }
-      // The documents' comparison starts again with the mark, whatever is on screen by now.
-      memory.marks++;
       // Through the same chain as every read, whatever the watch says.
       if (s === session) refresh(s);
       await chains.get(s.root);
@@ -736,7 +707,6 @@ export function createReview(
     forget(laneId: string) {
       const { [laneId]: _, ...lanes } = state.lanes;
       const known = laneId in state.lanes;
-      if (known) backend.forget(laneId).catch((error) => console.error("review_forget failed", error));
       state = { lanes };
       memories.delete(laneId);
       if (onScreen?.laneId === laneId) onScreen = null;

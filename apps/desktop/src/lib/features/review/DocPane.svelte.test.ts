@@ -17,8 +17,8 @@ vi.mock("./mermaid", () => mermaid);
 const entry = (path: string, over: Partial<DocEntry> = {}): DocEntry => ({
   path, oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over,
 });
-const open = (path: string, text: string, over: Partial<OpenDoc> = {}, before: string | null = null): OpenDoc => ({
-  entry: entry(path), view: { text, before, against: before === null ? null : "base" }, scrollTop: 0, chosen: false, ...over,
+const open = (path: string, text: string, over: Partial<OpenDoc> = {}): OpenDoc => ({
+  entry: entry(path), view: { text }, scrollTop: 0, chosen: false, ...over,
 });
 const lane = (over: Partial<LaneReview> = {}): LaneReview => ({
   open: true, root: "/r", docRoot: "/r", changes: null, file: null, unseen: [], problem: null, loading: false, answered: true,
@@ -171,11 +171,17 @@ test("the open document updates in place and keeps its position", async () => {
   await change(lane({ doc: open("odd/b.md", "first\n\nsecond\n", { scrollTop: 50 }) }));
   expect(pane().scrollTop).toBe(50);
   const [before, kept] = [pane(), document.querySelector(".block")!];
-  await change(lane({ doc: open("odd/b.md", "first\n\nsecond edited\n", { scrollTop: 50, entry: entry("odd/b.md", { stamp: "2" }) }, "first\n\nsecond\n") }));
+  await change(lane({ doc: open("odd/b.md", "first\n\nsecond edited\n", { scrollTop: 50, entry: entry("odd/b.md", { stamp: "2" }) }) }));
   expect(pane()).toBe(before);
   expect(document.querySelector(".block")).toBe(kept);
   expect(pane().scrollTop).toBe(50);
-  expect(document.querySelector(".changed")?.textContent).toBe("second edited");
+  expect(pane().textContent).toContain("second edited");
+});
+
+test("a document that changed is drawn without a mark", async () => {
+  await change(lane({ doc: open("odd/a.md", `new\n\n- one\n- two\n\n| a |\n|---|\n| 1 |\n\n${FENCE}`, { entry: entry("odd/a.md", { changed: true }) }) }));
+  expect(text()).toContain("two");
+  expect(pane().querySelector(".changed")).toBeNull();
 });
 
 test("a scroll tells which document and where, and a different document is another pane", async () => {
@@ -305,9 +311,9 @@ test("it says how many diagrams are still to be drawn, over a text that is alrea
 
 test("a version of a document is worked out once, and a scroll works out nothing", async () => {
   vi.mocked(renderBlocks).mockClear();
-  await change(lane({ doc: open("odd/a.md", "# A\n\nmore", {}, "# A") }));
+  await change(lane({ doc: open("odd/a.md", "# A\n\nmore") }));
   expect(renderBlocks).toHaveBeenCalledTimes(1);
-  await change(lane({ doc: open("odd/a.md", "# A\n\nmore", { scrollTop: 40 }, "# A") }));
+  await change(lane({ doc: open("odd/a.md", "# A\n\nmore", { scrollTop: 40 }) }));
   expect(renderBlocks).toHaveBeenCalledTimes(1);
 });
 

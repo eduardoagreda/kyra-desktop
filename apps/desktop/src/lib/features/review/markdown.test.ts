@@ -9,8 +9,7 @@ function draw(blocks: Block[]): HTMLElement {
   root.innerHTML = blocks.map((block) => `<div class="block">${block.html}</div>`).join("");
   return root;
 }
-const render = (text: string, before: string | null = null) => draw(renderBlocks(text, before));
-const changedText = (root: HTMLElement) => [...root.querySelectorAll(".changed")].map((el) => el.textContent?.replace(/\s+/g, " ").trim());
+const render = (text: string) => draw(renderBlocks(text));
 
 test("html and scripts come out as text", () => {
   const root = render("<img src=x onerror=alert(1)><script>alert(1)</script>\n\n<!-- a comment -->\n\n<div onclick=x>hi</div>");
@@ -83,14 +82,6 @@ test("tables, task lists, fences and headings render", () => {
   expect(fences).toEqual(["let x = 1;\n", `${diagram}\n`]);
 });
 
-test("only the edited list item is marked changed", () => {
-  const before = "- one\n- two\n- three\n";
-  const blocks = renderBlocks("- one\n- two edited\n- three\n", before);
-  expect(blocks).toHaveLength(1);
-  expect(blocks[0].changed).toBe(true);
-  expect(changedText(draw(blocks))).toEqual(["two edited"]);
-});
-
 test("every cell of a table says which column it is of, as text", () => {
   const root = render("| ID | **Next** `step` | <b>\"x\"</b> | |\n|---|--:|---|---|\n| T1 | go | a | b |\n| T2 | | c | d |\n\n| Other |\n|---|\n| z |\n");
   const labels = [...root.querySelectorAll("td")].map((cell) => cell.getAttribute("data-label"));
@@ -99,48 +90,11 @@ test("every cell of a table says which column it is of, as text", () => {
   expect([...root.querySelectorAll("td > .value")].map((value) => value.textContent)).toEqual(["T1", "go", "a", "b", "T2", "", "c", "d", "z"]);
 });
 
-test("only the edited table row is marked changed, and a new row is", () => {
-  const before = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n";
-  const edited = draw(renderBlocks("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 5 |\n", before));
-  expect(changedText(edited)).toEqual(["3 5"]);
-  const added = draw(renderBlocks(`${before}| 6 | 7 |\n`, before));
-  expect(changedText(added)).toEqual(["6 7"]);
-});
-
-test("a changed paragraph, heading and fence are marked, and the rest is not", () => {
-  const before = "# Title\n\nkept\n\nold\n\n```\ncode\n```\n";
-  const blocks = renderBlocks("# Title\n\nkept\n\nnew\n\n```\ncode!\n```\n", before);
-  expect(blocks.map((block) => block.changed)).toEqual([false, false, true, true]);
-  expect(changedText(draw(blocks))).toEqual(["new", "code!"]);
-});
-
-test("a repeated paragraph added once marks one block", () => {
-  const before = "same\n\nother\n";
-  const blocks = renderBlocks("same\n\nother\n\nsame\n", before);
-  expect(blocks.map((block) => block.changed)).toEqual([false, false, true]);
-  // And the other way round: one of two copies taken away leaves nothing to mark.
-  expect(renderBlocks("same\n\nother\n", "same\n\nsame\n\nother\n").some((block) => block.changed)).toBe(false);
-});
-
-test("nothing is marked when there is nothing to compare with, and everything when the document is all new", () => {
-  expect(renderBlocks("a\n\n- b\n", null).some((block) => block.changed)).toBe(false);
-  expect(renderBlocks("a\n\n- b\n", "").every((block) => block.changed)).toBe(true);
-});
-
-test("a line ending does not make a block look edited", () => {
-  expect(renderBlocks("a\r\n\r\nb\r\n", "a\n\nb\n").some((block) => block.changed)).toBe(false);
-});
-
 test("a mermaid fence is a block with its source", () => {
-  const blocks = renderBlocks("text\n\n```mermaid\ngraph TD\n  A-->B\n```\n\n```js\nx\n```\n", null);
+  const blocks = renderBlocks("text\n\n```mermaid\ngraph TD\n  A-->B\n```\n\n```js\nx\n```\n");
   expect(blocks.map((block) => block.mermaid)).toEqual([null, "graph TD\n  A-->B", null]);
   // Without the diagram, the source is what is drawn.
   expect(draw([blocks[1]]).querySelector("pre code")?.textContent).toContain("A-->B");
-});
-
-test("a changed mermaid fence is a changed block", () => {
-  const blocks = renderBlocks("```mermaid\ngraph TD\n  A-->C\n```\n", "```mermaid\ngraph TD\n  A-->B\n```\n");
-  expect([blocks[0].changed, blocks[0].mermaid]).toEqual([true, "graph TD\n  A-->C"]);
 });
 
 const docs = ["odd/tasks/a.md", "odd/tasks/b c.md", "docs/specs/é.md", "README.md"];
@@ -172,16 +126,15 @@ test("only http and https open in the browser", () => {
 });
 
 test("the block being read is found again after others came above it", () => {
-  const before = renderBlocks("one\n\ntwo\n\nthree", null);
-  // Now marked as changed, which is not another text.
-  expect(samePlace(before, renderBlocks("new\n\none\n\ntwo\n\nthree", "one"), 1)).toBe(2);
+  const before = renderBlocks("one\n\ntwo\n\nthree");
+  expect(samePlace(before, renderBlocks("new\n\none\n\ntwo\n\nthree"), 1)).toBe(2);
   const task = "one\n\n- [x] done\n\nend";
-  expect(samePlace(renderBlocks(task, null), renderBlocks(`new\n\n${task}`, "one"), 1)).toBe(2);
+  expect(samePlace(renderBlocks(task), renderBlocks(`new\n\n${task}`), 1)).toBe(2);
   // Twice in the new text: the nearest one.
-  expect(samePlace(before, renderBlocks("two\n\none\n\nx\n\ntwo", null), 2 - 1)).toBe(0);
+  expect(samePlace(before, renderBlocks("two\n\none\n\nx\n\ntwo"), 2 - 1)).toBe(0);
   // Gone: the same number, or the last one.
-  expect(samePlace(before, renderBlocks("a\n\nb", null), 1)).toBe(1);
-  expect(samePlace(before, renderBlocks("a", null), 2)).toBe(0);
+  expect(samePlace(before, renderBlocks("a\n\nb"), 1)).toBe(1);
+  expect(samePlace(before, renderBlocks("a"), 2)).toBe(0);
 });
 
 test("what is still to be drawn is counted in words", () => {

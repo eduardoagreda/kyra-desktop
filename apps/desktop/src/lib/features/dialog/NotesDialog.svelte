@@ -30,7 +30,7 @@
   const onkeydown = dialogKeydown(() => dialog, () => onConfirm(), () => onCancel());
   // The notes of an offer come from the release, so they are untrusted: the renderer of documents is made for that
   // (no embedded HTML, no image that loads by itself, no link that goes anywhere without a handler).
-  const sections = $derived(notes.map((note) => ({ version: note.version, html: renderBlocks(note.body, null).map((b) => b.html).join("") })));
+  const sections = $derived(notes.map((note) => ({ version: note.version, html: renderBlocks(note.body).map((b) => b.html).join("") })));
 
   onMount(() => dialog.focus());
 </script>

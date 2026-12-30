@@ -189,7 +189,7 @@ test("with code and no documents it says there are none, next to the code", asyn
 test("with documents and no code they have the whole area, and there is nothing to mark", async () => {
   await change({
     changes: changes(), file: null, docs: [matching],
-    doc: { entry: matching, view: { text: "# Plan", before: null, against: null }, scrollTop: 0, chosen: false },
+    doc: { entry: matching, view: { text: "# Plan" }, scrollTop: 0, chosen: false },
   });
   expect(document.querySelector(".changes")).toBeNull();
   expect(markButtons()).toHaveLength(0);
@@ -199,7 +199,7 @@ test("with documents and no code they have the whole area, and there is nothing 
 });
 
 test("with only documents changed they can be marked, and the keyboard goes to the document once they are", async () => {
-  const doc = { entry: matching, view: { text: "# Plan", before: null, against: null }, scrollTop: 0, chosen: false };
+  const doc = { entry: matching, view: { text: "# Plan" }, scrollTop: 0, chosen: false };
   await change({ changes: { ...changes(), documents: [entry("odd/a.md")] }, file: null, docs: [matching], doc });
   expect(document.querySelector(".changes")).toBeNull();
   expect(markButtons()).toHaveLength(1);
@@ -222,7 +222,7 @@ test("the code and the documents come back together when changes arrive again", 
 });
 
 const docOf = (path: string) => ({
-  entry: { ...matching, path }, view: { text: `# ${path}`, before: null, against: null }, scrollTop: 0, chosen: false,
+  entry: { ...matching, path }, view: { text: `# ${path}` }, scrollTop: 0, chosen: false,
 });
 const article = () => document.querySelector<HTMLElement>("article.doc");
 

@@ -34,8 +34,7 @@ function harness(
       watch: async (root) => void watched.push(root),
       unwatch: async () => void watched.push("-"),
       docs: async () => docs,
-      doc: async () => ({ text: "", before: null, against: null }),
-      forget: async () => {},
+      doc: async () => ({ text: "" }),
     },
     () => {},
   );

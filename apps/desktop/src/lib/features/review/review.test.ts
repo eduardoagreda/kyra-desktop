@@ -30,10 +30,9 @@ type Pending<T> = { root: string; whole?: boolean; resolve: (value: T) => void; 
 function harness() {
   const lists: Pending<Changes>[] = [];
   const files: (Pending<FileView> & { base: string; path: string; oldPath: string | null })[] = [];
-  const docLists: (Pending<DocEntry[]> & { lane: string })[] = [];
-  const docViews: (Pending<DocView> & { lane: string; base: string | null; path: string; oldPath: string | null; source: DocSource })[] = [];
+  const docLists: Pending<DocEntry[]>[] = [];
+  const docViews: (Pending<DocView> & { path: string; source: DocSource })[] = [];
   const mains: Pending<InMain | null>[] = [];
-  const forgotten: string[] = [];
   const watches: (Pending<void> & { notify: () => void })[] = [];
   const marks: (Pending<void> & { head: string | null; files: ShownFile[] })[] = [];
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
@@ -68,10 +67,9 @@ function harness() {
       watch: (root, notify) =>
         new Promise<void>((resolve, reject) => watches.push({ root, notify, resolve, reject })),
       unwatch: async () => void unwatches++,
-      docs: (lane, root) => new Promise<DocEntry[]>((resolve, reject) => docLists.push({ lane, root, resolve, reject })),
-      doc: (lane, root, base, path, oldPath, source) =>
-        new Promise<DocView>((resolve, reject) => docViews.push({ lane, root, base, path, oldPath, source, resolve, reject })),
-      forget: async (lane) => void forgotten.push(lane),
+      docs: (root) => new Promise<DocEntry[]>((resolve, reject) => docLists.push({ root, resolve, reject })),
+      doc: (root, path, source) =>
+        new Promise<DocView>((resolve, reject) => docViews.push({ root, path, source, resolve, reject })),
     },
     (state) => {
       states.push(state);
@@ -112,7 +110,7 @@ function harness() {
   }
   return {
     review, lane, lists, files, watches, marks, timers, states, hooks, answerList, answerFile, notify, opened,
-    docLists, docViews, mains, forgotten, answerDocs, answerDoc,
+    docLists, docViews, mains, answerDocs, answerDoc,
     mostAtOnce: () => mostAtOnce,
     unwatches: () => unwatches,
   };
@@ -868,7 +866,7 @@ test("without a review on screen, marking asks for nothing", async () => {
 function docEntry(path: string, over: Partial<DocEntry> = {}): DocEntry {
   return { path, oldPath: null, source: "worktree", matches: true, changed: false, recentMs: 1, notInMain: false, stamp: "1", ...over };
 }
-const docText = (text: string, before: string | null = null): DocView => ({ text, before, against: before === null ? null : "base" });
+const docText = (text: string): DocView => ({ text });
 
 /** Lane `a` on `/r` with one changed file, whose documents were listed and the first one read. */
 async function withDocs(entries: DocEntry[], text = "first") {
@@ -892,17 +890,17 @@ test("the documents are asked for after the changes, and the first one listed op
   h.review.toggle("a");
   expect(h.docLists).toHaveLength(0);
   await h.answerList(list([entry("a.ts")]));
-  expect(h.docLists.map(({ lane, root }) => [lane, root])).toEqual([["a", "/r"]]);
+  expect(h.docLists.map(({ root }) => root)).toEqual(["/r"]);
   await h.answerFile(text("x"));
   const [first, second] = [docEntry("odd/a.md"), docEntry("odd/b.md", { source: "main" })];
   await h.answerDocs([first, second]);
-  expect(h.docViews.map(({ lane, root, base, path, oldPath, source }) => ({ lane, root, base, path, oldPath, source }))).toEqual([
-    { lane: "a", root: "/r", base: "c1", path: "odd/a.md", oldPath: null, source: "worktree" },
+  expect(h.docViews.map(({ root, path, source }) => ({ root, path, source }))).toEqual([
+    { root: "/r", path: "odd/a.md", source: "worktree" },
   ]);
-  await h.answerDoc(docText("# A", "# Old"));
+  await h.answerDoc(docText("# A"));
   expect(h.lane()).toMatchObject({
     docs: [first, second],
-    doc: { entry: first, view: docText("# A", "# Old"), scrollTop: 0, chosen: false },
+    doc: { entry: first, view: docText("# A"), scrollTop: 0, chosen: false },
     unseenDocs: [],
     docsAnswered: true,
     docsProblem: null,
@@ -960,31 +958,9 @@ test("the open document updates in place and keeps its position", async () => {
   await refreshed(h, [docEntry("a.md", { stamp: "2" })]);
   expect(h.docViews).toHaveLength(reads + 1);
   expect(h.lane().doc).toMatchObject({ entry: { stamp: "1" }, view: docText("one"), scrollTop: 120 });
-  await h.answerDoc(docText("one and two", "one"));
-  expect(h.lane().doc).toMatchObject({ entry: { stamp: "2" }, view: docText("one and two", "one"), scrollTop: 120, chosen: false });
+  await h.answerDoc(docText("one and two"));
+  expect(h.lane().doc).toMatchObject({ entry: { stamp: "2" }, view: docText("one and two"), scrollTop: 120, chosen: false });
   expect(h.lane().unseenDocs).toEqual([]);
-});
-
-test("a moved base or a mark reads the open document again though its copy is the same", async () => {
-  const h = await withDocs([docEntry("a.md")]);
-  const reads = h.docViews.length;
-  await h.notify();
-  await h.answerList(list([entry("a.ts")], "c2"));
-  await h.answerFile(text(...body));
-  await h.answerDocs([docEntry("a.md")]);
-  expect(h.docViews).toHaveLength(reads + 1);
-  expect(h.docViews.at(-1)).toMatchObject({ base: "c2" });
-  await h.answerDoc(docText("first"));
-
-  const marking = h.review.mark();
-  h.marks.at(-1)!.resolve();
-  await tick();
-  await h.answerList(list([entry("a.ts")], "c2"));
-  await h.answerFile(text(...body));
-  await h.answerDocs([docEntry("a.md")]);
-  expect(h.docViews).toHaveLength(reads + 2);
-  await h.answerDoc(docText("first"));
-  await marking;
 });
 
 test("no matching document shows the first one, which the pane says may belong to another lane", async () => {
@@ -1063,9 +1039,8 @@ test("a failed call for changes does not stop the documents", async () => {
   await tick();
   expect(h.lane().problem).toBe(PROBLEM);
   await h.answerDocs([docEntry("a.md")]);
-  // Without the base nothing can be compared yet: the list is there, the text waits for the changes.
-  expect(h.lane()).toMatchObject({ docs: [docEntry("a.md")], doc: null, docsAnswered: true });
-  expect(h.docViews).toHaveLength(0);
+  await h.answerDoc(docText("# A"));
+  expect(h.lane()).toMatchObject({ docs: [docEntry("a.md")], doc: { view: docText("# A") }, docsAnswered: true });
 });
 
 test("slow documents never hold back the code", async () => {
@@ -1098,10 +1073,7 @@ test("a late answer for documents of another lane or root is dropped", async () 
 
 test("a late text for a document that is not the one wanted is dropped", async () => {
   const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
-  await h.notify();
-  await h.answerList(list([entry("a.ts")], "c2"));
-  await h.answerFile(text(...body));
-  await h.answerDocs([docEntry("a.md"), docEntry("b.md")]);
+  await refreshed(h, [docEntry("a.md", { stamp: "2" }), docEntry("b.md")]);
   const [slow] = h.docViews.slice(-1);
   const opening = h.review.openDoc("b.md");
   const wanted = h.docViews.at(-1)!;
@@ -1122,14 +1094,6 @@ test("hiding the review stops reading documents, and an answer that comes after 
   late.resolve([docEntry("a.md"), docEntry("z.md")]);
   await tick();
   expect(h.lane().docs.map((d) => d.path)).toEqual(["a.md"]);
-});
-
-test("a lane that is forgotten tells the backend, which keeps what its first open saw only until then", async () => {
-  const h = await withDocs([docEntry("a.md")]);
-  h.review.forget("a");
-  h.review.forget("never-seen");
-  await tick();
-  expect(h.forgotten).toEqual(["a"]);
 });
 
 test("a lane that moves to another checkout starts its documents over", async () => {
@@ -1157,69 +1121,36 @@ test("going back to the document on screen drops the one asked for before", asyn
   expect(h.lane()).toMatchObject({ doc: { entry: { path: "a.md" }, chosen: true } });
 });
 
-/** A list with this base, told by the watch, and the documents asked for again. */
-async function moved(h: Awaited<ReturnType<typeof withDocs>>, commit: string, entries: DocEntry[]) {
-  await h.notify();
-  await h.answerList(list([entry("a.ts")], commit));
-  await h.answerFile(text(...body));
-  await h.answerDocs(entries);
-}
 /** Lane `a` comes back on screen, with nothing changed since. */
-async function back(h: Awaited<ReturnType<typeof withDocs>>, commit: string, entries: DocEntry[]) {
+async function back(h: Awaited<ReturnType<typeof withDocs>>, entries: DocEntry[]) {
   h.review.toggle("a");
-  await h.answerList(list([entry("a.ts")], commit));
+  await h.answerList(list([entry("a.ts")]));
   await h.answerFile(text(...body));
   await h.answerDocs(entries);
 }
 
-test("a comparison whose answer was dropped is asked for again when the lane comes back", async () => {
+test("a text whose answer was dropped is asked for again when the lane comes back", async () => {
   const h = await withDocs([docEntry("a.md")]);
-  await moved(h, "c2", [docEntry("a.md")]);
+  await refreshed(h, [docEntry("a.md", { stamp: "2" })]);
   h.review.toggle("a");
   await h.answerDoc(docText("dropped"));
   const reads = h.docViews.length;
-  await back(h, "c2", [docEntry("a.md")]);
+  await back(h, [docEntry("a.md", { stamp: "2" })]);
   expect(h.docViews).toHaveLength(reads + 1);
-  await h.answerDoc(docText("first", "since c2"));
-  expect(h.lane().doc?.view).toEqual(docText("first", "since c2"));
-});
-
-test("a mark that ends with the review hidden still starts the open document's comparison again", async () => {
-  const h = await withDocs([docEntry("a.md")]);
-  const marking = h.review.mark();
-  h.review.toggle("a");
-  h.marks.at(-1)!.resolve();
-  await marking;
-  const reads = h.docViews.length;
-  await back(h, "c1", [docEntry("a.md")]);
-  expect(h.docViews).toHaveLength(reads + 1);
-});
-
-test("a text read before a mark does not count as read after it", async () => {
-  const h = await withDocs([docEntry("a.md")]);
-  await moved(h, "c2", [docEntry("a.md")]);
-  const marking = h.review.mark();
-  h.marks.at(-1)!.resolve();
-  await tick();
-  await h.answerDoc(docText("before the mark"));
-  const reads = h.docViews.length;
-  await h.answerList(list([entry("a.ts")], "c2"));
-  await h.answerFile(text(...body));
-  await h.answerDocs([docEntry("a.md")]);
-  await marking;
-  expect(h.docViews).toHaveLength(reads + 1);
+  await h.answerDoc(docText("second"));
+  expect(h.lane().doc?.view).toEqual(docText("second"));
 });
 
 test("going back to the document on screen asks again for the text that was on its way", async () => {
   const h = await withDocs([docEntry("a.md"), docEntry("b.md")]);
-  await moved(h, "c2", [docEntry("a.md"), docEntry("b.md")]);
+  await refreshed(h, [docEntry("a.md", { stamp: "2" }), docEntry("b.md")]);
   const opening = h.review.openDoc("b.md");
   const returning = h.review.openDoc("a.md");
-  expect(h.docViews.at(-1)).toMatchObject({ path: "a.md", base: "c2" });
-  await h.answerDoc(docText("first", "since c2"));
+  expect(h.docViews.at(-1)).toMatchObject({ path: "a.md" });
+  await h.answerDoc(docText("second"));
   h.docViews.at(-2)!.resolve(docText("# B"));
   await Promise.all([opening, returning]);
-  expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" }, view: docText("first", "since c2") });
+  expect(h.lane().doc).toMatchObject({ entry: { path: "a.md" }, view: docText("second") });
 });
 
 test("the text of a document that went away while it was read is dropped", async () => {
@@ -1398,16 +1329,16 @@ test("an answer about another checkout is not shown", async () => {
 
 // ---- documents read from another checkout than the code ----
 
-test("documents of another checkout are listed and read there, with no base, without waiting for the code's changes", async () => {
+test("documents of another checkout are listed and read there, without waiting for the code's changes", async () => {
   const h = harness();
   h.review.show("a", "/code", "/docs");
   h.review.toggle("a");
   // The documents do not wait for the changes.
-  expect(h.docLists.map(({ lane, root }) => [lane, root])).toEqual([["a", "/docs"]]);
+  expect(h.docLists.map(({ root }) => root)).toEqual(["/docs"]);
   expect(h.lists.map(({ root }) => root)).toEqual(["/code"]);
   await h.answerDocs([docEntry("odd/sol-1.md")]);
   expect(h.docViews).toHaveLength(1);
-  expect(h.docViews[0]).toMatchObject({ lane: "a", root: "/docs", base: null, path: "odd/sol-1.md" });
+  expect(h.docViews[0]).toMatchObject({ root: "/docs", path: "odd/sol-1.md" });
   await h.answerDoc(docText("# One"));
   expect(h.lane()).toMatchObject({ root: "/code", docRoot: "/docs", changes: null, doc: { entry: { path: "odd/sol-1.md" } } });
   // The code is read from its own checkout.

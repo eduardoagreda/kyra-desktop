@@ -3,7 +3,6 @@
 
 use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::review::changes::changes;
-use kyra_desktop_lib::review::docs::DocSource;
 use kyra_desktop_lib::review::reviewed::{mark, remembered_changes_between, Reviewed, Shown};
 use kyra_desktop_lib::review::{Changes, Git};
 use std::fs;
@@ -335,37 +334,6 @@ fn listing_again_writes_nothing_and_the_default_state_never_touches_a_folder() {
 }
 
 #[test]
-fn marking_makes_the_first_open_texts_of_the_checkout_start_again() {
-    let (dir, repo) = (store(), feature());
-    repo.write(".gitignore", "odd/\n");
-    repo.write("odd/plan.md", "then\n");
-    let state = ReviewState::with_store(dir.path());
-    let root = repo.path().canonicalize().unwrap();
-    let root = root.to_str().unwrap();
-    state.docs("lane", root).expect("first open");
-    repo.write("odd/plan.md", "now\n");
-    let base = list(&state, &repo).base.commit;
-    let open = |lane: &str| {
-        state
-            .doc(
-                lane,
-                root,
-                Some(&base),
-                "odd/plan.md",
-                None,
-                DocSource::Worktree,
-            )
-            .unwrap()
-            .before
-    };
-    assert_eq!(open("lane").as_deref(), Some("then\n"));
-    let listed = list(&state, &repo);
-    mark_all(&state, &repo, &listed);
-    state.docs("lane", root).expect("open again");
-    assert_eq!(open("lane").as_deref(), Some("now\n"));
-}
-
-#[test]
 fn a_listing_that_started_before_a_mark_neither_undoes_it_nor_shows_what_it_marked() {
     let (dir, repo) = (store(), feature());
     let reviewed = Reviewed::at(dir.path());
@@ -436,7 +404,7 @@ fn a_document_of_the_branch_is_of_the_lane_again_in_the_whole_branch() {
     repo.commit("plan");
     mark_all(&state, &repo, &list(&state, &repo));
     let changed = |state: &ReviewState| {
-        let docs = state.docs("lane", text(&repo)).expect("docs");
+        let docs = state.docs(text(&repo)).expect("docs");
         docs.iter()
             .any(|doc| doc.path == "odd/plan.md" && doc.changed)
     };

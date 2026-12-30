@@ -11,8 +11,6 @@ export type Block = {
   html: string;
   /** Its source, and which one it is among the blocks with the same source: the same block in another version. */
   key: string;
-  /** Something in it is not in the text it is compared with. The HTML marks which item or row with `class="changed"`. */
-  changed: boolean;
   /** Source of a mermaid fence. */
   mermaid: string | null;
 };
@@ -79,79 +77,37 @@ md.renderer.rules.td_close = (tokens, idx, options, _env, self) => `</div>${self
 
 const eol = (text: string) => text.replace(/\r\n?/g, "\n");
 
-type Group = { tokens: Token[]; lines: [number, number] | null };
-
 /** The tokens of each top-level block. */
-function groups(tokens: Token[]): Group[] {
-  const found: Group[] = [];
+function groups(tokens: Token[]): Token[][] {
+  const found: Token[][] = [];
   for (let i = 0; i < tokens.length; ) {
     let end = i;
     if (tokens[i].nesting === 1) {
       while (tokens[end].nesting !== -1 || tokens[end].level !== tokens[i].level) end++;
     }
-    const group = tokens.slice(i, end + 1);
-    found.push({ tokens: group, lines: group[0].map });
+    found.push(tokens.slice(i, end + 1));
     i = end + 1;
   }
   return found;
 }
 
-/** What is compared: the tokens that open each item of a list or each row of a table, else the block itself. */
-function units(group: Group): Token[] {
-  const [head] = group.tokens;
-  const inside = (type: string, depth: number) =>
-    group.tokens.filter((token) => token.type === type && token.level === head.level + depth);
-  if (head.type === "bullet_list_open" || head.type === "ordered_list_open") return inside("list_item_open", 1);
-  if (head.type === "table_open") return inside("tr_open", 2);
-  return [head];
-}
-
 const sourceOf = (token: Token, lines: string[]) => (token.map ? lines.slice(token.map[0], token.map[1]).join("\n").trimEnd() : "");
 
-function counted(text: string): Map<string, number> {
-  const lines = eol(text).split("\n");
-  const seen = new Map<string, number>();
-  for (const group of groups(md.parse(eol(text), {}))) {
-    for (const unit of units(group)) {
-      const source = sourceOf(unit, lines);
-      seen.set(source, (seen.get(source) ?? 0) + 1);
-    }
-  }
-  return seen;
-}
-
-/**
- * The blocks of `text`. A block, or each item or row of a list or table, is changed when its source is not among the
- * blocks of `before`, counting repetitions: a paragraph written twice where there was one is one change. With
- * `before == null` there is nothing to compare with, and nothing is changed.
- */
-export function renderBlocks(text: string, before: string | null): Block[] {
+/** The blocks of `text`. */
+export function renderBlocks(text: string): Block[] {
   const source = eol(text);
   const lines = source.split("\n");
   const env = {};
-  const left = before === null ? null : counted(before);
   const times = new Map<string, number>();
-  return groups(md.parse(source, env)).map((group) => {
-    let changed = false;
-    for (const unit of units(group)) {
-      const key = sourceOf(unit, lines);
-      const available = left?.get(key) ?? 0;
-      if (left === null) continue;
-      if (available > 0) left.set(key, available - 1);
-      else {
-        unit.attrJoin("class", "changed");
-        changed = true;
-      }
-    }
-    const [head] = group.tokens;
+  return groups(md.parse(source, env)).map((tokens) => {
+    const [head] = tokens;
     const own = sourceOf(head, lines);
     const nth = times.get(own) ?? 0;
     times.set(own, nth + 1);
     const info = head.type === "fence" ? head.info.trim().split(/\s+/)[0] : "";
     return {
-      html: md.renderer.render(group.tokens, md.options, env),
+      html: md.renderer.render(tokens, md.options, env),
       key: `${nth} ${own}`,
-      changed,
       mermaid: info === "mermaid" ? head.content.replace(/\n$/, "") : null,
     };
   });
@@ -159,7 +115,7 @@ export function renderBlocks(text: string, before: string | null): Block[] {
 
 /** Where the block `index` of `before` is in `after`: the nearest one with the same content, else the same number. */
 export function samePlace(before: Block[], after: Block[], index: number): number {
-  // Its source, without which one it is: the HTML also says whether it changed.
+  // Its source, without which one it is.
   const content = (block: Block | undefined) => block?.key.slice(block.key.indexOf(" "));
   const wanted = content(before[index]);
   for (let away = 0; away < Math.max(before.length, after.length); away++) {

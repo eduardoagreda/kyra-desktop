@@ -164,23 +164,10 @@ export const reviewMark = (root: string, head: string | null, files: ShownFile[]
 /** One file of `reviewChanges`, with the `base.commit`, `path` and `oldPath` it gave. */
 export const reviewFile = (root: string, base: string, path: string, oldPath: string | null) =>
   call<FileView>("review_file", { root, base, path, oldPath });
-/**
- * The documents of a lane, the likeliest first. The first call for a lane remembers the unversioned ones as they are,
- * until `reviewForget`. Uses the list `reviewChanges` just made for `root`.
- */
-export const reviewDocs = (laneId: string, root: string) => call<DocEntry[]>("review_docs", { laneId, root });
-/**
- * One document of `reviewDocs`, with the `base.commit`, `path`, `oldPath` and `source` it gave. A null `base` is
- * compared with the usual one of `root`, for documents of a checkout other than the code under review.
- */
-export const reviewDoc = (
-  laneId: string,
-  root: string,
-  base: string | null,
-  path: string,
-  oldPath: string | null,
-  source: DocSource,
-) => call<DocView>("review_doc", { laneId, root, base, path, oldPath, source });
+/** The documents of a checkout, the likeliest first. Uses the list `reviewChanges` just made for `root`. */
+export const reviewDocs = (root: string) => call<DocEntry[]>("review_docs", { root });
+/** The text of one document of `reviewDocs`, with the `path` and `source` it gave. */
+export const reviewDoc = (root: string, path: string, source: DocSource) => call<DocView>("review_doc", { root, path, source });
 /**
  * An image a document refers to, as a data URL. `href` is as the document wrote it; it is read from the folder of
  * `docPath` in the checkout `source` names, and null means there is nothing to show (missing, too big, not an image,
@@ -197,8 +184,6 @@ export const reviewEvidenceImage = (root: string, path: string) =>
 export const reviewEvidencePlay = (root: string, path: string) => call<void>("review_evidence_play", { root, path });
 /** Opens an `http` or `https` address in the browser; the backend refuses any other. */
 export const openUrl = (url: string) => call<void>("open_url", { url });
-/** The lane is gone: drops what its first open remembered. */
-export const reviewForget = (laneId: string) => call<void>("review_forget", { laneId });
 
 let lastWatchCall: Promise<unknown> = Promise.resolve();
 let silenceWatch = () => {};
