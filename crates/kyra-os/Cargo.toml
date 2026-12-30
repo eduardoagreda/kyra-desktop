@@ -5,6 +5,7 @@ edition = "2021"
 description = "What Kyra asks of the operating system, one piece at a time."
 
 [dependencies]
+anyhow.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
