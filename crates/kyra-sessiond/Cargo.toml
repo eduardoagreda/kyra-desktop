@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 kyra-protocol = { path = "../kyra-protocol" }
 kyra-gitdir = { path = "../kyra-gitdir" }
+kyra-os = { path = "../kyra-os" }
 portable-pty.workspace = true
 anyhow.workspace = true
 libc.workspace = true
