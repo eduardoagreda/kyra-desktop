@@ -105,6 +105,8 @@ export type Offer = {
   notes: { version: string; en: string; es: string }[];
   /** Whether this build can install it, or only say that it exists. */
   canInstall: boolean;
+  /** The page to download it from, for a Kyra installed from a `.deb`. */
+  download: string | null;
 };
 
 /** What signing the next version means to macOS, as `update_identity` answers it: the person's own identity, Kyra's

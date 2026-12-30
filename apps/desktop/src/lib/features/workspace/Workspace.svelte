@@ -110,6 +110,7 @@
   import UpdateMark from "../update/UpdateMark.svelte";
   import { mayOpenSettings, mayShowOffer } from "../update/offer";
   import { createUpdates } from "../update/updates";
+  import { openDownload } from "../update/download";
   import { afterOpening, sayOpened, undoneMessage } from "../update/opened";
   import { createServiceMismatch } from "../service/mismatch";
   import FolderInput from "./FolderInput.svelte";
@@ -473,6 +474,10 @@
   function closeUpdate(found: Offer) {
     updates.close(found);
     void recoverTerminalFocus();
+  }
+  function downloadUpdate(found: Offer) {
+    if (found.download === null) return;
+    void openDownload(found.download, { open: openUrl, close: () => closeUpdate(found), notify: toasts.push });
   }
   const quit = createQuitFlow({
     agents: agentSummary,
@@ -913,7 +918,7 @@
 
 {#if offer && offerShown}
   {@const found = offer}
-  <UpdateDialog offer={found} lang={language()} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} />
+  <UpdateDialog offer={found} lang={language()} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} onDownload={() => downloadUpdate(found)} />
 {/if}
 
 {#if preparation && prepareShown}

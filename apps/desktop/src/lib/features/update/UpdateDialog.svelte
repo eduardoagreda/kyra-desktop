@@ -12,6 +12,7 @@
     identity = null,
     onClose,
     onUpdate,
+    onDownload,
   }: {
     offer: Offer;
     lang: Lang;
@@ -19,10 +20,12 @@
     identity?: UpdateIdentity | null;
     onClose: () => void;
     onUpdate: () => void;
+    onDownload: () => void;
   } = $props();
 
   // Not Enter: the notice comes up by itself, maybe while the person types, and only once for each version.
   const confirm = () => {};
+  const downloads = $derived(!offer.canInstall && offer.download !== null);
   const notes = $derived(offer.notes.map((note) => ({ version: note.version, body: note[lang] })));
 </script>
 
@@ -31,7 +34,7 @@
     <p>{t("update.current", { current: offer.current })}</p>
   {/snippet}
   {#snippet outro()}
-    {#if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
+    {#if downloads}<p>{t("update.downloadDeb")}</p>{:else if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
     {#if offer.canInstall}
       <p class="warning">{t("update.restartsService")}</p>
       <p>{t("update.agentsWritten")}</p>
@@ -41,6 +44,7 @@
   {#snippet buttons()}
     <button type="button" class="primary" onclick={onClose}>{t("update.later")}</button>
     {#if offer.canInstall}<button type="button" onclick={onUpdate}>{t("update.install")}</button>{/if}
+    {#if downloads}<button type="button" onclick={onDownload}>{t("update.download")}</button>{/if}
   {/snippet}
 </NotesDialog>
 

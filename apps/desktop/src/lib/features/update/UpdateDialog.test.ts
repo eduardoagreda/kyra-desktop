@@ -15,6 +15,7 @@ const OFFER: Offer = {
     { version: "0.3.0", en: "- The older change.", es: "- El cambio anterior." },
   ],
   canInstall: true,
+  download: null,
 };
 
 let app: Record<string, unknown> | undefined;
@@ -28,10 +29,11 @@ function open(lang: Lang = "en", offer: Partial<Offer> = {}, identity: UpdateIde
   setLanguage(lang);
   const onClose = vi.fn();
   const onUpdate = vi.fn();
-  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, identity, onClose, onUpdate } });
+  const onDownload = vi.fn();
+  app = mount(UpdateDialog, { target: document.body, props: { offer: { ...OFFER, ...offer }, lang, identity, onClose, onUpdate, onDownload } });
   flushSync();
   const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
-  return { onClose, onUpdate, dialog, buttons: [...dialog.querySelectorAll("button")] };
+  return { onClose, onUpdate, onDownload, dialog, buttons: [...dialog.querySelectorAll("button")] };
 }
 
 const versions = (dialog: HTMLElement) => [...dialog.querySelectorAll("section")].map((s) => s.textContent!.replace(/\s+/g, " ").trim());
@@ -134,3 +136,30 @@ for (const [lang, asksAgain] of [
 test("where Kyra cannot install, nothing is said about permissions", () => {
   expect(open("en", { canInstall: false }, "new").dialog.textContent).not.toContain("ask for Kyra's permissions");
 });
+
+const PAGE = "https://github.com/eduardoagreda/kyra-desktop/releases/tag/v0.3.1";
+
+for (const [lang, buttonTexts, how, noInstall] of [
+  ["en", ["Later", "Download"], "Download the .deb, install it and open Kyra again. Your terminals stay open meanwhile.", "Kyra cannot install this version by itself on this computer."],
+  ["es", ["Más tarde", "Descargar"], "Descarga el .deb, instálalo y vuelve a abrir Kyra. Tus terminales siguen abiertas mientras tanto.", "Kyra no puede instalar esta versión por sí sola en este equipo."],
+] as const) {
+  test(`a Kyra from a .deb has Download, which says how to update (${lang})`, () => {
+    const { dialog, buttons, onDownload, onUpdate, onClose } = open(lang, { canInstall: false, download: PAGE });
+    expect(buttons.map((b) => b.textContent)).toEqual(buttonTexts);
+    expect(dialog.textContent).toContain(how);
+    expect(dialog.textContent).not.toContain(noInstall);
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(onDownload).not.toHaveBeenCalled();
+    buttons[1].click();
+    expect(onDownload).toHaveBeenCalledTimes(1);
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test(`with no .deb to download, nothing speaks of one (${lang})`, () => {
+    const { dialog, buttons } = open(lang, { canInstall: false });
+    expect(buttons.map((b) => b.textContent)).toEqual([buttonTexts[0]]);
+    expect(dialog.textContent).toContain(noInstall);
+    expect(dialog.textContent).not.toContain(how);
+  });
+}

@@ -109,7 +109,7 @@ pub fn download_with<W: Write>(
     if !is_bare_name(&manifest.package) {
         return Err(not_verified("the package's name is not a bare file name"));
     }
-    if offer(manifest, from.current).is_none() {
+    if offer(manifest, from.current, false).is_none() {
         return Err(not_verified("the release is not newer than this Kyra"));
     }
     let signature = decoded(&manifest.signature)?;
