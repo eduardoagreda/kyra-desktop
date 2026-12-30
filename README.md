@@ -22,7 +22,7 @@ works, and you decide.
 **Terminals that stay**
 - One lane per terminal, with its folder, branch and worktree. The lane on screen has a bar on its edge and bold letters, and the others are dimmed.
 - Icons in each lane say what it shows: the agent in its terminal (Claude or Codex), the code of a repo and a document. Settings can show them as a line with their names.
-- Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later).
+- Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later); on Linux what is behind it shows as it is, with no blur.
 - A separate process holds the terminals, so they keep running when the app closes.
 - A web address a terminal shows opens in the browser with Cmd+click (Ctrl+click on Linux), and so does a link a program prints with its own text.
 - The path of a Markdown file in a terminal, of any folder, opens it with Cmd+click (Ctrl+click on Linux), rendered above the terminal.
@@ -90,6 +90,7 @@ sudo apt remove kyra
 
 Your data stays: the list of your terminals and your reviews in `~/.local/share/kyra`, and your preferences, with the
 worktrees you picked, in `~/.config/dev.kyra.desktop` (under `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` if you set them).
+The web view leaves a small cache in `~/.local/share/dev.kyra.desktop`.
 
 On a Mac, install Kyra the first time by [building it](#macos).
 
