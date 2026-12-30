@@ -6,6 +6,7 @@ use super::status::{StatusTracker, ANSWER};
 use crate::place::{self, ProcessEntry};
 use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
 use anyhow::{Context, Result};
+use kyra_os::stop;
 use kyra_protocol::{
     is_shell, AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec,
 };
@@ -247,10 +248,12 @@ impl Session {
         let Some((_, leader, shell)) = self.front_agent(&table) else {
             return false;
         };
-        let Some(plan) = agent::plan_stop(&table, leader, shell) else {
+        let Some(plan) = stop::plan(&table, leader, shell) else {
             return false;
         };
-        agent::execute(&plan);
+        stop::end(&plan, agent::STOP_GRACE, &|line| {
+            crate::daemon_log!("{line}")
+        });
         true
     }
 

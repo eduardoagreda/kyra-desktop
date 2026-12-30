@@ -2,12 +2,15 @@
 
 use anyhow::{bail, Context, Result};
 use kyra_protocol::SpawnSpec;
-use portable_pty::{
-    native_pty_system, Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize,
-};
-use std::io::{self, Read, Write};
+use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+
+mod unix;
+
+pub use unix::is_pty_closed;
+use unix::was_reaped;
 
 /// How a child's environment differs from the daemon's, applied in field order around `spec.env`.
 pub struct ChildEnv<'a> {
@@ -93,10 +96,7 @@ impl PtyProcess {
         let Some(pid) = self.pid.filter(|_| !self.has_exited()) else {
             return Ok(());
         };
-        let pid = libc::pid_t::try_from(pid).context("pid out of range")?;
-        // SAFETY: plain syscall on a pid this process spawned and has not reaped.
-        let rc = unsafe { libc::kill(pid, libc::SIGKILL) };
-        sigkill_outcome(rc, io::Error::last_os_error())
+        kyra_os::stop::kill_hard(pid).context("SIGKILL child")
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -105,8 +105,7 @@ impl PtyProcess {
 
     /// Leader of the terminal's foreground process group (the shell itself while it waits at a prompt).
     pub fn foreground_pid(&self) -> Option<u32> {
-        let leader = lock(&self.master).process_group_leader()?;
-        u32::try_from(leader).ok()
+        unix::foreground_pid(lock(&self.master).as_ref())
     }
 
     pub fn has_exited(&self) -> bool {
@@ -125,29 +124,6 @@ impl PtyProcess {
             Err(_) => bail!("exit code out of range"),
         }
     }
-}
-
-/// Result of a `kill(pid, SIGKILL)` call: `error` is its errno, read right after the call.
-/// ESRCH means the process is already gone, which is what the caller wanted.
-fn sigkill_outcome(rc: libc::c_int, error: io::Error) -> Result<()> {
-    if rc != -1 || error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
-    }
-    Err(error).context("SIGKILL child")
-}
-
-/// Whether the child's pid may now belong to someone else. Only a finished wait (`Ok`) or ECHILD
-/// (someone already reaped it) say so; any other error leaves the child unreaped and still ours.
-fn was_reaped(wait: &io::Result<ExitStatus>) -> bool {
-    match wait {
-        Ok(_) => true,
-        Err(error) => error.raw_os_error() == Some(libc::ECHILD),
-    }
-}
-
-/// True for the errors a PTY reader sees when the child side closes (EIO on macOS/Linux).
-pub fn is_pty_closed(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(libc::EIO)
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
@@ -192,29 +168,6 @@ mod tests {
         assert!(process.has_exited());
         // Without the reap guard this signals a pid that no longer exists: ESRCH.
         process.kill_hard().expect("a reaped child is left alone");
-    }
-
-    #[test]
-    fn killing_a_process_that_just_ended_is_not_an_error() {
-        let gone = || io::Error::from_raw_os_error(libc::ESRCH);
-        let denied = || io::Error::from_raw_os_error(libc::EPERM);
-        sigkill_outcome(-1, gone()).expect("ESRCH means it is already gone");
-        assert!(
-            sigkill_outcome(-1, denied()).is_err(),
-            "EPERM is a real failure"
-        );
-        // A signal that went through ignores whatever errno was left behind.
-        sigkill_outcome(0, denied()).expect("rc 0 is success");
-    }
-
-    #[test]
-    fn a_failed_wait_leaves_the_child_killable() {
-        let interrupted = io::Error::from_raw_os_error(libc::EINTR);
-        assert!(!was_reaped(&Err(interrupted)));
-        // Only these two mean the pid is free to be reused by someone else.
-        let no_child = io::Error::from_raw_os_error(libc::ECHILD);
-        assert!(was_reaped(&Err(no_child)));
-        assert!(was_reaped(&Ok(ExitStatus::with_exit_code(0))));
     }
 
     #[test]

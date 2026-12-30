@@ -1,0 +1,135 @@
+//! Stopping a program and everything it started, never the shell that started it.
+
+use crate::pid::signalable;
+use crate::processes::{descendants, ProcessEntry};
+use std::io;
+use std::time::Duration;
+
+mod unix;
+
+/// What a stop signals: the agent's process group, plus every descendant that left it for a group of its own.
+#[derive(Debug, PartialEq)]
+pub struct StopPlan {
+    group: u32,
+    strays: Vec<u32>,
+    /// Every process expected gone afterwards: the leader and all its descendants.
+    members: Vec<u32>,
+}
+
+/// Plans the stop of `leader`'s tree from one table snapshot. `None` when the leader is the shell or shares
+/// its group, or has a number that cannot be signalled: nothing in the plan may ever reach the shell's pid or group.
+pub fn plan(table: &[ProcessEntry], leader: ProcessEntry, shell: ProcessEntry) -> Option<StopPlan> {
+    let unsafe_pid = |pid: u32| signalable(pid).is_none() || pid == shell.pid || pid == shell.pgid;
+    if unsafe_pid(leader.pid) || unsafe_pid(leader.pgid) {
+        return None;
+    }
+    let tree: Vec<ProcessEntry> = std::iter::once(leader)
+        .chain(descendants(table, leader.pid))
+        .filter(|e| !unsafe_pid(e.pid) && e.pgid != shell.pgid)
+        .collect();
+    Some(StopPlan {
+        group: leader.pgid,
+        strays: tree
+            .iter()
+            .filter(|e| e.pgid != leader.pgid)
+            .map(|e| e.pid)
+            .collect(),
+        members: tree.iter().map(|e| e.pid).collect(),
+    })
+}
+
+/// Asks everything in `plan` to end, waits up to `grace` for all of it to be gone, then ends what is left. Blocks for
+/// `grace` plus a settle time at most. A signal that cannot be sent is told to `tell`.
+pub fn end(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String)) {
+    unix::end(plan, grace, tell)
+}
+
+/// Ends the process `pid` without asking. One that is gone already is not an error.
+pub fn kill_hard(pid: u32) -> io::Result<()> {
+    unix::kill_hard(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ended::Ended;
+    use crate::pid::signalable;
+    use std::io;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Command;
+
+    fn entry(pid: u32, ppid: u32, pgid: u32) -> ProcessEntry {
+        ProcessEntry { pid, ppid, pgid }
+    }
+
+    const SHELL: ProcessEntry = ProcessEntry {
+        pid: 100,
+        ppid: 1,
+        pgid: 100,
+    };
+
+    /// shell 100 -> agent 200 (group 200) -> 201, 202 in its group, 203 in group 203 -> 204 in group 203.
+    fn table() -> Vec<ProcessEntry> {
+        vec![
+            SHELL,
+            entry(200, 100, 200),
+            entry(201, 200, 200),
+            entry(202, 200, 200),
+            entry(203, 200, 203),
+            entry(204, 203, 203),
+            entry(300, 1, 300),
+        ]
+    }
+
+    #[test]
+    fn the_plan_is_the_agents_group_plus_every_descendant_outside_it() {
+        let plan = plan(&table(), entry(200, 100, 200), SHELL).expect("an agent tree");
+        assert_eq!(plan.group, 200);
+        let mut strays = plan.strays.clone();
+        strays.sort_unstable();
+        assert_eq!(strays, vec![203, 204]);
+        let mut members = plan.members.clone();
+        members.sort_unstable();
+        assert_eq!(members, vec![200, 201, 202, 203, 204]);
+    }
+
+    #[test]
+    fn the_shell_as_leader_or_sharing_its_group_is_refused() {
+        let refused = [entry(100, 1, 100), entry(200, 100, 100), entry(1, 0, 1)]
+            .into_iter()
+            .filter(|&leader| plan(&table(), leader, SHELL).is_none())
+            .count();
+        assert_eq!(refused, 3);
+    }
+
+    #[test]
+    fn a_descendant_in_the_shells_group_is_never_signalled() {
+        let mut table = table();
+        table.push(entry(205, 200, 100));
+        let plan = plan(&table, entry(200, 100, 200), SHELL).expect("an agent tree");
+        assert_eq!(plan.strays.iter().filter(|&&p| p == 205).count(), 0);
+        assert_eq!(plan.members.iter().filter(|&&p| p == 205).count(), 0);
+        assert_eq!(plan.members.len(), 5);
+    }
+
+    #[test]
+    fn a_number_that_is_no_process_is_never_signalled() {
+        for number in [0, 1, u32::MAX] {
+            // Checked first: with the guard broken, the calls below would reach every process of the person.
+            assert_eq!(signalable(number), None, "{number}");
+            let error = kill_hard(number).expect_err("no process");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{number}");
+            for leader in [entry(number, 100, 200), entry(200, 100, number)] {
+                assert_eq!(plan(&table(), leader, SHELL), None, "{leader:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn killing_one_that_is_running_ends_it() {
+        let mut child = Ended(Command::new("/bin/sleep").arg("5").spawn().expect("sleep"));
+        kill_hard(child.0.id()).expect("kill");
+        let status = child.0.wait().expect("wait");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
+}
