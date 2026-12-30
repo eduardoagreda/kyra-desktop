@@ -16,7 +16,8 @@ describe("a letter an input method composed by itself", () => {
     composeAtEnd(textarea);
     typeCommitted(term, linux);
     sent = [];
-    term.onData((data) => sent.push(data));
+    // xterm also says when a composition left nothing: no byte of the terminal.
+    term.onData((data) => data !== "" && sent.push(data));
   }
 
   beforeEach(() => void vi.useFakeTimers());
@@ -107,6 +108,44 @@ describe("a letter an input method composed by itself", () => {
       vi.runAllTimers();
     }
     expect(sent).toEqual(["á", "ñ"]);
+  });
+
+  /** Without an input method the dead key is a composition of its own, which ends empty before the letter comes. */
+  function deadKey(letter: string) {
+    press("Unidentified", 229);
+    fire("compositionstart", "");
+    fire("compositionupdate", "´");
+    const { value } = textarea;
+    textarea.value += "´";
+    press("Unidentified", 229);
+    textarea.value = value;
+    fire("compositionend", "");
+    commit(letter);
+  }
+
+  for (const drawn of [true, false]) {
+    it(`is sent once without an input method, ${drawn ? "with" : "without"} a pause after each letter`, () => {
+      open(true);
+      for (const letter of ["á", "é", "ó"]) {
+        deadKey(letter);
+        if (drawn) vi.runAllTimers();
+      }
+      press("b", 66);
+      deadKey("ñ");
+      press("Enter", 13);
+      deadKey("ü");
+      expect(settled()).toEqual(["á", "é", "ó", "b", "ñ", "\r", "ü"]);
+    });
+  }
+
+  it("goes after the text of a composition that ended just before it", () => {
+    open(true);
+    fire("compositionstart", "");
+    fire("compositionupdate", "に");
+    commit("に");
+    commit("á");
+    press("b", 66);
+    expect(settled()).toEqual(["に", "á", "b"]);
   });
 
   it("sends nothing of a long composition that is cancelled, and what comes next once", () => {
