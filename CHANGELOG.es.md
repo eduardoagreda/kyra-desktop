@@ -18,6 +18,7 @@ Esta versión es para Linux. En macOS nada cambia en cómo funciona Kyra.
 
 - Una letra con acento, o la `ñ`, llega a la terminal una sola vez, por rápido que escribas. Con el método de escritura
   de Ubuntu se repetían las letras anteriores.
+- La tecla que pulsas justo después de una letra escrita con AltGr, como Enter tras `€`, llega a la terminal.
 - Después de un clic en el carril que está en pantalla, lo que escribes va a su terminal.
 - Ctrl+Shift+, abre Configuración.
 - La barra de menú y sus menús son oscuros, como el resto de Kyra, y el escritorio ya no se ve a través de la barra.

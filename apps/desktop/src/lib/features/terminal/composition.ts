@@ -59,6 +59,9 @@ export function typeCommitted(term: Terminal, linux = onLinux()) {
     taken = !composing && event.keyCode === TAKEN;
     if (taken) event.stopPropagation();
     else settle();
+    // After AltGr xterm waits for a keypress to write its character. A letter of an input method brings none, nor does
+    // AltGr alone, and xterm then dropped the next key.
+    if (event.key === "AltGraph") event.stopPropagation();
   });
   before("input", (event) => {
     const { inputType, data } = event as InputEvent;

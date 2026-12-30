@@ -18,6 +18,7 @@ This version is about Linux. On macOS nothing changes in how Kyra works.
 
 - A letter with an accent, or `ñ`, reaches the terminal once, however fast you type. With Ubuntu's input method the
   letters before it were typed again.
+- The key pressed right after a letter written with AltGr, as Enter after `€`, reaches the terminal.
 - After a click on the lane on screen, what you type goes to its terminal.
 - Ctrl+Shift+, opens Settings.
 - The menu bar and its menus are dark, as the rest of Kyra, and the desktop no longer shows through the bar.

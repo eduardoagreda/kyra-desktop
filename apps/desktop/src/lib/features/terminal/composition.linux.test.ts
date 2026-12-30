@@ -168,6 +168,10 @@ describe("a letter an input method composed by itself", () => {
   /** A to Z, which xterm sends from the keypress and lets through to the textarea. */
   function capital(letter: string) {
     press(letter, letter.charCodeAt(0));
+    write(letter);
+  }
+  /** What follows a keydown nobody cancelled: the keypress, and the character in the textarea. */
+  function write(letter: string) {
     const typed = new KeyboardEvent("keypress", { key: letter, bubbles: true, cancelable: true });
     Object.defineProperty(typed, "charCode", { value: letter.charCodeAt(0) });
     textarea.dispatchEvent(typed);
@@ -290,6 +294,63 @@ describe("a letter an input method composed by itself", () => {
       expect(settled(), steps.join(", ")).toEqual(typed);
       term.dispose();
     }
+  });
+
+  const altGr = () => press("AltGraph", 0);
+  const keyAfter = [
+    ["Enter", 13, "\r"],
+    ["ArrowLeft", 37, "\x1b[D"],
+    ["Backspace", 8, "\x7f"],
+    ["Tab", 9, "\t"],
+    ["c", 67, "\x03"],
+  ] as const;
+  function after(key: string, keyCode: number) {
+    const ctrlKey = key === "c";
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, ctrlKey, bubbles: true, cancelable: true }));
+  }
+  /** A character of AltGr without an input method: as in a browser, a keydown that was cancelled writes nothing. */
+  function altGrCharacter(character: string, keyCode: number) {
+    altGr();
+    if (press(character, keyCode)) write(character);
+  }
+
+  for (const [key, code, bytes] of keyAfter) {
+    const name = key === "c" ? "Ctrl+C" : key;
+
+    it(`lets ${name} through after a letter of AltGr that came through the input method`, () => {
+      open(true);
+      for (const letter of ["ñ", "€"]) {
+        altGr();
+        commit(letter);
+        after(key, code);
+      }
+      expect(settled()).toEqual(["ñ", bytes, "€", bytes]);
+    });
+
+    it(`lets ${name} through after a character of AltGr without an input method`, () => {
+      open(true);
+      // With no key code, xterm sends the character from the keypress.
+      for (const [character, keyCode] of [["@", 50], ["|", 220], ["€", 0]] as const) {
+        altGrCharacter(character, keyCode);
+        after(key, code);
+      }
+      expect(settled()).toEqual(["@", bytes, "|", bytes, "€", bytes]);
+    });
+
+    it(`lets ${name} through after AltGr alone`, () => {
+      open(true);
+      altGr();
+      after(key, code);
+      expect(settled()).toEqual([bytes]);
+    });
+  }
+
+  it("leaves AltGr to xterm outside Linux", () => {
+    open(false);
+    const seen: string[] = [];
+    textarea.addEventListener("keydown", (event) => seen.push(event.key));
+    altGr();
+    expect(seen).toEqual(["AltGraph"]);
   });
 
   it("is left to xterm outside Linux", () => {
