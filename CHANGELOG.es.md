@@ -3,6 +3,26 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.7.0
+
+Esta versión es para Linux. En macOS nada cambia en cómo funciona Kyra.
+
+### Kyra en Ubuntu
+
+- Cada versión publicada trae un `.deb` para Ubuntu 24.04 o posterior, uno para Intel y AMD y otro para ARM. El README
+  dice cómo instalarlo y cómo quitarlo.
+- En una Kyra instalada con su `.deb`, el aviso de una versión nueva tiene "Descargar", que abre la página de esa
+  versión. Tus terminales siguen abiertas mientras la instalas.
+
+### Corregido en Linux
+
+- Una letra con acento, o la `ñ`, llega a la terminal una sola vez, por rápido que escribas. Con el método de escritura
+  de Ubuntu se repetían las letras anteriores.
+- Después de un clic en el carril que está en pantalla, lo que escribes va a su terminal.
+- Ctrl+Shift+, abre Configuración.
+- La barra de menú y sus menús son oscuros, como el resto de Kyra, y el escritorio ya no se ve a través de la barra.
+- "Acerca de" dice la versión.
+
 ## 0.6.0
 
 ### Kyra sabe cuándo no hay internet
