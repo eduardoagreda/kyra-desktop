@@ -70,17 +70,17 @@ mod tests {
     fn the_shortcut_of_settings_is_ctrl_shift_and_the_key_that_writes_a_comma() {
         let both = ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK;
         let comma = Some(constants::comma);
-        assert!(is_settings_shortcut(both, comma.clone()));
+        assert!(is_settings_shortcut(both, comma));
         // Caps Lock and Num Lock, which stay on.
         let locks = ModifierType::LOCK_MASK | ModifierType::MOD2_MASK;
-        assert!(is_settings_shortcut(both | locks, comma.clone()));
+        assert!(is_settings_shortcut(both | locks, comma));
         for held in [
             ModifierType::CONTROL_MASK,
             ModifierType::SHIFT_MASK,
             both | ModifierType::MOD1_MASK,
             both | ModifierType::SUPER_MASK,
         ] {
-            assert!(!is_settings_shortcut(held, comma.clone()), "{held:?}");
+            assert!(!is_settings_shortcut(held, comma), "{held:?}");
         }
         assert!(!is_settings_shortcut(both, Some(constants::semicolon)));
         assert!(!is_settings_shortcut(both, None));
