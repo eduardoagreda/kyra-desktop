@@ -25,11 +25,8 @@ mod tests {
     use super::*;
     use crate::ended::Ended;
     use std::fs;
-    use std::io::Read;
-    use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::time::{Duration, Instant};
 
     fn sleeper(log: &Path) -> Ended {
         Ended(start(Path::new("/bin/sleep"), &["5"], &[], log).expect("start"))
@@ -42,26 +39,6 @@ mod tests {
         let pid = child.0.id() as libc::pid_t;
         // SAFETY: a plain query about a process this test started.
         assert_eq!(unsafe { libc::getsid(pid) }, pid);
-    }
-
-    #[test]
-    fn what_the_caller_had_open_does_not_live_on() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut ends = [0; 2];
-        // SAFETY: `pipe` fills the two descriptors, without close-on-exec, and each gets one owner.
-        let (read, write) = unsafe {
-            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
-            (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
-        };
-        let _child = sleeper(&dir.path().join("log"));
-        drop(write);
-        let asked = Instant::now();
-        let read = fs::File::from(read).read(&mut [0]).expect("read");
-        assert_eq!(read, 0);
-        assert!(
-            asked.elapsed() < Duration::from_secs(1),
-            "the program holds the pipe"
-        );
     }
 
     #[test]

@@ -54,6 +54,7 @@ mod tests {
     use super::*;
     use crate::ended::Ended;
     use crate::pid::signalable;
+    use std::cell::RefCell;
     use std::io::{self, Read};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, ExitStatus, Stdio};
@@ -155,8 +156,12 @@ mod tests {
         // One that nobody collected counts as alive.
         let collector = thread::spawn(move || child.0.wait());
         let start = Instant::now();
-        end(&plan.expect("a plan"), grace, &|_| {});
+        let told = RefCell::new(Vec::new());
+        end(&plan.expect("a plan"), grace, &|said| {
+            told.borrow_mut().push(said)
+        });
         let took = start.elapsed();
+        assert_eq!(told.into_inner(), Vec::<String>::new());
         (collector.join().expect("thread").expect("wait"), took)
     }
 

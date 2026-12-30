@@ -112,6 +112,7 @@ pub fn is_peer_gone(error: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ended::soon;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
@@ -241,7 +242,8 @@ mod tests {
         assert!(is_nobody_there(&missing), "{missing}");
         // Closing a listener leaves its file.
         drop(UnixListener::bind(&address).expect("bind"));
-        let dead = Stream::connect(&address).expect_err("no listener");
+        // Until every program another test is starting lets its copy of the listener go, somebody listens.
+        let dead = soon(|| Stream::connect(&address).err()).expect("no listener");
         assert!(is_nobody_there(&dead), "{dead}");
         assert!(!is_nobody_there(&io::Error::from_raw_os_error(
             libc::EACCES

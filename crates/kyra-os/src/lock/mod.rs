@@ -22,6 +22,7 @@ impl Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ended::soon;
     use std::os::unix::io::AsRawFd;
 
     #[test]
@@ -32,7 +33,8 @@ mod tests {
         assert!(first.is_some());
         assert!(Lock::acquire(&path).expect("second").is_none());
         drop(first);
-        assert!(Lock::acquire(&path).expect("third").is_some());
+        // Until every program another test is starting lets its copy of the file go, the lock is held.
+        assert!(soon(|| Lock::acquire(&path).expect("third")).is_some());
     }
 
     #[test]
