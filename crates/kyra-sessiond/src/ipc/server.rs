@@ -2,22 +2,17 @@
 
 use super::{Instance, IpcError};
 use crate::sessions::{Registry, RegistryError};
+use kyra_os::channel::{self, BindError, Listener, Stream};
 use kyra_protocol::{
     read_frame, write_frame, Bytes, FrameError, Message, Request, SessionId, REPLAY_CHUNK,
     SERVICE_VERSION,
 };
-use std::fs;
 use std::io;
-use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-/// macOS `sun_path` holds 104 bytes including the NUL.
-const MAX_SOCKET_PATH: usize = 103;
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 /// A client that accepts no bytes for this long is cut off instead of pinning a thread forever.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -26,24 +21,16 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The instance lock proves no live owner, so a leftover socket file is removed first.
 pub fn serve(instance: &Instance, registry: Arc<Registry>) -> Result<(), IpcError> {
     let path = instance.socket_path();
-    if path.as_os_str().len() > MAX_SOCKET_PATH {
-        return Err(IpcError::SocketPathTooLong {
-            path,
-            max: MAX_SOCKET_PATH,
-        });
-    }
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(IpcError::io(format!("remove stale {}", path.display()), e)),
-    }
-    let listener = UnixListener::bind(&path)
-        .map_err(|e| IpcError::io(format!("bind {}", path.display()), e))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-        .map_err(|e| IpcError::io(format!("chmod {}", path.display()), e))?;
+    let listener = match Listener::bind(&path) {
+        Ok(listener) => listener,
+        Err(BindError::TooLong { max }) => return Err(IpcError::SocketPathTooLong { path, max }),
+        Err(BindError::Failed { doing, source }) => {
+            return Err(IpcError::io(format!("{doing} {}", path.display()), source))
+        }
+    };
 
-    for stream in listener.incoming() {
-        match stream {
+    loop {
+        match listener.accept() {
             Ok(stream) => {
                 let registry = Arc::clone(&registry);
                 let spawned = thread::Builder::new()
@@ -59,23 +46,22 @@ pub fn serve(instance: &Instance, registry: Arc<Registry>) -> Result<(), IpcErro
             }
         }
     }
-    Ok(())
 }
 
 /// The write half, shared by the request loop and the attach forwarders; one frame at a time.
 #[derive(Clone)]
 struct Connection {
-    writer: Arc<Mutex<UnixStream>>,
+    writer: Arc<Mutex<Stream>>,
     /// Closes the socket without taking the writer lock, which a stuck write may hold.
-    closer: Arc<UnixStream>,
+    closer: Arc<Stream>,
     attached: Arc<Mutex<Vec<(SessionId, u64)>>>,
 }
 
 impl Connection {
-    fn run(stream: UnixStream, registry: &Arc<Registry>) {
+    fn run(stream: Stream, registry: &Arc<Registry>) {
         let conn = match Connection::new(&stream) {
             Ok(conn) => conn,
-            Err(error) if peer_gone(&error) => return,
+            Err(error) if channel::is_peer_gone(&error) => return,
             Err(error) => return crate::daemon_log!("cannot set up connection: {error}"),
         };
         let mut reader = stream;
@@ -83,7 +69,7 @@ impl Connection {
         conn.detach_all(registry);
     }
 
-    fn new(stream: &UnixStream) -> io::Result<Self> {
+    fn new(stream: &Stream) -> io::Result<Self> {
         let writer = stream.try_clone()?;
         writer.set_write_timeout(Some(WRITE_TIMEOUT))?;
         Ok(Connection {
@@ -93,7 +79,7 @@ impl Connection {
         })
     }
 
-    fn serve_requests(&self, reader: &mut UnixStream, registry: &Arc<Registry>) {
+    fn serve_requests(&self, reader: &mut Stream, registry: &Arc<Registry>) {
         loop {
             let outcome = match read_frame::<_, Request>(reader) {
                 Ok(request) => self.handle(request, registry),
@@ -187,16 +173,8 @@ impl Connection {
                 return;
             }
         }
-        let _ = self.closer.shutdown(Shutdown::Both);
+        let _ = self.closer.close();
     }
-}
-
-/// Setup on a socket whose client already hung up fails this way (macOS gives EINVAL): nothing to report.
-fn peer_gone(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::EINVAL | libc::ENOTCONN | libc::EPIPE)
-    )
 }
 
 fn error_message(error: &RegistryError) -> Message {
@@ -213,25 +191,5 @@ fn error_message(error: &RegistryError) -> Message {
     Message::Error {
         code: code.into(),
         message: error.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_hung_up_peer_counts_as_gone() {
-        let gone = [libc::EINVAL, libc::ENOTCONN, libc::EPIPE];
-        let kept = [libc::EMFILE, libc::ENOBUFS, libc::EBADF];
-        let classify = |codes: &[i32]| {
-            codes
-                .iter()
-                .filter(|&&code| peer_gone(&io::Error::from_raw_os_error(code)))
-                .count()
-        };
-        assert_eq!(classify(&gone), 3);
-        assert_eq!(classify(&kept), 0);
-        assert!(!peer_gone(&io::Error::other("no errno")));
     }
 }

@@ -187,7 +187,7 @@ pub fn work(git: &Git, checkout: &Checkout) -> Result<Work> {
     let loose = uncommitted_files(git, root)?;
     let moved = head.as_ref().is_some_and(|head| *head != base.commit);
     let moved_at = moved.then(|| checkout.git_dir.join("logs/HEAD"));
-    let latest = loose.iter().chain(&moved_at).filter_map(|path| {
+    let latest = loose.iter().flatten().chain(&moved_at).filter_map(|path| {
         // What was deleted has no time of its own; the folder it was deleted from has that of the deletion.
         let meta = path.ancestors().find_map(|p| fs::symlink_metadata(p).ok());
         let time = meta?.modified().ok()?;

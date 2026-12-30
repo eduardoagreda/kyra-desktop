@@ -5,12 +5,11 @@ use super::changes::{changes, lossy, main_ref, text, Changes};
 use super::docs::only_code;
 use super::git::Git;
 use anyhow::Result;
+use kyra_os::files::path_from_git;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 /// The most bytes of names git is given; past it, it answers for every file.
@@ -139,7 +138,7 @@ fn as_of(git: &Git, root: &Path, main: &str) -> Option<u64> {
 fn fetched(git: &Git, root: &Path, branch: &str) -> Option<u64> {
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     let out = git.run(root, &args).ok()?;
-    let common = PathBuf::from(OsStr::from_bytes(out.trim_ascii_end()));
+    let common = path_from_git(out.trim_ascii_end());
     let linked = fs::read_dir(common.join("worktrees")).into_iter().flatten();
     let dirs = linked.flatten().map(|entry| entry.path()).chain([common]);
     let named = format!("\tbranch '{branch}' of ");

@@ -21,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["macos-private-api"] }
 kyra-protocol = { path = "../../../crates/kyra-protocol" }
 kyra-gitdir = { path = "../../../crates/kyra-gitdir" }
+kyra-os = { path = "../../../crates/kyra-os" }
 anyhow.workspace = true
 libc.workspace = true
 serde.workspace = true

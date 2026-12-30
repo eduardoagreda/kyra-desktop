@@ -14,15 +14,14 @@
 //! list may stop looking before it has counted every other file; the view still shows them.
 
 use super::changes::{
-    empty_tree, is_deleted, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,
+    empty_tree, is_deleted, on_disk, raw_entries, BaseIndex, ChangeKind, Entry, DIFF_FLAGS,
 };
 use super::git::{Git, Head, EXACT_NAMES};
 use anyhow::{bail, Context, Result};
+use kyra_os::files::{open_regular, path_in, path_to_git};
 use serde::Serialize;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Files above this size (on disk or in the base) are shown as changes with context only.
@@ -78,10 +77,11 @@ pub enum FileView {
     Gone,
 }
 
-/// `path` under `root`; refuses absolute paths, any `..`, any spelling git does not use and git's own folder.
+/// `path` under `root`; refuses absolute paths, any `..`, any spelling git does not use, git's own folder and a name the
+/// system cannot hold.
 pub fn inside(root: &Path, path: &str) -> Result<PathBuf> {
     relative(path)?;
-    Ok(root.join(path))
+    Ok(path_in(root, path.as_bytes())?)
 }
 
 /// Only a relative path as git writes it. Another spelling (`./a`, `a//b`, `a/`) would open the same file but match
@@ -122,7 +122,7 @@ pub fn file_view(
     old_path: Option<&str>,
 ) -> Result<FileView> {
     check_base(base)?;
-    let abs = inside(root, path)?;
+    relative(path)?;
     if let Some(old) = old_path {
         relative(old)?;
     }
@@ -140,7 +140,13 @@ pub fn file_view(
     if found.trim_ascii().is_empty() {
         bail!("the base {base} does not exist");
     }
-    let disk = read_disk(root, &abs).with_context(|| format!("could not read {path}"))?;
+    // A name the system cannot hold is not on disk; the base may still have it.
+    let abs = on_disk(root, path.as_bytes());
+    let read = || {
+        abs.as_ref()
+            .map_or(Ok(Disk::Missing), |abs| read_disk(root, abs))
+    };
+    let disk = read().with_context(|| format!("could not read {path}"))?;
     let big = base_size(git, root, base, path, old_path)?.max(disk.size()) > WHOLE_FILE_LIMIT;
     let context = if big { unified(CONTEXT) } else { everything() };
     let raw = |kind| match disk.bytes() {
@@ -179,7 +185,7 @@ pub fn file_view(
     if pair
         .as_ref()
         .is_some_and(|p| p.new.on_disk && !p.new.is_submodule)
-        && matches!(read_disk(root, &abs), Ok(Disk::Missing))
+        && matches!(read(), Ok(Disk::Missing))
     {
         return Ok(FileView::Gone);
     }
@@ -630,7 +636,7 @@ pub(super) fn read_disk_up_to(root: &Path, abs: &Path, limit: u64) -> io::Result
     };
     if meta.file_type().is_symlink() {
         return match fs::read_link(path) {
-            Ok(target) => Ok(Disk::Link(target.as_os_str().as_bytes().to_vec())),
+            Ok(target) => Ok(Disk::Link(path_to_git(&target).into_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Disk::Missing),
             Err(error) => Err(error),
         };
@@ -649,15 +655,6 @@ pub(super) fn read_disk_up_to(root: &Path, abs: &Path, limit: u64) -> io::Result
         head,
         len: meta.len(),
     })
-}
-
-/// Opens what was just seen to be a regular file.
-pub(super) fn open_regular(path: &Path) -> io::Result<File> {
-    // NOFOLLOW: the name may have become a link since. NONBLOCK: or a pipe, which would stall.
-    File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
 }
 
 pub(super) fn is_binary(bytes: &[u8]) -> bool {

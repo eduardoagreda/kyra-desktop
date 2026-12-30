@@ -1,6 +1,7 @@
 //! Writing a private file all at once: a new temporary file next to it,
 //! then a rename. A reader sees the old bytes or the new ones, never half.
 
+use kyra_os::private;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -20,14 +21,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut attempts = 0;
     let (tmp, mut file) = loop {
         let tmp = path.with_file_name(format!("{name}.tmp-{}", suffix()));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&tmp) {
+        match private::create_new(&tmp) {
             Ok(file) => break (tmp, file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempts < 8 => attempts += 1,
             Err(e) => return Err(e),
@@ -52,7 +46,6 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Makes the rename itself durable: the directory entry is flushed too.
-#[cfg(unix)]
 fn sync_parent(path: &Path) -> io::Result<()> {
     #[cfg(test)]
     if test_hook::dir_sync_fails() {
@@ -62,12 +55,7 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    std::fs::File::open(parent)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_parent(_path: &Path) -> io::Result<()> {
-    Ok(())
+    private::sync_folder(parent)
 }
 
 /// A random name part for the temporary file.

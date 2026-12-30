@@ -2028,6 +2028,7 @@ dependencies = [
  "block2",
  "dirs",
  "kyra-gitdir",
+ "kyra-os",
  "kyra-protocol",
  "libc",
  "minisign",
@@ -2066,6 +2067,7 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "hmac",
+ "kyra-os",
  "libc",
  "rand 0.10.5",
  "reqwest",
@@ -2076,6 +2078,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "kyra-os"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "tempfile",
 ]
 
 [[package]]
@@ -2093,6 +2104,7 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "kyra-gitdir",
+ "kyra-os",
  "kyra-protocol",
  "libc",
  "portable-pty",

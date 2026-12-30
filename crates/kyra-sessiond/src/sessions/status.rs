@@ -155,7 +155,7 @@ pub struct StatusTracker {
     /// By task id; the program as a whole is the empty one.
     records: HashMap<String, Record>,
     /// Leader of the foreground group that sent them: a program that died without a word says nothing of the next.
-    owner: Option<libc::pid_t>,
+    owner: Option<u32>,
     last: Option<Record>,
     change: u64,
     seen: u64,
@@ -163,7 +163,7 @@ pub struct StatusTracker {
 
 impl StatusTracker {
     /// Reads `data`, sent while `front` led the foreground. True when a program asked whether it is being read.
-    pub fn feed(&mut self, data: &[u8], front: impl Fn() -> Option<libc::pid_t>) -> bool {
+    pub fn feed(&mut self, data: &[u8], front: impl Fn() -> Option<u32>) -> bool {
         let mut parsed = Vec::new();
         self.scanner.feed(data, |body| parsed.extend(parse(body)));
         let mut asked = false;
@@ -187,7 +187,7 @@ impl StatusTracker {
     }
 
     /// What the program led by `front` last said; `None` when it said nothing.
-    pub fn status(&self, front: Option<libc::pid_t>) -> Option<AgentStatus> {
+    pub fn status(&self, front: Option<u32>) -> Option<AgentStatus> {
         let (state, need) = self
             .last
             .filter(|_| front.is_some() && front == self.owner)?;
@@ -204,7 +204,7 @@ impl StatusTracker {
         self.seen = self.seen.max(change.min(self.change));
     }
 
-    fn own(&mut self, front: Option<libc::pid_t>) {
+    fn own(&mut self, front: Option<u32>) {
         if front != self.owner {
             self.owner = front;
             self.records.clear();
@@ -257,7 +257,7 @@ fn urgency(state: AgentState) -> u8 {
 mod tests {
     use super::*;
 
-    const CLAUDE: Option<libc::pid_t> = Some(7);
+    const CLAUDE: Option<u32> = Some(7);
 
     fn report(body: &str) -> Vec<u8> {
         format!("\x1b]7501;{body}\x07").into_bytes()

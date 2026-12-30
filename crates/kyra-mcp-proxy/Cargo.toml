@@ -5,6 +5,7 @@ edition = "2021"
 description = "A generic MCP proxy: one MCP endpoint in front of many local and remote MCP servers."
 
 [dependencies]
+kyra-os = { path = "../kyra-os" }
 rmcp.workspace = true
 serde.workspace = true
 futures.workspace = true

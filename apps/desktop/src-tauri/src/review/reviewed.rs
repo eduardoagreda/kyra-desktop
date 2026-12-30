@@ -2,18 +2,18 @@
 //! uncommitted files the author marked as reviewed. A commit, a merge or a new branch never empties the review; only
 //! marking it does. Nothing here is written to a repo: the record lives in a file of Kyra's own.
 
-use super::changes::{commit_id, empty_tree, list, stamp, text, usual, Base, Changes};
+use super::changes::{
+    commit_id, empty_tree, list, on_disk, stamp, stamp_of, text, usual, Base, Changes,
+};
 use super::file::{read_disk, Disk, WHOLE_FILE_LIMIT};
 use super::git::Git;
 use anyhow::{bail, Result};
+use kyra_os::files::is_program;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 mod store;
 pub use store::{Record, Reviewed, FILE};
@@ -297,25 +297,24 @@ pub(crate) fn remembered_listing(
     bail!("the review was marked again and again while it was listed")
 }
 
-fn on_disk(root: &Path, path: &str) -> PathBuf {
-    root.join(OsStr::from_bytes(path.as_bytes()))
-}
-
 /// A stable name of what `path` holds now: a hash of its content and whether it can be run (a link is its target),
 /// "gone" when it is not there.
 /// What is too big to be read whole is told apart by its stamp. Nothing is followed through a link.
 fn identity(root: &Path, path: &str) -> String {
-    let abs = on_disk(root, path);
+    let gone = || "gone".to_owned();
+    let Some(abs) = on_disk(root, path.as_bytes()) else {
+        return gone();
+    };
     let hash = |kind: &str, bytes: &[u8]| {
         let digest = Sha256::digest(bytes);
         let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         format!("{kind}:{hex}")
     };
     match read_disk(root, &abs) {
-        Ok(Disk::Missing) => "gone".to_owned(),
+        Ok(Disk::Missing) => gone(),
         Ok(Disk::Link(target)) => hash("link", &target),
         Ok(Disk::File { head, len }) if len <= WHOLE_FILE_LIMIT => {
-            let runs = fs::symlink_metadata(&abs).is_ok_and(|meta| meta.mode() & 0o111 != 0);
+            let runs = fs::symlink_metadata(&abs).is_ok_and(|meta| is_program(&abs, &meta));
             hash(if runs { "program" } else { "file" }, &head)
         }
         _ => format!("stamp:{}", stamp(&abs)),
@@ -388,11 +387,11 @@ fn settled(root: &Path, file: &Shown) -> Option<String> {
     if !inside || file.path.is_empty() || file.path.contains('\u{FFFD}') {
         return None;
     }
-    let abs = on_disk(root, &file.path);
-    if stamp(&abs) != file.stamp {
+    let is_as_shown = || stamp_of(root, file.path.as_bytes()) == file.stamp;
+    if !is_as_shown() {
         return None;
     }
     let identity = identity(root, &file.path);
     // Read again: a write in between would have the hash of one content and the stamp of another.
-    (stamp(&abs) == file.stamp).then_some(identity)
+    is_as_shown().then_some(identity)
 }

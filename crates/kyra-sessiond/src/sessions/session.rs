@@ -6,6 +6,7 @@ use super::status::{StatusTracker, ANSWER};
 use crate::place::{self, ProcessEntry};
 use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
 use anyhow::{Context, Result};
+use kyra_os::stop;
 use kyra_protocol::{
     is_shell, AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec,
 };
@@ -204,7 +205,7 @@ impl Session {
     }
 
     /// The shell's pid and the foreground leader when it is not the shell; `None` once the session ended.
-    fn live_front(&self) -> Option<(libc::pid_t, Option<libc::pid_t>)> {
+    fn live_front(&self) -> Option<(u32, Option<u32>)> {
         // `has_exited` is set at reap, before `status` changes: the pid may already be someone else's.
         if relock(&self.shared).status != SessionStatus::Running || self.process.has_exited() {
             return None;
@@ -247,10 +248,12 @@ impl Session {
         let Some((_, leader, shell)) = self.front_agent(&table) else {
             return false;
         };
-        let Some(plan) = agent::plan_stop(&table, leader, shell) else {
+        let Some(plan) = stop::plan(&table, leader, shell) else {
             return false;
         };
-        agent::execute(&plan);
+        stop::end(&plan, agent::STOP_GRACE, &|line| {
+            crate::daemon_log!("{line}")
+        });
         true
     }
 

@@ -20,6 +20,8 @@ describe("the version", () => {
       "kyra-gitdir": first(read("crates/kyra-gitdir/Cargo.toml"), /^version = "([^"]+)"/m),
       "kyra-protocol": first(read("crates/kyra-protocol/Cargo.toml"), /^version = "([^"]+)"/m),
       "kyra-sessiond": first(read("crates/kyra-sessiond/Cargo.toml"), /^version = "([^"]+)"/m),
+      "kyra-os": first(read("crates/kyra-os/Cargo.toml"), /^version = "([^"]+)"/m),
+      "kyra-mcp-proxy": first(read("crates/kyra-mcp-proxy/Cargo.toml"), /^version = "([^"]+)"/m),
       "PKGBUILD pkgver": first(read("packaging/arch/PKGBUILD"), /^pkgver=(\S+)$/m),
       "PKGBUILD pkgver()": first(read("packaging/arch/PKGBUILD"), /printf '(\d+\.\d+\.\d+)\.r/),
       README: first(read("README.md"), /version (\d+\.\d+\.\d+)\./),

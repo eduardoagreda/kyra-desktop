@@ -3,18 +3,15 @@
 //! fixed list, never git's output.
 
 use anyhow::{anyhow, bail, Context, Result};
+use kyra_os::files::{is_program, path_from_git};
+use kyra_os::run::{capture, Limits};
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 /// Where git lives, in order of preference. On a Mac: Homebrew (Apple silicon, Intel), then the system's. Elsewhere:
 /// one built by hand, the system's, and NixOS's.
@@ -306,7 +303,7 @@ impl Git {
         }
         command
             .args(after)
-            .args(paths.iter().map(|path| OsStr::from_bytes(path)))
+            .args(paths.iter().map(|path| path_from_git(path)))
             .current_dir(dir)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -327,17 +324,28 @@ impl Git {
             command.env("GIT_INDEX_FILE", index);
         }
         let what = format!("git {sub}");
-        let mut run = capture(&mut command, &what, stdin, limit, self.timeout)?;
+        let limits = Limits {
+            output: limit,
+            errors: STDERR_TAIL,
+            time: self.timeout,
+        };
+        let mut run = capture(&mut command, &what, stdin, limits)?;
         // A file that gets shorter while git reads it can kill git. One that was stopped here is no such case.
-        if !run.stdout.cut && run.status.code().is_none() {
-            run = capture(&mut command, &what, stdin, limit, self.timeout)?;
+        if !run.cut && run.status.code().is_none() {
+            run = capture(&mut command, &what, stdin, limits)?;
         }
         // Stopped at the limit: how it ended says nothing.
-        if run.stdout.cut {
-            return Ok(run.stdout);
+        if run.cut {
+            return Ok(Head {
+                bytes: run.stdout,
+                cut: true,
+            });
         }
         match run.status.code() {
-            Some(code) if ok.contains(&code) => Ok(run.stdout),
+            Some(code) if ok.contains(&code) => Ok(Head {
+                bytes: run.stdout,
+                cut: false,
+            }),
             Some(code) => {
                 let cause = cause(run.stderr()).map_or(String::new(), |cause| format!(": {cause}"));
                 Err(Failed(format!("git {sub} exited with code {code}{cause}")).into())
@@ -369,18 +377,23 @@ fn subcommand<'a>(args: &[&'a str]) -> (usize, &'a str) {
 }
 
 fn is_executable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && is_program(path, &meta))
 }
 
 /// Are the developer tools there, git included? The folder `xcode-select` names may be gone. An error when it gives no
 /// answer.
 fn has_developer_git(xcode_select: &Path) -> Result<bool> {
     let mut command = Command::new(xcode_select);
-    let run = capture(command.arg("-p"), "xcode-select", &[], 4096, TIMEOUT)?;
+    let limits = Limits {
+        output: 4096,
+        errors: STDERR_TAIL,
+        time: TIMEOUT,
+    };
+    let run = capture(command.arg("-p"), "xcode-select", &[], limits)?;
     if run.status.code().is_none() {
         bail!("xcode-select was killed by a signal");
     }
-    let folder = String::from_utf8_lossy(&run.stdout.bytes).trim().to_owned();
+    let folder = String::from_utf8_lossy(&run.stdout).trim().to_owned();
     Ok(run.status.success() && is_executable(&Path::new(&folder).join("usr/bin/git")))
 }
 
@@ -398,219 +411,10 @@ fn cause(stderr: &[u8]) -> Option<&'static str> {
         .map(|(_, cause)| *cause)
 }
 
-struct Run {
-    stdout: Head,
-    status: ExitStatus,
-    errors: Tail,
-}
-
-impl Run {
-    /// The end of what it printed on stderr. Everyone who could hold that pipe is gone, unless one left the group:
-    /// it is not waited for long.
-    fn stderr(&mut self) -> &[u8] {
-        let deadline = Instant::now() + Duration::from_millis(200);
-        while self.errors.pipe.is_some() && Instant::now() < deadline {
-            let _ = wait_for_any(
-                &[(self.errors.fd(), libc::POLLIN)],
-                Duration::from_millis(10),
-            );
-            self.errors.read();
-        }
-        &self.errors.bytes
-    }
-}
-
-/// Reads a pipe so its writer never stalls, and keeps the last `STDERR_TAIL` bytes.
-struct Tail {
-    /// `None` once it ended.
-    pipe: Option<ChildStderr>,
-    bytes: Vec<u8>,
-}
-
-impl Tail {
-    fn fd(&self) -> RawFd {
-        self.pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)
-    }
-
-    /// Takes what is there now, at most one chunk.
-    fn read(&mut self) {
-        if read_some(&mut self.pipe, &mut self.bytes).is_err() {
-            self.pipe = None;
-        }
-        let extra = self.bytes.len().saturating_sub(STDERR_TAIL);
-        self.bytes.drain(..extra);
-    }
-}
-
-/// Runs `command` in a process group of its own, for at most `timeout` and reading at most `limit` bytes of its
-/// output. Whatever happens, nothing of the group is left, nor a thread or a pipe of this process.
-fn capture(
-    command: &mut Command,
-    what: &str,
-    stdin: &[u8],
-    limit: usize,
-    timeout: Duration,
-) -> Result<Run> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .with_context(|| format!("could not start {what}"))?;
-    let deadline = Instant::now() + timeout;
-    let mut input = child.stdin.take();
-    let mut output = child.stdout.take();
-    let mut errors = Tail {
-        pipe: child.stderr.take(),
-        bytes: Vec::new(),
-    };
-    let mut head = Vec::new();
-    // All three pipes are served while the child runs, so none can fill up and stall it.
-    let mut serve = || -> io::Result<bool> {
-        let mut unsent = stdin;
-        for fd in [fd_of(&input), fd_of(&output), errors.fd()] {
-            never_block(fd)?;
-        }
-        loop {
-            if unsent.is_empty() {
-                input = None;
-            }
-            if head.len() > limit || (output.is_none() && has_exited(child.id())?) {
-                return Ok(true);
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                // It still runs, or it exited and a helper holds its output.
-                return Ok(false);
-            }
-            // With its output closed only its exit is missing, and no pipe tells that.
-            let pause = if output.is_some() {
-                left
-            } else {
-                left.min(Duration::from_millis(1))
-            };
-            let pipes = [
-                (fd_of(&input), libc::POLLOUT),
-                (fd_of(&output), libc::POLLIN),
-                (errors.fd(), libc::POLLIN),
-            ];
-            let [writable, readable, failing] = wait_for_any(&pipes, pause)?;
-            if let (true, Some(pipe)) = (writable, &mut input) {
-                match pipe.write(unsent) {
-                    Ok(sent) => unsent = &unsent[sent..],
-                    Err(error) if is_not_ready(&error) => {}
-                    // The child may exit without reading everything; that is its answer, not an error.
-                    Err(_) => unsent = &[],
-                }
-            }
-            if readable {
-                read_some(&mut output, &mut head)?;
-            }
-            if failing {
-                errors.read();
-            }
-        }
-    };
-    let ended = serve();
-    // SAFETY: the child leads this group (`process_group(0)`) and has not been collected (`has_exited` only
-    // looks), so its pid still names the group and nothing else. An empty group is a harmless error.
-    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-    let status = child.wait();
-    if !ended.with_context(|| format!("could not read {what}"))? {
-        bail!("{what} timed out after {} ms", timeout.as_millis());
-    }
-    let cut = head.len() > limit;
-    head.truncate(limit);
-    Ok(Run {
-        stdout: Head { bytes: head, cut },
-        status: status.with_context(|| format!("could not wait for {what}"))?,
-        errors,
-    })
-}
-
-fn fd_of(pipe: &Option<impl AsRawFd>) -> RawFd {
-    pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd)
-}
-
-/// Adds to `bytes` what `pipe` has now, at most one chunk; a pipe that ended becomes `None`.
-fn read_some(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<()> {
-    let mut chunk = [0; 64 * 1024];
-    match pipe.as_mut().map(|pipe| pipe.read(&mut chunk)) {
-        Some(Ok(0)) => *pipe = None,
-        Some(Ok(read)) => bytes.extend_from_slice(&chunk[..read]),
-        Some(Err(error)) if !is_not_ready(&error) => return Err(error),
-        _ => {}
-    }
-    Ok(())
-}
-
-fn is_not_ready(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-    )
-}
-
-fn never_block(fd: RawFd) -> io::Result<()> {
-    // SAFETY: both calls only read and set the flags of a descriptor this process owns.
-    let set = unsafe {
-        libc::fcntl(
-            fd,
-            libc::F_SETFL,
-            libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
-        )
-    };
-    if set == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Which of `pipes` (a descriptor, or -1 for none, and what it is waited for) have something to tell, after `pause` at
-/// most.
-fn wait_for_any<const N: usize>(
-    pipes: &[(RawFd, libc::c_short); N],
-    pause: Duration,
-) -> io::Result<[bool; N]> {
-    let mut polled = pipes.map(|(fd, events)| libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    });
-    // Rounded up, or the last millisecond would be spent in a loop.
-    let pause = libc::c_int::try_from(pause.as_millis() + 1).unwrap_or(libc::c_int::MAX);
-    // SAFETY: `polled` is an array of N valid entries that outlives the call; a negative descriptor is skipped.
-    if unsafe { libc::poll(polled.as_mut_ptr(), N as libc::nfds_t, pause) } == -1 {
-        let error = io::Error::last_os_error();
-        if !is_not_ready(&error) {
-            return Err(error);
-        }
-    }
-    Ok(polled.map(|entry| entry.revents != 0))
-}
-
-/// Has the child `pid` exited? It is not collected.
-fn has_exited(pid: u32) -> io::Result<bool> {
-    // SAFETY: an all-zero `siginfo_t` is a valid value, and the call only writes to it.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `info` outlives the call and `pid` is a child of this process that nobody has collected.
-    if unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) } != 0 {
-        let error = io::Error::last_os_error();
-        return if is_not_ready(&error) {
-            Ok(false)
-        } else {
-            Err(error)
-        };
-    }
-    // SAFETY: `waitid` filled `info` for a child, or left it all zero.
-    Ok(unsafe { info.si_pid() } != 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn git_is_found_in_the_absolute_folders_of_path_after_the_usual_places() {

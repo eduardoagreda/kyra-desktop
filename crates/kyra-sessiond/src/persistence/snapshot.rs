@@ -1,15 +1,14 @@
 //! The lane list in `KYRA_HOME/sessions.json`, kept so a later plan can resume agents.
 
+use kyra_os::private;
 use kyra_protocol::SessionInfo;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "sessions.json";
 const PREV: &str = "sessions.prev.json";
-const TMP: &str = "sessions.json.tmp";
 const VERSION: u32 = 1;
 
 #[derive(Serialize)]
@@ -31,19 +30,8 @@ pub fn write_snapshot(home: &Path, sessions: &[SessionInfo]) -> io::Result<()> {
         sessions,
     })
     .map_err(io::Error::other)?;
-    let tmp = home.join(TMP);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    // `mode` only applies on creation; a stale tmp may carry looser bits.
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    fs::rename(&tmp, home.join(FILE))?;
-    File::open(home)?.sync_all()
+    // The system's own error, as the caller logs it.
+    private::replace(home, FILE, &bytes).map_err(|error| kyra_os::step_of(error).1)
 }
 
 /// Where the snapshot lives, for callers that log a failed write.
@@ -97,8 +85,8 @@ pub fn preserve_previous(home: &Path) -> io::Result<()> {
     }
     let prev = home.join(PREV);
     fs::rename(&path, &prev)?;
-    fs::set_permissions(&prev, fs::Permissions::from_mode(0o600))?;
-    File::open(home)?.sync_all()
+    private::tighten(&prev)?;
+    private::sync_folder(home)
 }
 
 #[cfg(test)]

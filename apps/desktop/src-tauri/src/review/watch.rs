@@ -11,13 +11,13 @@
 use super::git::Git;
 use anyhow::{Context, Result};
 use kyra_gitdir::Repo;
+use kyra_os::files::path_to_git;
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{Config, Event, EventKind, EventKindMask, PathOp, RecommendedWatcher, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::mem;
-use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -189,7 +189,7 @@ fn is_among_documents(rest: &Path) -> bool {
 /// Does `rest` count even when git ignores it? Not what tools leave next to the documents: packages, and what is in a
 /// hidden folder. Of a hidden name itself nothing tells if it is a folder, so only a `.md` is taken for a document.
 fn is_document(rest: &Path) -> bool {
-    let is_hidden = |name: &OsStr| name.as_bytes().starts_with(b".");
+    let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
     let is_markdown = rest.extension() == Some(OsStr::new("md"));
     is_among_documents(rest)
         && !rest.iter().any(|name| name == "node_modules")
@@ -562,7 +562,7 @@ fn check_ignore<'a>(
     let mut input = Vec::new();
     let mut names = HashMap::new();
     for (path, kind) in asked {
-        let mut text = path.as_os_str().as_bytes().to_vec();
+        let mut text = path_to_git(path).into_owned();
         if let (true, Some(name)) = (composes, path.to_str()) {
             text = name.nfc().collect::<String>().into_bytes();
         }
@@ -600,6 +600,16 @@ fn composes_names(git: &Git, root: &Path) -> Result<bool> {
 mod tests {
     use super::*;
     use notify::event::Flag;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn a_hidden_name_is_told_apart_when_it_is_not_text() {
+        let is = |name: &[u8]| is_document(Path::new(OsStr::from_bytes(name)));
+        assert!(is(b"docs/\xff/a.md"));
+        assert!(is(b"docs/a\xff.txt"));
+        assert!(!is(b"docs/.\xff/a.md"));
+        assert!(!is(b"docs/.a\xff.txt"));
+    }
 
     /// The worktree `/r/wt/w` of `/r`, kept inside it.
     fn worktree() -> Places {

@@ -54,6 +54,7 @@ plan=(
   "apps/desktop/src-tauri/Cargo.toml|1,/^version = /s/^version = \"$v\"$/version = \"$next\"/"
   "crates/kyra-gitdir/Cargo.toml|1,/^version = /s/^version = \"$v\"$/version = \"$next\"/"
   "crates/kyra-mcp-proxy/Cargo.toml|1,/^version = /s/^version = \"$v\"$/version = \"$next\"/"
+  "crates/kyra-os/Cargo.toml|1,/^version = /s/^version = \"$v\"$/version = \"$next\"/"
   "crates/kyra-protocol/Cargo.toml|1,/^version = /s/^version = \"$v\"$/version = \"$next\"/"
   "crates/kyra-sessiond/Cargo.toml|1,/^version = /s/^version = \"$v\"$/version = \"$next\"/"
   "packaging/arch/PKGBUILD|s/^pkgver=$v$/pkgver=$next/"

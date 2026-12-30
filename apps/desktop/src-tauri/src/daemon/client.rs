@@ -2,16 +2,11 @@
 
 use super::InputChannel;
 use anyhow::{bail, Context, Result};
+use kyra_os::channel::Stream;
+use kyra_os::{detached, ending, private, step_of};
 use kyra_protocol::{read_frame, write_frame, FrameError, Message, Request, SessionId};
 use serde::Serialize;
-use std::fs::{DirBuilder, OpenOptions};
-use std::net::Shutdown;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
@@ -236,7 +231,7 @@ impl DaemonClient {
         id: SessionId,
         on_event: impl Fn(AttachEvent) + Send + 'static,
     ) -> Result<AttachHandle> {
-        let mut stream = UnixStream::connect(&self.socket)
+        let mut stream = Stream::connect(&self.socket)
             .with_context(|| format!("cannot connect to {}", self.socket.display()))?;
         write_frame(&mut stream, &Request::Attach { id }).context("cannot send the attach")?;
         let closer = stream
@@ -324,19 +319,14 @@ fn start_daemon(home: &Path, bin: &Path, socket: &Path) -> Result<Started> {
     }
 }
 
-/// Sends SIGTERM to the service `pid` and waits for the process to be gone: while it lives it may
-/// still hold the socket or the instance lock.
+/// Asks the service `pid` to end and waits for the process to be gone: while it lives it may still hold the
+/// socket or the instance lock.
 fn terminate(pid: libc::pid_t) -> Result<()> {
-    // SAFETY: plain syscall on the process that just answered on this client's socket.
-    if unsafe { libc::kill(pid, libc::SIGTERM) } == -1 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(error).context("cannot stop the session service");
-        }
-    }
+    // The process that just answered on this client's socket.
+    let pid = u32::try_from(pid).context("cannot stop the session service")?;
+    ending::ask(pid).context("cannot stop the session service")?;
     let start = Instant::now();
-    // SAFETY: signal 0 only probes for existence.
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    while ending::is_running(pid) {
         if start.elapsed() >= STOP_DEADLINE {
             bail!("the session service did not stop, so no other was started");
         }
@@ -346,8 +336,8 @@ fn terminate(pid: libc::pid_t) -> Result<()> {
 }
 
 /// A connection for request/reply traffic: both directions time out after `REQUEST_TIMEOUT`.
-pub(super) fn connect(socket: &Path) -> Result<UnixStream> {
-    let stream = UnixStream::connect(socket).map_err(NotConnected)?;
+pub(super) fn connect(socket: &Path) -> Result<Stream> {
+    let stream = Stream::connect(socket).map_err(NotConnected)?;
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     Ok(stream)
@@ -364,58 +354,16 @@ fn round_trip(socket: &Path, req: &Request) -> Result<Message> {
 /// client that hung up before setup.
 fn probe(socket: &Path) -> Result<Option<libc::pid_t>> {
     let mut stream = connect(socket)?;
-    let serving = peer_pid(&stream);
+    let serving = stream
+        .peer_pid()
+        .and_then(|pid| libc::pid_t::try_from(pid).ok());
     write_frame(&mut stream, &Request::List).context("cannot send the request")?;
     read_frame::<_, Message>(&mut stream).context("cannot read the reply")?;
     Ok(serving)
 }
 
-/// Pid of the process that listens on the other end of `stream`, if the system says.
-#[cfg(target_os = "macos")]
-fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
-    let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: `pid` and `len` outlive the call and `len` is the size of `pid`.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            std::ptr::addr_of_mut!(pid).cast(),
-            &mut len,
-        )
-    };
-    (rc == 0 && pid > 0).then_some(pid)
-}
-
-#[cfg(target_os = "linux")]
-fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` outlive the call and `len` is the size of `cred`.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            std::ptr::addr_of_mut!(cred).cast(),
-            &mut len,
-        )
-    };
-    (rc == 0 && cred.pid > 0).then_some(cred.pid)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn peer_pid(_stream: &UnixStream) -> Option<libc::pid_t> {
-    None
-}
-
 /// Forwards frames until the stream ends and returns why it ended.
-fn pump(stream: &mut UnixStream, on_event: &impl Fn(AttachEvent)) -> String {
+fn pump(stream: &mut Stream, on_event: &impl Fn(AttachEvent)) -> String {
     loop {
         match read_frame::<_, Message>(stream) {
             Ok(Message::Error { code, message }) => {
@@ -434,7 +382,7 @@ fn pump(stream: &mut UnixStream, on_event: &impl Fn(AttachEvent)) -> String {
 
 /// Closes its attach connection when dropped.
 pub struct AttachHandle {
-    closer: UnixStream,
+    closer: Stream,
     closed: Arc<AtomicBool>,
 }
 
@@ -442,44 +390,24 @@ impl Drop for AttachHandle {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::SeqCst);
         // Fails only when the peer already closed the socket, which is the state we want.
-        let _ = self.closer.shutdown(Shutdown::Both);
+        let _ = self.closer.close();
     }
 }
 
 /// Starts `bin serve` in its own session so it outlives this process; stdio goes to `sessiond.log`.
 fn spawn_daemon(home: &Path, bin: &Path) -> Result<u32> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(home)
-        .with_context(|| format!("cannot create {}", home.display()))?;
-    let log_path = home.join("sessiond.log");
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&log_path)
-        .with_context(|| format!("cannot open {}", log_path.display()))?;
-    let log_err = log.try_clone().context("cannot clone the daemon log")?;
-    let mut command = Command::new(bin);
-    command
-        .arg("serve")
-        .env("KYRA_HOME", home)
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(log_err);
-    // SAFETY: the closure only calls async-signal-safe `setsid` between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("cannot start {}", bin.display()))?;
+    private::create_folder(home).with_context(|| format!("cannot create {}", home.display()))?;
+    let log = home.join("sessiond.log");
+    let env = [("KYRA_HOME", home.as_os_str())];
+    let mut child = detached::start(bin, &["serve"], &env, &log).map_err(|error| {
+        let (step, cause) = step_of(error);
+        let what = match step {
+            Some("open") => format!("cannot open {}", log.display()),
+            Some("clone") => "cannot clone the daemon log".into(),
+            _ => format!("cannot start {}", bin.display()),
+        };
+        anyhow::Error::new(cause).context(what)
+    })?;
     let pid = child.id();
     // Reap the child when it exits (e.g. a second daemon losing the lock) so it never lingers as a zombie.
     std::thread::Builder::new()
