@@ -5,8 +5,9 @@ export const TOAST_MS = 6000;
 export const MAX_TOASTS = 3;
 
 export type ToastAction = { label: string; run: () => void; disabled?: boolean };
-export type Toast = { id: number; message: string; action?: ToastAction };
-export type ToastOptions = { sticky?: boolean; action?: ToastAction };
+export type Toast = { id: number; message: string; action?: ToastAction; good?: boolean };
+/** `good`: news that something went well, not a problem. */
+export type ToastOptions = { sticky?: boolean; action?: ToastAction; good?: boolean };
 
 export type ToastsDeps = {
   setTimer: (fn: () => void, ms: number) => unknown;
@@ -44,14 +45,16 @@ export function createToasts(deps: ToastsDeps) {
     list: () => toasts,
 
     /** Shows `message`. When this one would make more than MAX_TOASTS, the oldest without an action
-     * leaves; if all have one, the oldest does, so the new message is always shown.
+     * leaves, a sticky one only if there is no other; if all have an action, the oldest does, so the new message is always shown.
      * A `sticky` one does not expire: it stays until dismissed. */
     push(message: string, options?: ToastOptions): number {
       const toast: Toast = { id: nextId++, message };
       if (options?.action) toast.action = options.action;
+      if (options?.good) toast.good = true;
       if (options?.sticky) sticky.add(toast.id);
       if (toasts.length >= MAX_TOASTS) {
-        const dropped = toasts.find((t) => !t.action) ?? toasts[0];
+        const plain = toasts.filter((t) => !t.action);
+        const dropped = plain.find((t) => !sticky.has(t.id)) ?? plain[0] ?? toasts[0];
         stopTimer(dropped.id);
         sticky.delete(dropped.id);
         toasts = toasts.filter((t) => t !== dropped);

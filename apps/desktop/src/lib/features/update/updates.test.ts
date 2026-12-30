@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CHECK_RETRY_MS, type Offer } from "./offer";
+import { CHECK_RETRY_MS, LOOK_AGAIN_MS, type Offer } from "./offer";
 import { createUpdates } from "./updates";
 
 const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], canInstall: true });
@@ -17,6 +17,8 @@ function make(found: Offer | null, announced: string | null = null) {
     save: vi.fn(),
     pend: vi.fn(),
     open: vi.fn(),
+    enabled: vi.fn(() => true),
+    now: vi.fn(() => Date.now()),
     timers: {
       setTimer: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),
       clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -92,7 +94,7 @@ function failing() {
   return made;
 }
 
-test("a failed check of its own is tried again after each wait, then left to the daily one", async () => {
+test("a failed check of its own is tried again after each wait, then left to the next moment", async () => {
   const { deps, updates } = failing();
   await updates.auto();
   let asked = 1;
@@ -153,4 +155,111 @@ test("stopping cancels the retry that waits, and the one a running check would a
   await check;
   await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
   expect(running.deps.check).toHaveBeenCalledTimes(1);
+});
+
+test("the network coming back and the window coming to the front look again an hour after a look that ended well", async () => {
+  for (const moment of ["networkBack", "cameToFront"] as const) {
+    for (const first of ["auto", "ask"] as const) {
+      const { deps, updates } = make(offer("0.3.0"));
+      await updates.auto();
+      await vi.advanceTimersByTimeAsync(LOOK_AGAIN_MS);
+      await updates[first]();
+      await vi.advanceTimersByTimeAsync(LOOK_AGAIN_MS - 1);
+      await updates[moment]();
+      expect(deps.check).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await updates[moment]();
+      expect(deps.check).toHaveBeenCalledTimes(3);
+      expect(deps.check).toHaveBeenLastCalledWith(false);
+    }
+  }
+});
+
+test("no moment looks before the first look of the start", async () => {
+  const { deps, updates } = make(null);
+  await updates.networkBack();
+  await updates.cameToFront();
+  expect(deps.check).not.toHaveBeenCalled();
+});
+
+test("after a failure the network coming back looks at once, and the window coming to the front leaves the try that waits", async () => {
+  const { deps, updates } = failing();
+  await updates.auto();
+  await updates.cameToFront();
+  expect(deps.check).toHaveBeenCalledTimes(1);
+  deps.check.mockResolvedValue(null);
+  await updates.networkBack();
+  expect(deps.check).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(LOOK_AGAIN_MS - 1);
+  expect(deps.check).toHaveBeenCalledTimes(2);
+});
+
+test("with no try left to wait for, the window coming to the front looks", async () => {
+  const { deps, updates } = failing();
+  await updates.auto();
+  for (const wait of CHECK_RETRY_MS) await vi.advanceTimersByTimeAsync(wait);
+  expect(deps.check).toHaveBeenCalledTimes(4);
+  await updates.cameToFront();
+  expect(deps.check).toHaveBeenCalledTimes(5);
+});
+
+test("a moment during a look of its own starts no other", async () => {
+  const { deps, updates } = make(null);
+  let answer = (_offer: null) => {};
+  deps.check.mockImplementation(() => new Promise((done) => (answer = done)));
+  const first = updates.auto();
+  await updates.networkBack();
+  await updates.cameToFront();
+  expect(deps.check).toHaveBeenCalledTimes(1);
+  answer(null);
+  await first;
+});
+
+test("with the switch off no moment looks, and that time does not count as a look", async () => {
+  const { deps, updates } = make(null);
+  deps.enabled.mockReturnValue(false);
+  await updates.auto();
+  await updates.cameToFront();
+  expect(deps.check).not.toHaveBeenCalled();
+  deps.enabled.mockReturnValue(true);
+  await updates.cameToFront();
+  expect(deps.check).toHaveBeenCalledTimes(1);
+});
+
+test("a clock set back does not stop the looks", async () => {
+  const { deps, updates } = make(null);
+  await updates.auto();
+  deps.now.mockReturnValue(Date.now() - 10 * LOOK_AGAIN_MS);
+  await updates.cameToFront();
+  expect(deps.check).toHaveBeenCalledTimes(2);
+});
+
+test("the network that comes back during a look that then fails is looked for at once", async () => {
+  const { deps, updates } = failing();
+  let fail = (_cause: Error) => {};
+  deps.check.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+  const first = updates.auto();
+  await updates.networkBack();
+  expect(deps.check).toHaveBeenCalledTimes(1);
+  deps.check.mockResolvedValue(null);
+  fail(new Error("no network"));
+  await first;
+  expect(deps.check).toHaveBeenCalledTimes(2);
+  // That one answered: neither a retry nor another look follows.
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(deps.check).toHaveBeenCalledTimes(2);
+});
+
+test("the switch turned off during that look leaves nothing to look for", async () => {
+  const { deps, updates } = failing();
+  let fail = (_cause: Error) => {};
+  deps.check.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+  const first = updates.auto();
+  await updates.networkBack();
+  updates.stopRetries();
+  deps.enabled.mockReturnValue(false);
+  fail(new Error("no network"));
+  await first;
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+  expect(deps.check).toHaveBeenCalledTimes(1);
 });

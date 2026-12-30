@@ -30,7 +30,14 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
   const shown: (Progress | null)[] = [];
   const toasts: ToastOptions[] = [];
   const dismissed: number[] = [];
+  let underWay = false;
+  const pause = {
+    open: vi.fn(async (version: string): Promise<void> => void calls.push(`pause ${version}`)),
+    back: async () => void calls.push("pause again"),
+    later: () => {},
+  };
   const installing = createInstalling({
+    underWay: (yes) => (underWay = yes),
     download: (version) => {
       calls.push(`download ${version}`);
       downloads.push(held());
@@ -42,11 +49,7 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
       return prepares.at(-1)!.promise;
     },
     seen: async () => {},
-    pause: {
-      open: async (version) => void calls.push(`pause ${version}`),
-      back: async () => void calls.push("pause again"),
-      later: () => {},
-    },
+    pause,
     ready: (version) => ready.push(version),
     install: () => {
       calls.push("install");
@@ -62,7 +65,7 @@ function controller(over: Partial<Parameters<typeof createInstalling>[0]["prepar
     toast: (_message, options) => toasts.push(options),
     dismiss: (id) => void dismissed.push(id),
   });
-  return { installing, calls, downloads, prepares, installs, ready, toasts, dismissed, last: () => shown.at(-1)! };
+  return { installing, pause, underWay: () => underWay, calls, downloads, prepares, installs, ready, toasts, dismissed, last: () => shown.at(-1)! };
 }
 
 /** Downloaded, with the look at the agents under way. */
@@ -314,4 +317,37 @@ test("a newer version that does not arrive leaves the ready one a restart away",
   expect(c.last()).toBeNull();
   void c.installing.restart();
   expect(c.calls).toEqual(["pause again", "install"]);
+});
+
+test("an update is under way until its pause is on screen, and again once that ends", async () => {
+  const c = controller();
+  const paused = held();
+  c.pause.open.mockImplementation(() => paused.promise);
+  expect(c.underWay()).toBe(false);
+  void c.installing.update("0.3.1");
+  expect(c.underWay()).toBe(true);
+  c.downloads[0].resolve();
+  await settled();
+  c.installing.prepared(at("ready"));
+  await settled();
+  c.prepares[0].resolve();
+  await settled();
+  // Ready, and the pause still looks at the lanes.
+  expect(c.underWay()).toBe(true);
+  paused.resolve();
+  await settled();
+  expect(c.underWay()).toBe(false);
+  void c.installing.restart();
+  expect(c.underWay()).toBe(true);
+  c.installs[0].reject(refusal("update_install", "install"));
+  await settled();
+  expect(c.underWay()).toBe(false);
+});
+
+test("a download that fails is no longer under way", async () => {
+  const c = controller();
+  void c.installing.update("0.3.1");
+  c.downloads[0].reject(refusal("update_download", "network"));
+  await settled();
+  expect(c.underWay()).toBe(false);
 });

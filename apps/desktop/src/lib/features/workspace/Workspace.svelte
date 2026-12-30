@@ -17,6 +17,8 @@
     onOpenSettings,
     onFocusFolder,
     onDaemonRestarted,
+    networkGone,
+    onNetwork,
     onQuitRequested,
     onToggleReview,
     openUrl,
@@ -81,6 +83,7 @@
   import { createElsewhere } from "../review/elsewhere";
   import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
+  import { createNetworkNotice, followNetwork } from "../network/notice";
   import { createReview, realTimers } from "../review/review";
   import WorktreePicker from "../review/WorktreePicker.svelte";
   import ReviewArea from "../review/ReviewArea.svelte";
@@ -105,7 +108,7 @@
   import { sendReport } from "../update/report";
   import UpdateDialog from "../update/UpdateDialog.svelte";
   import UpdateMark from "../update/UpdateMark.svelte";
-  import { CHECK_EVERY_MS, mayOpenSettings, mayShowOffer } from "../update/offer";
+  import { mayOpenSettings, mayShowOffer } from "../update/offer";
   import { createUpdates } from "../update/updates";
   import { afterOpening, sayOpened, undoneMessage } from "../update/opened";
   import { createServiceMismatch } from "../service/mismatch";
@@ -378,6 +381,8 @@
   let offer = $state.raw<Offer | null>(null);
   /** Its dialog is wanted on screen; it waits until no other is there. */
   let offerOpen = $state(false);
+  /** The person asked for it, in Settings. By itself it does not open over an update under way. */
+  let offerAsked = $state(false);
   /** What would be under or over a dialog about an update. */
   const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
   /** What will sign the new version, for what its dialog says; null while it is not known. */
@@ -387,6 +392,8 @@
   /** The update under way, from "Update" on. */
   let progress = $state.raw<Progress | null>(null);
   const progressShown = $derived(progressOnScreen(progress, preparation) && (progress?.failure === null || mayShowOffer(inTheWay)));
+  /** From "Update" until its pause is on screen, and from the end of the pause on. */
+  let updateUnderWay = $state(false);
   /** The new version is ready, and Kyra is about to restart. */
   let pause = $state.raw<Pause | null>(null);
   /** The version that waits for a restart. */
@@ -394,7 +401,7 @@
   const pauseShown = $derived(pause !== null && mayShowOffer(inTheWay));
   /** An update asks or tells something in a dialog; its cards, with how it goes, leave Kyra free. */
   const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null) || pauseShown);
-  const offerShown = $derived(offerOpen && offer !== null && !updateDialog && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !updateUnderWay) && !updateDialog && mayShowOffer(inTheWay));
   // Those dialogs and cards also go by themselves, and take the focus with them.
   let drawn = "";
   $effect(() => {
@@ -420,6 +427,7 @@
     dismiss: toasts.dismiss,
     showPreparation: (next) => (preparation = next),
     showProgress: (next) => (progress = next),
+    underWay: (yes) => (updateUnderWay = yes),
   });
   function startUpdate(found: Offer) {
     updates.close(found);
@@ -437,6 +445,8 @@
   }
   const updates = createUpdates({
     check: updateCheck,
+    enabled: () => prefs.checkUpdates,
+    now: () => Date.now(),
     announced: () => prefs.announcedVersion,
     save: changePreferences,
     pend: (found) => {
@@ -448,11 +458,15 @@
         );
       }
     },
-    open: (open) => (offerOpen = open),
+    open: (open) => {
+      offerOpen = open;
+      if (!open) offerAsked = false;
+    },
     timers: realTimers,
   });
   /** "See what changed" in Settings: Settings closes to make room for the dialog. */
   function seeUpdate() {
+    offerAsked = true;
     if (offer) updates.see(offer);
     closeSettings();
   }
@@ -610,7 +624,6 @@
       // Before the steps below, so that the first check for a new version comes after "What's new" is up.
       () => seen && showNews(seen.version),
     ]);
-    const checkingForUpdates = setInterval(() => void updates.auto(), CHECK_EVERY_MS);
     /** Whether this opening is being told, and the service restarted in the meantime. */
     let opening = false;
     let restartedMeanwhile = false;
@@ -644,8 +657,19 @@
       // Once the language is known, so the notice speaks it, and after a restart of the service there may be.
       [() => serviceMismatch.check(), () => updates.auto()],
     );
+    const network = createNetworkNotice({ push: toasts.push, dismiss: toasts.dismiss, timers: realTimers });
+    const networkAway = () => network.gone();
+    const networkBack = () => {
+      network.back();
+      void updates.networkBack();
+    };
+    // The window tells it on Linux, and the system on macOS.
+    window.addEventListener("offline", networkAway);
+    window.addEventListener("online", networkBack);
+    const unfollowNetwork = followNetwork({ listen: onNetwork, gone: networkGone }, (up) => (up ? networkBack() : networkAway()));
     const refresh = () => {
       workspace.attend(true);
+      void updates.cameToFront();
       return workspace.refresh();
     };
     const away = () => workspace.attend(false);
@@ -721,8 +745,12 @@
       });
     }
     return () => {
+      network.stop();
+      window.removeEventListener("offline", networkAway);
+      window.removeEventListener("online", networkBack);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("blur", away);
+      unfollowNetwork();
       stopRestartListening.then((stop) => stop());
       stopNewTerminalListening.then((stop) => stop());
       stopFocusFolderListening.then((stop) => stop());
@@ -733,7 +761,6 @@
       onScreen.visible(false);
       following.visible(false);
       stopAutoRefresh();
-      clearInterval(checkingForUpdates);
       updates.stopRetries();
       stopListening.then((stop) => stop());
       stopQuitListening.then((stop) => stop());

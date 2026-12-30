@@ -5,10 +5,10 @@ import type { Offer } from "../../platform/protocol";
 
 export type { Offer };
 
-/** How often Kyra asks again while it stays open. */
-export const CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
+/** How long after a look that ended well Kyra does not look again by itself. */
+export const LOOK_AGAIN_MS = 60 * 60 * 1000;
 
-/** The waits before asking again when Kyra's own check failed; after the last one the daily check is next. */
+/** The waits before asking again when Kyra's own check failed; after the last one the next moment to look is waited for. */
 export const CHECK_RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000];
 
 /** Whether to open the dialog. `announced` is the last version whose dialog was closed; `asked`, that the person asked

@@ -1,6 +1,6 @@
 [package]
 name = "kyra-desktop"
-version = "0.5.0"
+version = "0.6.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -41,6 +41,10 @@ dirs = "7"
 [target.'cfg(target_os = "linux")'.dependencies]
 # The version Tauri uses: Copy and Paste go to its webview.
 webkit2gtk = "3.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system's network monitor calls back a block. The version Tauri uses.
+block2 = "0.6"
 
 [dev-dependencies]
 minisign = "0.11.0"

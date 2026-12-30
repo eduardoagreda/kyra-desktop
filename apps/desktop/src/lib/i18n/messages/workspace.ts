@@ -67,6 +67,10 @@ export const en = {
   "toasts.label": "Notifications",
   "toasts.dismiss": "Dismiss",
 
+  // network
+  "network.gone": "No internet connection",
+  "network.back": "Internet connection restored",
+
   // workspace
   "workspace.folder.label": "Folder for the new terminal",
   "workspace.folder.suggestions": "Folder suggestions",
@@ -162,6 +166,10 @@ export const es: Record<keyof typeof en, string> = {
 
   "toasts.label": "Notificaciones",
   "toasts.dismiss": "Descartar",
+
+  // network
+  "network.gone": "Sin conexión a internet",
+  "network.back": "Volvió la conexión",
 
   "workspace.folder.label": "Carpeta de la nueva terminal",
   "workspace.folder.suggestions": "Sugerencias de carpetas",

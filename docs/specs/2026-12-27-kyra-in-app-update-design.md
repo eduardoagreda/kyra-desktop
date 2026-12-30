@@ -89,10 +89,11 @@ agents work, an update must not cost the person what those agents learned.
 
 ### Finding a new version
 
-- Kyra asks the public repository for its latest release when it opens, and once a day while it
-  stays open. One request, no credentials, nothing about the person in it.
+- Kyra asks the public repository for its latest release when it opens, when the network comes
+  back and when its window comes to the front, at most once an hour (see
+  [its design](2026-12-29-kyra-look-on-network-design.md)). One request, no credentials, nothing about the person in it.
 - When a check Kyra makes by itself fails, it says nothing and asks again after 1, 5 and 30
-  minutes, then leaves it to the daily check, so that an app opened with no network learns of a
+  minutes, then leaves it to the next of those moments, so that an app opened with no network learns of a
   release soon after the network is back; turning the switch off cancels those tries.
 - Settings has a switch for the check, on by default, and a "Check for updates" button. With the
   switch off Kyra never asks by itself; asking from Settings still works.
@@ -107,8 +108,8 @@ agents work, an update must not cost the person what those agents learned.
 
 ### The dialog
 
-- The dialog is a notice, and it opens by itself once per version: when the check at start or the
-  daily one finds a version that was not announced yet. It never opens over another dialog. It reuses the look of
+- The dialog is a notice, and it opens by itself once per version: when a check of its own
+  finds a version that was not announced yet. It never opens over another dialog. It reuses the look of
   the "What's new" dialog: the new version, the running one, and the changelog section of every
   version in between, in the language on screen. The notes come with the release, since the
   running app's own changelog does not hold them.
@@ -275,4 +276,3 @@ Kyra, its state and its terminals as they were. Nothing is retried without the p
 - What watches the first opening of the new version and puts the earlier one back, and what
   counts as having opened well.
 - Where the copy of Kyra's state is kept and when it is deleted.
-- The exact daily timing of the check.

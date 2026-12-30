@@ -32,6 +32,7 @@ test("downloaded and with nothing to save, each step is seen, the pause counts t
     dismiss: () => {},
     showPreparation: (next) => preparations.push(next),
     showProgress: (next) => (progress = next),
+    underWay: () => {},
   });
   await installing.update("0.3.1");
   expect(calls).toEqual(["download"]);
@@ -74,6 +75,7 @@ test("after lanes that could not be listed, \"Update\" runs again through the sa
     dismiss: () => {},
     showPreparation: () => {},
     showProgress: (next) => (progress = next),
+    underWay: () => {},
   });
   await installing.update("0.3.1");
   expect(progress).toMatchObject({ failure: { message: "update.failed.other" } });
@@ -112,6 +114,7 @@ test("an agent that worked after it saved, while another was still saving, is as
     dismiss: () => {},
     showPreparation: () => {},
     showProgress: () => {},
+    underWay: () => {},
   });
   const step = async (a: SessionInfo, b: SessionInfo) => {
     sessions = [a, b];
@@ -158,6 +161,7 @@ test("another version started while the pause waits behind a dialog takes that p
     dismiss: () => {},
     showPreparation: () => {},
     showProgress: () => {},
+    underWay: () => {},
   });
   await installing.update("0.3.1");
   await preparing.refresh();

@@ -16,6 +16,8 @@ export type InstallingDeps = {
   pause: { open: (version: string) => Promise<void>; back: () => Promise<void>; later: () => void };
   /** The version that waits for a restart, or null. */
   ready: (version: string | null) => void;
+  /** Whether an update is under way: from "Update" until its pause is on screen, and from the end of the pause on. */
+  underWay: (yes: boolean) => void;
   /** The steps with the agents: `start` begins them or brings their dialog back, and rejects when they cannot begin. */
   preparing: { start: () => Promise<void>; close: () => void };
   show: (progress: Progress | null) => void;
@@ -30,6 +32,11 @@ export const progressOnScreen = (progress: Progress | null, preparation: Prepara
 
 export function createInstalling(deps: InstallingDeps) {
   let phase: "idle" | "downloading" | "preparing" | "signing" | "paused" | "installing" = "idle";
+  function go(next: typeof phase) {
+    phase = next;
+    // The pause says it by itself, once it is on screen.
+    if (next !== "paused") deps.underWay(next !== "idle");
+  }
   let version = "";
   /** The version signed and on disk. */
   let ready: string | null = null;
@@ -50,23 +57,23 @@ export function createInstalling(deps: InstallingDeps) {
     } catch (cause) {
       console.error("the steps with the agents could not start", cause);
       if (phase !== "preparing") return;
-      phase = "idle";
+      go("idle");
       progress.fail(cause);
     }
   }
 
   async function download() {
-    phase = "downloading";
+    go("downloading");
     progress.start(version);
     try {
       await deps.download(version);
     } catch (cause) {
-      phase = "idle";
+      go("idle");
       progress.fail(cause);
       return;
     }
     progress.downloaded();
-    phase = "preparing";
+    go("preparing");
     await lookAtAgents();
   }
 
@@ -76,7 +83,7 @@ export function createInstalling(deps: InstallingDeps) {
   };
 
   async function makeReady() {
-    phase = "signing";
+    go("signing");
     // Hidden while the agents saved, it comes back: Kyra is about to ask for its restart.
     progress.saved();
     progress.show();
@@ -90,16 +97,17 @@ export function createInstalling(deps: InstallingDeps) {
         await deps.prepare(version);
       }
     } catch (cause) {
-      phase = "idle";
+      go("idle");
       progress.fail(cause);
       return;
     }
     progress.installed();
     await deps.seen();
     setReady(version);
-    phase = "paused";
+    go("paused");
     progress.close();
     await deps.pause.open(version);
+    if (phase === "paused") deps.underWay(false);
   }
 
   return {
@@ -109,7 +117,7 @@ export function createInstalling(deps: InstallingDeps) {
         // Also after a failure since: what is ready stays so.
         progress.close();
         version = wanted;
-        phase = "paused";
+        go("paused");
         return deps.pause.back();
       }
       if (phase !== "idle" && phase !== "paused") return progress.show();
@@ -121,12 +129,12 @@ export function createInstalling(deps: InstallingDeps) {
     /** The pause ended: Kyra restarts in the ready version. */
     async restart(): Promise<void> {
       if (phase !== "paused") return;
-      phase = "installing";
+      go("installing");
       try {
         await deps.install();
       } catch (cause) {
         // Nothing is ready after a failure: "Update" starts over.
-        phase = "idle";
+        go("idle");
         setReady(null);
         progress.resume(version);
         progress.saved();
@@ -136,7 +144,7 @@ export function createInstalling(deps: InstallingDeps) {
     /** Some agent worked since it saved: they are asked again, and the pause comes back. */
     async saveAgain(): Promise<void> {
       if (phase !== "paused") return;
-      phase = "preparing";
+      go("preparing");
       progress.resume(version);
       await lookAtAgents();
     },

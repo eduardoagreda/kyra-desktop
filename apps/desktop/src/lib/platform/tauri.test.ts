@@ -15,6 +15,9 @@ const {
   NEW_TERMINAL_EVENT,
   FOCUS_FOLDER_EVENT,
   DAEMON_RESTARTED_EVENT,
+  NETWORK_EVENT,
+  networkGone,
+  onNetwork,
   CommandRefused,
   OPEN_SETTINGS_EVENT,
   QUIT_REQUESTED_EVENT,
@@ -322,5 +325,26 @@ describe("update wiring", () => {
     invoke.mockReset().mockResolvedValue("new");
     await expect(updateIdentity()).resolves.toBe("new");
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(["update_identity"]);
+  });
+});
+
+describe("the network", () => {
+  it("is told by the backend's event until it is stopped", async () => {
+    listeners.clear();
+    const told: boolean[] = [];
+    const stop = await onNetwork((up) => told.push(up));
+    const send = listeners.get(NETWORK_EVENT)! as (event: { payload: boolean }) => void;
+    send({ payload: false });
+    send({ payload: true });
+    expect(NETWORK_EVENT).toBe("network");
+    expect(told).toEqual([false, true]);
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+
+  it("can be asked for", async () => {
+    invoke.mockClear();
+    await networkGone();
+    expect(invoke.mock.calls[0][0]).toBe("network_gone");
   });
 });
