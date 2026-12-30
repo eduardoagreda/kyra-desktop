@@ -60,7 +60,7 @@ exits() { local want="$1" status=0; shift; "$@" || status=$?; [ "$status" -eq "$
 
 # What the sign job leaves for the release.
 today="Nothing to download yet: build it from source as the README says."
-with_files="The files below are the app built for Apple Silicon, with no signing identity. To install Kyra, build it from source as the README says."
+with_files="To install on Ubuntu, take the .deb for your computer. The macOS package is for Kyra to update itself: to install Kyra the first time on a Mac, build it from source as the README says."
 files="Kyra-1.2.1-macos-aarch64.app.tar.gz Kyra-1.2.1-macos-aarch64.app.tar.gz.sig update.json Kyra-1.2.1-linux-x86_64.deb Kyra-1.2.1-linux-aarch64.deb"
 mkdir "$dir/assets" "$dir/empty"
 for file in $files; do echo "$file" > "$dir/assets/$file"; done

@@ -14,8 +14,8 @@ Kyra never touches what you type, has no accept or reject buttons, and does not 
 works, and you decide.
 
 > **Status:** early, version 0.6.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
-> runs on Linux. To install it the first time you build it from source; on a Mac with Apple Silicon, an installed Kyra then
-> takes each new version from its release.
+> runs on Linux. On a Mac, you build it from source to install it the first time, and an installed Kyra on Apple Silicon
+> then takes each new version from its release. On Ubuntu, each release carries a [`.deb` to install](#ubuntu).
 
 ## What it does
 
@@ -50,6 +50,7 @@ works, and you decide.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
 - On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself.
+- On a Kyra installed from its `.deb`, "Download" opens the page of the release: you download the new `.deb`, install it and open Kyra again. On Arch, or built from source, the notice only says there is a new version.
 - Before installing, the agents in your lanes are asked to save what they learned; while some are working, you choose to wait for them or to stop them. A card in the corner says how it goes, and Kyra stays free to use meanwhile.
 - An update that was not completed keeps its package: the next one to that version checks it again instead of downloading it.
 - Once ready, an update counts ten seconds before Kyra restarts, or waits until the next time you open it. Your terminals are opened again in their folders, and your preferences are kept. A new version that does not open within a minute is undone: the earlier one comes back and says so.
@@ -68,6 +69,29 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 | Open a web address or a document in a terminal | Cmd+click | Ctrl+click |
 | Settings | Cmd+, | Ctrl+Shift+, |
 | Quit | Cmd+Q | Ctrl+Shift+Q |
+
+## Install it
+
+### Ubuntu
+
+For Ubuntu 24.04 or later. From the [latest release](https://github.com/eduardoagreda/kyra-desktop/releases/latest),
+download the file of your computer's processor: `Kyra-<version>-linux-x86_64.deb` (Intel or AMD) or
+`Kyra-<version>-linux-aarch64.deb` (ARM). Then, in the folder where it is:
+
+```sh
+sudo apt install ./Kyra-<version>-linux-x86_64.deb
+```
+
+To remove it, first close your terminals in Kyra, since the process that holds them outlives the app, and quit it. Then:
+
+```sh
+sudo apt remove kyra
+```
+
+Your data stays: the list of your terminals and your reviews in `~/.local/share/kyra`, and your preferences, with the
+worktrees you picked, in `~/.config/dev.kyra.desktop` (under `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` if you set them).
+
+On a Mac, install Kyra the first time by [building it](#macos).
 
 ## Build it
 

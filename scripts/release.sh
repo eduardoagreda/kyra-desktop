@@ -53,7 +53,7 @@ previous="$(awk -v heading="## $version" 'on && /^## / { print $2; exit } $0 == 
 
 notes() {
   if [ -n "$assets" ]; then
-    echo "The files below are the app built for Apple Silicon, with no signing identity. To install Kyra, build it from source as the README says."
+    echo "To install on Ubuntu, take the .deb for your computer. The macOS package is for Kyra to update itself: to install Kyra the first time on a Mac, build it from source as the README says."
   else
     echo "Nothing to download yet: build it from source as the README says."
   fi
