@@ -90,9 +90,9 @@ fn nobody_connected(listener: &TcpListener) -> bool {
 #[test]
 fn nothing_is_offered_for_the_same_version_or_an_older_one() {
     let manifest = parsed(&release("0.2.9"));
-    assert_eq!(offer(&manifest, "0.2.9", 1), None);
-    assert_eq!(offer(&manifest, "0.3.0", 1), None);
-    assert_eq!(offer(&parsed(&release("0.2.9+rebuilt")), "0.2.9", 1), None);
+    assert_eq!(offer(&manifest, "0.2.9"), None);
+    assert_eq!(offer(&manifest, "0.3.0"), None);
+    assert_eq!(offer(&parsed(&release("0.2.9+rebuilt")), "0.2.9"), None);
 }
 
 #[test]
@@ -105,10 +105,9 @@ fn an_offer_carries_the_notes_of_every_version_in_between_newest_first() {
         note("0.3.1"),
         note("0.2.8")
     ]);
-    let offered = offer(&parsed(&value), "0.2.9", 1).expect("an offer");
+    let offered = offer(&parsed(&value), "0.2.9").expect("an offer");
     assert_eq!(offered.version, "0.3.1");
     assert_eq!(offered.current, "0.2.9");
-    assert!(!offered.restarts_service);
     assert_eq!(
         offered.notes,
         ["0.3.1", "0.3.0"].map(|v| Note {
@@ -118,7 +117,7 @@ fn an_offer_carries_the_notes_of_every_version_in_between_newest_first() {
         })
     );
     // By number, not by text.
-    assert!(offer(&parsed(&release("0.10.0")), "0.9.0", 1).is_some());
+    assert!(offer(&parsed(&release("0.10.0")), "0.9.0").is_some());
 }
 
 #[test]
@@ -131,7 +130,7 @@ fn a_version_written_twice_keeps_its_first_note() {
         again("0.3.0"),
         again("0.3.1+rebuilt")
     ]);
-    let offered = offer(&parsed(&value), "0.2.9", 1).expect("an offer");
+    let offered = offer(&parsed(&value), "0.2.9").expect("an offer");
     assert_eq!(
         offered.notes,
         ["0.3.1", "0.3.0"].map(|v| Note {
@@ -143,28 +142,8 @@ fn a_version_written_twice_keeps_its_first_note() {
 }
 
 #[test]
-fn a_release_with_another_service_version_restarts_the_service() {
-    let manifest = parsed(&release("0.3.0"));
-    assert!(
-        offer(&manifest, "0.2.9", 0)
-            .expect("offer")
-            .restarts_service
-    );
-    assert!(
-        offer(&manifest, "0.2.9", 2)
-            .expect("offer")
-            .restarts_service
-    );
-    assert!(
-        !offer(&manifest, "0.2.9", 1)
-            .expect("offer")
-            .restarts_service
-    );
-}
-
-#[test]
 fn only_a_mac_on_apple_silicon_installs_and_the_interface_reads_camel_case() {
-    let offered = offer(&parsed(&release("0.3.0")), "0.2.9", 0).expect("offer");
+    let offered = offer(&parsed(&release("0.3.0")), "0.2.9").expect("offer");
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     assert_eq!(
         serde_json::to_value(offered).expect("json"),
@@ -172,7 +151,6 @@ fn only_a_mac_on_apple_silicon_installs_and_the_interface_reads_camel_case() {
             "version": "0.3.0",
             "current": "0.2.9",
             "notes": [note("0.3.0")],
-            "restartsService": true,
             "canInstall": mac,
         })
     );
@@ -222,11 +200,10 @@ fn absurd_lengths_and_counts_are_refused_and_the_limits_themselves_pass() {
 #[test]
 fn the_latest_release_is_asked_for_once_and_says_only_who_asks() {
     let (url, requests) = serve(vec![ok(&release("0.3.0"))]);
-    let offered = check(&url, true, false, "0.2.9", || 1)
+    let offered = check(&url, true, false, "0.2.9")
         .expect("check")
         .expect("offer");
     assert_eq!(offered.version, "0.3.0");
-    assert!(!offered.restarts_service);
     let head = requests.recv().expect("a request").to_lowercase();
     let mut lines = head.trim_end().lines();
     assert_eq!(lines.next(), Some("get /update.json http/1.1"));
@@ -244,23 +221,19 @@ fn a_redirect_is_followed() {
         &format!("Location: {target}\r\n"),
         b"",
     )]);
-    assert!(check(&url, true, true, "0.2.9", || 1)
-        .expect("check")
-        .is_some());
+    assert!(check(&url, true, true, "0.2.9").expect("check").is_some());
 }
 
 #[test]
 fn with_the_check_off_no_connection_is_made_unless_the_person_asks() {
     let (listener, address) = untouched();
     let url = format!("http://{address}/update.json");
-    let asked = check(&url, false, false, "0.2.9", || panic!("no service to ask"));
+    let asked = check(&url, false, false, "0.2.9");
     assert_eq!(asked, Ok(None));
     assert!(nobody_connected(&listener));
 
     let (url, requests) = serve(vec![ok(&release("0.3.0"))]);
-    assert!(check(&url, false, true, "0.2.9", || 1)
-        .expect("check")
-        .is_some());
+    assert!(check(&url, false, true, "0.2.9").expect("check").is_some());
     assert!(requests.recv().is_ok());
 }
 
@@ -277,7 +250,7 @@ fn a_failure_says_why_whoever_asked() {
     ] {
         let (url, _) = serve(vec![failure.clone(), failure]);
         for force in [false, true] {
-            let reason = check(&url, true, force, "0.2.9", || 1).expect_err("a reason");
+            let reason = check(&url, true, force, "0.2.9").expect_err("a reason");
             assert!(!reason.is_empty());
         }
     }
@@ -291,10 +264,10 @@ fn a_body_over_one_mebibyte_is_refused() {
         reply("200 OK", "", &body)
     };
     let (url, _) = serve(vec![padded(MIB), padded(MIB + 1)]);
-    assert!(check(&url, true, true, "0.2.9", || 1)
+    assert!(check(&url, true, true, "0.2.9")
         .expect("at the cap")
         .is_some());
-    let reason = check(&url, true, true, "0.2.9", || 1).expect_err("over the cap");
+    let reason = check(&url, true, true, "0.2.9").expect_err("over the cap");
     assert!(reason.contains("1 MiB"), "{reason}");
 }
 
@@ -302,7 +275,7 @@ fn a_body_over_one_mebibyte_is_refused() {
 fn plain_http_is_refused_for_anything_but_the_local_test_address() {
     let (listener, address) = untouched();
     let url = format!("http://localhost:{}/update.json", address.port());
-    assert!(check(&url, true, true, "0.2.9", || 1).is_err());
+    assert!(check(&url, true, true, "0.2.9").is_err());
     assert!(nobody_connected(&listener));
     assert!(MANIFEST_URL.starts_with("https://github.com/"));
 }
@@ -318,7 +291,7 @@ fn a_server_that_never_answers_is_given_up_on_after_the_wait_which_is_ten_second
         listener.local_addr().expect("addr")
     );
     let started = Instant::now();
-    assert!(check_within(wait, &url, true, true, "0.2.9", || 1).is_err());
+    assert!(check_within(wait, &url, true, true, "0.2.9").is_err());
     let waited = started.elapsed();
     assert!(waited >= wait && waited < wait * 10, "{waited:?}");
 }

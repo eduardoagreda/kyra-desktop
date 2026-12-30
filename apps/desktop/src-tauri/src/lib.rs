@@ -23,6 +23,13 @@ pub const DAEMON_RESTARTED_EVENT: &str = "daemon-restarted";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Before there is a window: what opens is the new version, not this one for a moment.
+    match open_ready_version(&context) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => eprintln!("kyra: the version that was ready was not put in place: {error:#}"),
+    }
     tauri::Builder::default()
         .menu(|app| menu::build(app, menu::Lang::En))
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
@@ -76,6 +83,7 @@ pub fn run() {
             update_commands::update_identity,
             update_commands::update_opened,
             update_commands::update_download,
+            update_commands::update_prepare,
             update_commands::update_install,
             preferences::preferences_load,
             preferences::preferences_save,
@@ -101,13 +109,30 @@ pub fn run() {
             review_commands::review_watch,
             review_commands::review_unwatch,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|app, event| {
             if let (RunEvent::Exit, Some(state)) = (event, app.try_state::<AppState>()) {
                 lifecycle::on_app_exit(&state.attachments);
             }
         });
+}
+
+/// Puts the version that waits for a restart in place, after "Later" and a Kyra that was closed. True when this
+/// process must end, for that version to open.
+fn open_ready_version(context: &tauri::Context) -> anyhow::Result<bool> {
+    // Only a bundle is ever replaced: development and Linux have none.
+    if !update::CAN_INSTALL || update::installed_app().is_err() {
+        return Ok(false);
+    }
+    // The same folder as `app_config_dir`, which there is no app yet to ask for.
+    let config = dirs::config_dir()
+        .ok_or_else(|| anyhow::anyhow!("no config folder"))?
+        .join(&context.config().identifier);
+    let current = context.package_info().version.to_string();
+    // An earlier update that nothing watches is settled first, or the install would be refused.
+    update::recover(&config, &kyra_home()?, &current)?;
+    Ok(update_commands::put_ready_in_place(&config, &current)?)
 }
 
 /// See [`update::recover`].

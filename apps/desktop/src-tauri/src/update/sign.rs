@@ -140,6 +140,11 @@ pub fn sign(app: &Path, with: &Identity, own: &Path) -> Result<(), UpdateError> 
         Some(keychain) => own_identity::while_listed(keychain, both)?,
         None => both()?,
     };
+    verify(app)
+}
+
+/// Whether the signature of `app` holds for everything in it.
+pub fn verify(app: &Path) -> Result<(), UpdateError> {
     succeed(
         codesign(&["--verify", "--strict", "--deep"], app),
         "codesign --verify",

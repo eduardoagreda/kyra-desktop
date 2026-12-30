@@ -1,12 +1,15 @@
-//! Asking for Kyra's latest release, and what installing it would mean.
+//! Asking for Kyra's latest release, and installing it.
 
 use super::preferences;
 use super::session::{AppState, CommandError};
-use crate::daemon::{kyra_home, DaemonClient};
+use crate::daemon::kyra_home;
+use crate::lifecycle::{self, Reopened};
+use crate::lost;
 use crate::update::{
-    self, restarts_service, Apply, Offer, Opened, Package, Progress, Source, Undone, UpdateError,
+    self, InstallReady, MakeReady, Offer, Opened, Package, Progress, Source, Undone, UpdateError,
     Watcher, CAN_INSTALL, MANIFEST_URL, MAX_PACKAGE_BYTES, PROJECT_KEY, RELEASES,
 };
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -19,7 +22,6 @@ const UPDATE_PROGRESS_EVENT: &str = "update-progress";
 #[tauri::command]
 pub async fn update_check<R: Runtime>(
     app: AppHandle<R>,
-    state: State<'_, AppState>,
     force: bool,
 ) -> Result<Option<Offer>, String> {
     let dir = app
@@ -27,12 +29,9 @@ pub async fn update_check<R: Runtime>(
         .app_config_dir()
         .map_err(|error| format!("no app config folder: {error}"))?;
     let current = app.package_info().version.to_string();
-    let client = Arc::clone(&state.client);
     tauri::async_runtime::spawn_blocking(move || {
         let enabled = preferences::load(&dir).check_updates;
-        update::check(MANIFEST_URL, enabled, force, &current, || {
-            running_service(&client)
-        })
+        update::check(MANIFEST_URL, enabled, force, &current)
     })
     .await
     .map_err(|error| format!("a background task panicked: {error}"))?
@@ -45,12 +44,12 @@ pub fn update_installable() -> bool {
 }
 
 /// The interface drew its window and listed the lanes: a new version has opened well. Answers the update
-/// that was undone, once, for the version put back.
+/// that was undone, once, for the version put back, and the lanes that were opened again.
 #[tauri::command]
 pub async fn update_opened<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
-) -> Result<Option<Undone>, String> {
+) -> Result<Opening, String> {
     let current = app.package_info().version.to_string();
     let client = Arc::clone(&state.client);
     let config = app
@@ -61,7 +60,14 @@ pub async fn update_opened<R: Runtime>(
         let home = kyra_home().map_err(|error| format!("{error:#}"))?;
         let found = update::opened(&config, &home, &current, &Watcher::default())
             .map_err(|error| error.to_string())?;
-        settle_opening(found, || client.restart())
+        let opening = settle_opening(found, || lifecycle::restart_and_reopen(&client))?;
+        for lane in &opening.reopened {
+            // Its place is taken: it is not a lost one.
+            if let Err(error) = lost::dismiss(&config, &lane.was) {
+                eprintln!("kyra: a lane opened again stays among the lost ones: {error:#}");
+            }
+        }
+        Ok(opening)
     })
     .await
     .map_err(|error| format!("a background task panicked: {error}"))?
@@ -99,51 +105,79 @@ pub async fn update_download<R: Runtime>(
     .map_err(refusal)
 }
 
-/// Signs and installs `version`, downloading it first when it is not here; Kyra ends and opens again. Any
-/// failure leaves Kyra running and as it was.
+/// Unpacks and signs `version`, downloading it first when it is not here, and leaves it ready for
+/// [`update_install`] or the next opening. The installed app is not touched.
 #[tauri::command]
-pub async fn update_install<R: Runtime>(
+pub async fn update_prepare<R: Runtime>(
     app: AppHandle<R>,
-    state: State<'_, AppState>,
     updating: State<'_, Updating>,
     version: String,
 ) -> Result<(), CommandError> {
     let current = app.package_info().version.to_string();
-    let config = app
-        .path()
-        .app_config_dir()
-        .map_err(|error| CommandError::Failed(format!("no app config folder: {error}")))?;
-    let client = Arc::clone(&state.client);
     let held = Arc::clone(&updating.0);
-    let exit = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut held = alone(&held)?;
         let package = package_of(&mut held, &version, PROJECT_KEY, || {
             downloaded(&app, &version, &current)
         })?;
         let home = kyra_home().map_err(|error| UpdateError::Swap(format!("{error:#}")))?;
-        update::apply(
-            &Apply {
+        update::make_ready(
+            &MakeReady {
                 package: &package.path,
                 installed: &update::installed_app()?,
-                config: &config,
                 home: &home,
                 signing: &update::signing_dir()?,
                 from: &current,
                 to: &package.version,
-                restart_service: restarts_service(package.service, running_service(&client)),
-                old_pid: std::process::id(),
-                watcher: &Watcher::default(),
             },
             |progress| tell(&app, progress),
         )
     })
     .await
     .map_err(|error| CommandError::Failed(format!("a background task panicked: {error}")))?
+    .map_err(refusal)
+}
+
+/// Puts the version that is ready in place; Kyra ends and opens again. Any failure leaves Kyra running and as
+/// it was, with nothing ready.
+#[tauri::command]
+pub async fn update_install<R: Runtime>(
+    app: AppHandle<R>,
+    updating: State<'_, Updating>,
+) -> Result<(), CommandError> {
+    let current = app.package_info().version.to_string();
+    let config = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| CommandError::Failed(format!("no app config folder: {error}")))?;
+    let held = Arc::clone(&updating.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _held = alone(&held)?;
+        if put_ready_in_place(&config, &current)? {
+            return Ok(());
+        }
+        Err(UpdateError::Swap("no version is ready".into()))
+    })
+    .await
+    .map_err(|error| CommandError::Failed(format!("a background task panicked: {error}")))?
     .map_err(refusal)?;
     // The watcher waits for this Kyra to end.
-    exit.exit(0);
+    app.exit(0);
     Ok(())
+}
+
+/// Puts the version that is ready, if any, where the app this program runs from is. After `true` this process
+/// must end: the watcher opens the new version then.
+pub fn put_ready_in_place(config: &Path, current: &str) -> Result<bool, UpdateError> {
+    let home = kyra_home().map_err(|error| UpdateError::Swap(format!("{error:#}")))?;
+    update::install_ready(&InstallReady {
+        installed: &update::installed_app()?,
+        config,
+        home: &home,
+        current,
+        old_pid: std::process::id(),
+        watcher: &Watcher::default(),
+    })
 }
 
 /// The package that was downloaded and is waiting to be installed. Whoever holds it is updating.
@@ -250,18 +284,27 @@ fn refusal(error: UpdateError) -> CommandError {
 /// opening that tells a report asks for no restart, and leaves it to the next one.
 fn settle_opening(
     opened: Opened,
-    restart: impl FnOnce() -> anyhow::Result<()>,
-) -> Result<Option<Undone>, String> {
+    restart: impl FnOnce() -> anyhow::Result<Vec<Reopened>>,
+) -> Result<Opening, String> {
+    let mut opening = Opening {
+        undone: opened.undone,
+        reopened: vec![],
+    };
     if opened.restart_service {
-        if let Err(error) = restart() {
-            let why = format!("{error:#}");
-            if opened.undone.is_none() {
-                return Err(why);
-            }
-            eprintln!("kyra: the session service was not restarted: {why}");
+        match restart() {
+            Ok(reopened) => opening.reopened = reopened,
+            Err(error) if opening.undone.is_none() => return Err(format!("{error:#}")),
+            Err(error) => eprintln!("kyra: the session service was not restarted: {error:#}"),
         }
     }
-    Ok(opened.undone)
+    Ok(opening)
+}
+
+/// What the window is told once it opened.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Opening {
+    pub undone: Option<Undone>,
+    pub reopened: Vec<Reopened>,
 }
 
 /// The `.app` that `program` runs from; a program in none, as in development, stands for itself.
@@ -273,18 +316,10 @@ fn app_bundle(program: &Path) -> PathBuf {
         .to_owned()
 }
 
-/// The version of the session service that runs. Asking starts a service when none answers; one that still
-/// cannot be reached counts as older than any.
-fn running_service(client: &DaemonClient) -> u32 {
-    client.service_version().unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use kyra_protocol::{read_frame, write_frame, Message, Request};
-    use std::os::unix::net::UnixListener;
 
     #[test]
     fn the_service_is_restarted_only_at_the_opening_that_asks_for_it() {
@@ -296,9 +331,9 @@ mod tests {
         assert_eq!(
             settle_opening(asked, || {
                 restarts += 1;
-                Ok(())
+                Ok(vec![])
             }),
-            Ok(None)
+            Ok(Opening::default())
         );
         assert_eq!(restarts, 1);
 
@@ -312,7 +347,10 @@ mod tests {
         };
         assert_eq!(
             settle_opening(put_back, || panic!("nothing to restart")),
-            Ok(Some(report))
+            Ok(Opening {
+                undone: Some(report),
+                reopened: vec![],
+            })
         );
 
         let asked = Opened {
@@ -335,7 +373,10 @@ mod tests {
         };
         assert_eq!(
             settle_opening(both, || Err(anyhow::anyhow!("it will not stop"))),
-            Ok(Some(report))
+            Ok(Opening {
+                undone: Some(report),
+                reopened: vec![],
+            })
         );
     }
 
@@ -479,25 +520,5 @@ mod tests {
         });
         assert!(matches!(failed, Err(UpdateError::NotVerified)));
         assert_eq!(held, None);
-    }
-
-    #[test]
-    fn a_service_that_cannot_be_reached_counts_as_older_than_any() {
-        let home = tempfile::tempdir().expect("home");
-        let socket = home.path().join("sessiond.sock");
-        let listener = UnixListener::bind(&socket).expect("bind");
-        // Answers the liveness check of the connection, then is gone.
-        let service = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let _ = read_frame::<_, Request>(&mut stream);
-            let _ = write_frame(&mut stream, &Message::Sessions(vec![]));
-        });
-        // Nothing to start another with.
-        let client = DaemonClient::connect_or_spawn(home.path(), Path::new("/nonexistent"))
-            .expect("connect");
-        service.join().expect("the service");
-
-        assert!(client.service_version().is_err());
-        assert_eq!(running_service(&client), 0);
     }
 }
