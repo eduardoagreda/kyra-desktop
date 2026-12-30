@@ -1,34 +1,49 @@
-//! When the network comes back, as the system tells it. The window of macOS does not: its `online` event never comes.
-//! On Linux nothing is watched here, and that event is what there is.
+//! Whether there is a network, as the system tells it. The window of macOS does not: its `online` and `offline` events
+//! never come. On Linux nothing is watched here, and those events are what there is.
 
-/// Turns what the system says of the network into its arrivals.
-#[derive(Default)]
-struct Arrivals {
-    gone: bool,
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// What the system last said. Until it says otherwise, there is a network.
+#[derive(Clone, Default)]
+pub struct Network {
+    gone: Arc<AtomicBool>,
 }
 
-impl Arrivals {
-    /// Whether the network has just come back. There being one from the start is no arrival.
-    fn arrived(&mut self, up: bool) -> bool {
-        let arrived = up && self.gone;
-        self.gone = !up;
-        arrived
+impl Network {
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
+    /// Keeps what the system said; whether it is something new.
+    fn changed(&self, up: bool) -> bool {
+        self.gone.swap(!up, Ordering::SeqCst) == up
     }
 }
 
-/// Calls `back` each time the network comes back, from another thread, until the process ends.
+/// Calls `told` each time the network goes (false) or comes back (true), from another thread, until the process ends.
 #[cfg(target_os = "macos")]
-pub fn on_back(back: impl Fn() + 'static) {
-    let arrivals = std::cell::RefCell::new(Arrivals::default());
+pub fn watch(told: impl Fn(bool) + 'static) -> Network {
+    let network = Network::default();
+    let kept = network.clone();
     macos::watch(move |up| {
-        if arrivals.borrow_mut().arrived(up) {
-            back();
+        if kept.changed(up) {
+            told(up);
         }
     });
+    network
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn on_back(_back: impl Fn() + 'static) {}
+pub fn watch(_told: impl Fn(bool) + 'static) -> Network {
+    Network::default()
+}
+
+/// Whether there is no network now.
+#[tauri::command]
+pub fn network_gone(network: tauri::State<Network>) -> bool {
+    network.is_gone()
+}
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -78,21 +93,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_network_that_was_gone_comes_back() {
-        let mut arrivals = Arrivals::default();
-        let told = [true, true, false, false, true, true, false, true];
-        let arrived: Vec<bool> = told.iter().map(|up| arrivals.arrived(*up)).collect();
-        assert_eq!(
-            arrived,
-            [false, false, false, false, true, false, false, true]
-        );
+    fn only_what_changed_is_told() {
+        let network = Network::default();
+        let told = [true, true, false, false, true, true, false];
+        let changes: Vec<bool> = told.iter().map(|up| network.changed(*up)).collect();
+        assert_eq!(changes, [false, false, true, false, true, false, true]);
+        assert!(network.is_gone());
     }
 
     #[test]
-    fn a_kyra_opened_without_a_network_sees_it_come() {
-        let mut arrivals = Arrivals::default();
-        assert!(!arrivals.arrived(false));
-        assert!(arrivals.arrived(true));
+    fn a_kyra_opened_without_a_network_knows_it() {
+        let network = Network::default();
+        assert!(!network.is_gone());
+        assert!(network.changed(false));
+        assert!(network.is_gone());
+        assert!(network.changed(true));
+        assert!(!network.is_gone());
     }
 
     #[cfg(target_os = "macos")]

@@ -12,8 +12,9 @@
 <ol class="toasts" aria-label={t("toasts.label")}>
   {#each toasts as toast (toast.id)}
     <li
-      role={toast.action ? "status" : "alert"}
+      role={toast.action || toast.good ? "status" : "alert"}
       class:info={toast.action}
+      class:good={toast.good}
       onmouseenter={() => onHover(toast.id, true)} onmouseleave={() => onHover(toast.id, false)}
     >
       <div class="body">
@@ -58,6 +59,9 @@
   /* An offer to do something, not an error. */
   li.info {
     border-left-color: var(--k-border);
+  }
+  li.good {
+    border-left-color: var(--k-success);
   }
   .body {
     flex: 1;

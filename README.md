@@ -42,6 +42,9 @@ works, and you decide.
 - All the documentation the repository versions, in a tree of its folders: over the document, beside it or in the left column, as chosen in Settings.
 - The captures and videos of the end-to-end tests, found by the issue number (`SOL-1234`) in the branch or worktree name.
 
+**Internet**
+- Kyra tells when the internet connection is gone, and when it is back. A cut of less than three seconds is not told.
+
 **New versions**
 - Kyra asks for its latest release when it opens, when the network comes back and when its window comes to the front, at most once an hour. When there is a newer one, it shows what each version in between brought.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.

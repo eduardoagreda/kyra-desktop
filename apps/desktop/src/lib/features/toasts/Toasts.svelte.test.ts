@@ -62,3 +62,14 @@ test("a busy action is a disabled button", () => {
   action.click();
   expect(run).not.toHaveBeenCalled();
 });
+
+test("good news is a status with its own mark, not an alert", () => {
+  app = mount(Toasts, {
+    target: document.body,
+    props: { toasts: [{ id: 1, message: "plain" }, { id: 2, message: "it went well", good: true }], onDismiss() {}, onHover() {} },
+  });
+  flushSync();
+  const items = [...document.querySelectorAll("li")];
+  expect(items.map((li) => li.getAttribute("role"))).toEqual(["alert", "status"]);
+  expect(items.map((li) => li.classList.contains("good"))).toEqual([false, true]);
+});

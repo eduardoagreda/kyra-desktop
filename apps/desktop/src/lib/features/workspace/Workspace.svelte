@@ -17,7 +17,8 @@
     onOpenSettings,
     onFocusFolder,
     onDaemonRestarted,
-    onNetworkBack,
+    networkGone,
+    onNetwork,
     onQuitRequested,
     onToggleReview,
     openUrl,
@@ -82,6 +83,7 @@
   import { createElsewhere } from "../review/elsewhere";
   import { createFollowing } from "../review/following";
   import { createOnScreen } from "../review/onscreen";
+  import { createNetworkNotice } from "../network/notice";
   import { createReview, realTimers } from "../review/review";
   import WorktreePicker from "../review/WorktreePicker.svelte";
   import ReviewArea from "../review/ReviewArea.svelte";
@@ -652,13 +654,24 @@
       // Once the language is known, so the notice speaks it, and after a restart of the service there may be.
       [() => serviceMismatch.check(), () => updates.auto()],
     );
-    const networkBack = () => void updates.networkBack();
+    const network = createNetworkNotice({ push: toasts.push, dismiss: toasts.dismiss, timers: realTimers });
+    const networkAway = () => network.gone();
+    const networkBack = () => {
+      network.back();
+      void updates.networkBack();
+    };
     // The window tells it on Linux, and the system on macOS.
+    window.addEventListener("offline", networkAway);
     window.addEventListener("online", networkBack);
-    const stopNetworkListening = onNetworkBack(networkBack).catch((cause) => {
-      console.error("the network coming back is not heard", cause);
+    const stopNetworkListening = onNetwork((up) => (up ? networkBack() : networkAway())).catch((cause) => {
+      console.error("the network is not heard", cause);
       return () => {};
     });
+    // Kyra may have opened without one, before anything here listened.
+    void stopNetworkListening.then(networkGone).then(
+      (gone) => gone && networkAway(),
+      (cause) => console.error("network_gone failed", cause),
+    );
     const refresh = () => {
       workspace.attend(true);
       void updates.cameToFront();
@@ -737,6 +750,8 @@
       });
     }
     return () => {
+      network.stop();
+      window.removeEventListener("offline", networkAway);
       window.removeEventListener("online", networkBack);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("blur", away);

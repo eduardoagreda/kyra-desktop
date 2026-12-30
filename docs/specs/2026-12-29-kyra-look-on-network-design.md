@@ -19,6 +19,14 @@ up until the next day, and it never learns that the network came back. It should
 - With the switch in Settings off, none of these moments looks, nor counts as a look.
 - "Check for updates" in Settings always looks, and says what happened.
 
+## Telling that there is no internet
+
+- When the network goes, a notice says "No internet connection", with the red edge of a problem. It stays while there is
+  none, or until it is closed. Also when Kyra opens without a network, on macOS.
+- When it comes back, "Internet connection restored" takes its place, with a green edge, and goes after 6 seconds.
+- A cut of less than 3 seconds shows nothing: changing from one Wi-Fi to another is one.
+- The switch in Settings is about looking for versions, and does not turn this off.
+
 ## Non-goals
 
 A system notification: the dialog already opens once per version. A count of the versions there are.

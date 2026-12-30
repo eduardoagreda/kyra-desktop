@@ -127,12 +127,14 @@ export const DAEMON_RESTARTED_EVENT = "daemon-restarted";
 export const onDaemonRestarted = (handler: () => void): Promise<UnlistenFn> =>
   listen(DAEMON_RESTARTED_EVENT, () => handler());
 
-/** The network came back. Only macOS sends it: its window has no `online` event that comes. */
-export const NETWORK_BACK_EVENT = "network-back";
+/** Whether there is a network, each time that changes. Only macOS sends it: the events of its window do not come. */
+export const NETWORK_EVENT = "network";
 
-/** Calls `handler` each time the network comes back; resolves to the function that stops listening. */
-export const onNetworkBack = (handler: () => void): Promise<UnlistenFn> =>
-  listen(NETWORK_BACK_EVENT, () => handler());
+/** Calls `handler` each time the network goes or comes back; resolves to the function that stops listening. */
+export const onNetwork = (handler: (up: boolean) => void): Promise<UnlistenFn> =>
+  listen<boolean>(NETWORK_EVENT, (event) => handler(event.payload));
+/** Whether there is no network now, for a window that opened after it was told. Never on Linux, where it is not known. */
+export const networkGone = () => call<boolean>("network_gone");
 
 /** Running sessions with an agent (`claude`, `codex`) in front, and what each weighs. */
 export const agentSummary = () => call<AgentInfo[]>("agent_summary");
