@@ -6,6 +6,8 @@ use std::io;
 
 pub mod channel;
 pub mod detached;
+#[cfg(test)]
+mod ended;
 pub mod ending;
 pub mod lock;
 mod pid;

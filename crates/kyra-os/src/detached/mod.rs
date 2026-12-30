@@ -8,8 +8,9 @@ use std::process::Child;
 mod unix;
 
 /// Starts `program` with `env` added to the caller's variables, in a session of its own: no input, its output and
-/// errors appended to `log`, a file for its owner alone, and nothing else the caller had open. The error names its
-/// step, "open", "clone" or "start": see [`crate::step_of`].
+/// errors appended to `log`, a file for its owner alone, and nothing else the caller had open on a descriptor below
+/// 4096, or below the system's own limit if that is lower: one at or past it is inherited. The error names its step,
+/// "open", "clone" or "start": see [`crate::step_of`].
 pub fn start(
     program: &Path,
     args: &[&str],
@@ -22,23 +23,13 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ended::Ended;
     use std::fs;
     use std::io::Read;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::process::Child;
     use std::time::{Duration, Instant};
-
-    /// Ends the program a test started, whether its assertions held or not.
-    struct Ended(Child);
-
-    impl Drop for Ended {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
 
     fn sleeper(log: &Path) -> Ended {
         Ended(start(Path::new("/bin/sleep"), &["5"], &[], log).expect("start"))

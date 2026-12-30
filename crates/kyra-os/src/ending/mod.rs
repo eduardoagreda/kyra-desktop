@@ -23,19 +23,11 @@ pub fn on_request(last: impl FnOnce() + Send + 'static) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ended::Ended;
+    use crate::pid::signalable;
     use std::io;
     use std::os::unix::process::ExitStatusExt;
-    use std::process::{Child, Command};
-
-    /// Ends the program a test started, whether its assertions held or not.
-    struct Ended(Child);
-
-    impl Drop for Ended {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use std::process::Command;
 
     fn sleeper() -> Ended {
         Ended(Command::new("/bin/sleep").arg("5").spawn().expect("sleep"))
@@ -63,6 +55,8 @@ mod tests {
     fn a_number_that_is_no_process_is_never_signalled() {
         // To `kill`, 0 is the caller's group, 1 the system's first process and `u32::MAX` every process.
         for pid in [0, 1, u32::MAX] {
+            // Checked first: with the guard broken, the calls below would reach every process of the person.
+            assert_eq!(signalable(pid), None, "{pid}");
             let error = ask(pid).expect_err("no process");
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{pid}");
             assert!(!is_running(pid), "{pid}");
