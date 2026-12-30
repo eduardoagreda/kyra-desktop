@@ -13,7 +13,7 @@ Kyra shows the code they change next to the document where it was decided.
 Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
 works, and you decide.
 
-> **Status:** early, version 0.4.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> **Status:** early, version 0.5.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
 > runs on Linux. To install it the first time you build it from source; on a Mac with Apple Silicon, an installed Kyra then
 > takes each new version from its release.
 

@@ -3,6 +3,21 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.5.0
+
+### A document, straight from the terminal
+
+- Cmd+click on the path of a Markdown file in a terminal (Ctrl+click on Linux) opens it rendered, with the terminal
+  below. It can be in any folder of the computer, inside a repository or not. A path is a link only when the file exists.
+- Cmd+D (Ctrl+Shift+D on Linux) hides the document and shows it again where you left it.
+- While it is on screen, it follows what is written in the file. A link in it to another Markdown file opens that one.
+- A document of another repository says which one it is from.
+
+### Documents without marks
+
+- Documents no longer show in color what changed in them: they are read as a guide, not reviewed as code. Code keeps its
+  colors, and the dot of a document that changed since you last opened it stays.
+
 ## 0.4.0
 
 ### An update that ends when you say
