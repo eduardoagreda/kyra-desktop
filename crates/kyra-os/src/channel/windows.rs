@@ -131,8 +131,9 @@ impl Write for Socket {
         if buf.is_empty() {
             return Ok(0);
         }
-        // No more than the pipe holds, so that the limit of a write is one on a peer that takes nothing, not on how
-        // long all of a large one takes to pass.
+        // No more than the pipe holds at a time, so that the limit is on each such piece, not on how long all of a
+        // large write takes to pass. A piece ends only when all of it was taken: the limit also ends a write to a peer
+        // that takes some of its bytes and not all.
         let length = u32::try_from(buf.len()).unwrap_or(u32::MAX).min(BUFFER);
         let from = buf.as_ptr();
         // SAFETY: one `WriteFile` from `buf`, which is borrowed until `run` has returned.
