@@ -438,6 +438,30 @@ mod tests {
         refused("one accepted");
     }
 
+    /// The app keeps its end of an idle connection, and a service that died has to be replaced all the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_dead_listener_leaves_its_name_while_a_client_keeps_its_end() {
+        let dir = folder();
+        let address = dir.path().join("s");
+        let listener = Listener::bind(&address).expect("bind");
+        let _kept = Stream::connect(&address).expect("connect");
+        let far = listener.accept().expect("accept");
+        drop(far);
+        drop(listener);
+        let told = Stream::connect(&address).map(drop);
+        let listener = Listener::bind(&address)
+            .unwrap_or_else(|error| panic!("bind again: {error:?}; a connect was told {told:?}"));
+        let dead = told.expect_err("nobody listened");
+        assert!(is_nobody_there(&dead), "{dead}");
+        let mut near = Stream::connect(&address).expect("connect again");
+        let mut far = listener.accept().expect("accept again");
+        near.write_all(b"anew").expect("write");
+        let mut heard = [0; 4];
+        far.read_exact(&mut heard).expect("read");
+        assert_eq!(&heard, b"anew");
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_pipe_nobody_made_has_nobody_there() {
