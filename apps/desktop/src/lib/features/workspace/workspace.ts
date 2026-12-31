@@ -7,6 +7,7 @@ import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform
 import type { Reopened } from "../../platform/tauri";
 import { initialLanes, lanesReducer, type LaneEvent, type LanesState } from "../lanes/lanes";
 import { initialView, viewReducer, type ViewEvent, type ViewState } from "./view";
+import { system } from "../../platform/theme";
 
 export type WorkspaceBackend = {
   restore: () => Promise<SessionInfo[]>;
@@ -133,7 +134,8 @@ export function createWorkspace(
   async function newTerminal(shell: string, cwd: string) {
     try {
       const info = await backend.create({
-        command: [shell, "-l"],
+        // The shells of Windows are not asked to be login ones: `powershell.exe -l` would run `-l` and end.
+        command: system() === "windows" ? [shell] : [shell, "-l"],
         cwd,
         env: { TERM: "xterm-256color", COLORTERM: "truecolor" },
         cols: 80,

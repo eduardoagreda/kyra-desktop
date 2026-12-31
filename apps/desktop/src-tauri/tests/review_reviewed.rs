@@ -1,5 +1,6 @@
 //! A review stays until the author marks it as reviewed: what Kyra remembers of each checkout, against real
 //! repositories and a store folder of the test's own.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::review::changes::changes;

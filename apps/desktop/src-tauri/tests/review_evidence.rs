@@ -1,4 +1,5 @@
 //! The captures and videos the end-to-end tests of a SOL left on disk: where they are found and what they are called.
+#![cfg(unix)]
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use kyra_desktop_lib::commands::review::ReviewState;

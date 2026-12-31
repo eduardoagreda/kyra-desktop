@@ -5,6 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use kyra_protocol::{is_shell, Message, Request, SessionInfo, SessionStatus, SpawnSpec};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::thread;
 use std::time::Duration;
 
@@ -75,11 +76,27 @@ fn shell_of(command: &[String]) -> Vec<String> {
     match command {
         [program, args @ ..] if is_shell(program) && only_a_shell(args) => command.to_vec(),
         _ => {
-            let own = std::env::var("SHELL")
-                .ok()
-                .filter(|shell| !shell.is_empty());
-            vec![own.unwrap_or_else(|| "/bin/sh".into()), "-l".into()]
+            let own = own_shell().and_then(|shell| shell.into_string().ok());
+            login(own.unwrap_or_else(|| "/bin/sh".into()))
         }
+    }
+}
+
+/// The person's shell, where the system says one. On Windows it is PowerShell until Kyra looks for Git Bash.
+pub fn own_shell() -> Option<OsString> {
+    if cfg!(windows) {
+        return Some("powershell.exe".into());
+    }
+    std::env::var_os("SHELL").filter(|shell| !shell.is_empty())
+}
+
+/// `shell` as a lane starts it: a login one, which the shells of Windows are not asked to be. `powershell.exe -l`
+/// would run `-l` as a command and end.
+fn login(shell: String) -> Vec<String> {
+    if cfg!(windows) {
+        vec![shell]
+    } else {
+        vec![shell, "-l".into()]
     }
 }
 
@@ -106,6 +123,15 @@ fn reopen(client: &DaemonClient, info: &SessionInfo) -> Result<SessionInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lane_that_ran_a_command_opens_again_in_powershell_with_no_argument() {
+        let ran = ["node.exe".to_string(), "agent.js".to_string()];
+        assert_eq!(shell_of(&ran), ["powershell.exe"]);
+        let shell = ["powershell.exe".to_string()];
+        assert_eq!(shell_of(&shell), shell);
+    }
 
     #[test]
     fn a_listing_that_fails_is_asked_again_and_the_last_failure_is_answered() {

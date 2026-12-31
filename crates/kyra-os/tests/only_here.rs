@@ -21,7 +21,37 @@ const FOLDERS: [(&str, &str); 2] = [
 ];
 
 /// Files that may hold one of them, and hold it: the file, the mark, and why.
-const FILES: [(&str, &str, &str); 12] = [
+const FILES: [(&str, &str, &str); 18] = [
+    (
+        "apps/desktop/src-tauri/src/commands/folder.rs",
+        CONDITION,
+        "what names the home folder",
+    ),
+    (
+        "apps/desktop/src-tauri/src/commands/review.rs",
+        CONDITION,
+        "no review on Windows yet, and how a link is opened there",
+    ),
+    (
+        "apps/desktop/src-tauri/src/daemon/client.rs",
+        CONDITION,
+        "`serving_pid` gives the system's own type",
+    ),
+    (
+        "apps/desktop/src-tauri/src/daemon/mod.rs",
+        CONDITION,
+        "where Kyra's folder is on Windows",
+    ),
+    (
+        "apps/desktop/src-tauri/src/lifecycle.rs",
+        CONDITION,
+        "the person's shell",
+    ),
+    (
+        "apps/desktop/src-tauri/src/menu.rs",
+        CONDITION,
+        "the menu of Windows, and its Copy and Paste",
+    ),
     (
         "apps/desktop/src-tauri/src/commands/review.rs",
         "target_os",

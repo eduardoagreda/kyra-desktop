@@ -1,5 +1,7 @@
 // Errors a backend command can end in. No Tauri import, so features can recognise them in tests.
 
+import { t } from "../i18n/language.svelte";
+
 /** A command the backend rejected; `detail` is the full cause chain it returned. */
 export class CommandFailed extends Error {
   constructor(
@@ -31,6 +33,10 @@ const isRefusal = (error: unknown): error is { code: string; message: string } =
 
 /** Maps what `invoke` rejected with: `{ code, message }` is a refusal, anything else a failure. */
 export function commandError(command: string, error: unknown): Error {
-  if (isRefusal(error)) return new CommandRefused(command, error.code, error.message);
+  if (isRefusal(error)) {
+    // The one refusal worded here: the backend says it in English only.
+    const message = error.code === "review_not_on_windows" ? t("review.notOnWindows") : error.message;
+    return new CommandRefused(command, error.code, message);
+  }
   return new CommandFailed(command, typeof error === "string" ? error : String(error));
 }

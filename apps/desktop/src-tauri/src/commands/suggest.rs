@@ -1,8 +1,8 @@
 //! Folder suggestions for the "New terminal" field: existing folders under what was typed, like Tab in a shell.
 
-use super::folder::resolve_folder;
+use super::folder::{resolve_folder, user_home};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{is_separator, Path};
 
 /// At most this many suggestions reach the dropdown.
 pub const MAX_SUGGESTIONS: usize = 20;
@@ -10,12 +10,13 @@ pub const MAX_SUGGESTIONS: usize = 20;
 /// The names of `dir`'s entries that pass `keep` and are folders, symlinks to folders included.
 pub type ListFolders<'a> = dyn Fn(&Path, &dyn Fn(&str) -> bool) -> io::Result<Vec<String>> + 'a;
 
-/// Splits `typed` at its last `/`: the parent (resolved like S14) is listed, the tail is the prefix.
-/// Each suggestion is the typed parent, as spelled, plus a matching folder name and `/`.
+/// Splits `typed` at its last separator, `/` and on Windows `\` too: the parent (resolved like S14) is listed, the
+/// tail is the prefix. Each suggestion is the typed parent, as spelled, plus a matching folder name and the
+/// separator typed last, `/` when none was.
 /// Hidden folders only when the prefix starts with `.`; case-insensitive; sorted; capped; never an error.
 pub fn suggestions(typed: &str, home: Option<&Path>, list: &ListFolders<'_>) -> Vec<String> {
     let typed = typed.trim_start();
-    let (parent_text, prefix) = match typed.rfind('/') {
+    let (parent_text, prefix) = match typed.rfind(is_separator) {
         Some(slash) => typed.split_at(slash + 1),
         None => ("", typed),
     };
@@ -37,9 +38,10 @@ pub fn suggestions(typed: &str, home: Option<&Path>, list: &ListFolders<'_>) -> 
             .then_with(|| a.cmp(b))
     });
     matches.truncate(MAX_SUGGESTIONS);
+    let separator = parent_text.chars().next_back().unwrap_or('/');
     matches
         .into_iter()
-        .map(|name| format!("{parent_text}{name}/"))
+        .map(|name| format!("{parent_text}{name}{separator}"))
         .collect()
 }
 
@@ -71,9 +73,7 @@ fn list_folders_with(
 
 #[tauri::command]
 pub async fn folder_suggestions(input: String) -> Vec<String> {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
+    let home = user_home();
     tauri::async_runtime::spawn_blocking(move || {
         suggestions(&input, home.as_deref(), &list_folders)
     })
@@ -125,6 +125,19 @@ mod tests {
         assert_eq!(suggest(&home, "~/Documents/Si"), vec!["~/Documents/Sites/"]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_typed_with_the_bars_of_windows_is_completed_with_them() {
+        assert!(suggestions(r"C:\Us", None, &list_folders).contains(&r"C:\Users\".to_string()));
+        let home = home_with(|_| {});
+        assert_eq!(suggest(&home, r"~\"), vec![r"~\Documents\"]);
+        assert_eq!(
+            suggest(&home, r"~\Documents\Si"),
+            vec![r"~\Documents\Sites\"]
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_symlink_to_a_folder_is_suggested() {
         let home = home_with(|h| {

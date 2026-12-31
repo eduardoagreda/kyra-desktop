@@ -137,9 +137,18 @@ pub fn spanish(entry: Entry, app_name: &str) -> Option<String> {
 pub fn layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
     if cfg!(target_os = "macos") {
         mac_layout(app_name)
+    } else if cfg!(windows) {
+        windows_layout(app_name)
     } else {
         linux_layout(app_name)
     }
+}
+
+/// Linux's, without the review, which is not made for Windows yet.
+fn windows_layout(app_name: &str) -> Vec<(String, Vec<Entry>)> {
+    let mut layout = linux_layout(app_name);
+    layout.retain(|(_, entries)| !entries.contains(&Entry::Review));
+    layout
 }
 
 /// Without Undo (Ctrl+Z), Redo (Ctrl+Y) and Minimize (Ctrl+M): GTK would take those keys from the terminal.
@@ -310,7 +319,7 @@ pub fn forwarded_event(id: &str) -> Option<&'static str> {
 
 /// Forwards New Terminal, Go to Folder, Close, Review, Settings and Quit to the frontend; every other item is handled natively.
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(command) = editing_command(id) {
         edit(app, command);
     }
@@ -322,7 +331,7 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
 }
 
 /// What the webview calls the edit of a menu item.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn editing_command(id: &str) -> Option<&'static str> {
     match id {
         COPY_ID => Some("Copy"),
@@ -343,6 +352,43 @@ fn edit<R: Runtime>(app: &AppHandle<R>, command: &'static str) {
             eprintln!("kyra: cannot {command}: {error}");
         }
     }
+}
+
+/// As on Linux. WebView2 has no call for an edit, but its DevTools protocol takes one with a key, so no key is
+/// pressed and nothing reaches the terminal as Ctrl+C would.
+#[cfg(windows)]
+fn edit<R: Runtime>(app: &AppHandle<R>, command: &'static str) {
+    use tauri::Manager;
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows_core::HSTRING;
+    let method = HSTRING::from("Input.dispatchKeyEvent");
+    let parameters = HSTRING::from(editing_parameters(command));
+    for window in app.webview_windows().values() {
+        let (method, parameters) = (method.clone(), parameters.clone());
+        let done = window.with_webview(move |webview| {
+            let handler =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            // SAFETY: a call on the webview's own thread, where `with_webview` runs this, with two strings that live
+            // through it.
+            let asked = unsafe {
+                webview.controller().CoreWebView2().and_then(|webview| {
+                    webview.CallDevToolsProtocolMethod(&method, &parameters, &handler)
+                })
+            };
+            if let Err(error) = asked {
+                eprintln!("kyra: cannot {command}: {error}");
+            }
+        });
+        if let Err(error) = done {
+            eprintln!("kyra: cannot {command}: {error}");
+        }
+    }
+}
+
+/// A key event that is no key: only the editing command it carries does something.
+#[cfg(any(windows, test))]
+fn editing_parameters(command: &str) -> String {
+    serde_json::json!({ "type": "keyDown", "commands": [command] }).to_string()
 }
 
 #[cfg(test)]
@@ -389,6 +435,24 @@ mod tests {
         ] {
             assert!(all.contains(&kept), "{kept:?}");
         }
+    }
+
+    #[test]
+    fn the_menu_of_windows_has_no_review_and_is_otherwise_that_of_linux() {
+        let mut without = linux_layout("Kyra");
+        without.retain(|(title, _)| title != "View");
+        assert_eq!(windows_layout("Kyra"), without);
+        assert!(windows_layout("Kyra")
+            .iter()
+            .all(|(_, entries)| !entries.contains(&Entry::Review)));
+    }
+
+    #[test]
+    fn copy_and_paste_ask_the_webview_of_windows_for_the_edit_with_no_key() {
+        let asked: serde_json::Value =
+            serde_json::from_str(&editing_parameters("Paste")).expect("json");
+        let expected = serde_json::json!({ "type": "keyDown", "commands": ["Paste"] });
+        assert_eq!(asked, expected);
     }
 
     #[test]
@@ -451,6 +515,7 @@ mod tests {
         assert_eq!(forwarded_event(FOCUS_FOLDER_ID), Some("focus-folder"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn exactly_one_review_item_is_bound_to_cmd_d_and_asks_the_frontend() {
         assert_eq!(entries().iter().filter(|e| **e == Entry::Review).count(), 1);

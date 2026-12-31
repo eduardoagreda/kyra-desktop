@@ -2,8 +2,19 @@
 
 import type { Lane } from "./lanes";
 import { t } from "../../i18n/language.svelte";
+import { system } from "../../platform/theme";
 
-const trimSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") || "/" : path);
+const trimSlash = (path: string) => {
+  // `C:\` keeps its bar: `C:` alone is another folder.
+  if (system() === "windows") return /^[A-Za-z]:[\\/]$/.test(path) ? path : path.replace(/[\\/]+$/, "") || path;
+  return path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
+};
+
+/** Where the last bar of `path` before `end` is: `/`, and on Windows `\` too; -1 with none. */
+export function lastBar(path: string, end = path.length): number {
+  const before = path.slice(0, end);
+  return system() === "windows" ? Math.max(before.lastIndexOf("/"), before.lastIndexOf("\\")) : before.lastIndexOf("/");
+}
 
 /** The folder the terminal is in now, else the one it was created in. */
 const folderOf = (lane: Lane) => trimSlash(lane.liveCwd ?? lane.cwd);
@@ -13,7 +24,7 @@ export function laneFolderName(lane: Lane, home: string): string {
   const folder = folderOf(lane);
   if (home && folder === trimSlash(home)) return "~";
   if (folder === "/") return "/";
-  return folder.slice(folder.lastIndexOf("/") + 1);
+  return folder.slice(lastBar(folder) + 1) || folder;
 }
 
 /** The name the program that opened the lane gave it, else its folder's name. */
@@ -32,7 +43,8 @@ export function shortenHome(path: string, home: string): string {
   const root = home ? trimSlash(home) : "";
   if (!root || root === "/") return path;
   if (path === root) return "~";
-  return path.startsWith(`${root}/`) ? `~${path.slice(root.length)}` : path;
+  const under = path.startsWith(root) && lastBar(path, root.length + 1) === root.length;
+  return under ? `~${path.slice(root.length)}` : path;
 }
 
 /** The full folder path, with home shortened to `~`. */

@@ -1,5 +1,6 @@
 //! The daemon client against the real `kyra-sessiond` binary on a throwaway `KYRA_HOME`.
 //! Build the daemon first (`cargo build -p kyra-sessiond`); `KYRA_SESSIOND_BIN` overrides its path.
+#![cfg(unix)]
 
 use kyra_desktop_lib::daemon::{AttachEvent, Attachments, DaemonClient};
 use kyra_protocol::{Bytes, Message, Request, SessionStatus, SpawnSpec};

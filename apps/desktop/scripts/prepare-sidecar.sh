@@ -7,5 +7,7 @@ profile="${1:-debug}"
 if [ "$profile" = release ]; then flag=--release; else flag=; fi
 # shellcheck disable=SC2086
 cargo build -p kyra-sessiond $flag --manifest-path "$root/Cargo.toml"
+case "$triple" in *-windows-*) suffix=.exe ;; *) suffix= ;; esac
 mkdir -p "$root/apps/desktop/src-tauri/binaries"
-cp "${CARGO_TARGET_DIR:-$root/target}/$profile/kyra-sessiond" "$root/apps/desktop/src-tauri/binaries/kyra-sessiond-$triple"
+cp "${CARGO_TARGET_DIR:-$root/target}/$profile/kyra-sessiond$suffix" \
+  "$root/apps/desktop/src-tauri/binaries/kyra-sessiond-$triple$suffix"

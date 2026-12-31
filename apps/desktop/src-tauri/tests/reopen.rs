@@ -1,4 +1,5 @@
 //! Quit and reopen against the real daemon: quitting kills nothing, reopening restores every lane.
+#![cfg(unix)]
 
 use kyra_desktop_lib::daemon::{AttachEvent, Attachments, DaemonClient};
 use kyra_desktop_lib::lifecycle::{on_app_exit, restart_and_reopen, restore};

@@ -50,7 +50,7 @@ pub struct Offer {
     pub notes: Vec<Note>,
     /// Whether this build can install it, or only say that it exists.
     pub can_install: bool,
-    /// The page to download it from, for a Kyra of a `.deb`, which installs nothing itself.
+    /// The page to download it from, for a Kyra of a `.deb` or on Windows, which install nothing themselves.
     pub download: Option<String>,
 }
 

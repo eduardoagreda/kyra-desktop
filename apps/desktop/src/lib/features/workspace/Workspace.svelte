@@ -90,7 +90,7 @@
   import SolCode from "../review/SolCode.svelte";
   import { createSolPath } from "../review/solpath";
   import type { SolRepo } from "../../platform/review";
-  import { repoColor } from "../../platform/theme";
+  import { hasReview, repoColor } from "../../platform/theme";
   import { laneShow } from "../lanes/shows";
   import DocTree from "../review/DocTree.svelte";
   import { createSpace, type Space } from "../review/space";
@@ -143,6 +143,8 @@
     else serviceMismatch.cancel();
     void recoverTerminalFocus();
   }
+  /** Whether this system has the review of changes. */
+  const reviewHere = hasReview();
   const review = createReview(
     {
       changes: reviewChanges,
@@ -250,9 +252,10 @@
       const isOther = next.view.shown !== current?.view.shown;
       current = next;
       if (isOther) lookElsewhere();
-      onScreen.update(reviewablePlaces(next.lanes.lanes), next.view.shown);
+      // What the review knows of each lane starts here: fed nothing, it shows nothing.
+      if (reviewHere) onScreen.update(reviewablePlaces(next.lanes.lanes), next.view.shown);
       arrange();
-      if (!listing) return;
+      if (!listing || !reviewHere) return;
       following.update({
         lanes: next.lanes.lanes.map((lane) => ({
           id: lane.id,
@@ -329,6 +332,7 @@
   /** Opens the document at `at`, of any folder, above the terminal of `laneId`. One still being looked for may not be
    * there: then nothing happens. */
   async function openByPath(laneId: string, at: string | Promise<string | null>) {
+    if (!reviewHere) return;
     try {
       if (!(await review.openLoose(laneId, at))) return;
     } catch (cause) {

@@ -36,7 +36,7 @@ pub struct DaemonClient {
     bin: PathBuf,
     spawned_pid: Mutex<Option<u32>>,
     /// Pid of the process that answered last; a daemon this client did not start may be the one.
-    serving: Mutex<Option<libc::pid_t>>,
+    serving: Mutex<Option<u32>>,
     /// Held while a dead daemon is being replaced, so racing requests start one, not one each.
     respawn: Mutex<()>,
     on_respawn: Option<OnRespawn>,
@@ -89,7 +89,18 @@ impl DaemonClient {
     }
 
     /// Pid of the process that answered the last liveness check, when the system can tell.
+    #[cfg(unix)]
     pub fn serving_pid(&self) -> Option<libc::pid_t> {
+        self.serving().and_then(|pid| pid.try_into().ok())
+    }
+
+    /// Pid of the process that answered the last liveness check, when the system can tell.
+    #[cfg(windows)]
+    pub fn serving_pid(&self) -> Option<u32> {
+        self.serving()
+    }
+
+    fn serving(&self) -> Option<u32> {
         *relock(&self.serving)
     }
 
@@ -113,7 +124,7 @@ impl DaemonClient {
     }
 
     /// Another service answers now: `spawned` is its pid when this client started it.
-    fn replaced(&self, serving: Option<libc::pid_t>, spawned: Option<u32>) {
+    fn replaced(&self, serving: Option<u32>, spawned: Option<u32>) {
         *relock(&self.serving) = serving;
         *relock(&self.spawned_pid) = spawned;
         if let Some(on_respawn) = &self.on_respawn {
@@ -128,7 +139,7 @@ impl DaemonClient {
         let _gate = relock(&self.respawn);
         if let Ok(serving) = probe(&self.socket) {
             // Without a pid there is no telling, and racing requests would each report it.
-            if serving.is_some() && serving != self.serving_pid() {
+            if serving.is_some() && serving != self.serving() {
                 self.replaced(serving, None);
             }
             return Ok(());
@@ -139,7 +150,7 @@ impl DaemonClient {
         // Without a pid on either side nothing can be compared, so it counts as a restart.
         if started.ours() {
             self.replaced(started.serving, Some(started.pid));
-        } else if started.serving != self.serving_pid() {
+        } else if started.serving != self.serving() {
             self.replaced(started.serving, None);
         }
         Ok(())
@@ -160,10 +171,10 @@ impl DaemonClient {
     /// nothing listens there is nothing to end, and it only starts one.
     pub fn restart(&self) -> Result<()> {
         // The service this call was asked to end, read before waiting for the gate.
-        let asked = self.serving_pid();
+        let asked = self.serving();
         // Held throughout: a request that cannot connect meanwhile waits here and starts nothing.
         let _gate = relock(&self.respawn);
-        let known = self.serving_pid();
+        let known = self.serving();
         if known != asked && known.is_some() {
             // It is gone already: ending its successor would take that one's terminals.
             return Ok(());
@@ -286,15 +297,14 @@ fn relock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A daemon this client started, and the process that answered once the socket was up.
 struct Started {
     pid: u32,
-    serving: Option<libc::pid_t>,
+    serving: Option<u32>,
 }
 
 impl Started {
     /// A second daemon that lost the lock exits, and the first keeps answering: then these differ.
     /// With no pid from the system there is nothing to tell, so the start counts as ours.
     fn ours(&self) -> bool {
-        self.serving
-            .is_none_or(|serving| libc::pid_t::try_from(self.pid) == Ok(serving))
+        self.serving.is_none_or(|serving| serving == self.pid)
     }
 }
 
@@ -321,9 +331,8 @@ fn start_daemon(home: &Path, bin: &Path, socket: &Path) -> Result<Started> {
 
 /// Asks the service `pid` to end and waits for the process to be gone: while it lives it may still hold the
 /// socket or the instance lock.
-fn terminate(pid: libc::pid_t) -> Result<()> {
+fn terminate(pid: u32) -> Result<()> {
     // The process that just answered on this client's socket.
-    let pid = u32::try_from(pid).context("cannot stop the session service")?;
     ending::ask(pid).context("cannot stop the session service")?;
     let start = Instant::now();
     while ending::is_running(pid) {
@@ -352,11 +361,9 @@ fn round_trip(socket: &Path, req: &Request) -> Result<Message> {
 
 /// Alive means it answered a real request: a bare connect-and-close shows up in the daemon as a
 /// client that hung up before setup.
-fn probe(socket: &Path) -> Result<Option<libc::pid_t>> {
+fn probe(socket: &Path) -> Result<Option<u32>> {
     let mut stream = connect(socket)?;
-    let serving = stream
-        .peer_pid()
-        .and_then(|pid| libc::pid_t::try_from(pid).ok());
+    let serving = stream.peer_pid();
     write_frame(&mut stream, &Request::List).context("cannot send the request")?;
     read_frame::<_, Message>(&mut stream).context("cannot read the reply")?;
     Ok(serving)
@@ -422,6 +429,7 @@ fn spawn_daemon(home: &Path, bin: &Path) -> Result<u32> {
     Ok(pid)
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;

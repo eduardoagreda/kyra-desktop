@@ -1,5 +1,6 @@
 //! From a checked package to the new app in place: unpacked, signed as the installed one is and swapped, on
 //! tiny bundles that are never opened.
+#![cfg(unix)]
 #![cfg(target_os = "macos")]
 
 use kyra_desktop_lib::update::{

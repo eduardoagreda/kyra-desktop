@@ -488,6 +488,7 @@ mod tests {
         (package, key)
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_downloaded_package_is_installed_without_downloading_it_again() {
         let folder = tempfile::tempdir().expect("folder");

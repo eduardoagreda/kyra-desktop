@@ -1,4 +1,5 @@
 //! Signing as the installed app is signed, on tiny bundles that are never opened.
+#![cfg(unix)]
 #![cfg(target_os = "macos")]
 
 use kyra_desktop_lib::update::{

@@ -1,4 +1,5 @@
 //! The worktree memory file: a private JSON next to the preferences, never overwritten after a failed read.
+#![cfg(unix)]
 
 use kyra_desktop_lib::worktree_memory::{load, save, By, Choice, WorktreeMemory, FILE};
 use std::fs;

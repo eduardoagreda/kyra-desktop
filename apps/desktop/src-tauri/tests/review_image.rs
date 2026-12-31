@@ -1,4 +1,5 @@
 //! The images a document shows, and the links it opens in the browser: what is let through and what is not.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::review::{web_url, ReviewState};
 use kyra_desktop_lib::review::docs::DocSource;

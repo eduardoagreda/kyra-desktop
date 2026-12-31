@@ -1,5 +1,6 @@
 //! The app reads the session service's version and restarts the service: the real `kyra-sessiond`
 //! on a throwaway `KYRA_HOME`, or a stand-in this test starts itself.
+#![cfg(unix)]
 
 use kyra_desktop_lib::daemon::{DaemonClient, DaemonUnreachable};
 use kyra_protocol::{read_frame, write_frame, Message, Request, SERVICE_VERSION};

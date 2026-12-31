@@ -2,6 +2,16 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// The person's home folder; `None` when the system does not say one.
+pub fn user_home() -> Option<PathBuf> {
+    std::env::var_os(HOME_VARIABLE)
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+/// What names the home folder.
+pub const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// Trimmed; `~`/`~/…` and any other relative path resolve against `home`; `.`/`..` are folded lexically.
 /// Without a home a relative path stays relative, and the daemon refuses it.
 pub fn resolve_folder(typed: &Path, home: Option<&Path>) -> PathBuf {

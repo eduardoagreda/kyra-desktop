@@ -1,4 +1,5 @@
 //! The copy of Kyra's state made before an update, and putting it back.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::preferences::{self, Preferences};
 use kyra_desktop_lib::commands::review::ReviewState;

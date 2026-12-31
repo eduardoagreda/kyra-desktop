@@ -1,4 +1,5 @@
 //! The documents of a lane, read from the disk of both checkouts, against real repositories.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::review::changes::changes;

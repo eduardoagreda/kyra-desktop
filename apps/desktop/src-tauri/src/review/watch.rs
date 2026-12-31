@@ -600,8 +600,10 @@ fn composes_names(git: &Git, root: &Path) -> Result<bool> {
 mod tests {
     use super::*;
     use notify::event::Flag;
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
 
+    #[cfg(unix)]
     #[test]
     fn a_hidden_name_is_told_apart_when_it_is_not_text() {
         let is = |name: &[u8]| is_document(Path::new(OsStr::from_bytes(name)));
@@ -805,6 +807,7 @@ mod tests {
         assert!(counts("src", false));
     }
 
+    #[cfg(unix)]
     #[test]
     fn it_counts_what_git_status_lists_whatever_the_ignore_rules() {
         const RULES: [&str; 31] = [

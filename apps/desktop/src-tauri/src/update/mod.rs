@@ -1,35 +1,59 @@
 //! Kyra's own updates. Asking for the latest release, and for the pre-releases when the person wants them, is all the
 //! app asks of the network.
 
+// Installing is Unix's: on Windows a new version is only told, see `windows.rs`.
+#[cfg(unix)]
 pub mod download;
 mod error;
+#[cfg(unix)]
 mod first_open;
 pub mod manifest;
+#[cfg(unix)]
 pub mod own_identity;
+#[cfg(unix)]
 mod ready;
+#[cfg(unix)]
 pub mod sign;
+#[cfg(unix)]
 pub mod state;
+#[cfg(unix)]
 pub mod swap;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
 
+#[cfg(unix)]
 pub use download::{
     download, download_version, download_with, Package, Progress, Source, Step, MAX_PACKAGE_BYTES,
     PROJECT_KEY, RELEASES,
 };
 pub use error::UpdateError;
+#[cfg(unix)]
 pub use first_open::{install, opened, recover, Install, Opened, Pending, Undone, Watcher};
 pub use manifest::{is_release_version, offer, parse, Manifest, Note, Offer};
+#[cfg(unix)]
 pub use own_identity::{own_identity, signing_dir, OwnIdentity};
+#[cfg(unix)]
 pub use ready::{install_ready, make_ready, InstallReady, MakeReady};
+#[cfg(unix)]
 pub use sign::{installed_identity, next_identity, sign, Identity};
+#[cfg(unix)]
 pub use state::{keep_state, put_state_back, Dir, STATE_FILES};
+#[cfg(unix)]
 pub use swap::{app_of, discard, installed_app, swap, swap_back, unpack};
 
+#[cfg(unix)]
 use crate::daemon::kyra_home;
 use anyhow::{ensure, Context, Result};
+#[cfg(unix)]
 use std::fs::{self, DirBuilder};
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub const MANIFEST_URL: &str =
@@ -50,12 +74,14 @@ const MAX_BODY: u64 = 1024 * 1024;
 const MAX_LIST: u64 = 4 * MIB;
 
 /// Where an update keeps what it needs while it lasts: the person's alone, made when it is missing.
+#[cfg(unix)]
 pub fn update_dir() -> Result<PathBuf, UpdateError> {
     let home = kyra_home().map_err(|error| UpdateError::Swap(format!("{error:#}")))?;
     update_dir_in(&home)
 }
 
 /// `update_dir` of the Kyra folder `home`.
+#[cfg(unix)]
 pub fn update_dir_in(home: &Path) -> Result<PathBuf, UpdateError> {
     let folder = home.join(UPDATE);
     DirBuilder::new()
@@ -67,10 +93,12 @@ pub fn update_dir_in(home: &Path) -> Result<PathBuf, UpdateError> {
     Ok(folder)
 }
 
+#[cfg(unix)]
 const UPDATE: &str = "update";
 /// Where dpkg lists the files of each installed package.
 const DPKG_INFO: &str = "/var/lib/dpkg/info";
 /// In `update_dir`, while an update is not settled: what it replaced is still needed.
+#[cfg(unix)]
 const PENDING: &str = "pending.json";
 
 /// What the release at `url` offers this build. With the check off (`enabled`) and no `force` nothing is
@@ -96,7 +124,7 @@ pub fn check_within(
         return Ok(None);
     }
     let manifest = fetch(url, timeout).map_err(|error| format!("{error:#}"))?;
-    Ok(offer(&manifest, current, from_deb()))
+    Ok(offer(&manifest, current, by_hand()))
 }
 
 /// The newest pre-release of the list at `url`, or `stable`, what the latest release offers, when it is as new or
@@ -115,7 +143,7 @@ pub fn or_prerelease(
             newest,
             stable,
             current,
-            from_deb(),
+            by_hand(),
         )),
         Ok(None) => Ok(stable),
         Err(error) if stable.is_some() => {
@@ -126,11 +154,13 @@ pub fn or_prerelease(
     }
 }
 
-/// Whether this Kyra was installed from its `.deb`.
-fn from_deb() -> bool {
-    cfg!(target_os = "linux")
-        && std::env::current_exe()
-            .is_ok_and(|program| manifest::from_deb(Path::new(DPKG_INFO), &program))
+/// Whether the person gets a new version from the page of the release: a Kyra installed from its `.deb`, or one on
+/// Windows, where Kyra cannot install one yet.
+fn by_hand() -> bool {
+    cfg!(windows)
+        || cfg!(target_os = "linux")
+            && std::env::current_exe()
+                .is_ok_and(|program| manifest::from_deb(Path::new(DPKG_INFO), &program))
 }
 
 /// What asks for `url`, giving up on the whole request after `timeout`. Connecting is given up after

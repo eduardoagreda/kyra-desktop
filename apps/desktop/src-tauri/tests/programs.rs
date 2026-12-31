@@ -1,4 +1,5 @@
 //! The helper that writes the programs other tests run.
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

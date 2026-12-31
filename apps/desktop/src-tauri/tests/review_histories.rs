@@ -1,4 +1,5 @@
 //! Branches that come and go, and commits that are rewritten: what was shown and not marked stays in the review.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::review::reviewed::Shown;

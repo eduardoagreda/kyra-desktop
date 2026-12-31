@@ -1,4 +1,5 @@
 //! A daemon that died is started again by the next request that cannot reach it, exactly once.
+#![cfg(unix)]
 
 use kyra_desktop_lib::daemon::{DaemonClient, DaemonUnreachable};
 use kyra_protocol::{Message, Request};

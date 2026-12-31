@@ -1,6 +1,8 @@
 //! What "new terminal" needs from the host: the user's login shell and home folder.
 
+use super::folder::HOME_VARIABLE;
 use super::session::CommandError;
+use crate::lifecycle::own_shell;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::env;
@@ -15,7 +17,7 @@ pub struct Defaults {
 fn defaults_from(shell: Option<OsString>, home: Option<OsString>) -> Result<Defaults> {
     let home = home
         .filter(|h| !h.is_empty())
-        .context("HOME is not set")?
+        .context("the home folder is not set (HOME; USERPROFILE on Windows)")?
         .into_string()
         .map_err(|_| anyhow::anyhow!("HOME is not valid UTF-8"))?;
     let shell = shell
@@ -28,7 +30,7 @@ fn defaults_from(shell: Option<OsString>, home: Option<OsString>) -> Result<Defa
 
 #[tauri::command]
 pub fn app_defaults() -> Result<Defaults, CommandError> {
-    defaults_from(env::var_os("SHELL"), env::var_os("HOME")).map_err(CommandError::from)
+    defaults_from(own_shell(), env::var_os(HOME_VARIABLE)).map_err(CommandError::from)
 }
 
 #[cfg(test)]

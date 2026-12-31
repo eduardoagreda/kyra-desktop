@@ -204,11 +204,14 @@ pub fn preferences_save<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     /// `write_atomic`'s temp file for `FILE`.
+    #[cfg(unix)]
     const TMP: &str = "preferences.json.tmp";
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).expect("metadata").permissions().mode() & 0o777
     }
@@ -516,6 +519,7 @@ mod tests {
         assert!(text.contains(r#""terminalStripPx": 144"#), "{text}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_write_is_atomic_and_owner_only_even_over_a_loose_stale_temp() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -537,6 +541,7 @@ mod tests {
         assert_eq!(load(&config), Preferences::default());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_config_folder_is_created_owner_only() {
         let dir = tempfile::tempdir().expect("tempdir");

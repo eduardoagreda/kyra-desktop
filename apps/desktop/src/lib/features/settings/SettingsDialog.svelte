@@ -10,6 +10,7 @@
   import { dialogKeydown } from "../dialog/keys";
   import { checkStatus, type Check } from "../update/offer";
   import { t } from "../../i18n/language.svelte";
+  import { hasReview } from "../../platform/theme";
   import { CommandFailed } from "../../platform/errors";
 
   let {
@@ -97,15 +98,17 @@
     ["en", t("settings.language.en")],
     ["es", t("settings.language.es")],
   ])}
-  {@render choice("reviewLayout", t("settings.reviewLayout"), [
-    ["side-by-side", t("settings.reviewLayout.sideBySide")],
-    ["one-at-a-time", t("settings.reviewLayout.oneAtATime")],
-  ])}
-  {@render choice("docTree", t("settings.docTree"), [
-    ["popover", t("settings.docTree.popover")],
-    ["beside", t("settings.docTree.beside")],
-    ["sidebar", t("settings.docTree.sidebar")],
-  ])}
+  {#if hasReview()}
+    {@render choice("reviewLayout", t("settings.reviewLayout"), [
+      ["side-by-side", t("settings.reviewLayout.sideBySide")],
+      ["one-at-a-time", t("settings.reviewLayout.oneAtATime")],
+    ])}
+    {@render choice("docTree", t("settings.docTree"), [
+      ["popover", t("settings.docTree.popover")],
+      ["beside", t("settings.docTree.beside")],
+      ["sidebar", t("settings.docTree.sidebar")],
+    ])}
+  {/if}
   {@render choice("laneShows", t("settings.laneShows"), [
     ["icons", t("settings.laneShows.icons")],
     ["line", t("settings.laneShows.line")],

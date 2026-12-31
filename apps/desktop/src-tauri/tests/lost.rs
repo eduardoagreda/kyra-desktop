@@ -1,4 +1,5 @@
 //! Lost sessions: what the app keeps of the session service's previous list, and what it never touches.
+#![cfg(unix)]
 
 use kyra_desktop_lib::lost::{collect, dismiss, FILE};
 use kyra_protocol::{SessionInfo, SessionStatus};

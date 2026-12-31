@@ -1,4 +1,5 @@
 //! A document found by the path a terminal shows, and read with nothing but that path.
+#![cfg(unix)]
 
 use kyra_desktop_lib::review::loose::{find, image, read};
 use kyra_desktop_lib::review::WHOLE_FILE_LIMIT;

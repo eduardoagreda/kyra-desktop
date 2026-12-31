@@ -1,4 +1,5 @@
 //! Agent commands against the real daemon: a lane without an agent is listed as none and refuses a stop.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::agents::{agent_summary_from, stop_agent};
 use kyra_desktop_lib::commands::session::{create_session, CommandError};
