@@ -47,6 +47,7 @@ works, and you decide.
 
 **New versions**
 - Kyra asks for its latest release when it opens, when the network comes back and when its window comes to the front, at most once an hour. When there is a newer one, it shows what each version in between brought.
+- Settings can include test versions, the pre-releases of what is still being tried: off unless you turn it on. Kyra says there is one and, when it was installed from its `.deb`, opens its page; it does not install them by itself. The final version is offered over them.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
 - On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself, except on a Kyra installed from its `.deb`.

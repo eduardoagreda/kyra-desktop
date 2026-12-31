@@ -1,4 +1,5 @@
-//! Kyra's own updates. Asking for the latest release is the only request the app makes to the network.
+//! Kyra's own updates. Asking for the latest release, and for the pre-releases when the person wants them, is all the
+//! app asks of the network.
 
 pub mod download;
 mod error;
@@ -34,11 +35,18 @@ use std::time::Duration;
 pub const MANIFEST_URL: &str =
     "https://github.com/eduardoagreda/kyra-desktop/releases/latest/download/update.json";
 
+/// GitHub's list of releases, the newest first: the latest release is never a pre-release.
+pub const PRERELEASES_URL: &str =
+    "https://api.github.com/repos/eduardoagreda/kyra-desktop/releases?per_page=100";
+
 /// The one address that may be asked without TLS: a server of the tests, on this machine.
 const LOCAL_TEST_SERVER: &str = "http://127.0.0.1:";
 const USER_AGENT: &str = "kyra-desktop";
 pub const TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_BODY: u64 = 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
+const MAX_BODY: u64 = MIB;
+/// A hundred releases with their texts and files.
+const MAX_LIST: u64 = 4 * MIB;
 
 /// Where an update keeps what it needs while it lasts: the person's alone, made when it is missing.
 pub fn update_dir() -> Result<PathBuf, UpdateError> {
@@ -87,10 +95,41 @@ pub fn check_within(
         return Ok(None);
     }
     let manifest = fetch(url, timeout).map_err(|error| format!("{error:#}"))?;
-    let from_deb = cfg!(target_os = "linux")
+    Ok(offer(&manifest, current, from_deb()))
+}
+
+/// The newest pre-release of the list at `url`, or `stable`, what the latest release offers, when it is as new or
+/// Kyra can install it. A list that cannot be read is a failure only with no `stable` to offer.
+pub fn or_prerelease(
+    url: &str,
+    stable: Option<Offer>,
+    current: &str,
+) -> Result<Option<Offer>, String> {
+    if stable.as_ref().is_some_and(|offer| offer.can_install) {
+        return Ok(stable);
+    }
+    let newest = get(url, TIMEOUT, MAX_LIST).and_then(|body| manifest::newest_prerelease(&body));
+    match newest {
+        Ok(Some(newest)) => Ok(manifest::offer_prerelease(
+            newest,
+            stable,
+            current,
+            from_deb(),
+        )),
+        Ok(None) => Ok(stable),
+        Err(error) if stable.is_some() => {
+            eprintln!("kyra: the pre-releases could not be read: {error:#}");
+            Ok(stable)
+        }
+        Err(error) => Err(format!("{error:#}")),
+    }
+}
+
+/// Whether this Kyra was installed from its `.deb`.
+fn from_deb() -> bool {
+    cfg!(target_os = "linux")
         && std::env::current_exe()
-            .is_ok_and(|program| manifest::from_deb(Path::new(DPKG_INFO), &program));
-    Ok(offer(&manifest, current, from_deb))
+            .is_ok_and(|program| manifest::from_deb(Path::new(DPKG_INFO), &program))
 }
 
 /// What asks for `url`, giving up on the whole request after `timeout`. Connecting is given up after
@@ -108,9 +147,13 @@ fn agent(url: &str, timeout: Duration) -> ureq::Agent {
     config.build().into()
 }
 
-/// One GET; a redirect is followed only to https. A proxy of the environment is used, except to the server of
-/// the tests, which is on this machine.
 fn fetch(url: &str, timeout: Duration) -> Result<Manifest> {
+    parse(&get(url, timeout, MAX_BODY)?)
+}
+
+/// One GET of `max` bytes at most; a redirect is followed only to https. A proxy of the environment is used, except to the server of
+/// the tests, which is on this machine.
+fn get(url: &str, timeout: Duration, max: u64) -> Result<Vec<u8>> {
     let response = agent(url, timeout)
         .get(url)
         .call()
@@ -119,14 +162,15 @@ fn fetch(url: &str, timeout: Duration) -> Result<Manifest> {
     response
         .into_body()
         .into_reader()
-        .take(MAX_BODY + 1)
+        .take(max + 1)
         .read_to_end(&mut body)
         .context("the answer of the latest release was cut short")?;
     ensure!(
-        body.len() as u64 <= MAX_BODY,
-        "the answer of the latest release is over 1 MiB"
+        body.len() as u64 <= max,
+        "the answer of the latest release is over {} MiB",
+        max / MIB
     );
-    parse(&body)
+    Ok(body)
 }
 
 /// Whether this build can install an update, or only say that there is one.

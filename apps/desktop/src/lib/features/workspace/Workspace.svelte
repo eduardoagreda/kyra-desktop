@@ -108,7 +108,7 @@
   import { sendReport } from "../update/report";
   import UpdateDialog from "../update/UpdateDialog.svelte";
   import UpdateMark from "../update/UpdateMark.svelte";
-  import { mayOpenSettings, mayShowOffer } from "../update/offer";
+  import { mayOpenSettings, mayShowOffer, wanted } from "../update/offer";
   import { createUpdates } from "../update/updates";
   import { afterOpening, sayOpened, undoneMessage } from "../update/opened";
   import { createServiceMismatch } from "../service/mismatch";
@@ -306,7 +306,12 @@
     prefs = { ...prefs, ...patch };
     if (patch.language) setLanguage(patch.language);
     if (patch.checkUpdates === false) updates.stopRetries();
-    preferences.update(patch).catch((cause) => toasts.push(t("workspace.error.saveSettings", { error: cause instanceof Error ? cause.message : String(cause) })));
+    // One already found goes with the choice.
+    if (patch.prereleases === false) offer = wanted(offer, false);
+    const saved = preferences.update(patch);
+    // The check reads the choice from the file.
+    if (patch.prereleases) saved.then(updates.auto, () => {});
+    saved.catch((cause) => toasts.push(t("workspace.error.saveSettings", { error: cause instanceof Error ? cause.message : String(cause) })));
   }
   /** Counts the documents picked in the tree of the left column. */
   let docsPicked = $state(0);
@@ -444,7 +449,7 @@
     void Promise.resolve(job).then(recoverTerminalFocus);
   }
   const updates = createUpdates({
-    check: updateCheck,
+    check: async (force) => wanted(await updateCheck(force), prefs.prereleases),
     enabled: () => prefs.checkUpdates,
     now: () => Date.now(),
     announced: () => prefs.announcedVersion,

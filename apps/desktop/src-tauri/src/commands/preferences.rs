@@ -79,6 +79,8 @@ pub struct Preferences {
     pub language: Language,
     /// Whether Kyra asks for its latest release; off, it never asks by itself.
     pub check_updates: bool,
+    /// Whether the pre-releases are offered too.
+    pub prereleases: bool,
     /// The last version whose dialog was shown and closed, `x.y.z`: it does not open by itself again. That version
     /// stays pending.
     pub announced_version: Option<String>,
@@ -100,6 +102,7 @@ impl Default for Preferences {
             seen_version: None,
             language: Language::default(),
             check_updates: true,
+            prereleases: false,
             announced_version: None,
             save_request: None,
         }
@@ -137,6 +140,7 @@ impl<'de> Deserialize<'de> for Preferences {
             seen_version: field::<String>(&map, "seenVersion").filter(|v| is_version(v)),
             language: field(&map, "language").unwrap_or(default.language),
             check_updates: field(&map, "checkUpdates").unwrap_or(default.check_updates),
+            prereleases: field(&map, "prereleases").unwrap_or(default.prereleases),
             announced_version: field::<String>(&map, "announcedVersion")
                 .filter(|v| is_release_version(v)),
             save_request: field::<String>(&map, "saveRequest")
@@ -236,6 +240,7 @@ mod tests {
             seen_version: None,
             language: Language::Es,
             check_updates: false,
+            prereleases: true,
             announced_version: Some("0.4.0".into()),
             save_request: Some("Write it down.".into()),
         };
@@ -297,6 +302,7 @@ mod tests {
                 seen_version: None,
                 language: Language::System,
                 check_updates: true,
+                prereleases: false,
                 announced_version: None,
                 save_request: None,
             }
@@ -411,23 +417,27 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let chosen = Preferences {
             check_updates: false,
+            prereleases: true,
             announced_version: Some("0.3.0".into()),
             ..Preferences::default()
         };
         save(dir.path(), &chosen).expect("save");
         let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
         assert!(text.contains(r#""checkUpdates": false"#), "{text}");
+        assert!(text.contains(r#""prereleases": true"#), "{text}");
         assert!(text.contains(r#""announcedVersion": "0.3.0""#), "{text}");
         assert_eq!(load(dir.path()), chosen);
-        let loaded =
-            load_from(r#"{"checkUpdates":"no","announcedVersion":"x","windowOpacity":70}"#);
+        let loaded = load_from(
+            r#"{"checkUpdates":"no","prereleases":"yes","announcedVersion":"x","windowOpacity":70}"#,
+        );
         assert_eq!(
             (
                 loaded.check_updates,
+                loaded.prereleases,
                 loaded.announced_version,
                 loaded.window_opacity
             ),
-            (true, None, 70)
+            (true, false, None, 70)
         );
     }
 

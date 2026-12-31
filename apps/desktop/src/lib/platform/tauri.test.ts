@@ -82,6 +82,7 @@ describe("quit wiring", () => {
       seenVersion: "0.2.0",
       language: "es" as const,
       checkUpdates: false,
+      prereleases: true,
       announcedVersion: "0.3.0",
       saveRequest: null,
     };
