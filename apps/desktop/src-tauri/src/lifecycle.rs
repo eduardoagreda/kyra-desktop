@@ -1,7 +1,7 @@
 //! App exit and restore decisions: quitting never kills a session, reopening lists every lane.
 
 use crate::daemon::{Attachments, DaemonClient};
-use crate::shell;
+use crate::shell::{self, ShellCommand};
 use anyhow::{anyhow, bail, Result};
 use kyra_protocol::{is_shell, Message, Request, SessionInfo, SessionStatus, SpawnSpec};
 use serde::Serialize;
@@ -107,13 +107,22 @@ fn login(shell: String) -> Vec<String> {
 /// A shell of Windows says the folder only when Kyra starts it: a lane that asks for a shell by its name alone, as
 /// the window does, gets the chosen one. Elsewhere `spec` stays as it is.
 pub fn in_chosen_shell(spec: &mut SpawnSpec) {
+    start_in(spec, chosen_command);
+}
+
+fn chosen_command() -> ShellCommand {
+    shell::command(shell::chosen())
+}
+
+/// As [`in_chosen_shell`], with what starts the chosen shell asked of `chosen`, and only when it is needed.
+fn start_in(spec: &mut SpawnSpec, chosen: impl FnOnce() -> ShellCommand) {
     if cfg!(windows) && matches!(&spec.command[..], [program] if is_shell(program)) {
-        shell::command(shell::chosen()).start(spec);
+        chosen().start(spec);
     }
 }
 
 fn reopen(client: &DaemonClient, info: &SessionInfo) -> Result<SessionInfo> {
-    match client.request(Request::Create(again(info)))? {
+    match client.request(Request::Create(again(info, chosen_command)))? {
         Message::Created(info) => Ok(info),
         Message::Error { code, message } => bail!("daemon error {code}: {message}"),
         other => Err(anyhow!("unexpected daemon reply: {other:?}")),
@@ -121,7 +130,7 @@ fn reopen(client: &DaemonClient, info: &SessionInfo) -> Result<SessionInfo> {
 }
 
 /// The lane that takes the place of `info`'s. On Windows the old command says nothing of the choice of today.
-fn again(info: &SessionInfo) -> SpawnSpec {
+fn again(info: &SessionInfo, chosen: impl FnOnce() -> ShellCommand) -> SpawnSpec {
     let mut spec = SpawnSpec {
         command: shell_of(&info.command),
         cwd: info.live_cwd.clone().unwrap_or_else(|| info.cwd.clone()),
@@ -134,7 +143,7 @@ fn again(info: &SessionInfo) -> SpawnSpec {
         rows: 24,
         title: info.title.clone(),
     };
-    in_chosen_shell(&mut spec);
+    start_in(&mut spec, chosen);
     spec
 }
 
@@ -145,7 +154,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_lane_opens_again_in_the_shell_chosen_now_whatever_it_ran() {
-        use crate::shell::ShellChoice;
         for ran in [
             vec!["node.exe", "agent.js"],
             vec!["powershell.exe", "-NoLogo"],
@@ -163,14 +171,15 @@ mod tests {
                 agent: None,
                 title: None,
             };
-            // The one choice is read, never set: other tests run beside this one.
-            let chosen = shell::command(ShellChoice::GitBash);
-            let spec = again(&info);
-            assert_eq!(spec.command[0], chosen.program);
-            assert_eq!(spec.command[1..], chosen.args);
-            for (name, value) in &chosen.env {
-                assert_eq!(&spec.env[name], value, "{name}");
-            }
+            // Told apart from the real one, which would write Kyra's file in the home of who runs the test.
+            let chosen = ShellCommand {
+                program: "chosen.exe".into(),
+                args: vec!["--its".into()],
+                env: BTreeMap::from([("ITS".into(), "1".into())]),
+            };
+            let spec = again(&info, || chosen.clone());
+            assert_eq!(spec.command, ["chosen.exe", "--its"]);
+            assert_eq!(spec.env["ITS"], "1");
             assert_eq!(spec.env["TERM"], "xterm-256color");
         }
     }

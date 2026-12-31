@@ -477,6 +477,8 @@ impl ShellHome {
         let var = |name: &str| std::env::var_os(name);
         let mut command = command_here(ShellChoice::GitBash, &var, &start_file);
         let person = self.person().to_str().expect("utf-8").to_string();
+        let history = format!(r"{person}\.bash_history");
+        command.env.insert("HISTFILE".into(), history);
         command.env.insert("HOME".into(), person);
         command
     }
