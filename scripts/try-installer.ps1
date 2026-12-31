@@ -214,7 +214,7 @@ public static class Ui {
 # is there it notes what was chosen beforehand, and chooses to uninstall first when $uninstallFirst. Answers what it
 # met: how often it was said that Kyra was removed, any other box, and whether the uninstaller showed its window.
 function Drive([string]$file, [bool]$uninstallFirst) {
-    $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null; Windows = 0 }
+    $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null }
     $run = Start-Process $file -PassThru
     $null = $run.Handle
     $until = (Get-Date).AddMinutes(3)
@@ -225,7 +225,7 @@ function Drive([string]$file, [bool]$uninstallFirst) {
         Start-Sleep -Milliseconds 1500
         $ours = @([Ui]::Top() | Where-Object {
             [Ui]::IsWindowVisible($_) -and [Ui]::Class($_) -eq '#32770' -and
-            [Ui]::Text($_) -match '^Kyra (Setup|Uninstall)'
+            [Ui]::Text($_) -match '^(Kyra (Setup|Uninstall)|Installer Language)'
         })
         # What is on the screen, each time it changes: without it a failure says nothing.
         $now = "exited $($run.HasExited): " + (@($ours | ForEach-Object {
@@ -251,7 +251,15 @@ function Drive([string]$file, [bool]$uninstallFirst) {
             continue
         }
         $quiet = $null
-        $met.Windows++
+        # The uninstaller of a Kyra that was installed with no window has no language noted and asks for one.
+        $asks = @($ours | Where-Object { [Ui]::Text($_) -eq 'Installer Language' })
+        if ($asks.Count -gt 0) {
+            foreach ($ask in $asks) {
+                $null = [Ui]::PostMessage($ask, 0x0111, [IntPtr]1, [Ui]::GetDlgItem($ask, 1))
+            }
+            $met.Uninstaller = $true
+            continue
+        }
         # A box has no page inside.
         $boxes = @($ours | Where-Object {
             @([Ui]::Inside($_) | Where-Object { [Ui]::Class($_) -eq '#32770' }).Count -eq 0
@@ -301,7 +309,9 @@ function Scenario([string]$name, [scriptblock]$try) {
         Write-Host "$_"
         $script:failed += "$name`: $_"
     } finally {
-        Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
+        # Also an installer or uninstaller a failure left waiting.
+        Get-Process kyra-desktop, kyra-sessiond, uninstall, Un*, Kyra_* -ErrorAction SilentlyContinue |
+            Stop-Process -Force
         Remove-Item $blocked -Recurse -Force -ErrorAction SilentlyContinue
         # Wherever it went, and so that the next one does not go there again. What fails here is said and passed
         # over: the scenarios after it are still tried.
@@ -414,9 +424,9 @@ Scenario 'an upgrade that uninstalls first, then a removal' {
     Install '/S'
     Set-Content "$keeps\marker.txt" 'kept'
     $met = Drive $Higher $true
-    Check ($met.Chosen -eq 'keep') "not to uninstall is chosen beforehand, not '$($met.Chosen)'"
     Check ($met.Uninstaller) 'the uninstaller of the one there showed its window'
     Check ($met.Removed -eq 0) 'and did not say that Kyra was removed'
+    Check ($met.Chosen -eq 'keep') "not to uninstall is chosen beforehand, not '$($met.Chosen)'"
     Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
     Check ((Get-ItemProperty $entry).DisplayVersion -eq $next) "the higher version is installed"
     Check (Test-Path "$program\kyra-desktop.exe") 'with its program'
