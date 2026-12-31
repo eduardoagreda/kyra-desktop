@@ -15,6 +15,7 @@ pub mod detached;
 mod ended;
 pub mod ending;
 pub mod files;
+pub mod installer;
 #[cfg(windows)]
 pub mod job;
 pub mod lock;
