@@ -15,7 +15,7 @@ jobs:
         os: [windows-2025, windows-2022]
     env:
       CARGO_TERM_COLOR: never
-      PYTHONUTF8: 1
+      TRIAL_STATUS: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,15 +23,13 @@ jobs:
       - run: cmd /c ver; rustc --version; node --version; git --version
       - run: cargo build --locked
       - run: npm install -g @anthropic-ai/claude-code @openai/codex
-      - run: target/debug/trial.exe pipe
+      - run: target/debug/trial.exe answers
         if: always()
-      - run: target/debug/trial.exe cursor
-        if: always()
-      - run: target/debug/trial.exe term
-        if: always()
-      - run: target/debug/trial.exe prompt
+      - run: target/debug/trial.exe bash
         if: always()
       - run: target/debug/trial.exe agent claude
         if: always()
-      - run: target/debug/trial.exe agent codex
+      - run: target/debug/trial.exe agent claude bash
+        if: always()
+      - run: target/debug/trial.exe agent codex bash
         if: always()

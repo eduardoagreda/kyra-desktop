@@ -17,7 +17,10 @@ fn main() {
         ["term"] => term::sequences(),
         ["cursor"] => term::cursor(),
         ["prompt"] => term::prompts(),
-        ["agent", name] => term::agent(name),
+        ["agent", name] => term::agent(name, false),
+        ["agent", name, "bash"] => term::agent(name, true),
+        ["answers"] => term::answers(),
+        ["bash"] => term::bash(),
         ["pipe"] => pipe::main(),
         _ => panic!("unknown: {words:?}"),
     }

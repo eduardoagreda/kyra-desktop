@@ -44,6 +44,10 @@ impl Lane {
                     let mut w = back.lock().unwrap();
                     let _ = w.write_all(b"\x1b[1;1R").and_then(|()| w.flush());
                 }
+                if answers && std::env::var_os("TRIAL_STATUS").is_some() && has(&buf[..n], b"\x1b]7501;?") {
+                    let mut w = back.lock().unwrap();
+                    let _ = w.write_all(&keys("\x1b]7501;?\x1b\\")).and_then(|()| w.flush());
+                }
             }
         });
         Lane { writer, out, child, _master: pair.master }
@@ -70,6 +74,51 @@ impl Drop for Lane {
     fn drop(&mut self) {
         let _ = self.child.kill();
     }
+}
+
+/// Text as the keys of Windows' own input mode (`?9001`), which its console asks for: each unit goes down and up.
+fn keys(text: &str) -> Vec<u8> {
+    let key = |unit: u16| format!("\x1b[0;0;{unit};1;0;1_\x1b[0;0;{unit};0;0;1_");
+    text.encode_utf16().map(key).collect::<String>().into_bytes()
+}
+
+/// Ways of handing a program the answer that it can tell its status.
+pub fn answers() {
+    let log = log_file("answers.log");
+    let st = "\x1b]7501;?\x1b\\";
+    for (name, bytes) in [
+        ("as it is, BEL", b"\x1b]7501;?\x07".to_vec()),
+        ("as keys, ST", keys(st)),
+        ("as keys, BEL", keys("\x1b]7501;?\x07")),
+        ("letters as keys", keys("áñ€🫡")),
+    ] {
+        let _ = std::fs::remove_file(&log);
+        let lane = Lane::open(&me(), &["child", "hear"], &[("TRIAL_LOG", &log)], true);
+        lane.wait_for(b"READY", 10);
+        lane.send(&bytes);
+        std::thread::sleep(Duration::from_millis(500));
+        println!("RESULT answer {name}: got={}", show(&std::fs::read(&log).unwrap_or_default()));
+    }
+}
+
+const BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
+
+pub fn bash() {
+    let say = r#"printf '\e]9;9;%s\e\\' "$(pwd -W)""#;
+    let lane = Lane::open(BASH, &["--login", "-i"], &[("PROMPT_COMMAND", say)], true);
+    let first = lane.wait_for(b"\x1b]9;9;", 30);
+    lane.send(b"cd /c/Windows/System32\r");
+    let moved = lane.wait_for(b"\x1b]9;9;C:/Windows/System32", 10);
+    lane.send("echo áñ€\r".as_bytes());
+    std::thread::sleep(Duration::from_secs(1));
+    lane.send(b"sleep 30\r");
+    std::thread::sleep(Duration::from_secs(1));
+    lane.send(b"\x03");
+    let start = Instant::now();
+    lane.send(b"echo ba''ck\r");
+    let back = lane.wait_for(b"back", 10);
+    println!("RESULT bash: first={first} after cd={moved}, Ctrl+C gave the prompt back={back} after {} ms", start.elapsed().as_millis());
+    println!("RAW bash: {}", show(&lane.text()));
 }
 
 fn me() -> String {
@@ -155,9 +204,12 @@ pub fn prompts() {
 }
 
 /// Starts an agent as a person does, by its name in PowerShell, and tells what the processes say of it.
-pub fn agent(name: &str) {
-    let lane = Lane::open("pwsh.exe", &["-NoLogo", "-NoProfile"], &[], true);
-    println!("shell ready={}", lane.wait_for(b">", 20));
+pub fn agent(name: &str, in_bash: bool) {
+    let lane = match in_bash {
+        true => Lane::open(BASH, &["--login", "-i"], &[], true),
+        false => Lane::open("pwsh.exe", &["-NoLogo", "-NoProfile"], &[], true),
+    };
+    println!("shell ready={}", lane.wait_for(if in_bash { b"$" } else { b">" }, 30));
     lane.send(format!("{name}\r").as_bytes());
     std::thread::sleep(Duration::from_secs(12));
     let shell = lane.child.process_id().expect("pid");
@@ -166,7 +218,7 @@ pub fn agent(name: &str) {
         println!("  PROC depth={} pid={} exe={} line={:?}", p.depth, p.pid, p.exe, p.line);
     }
     let out = lane.text();
-    println!("RESULT agent {name}: says 7501={}", has(&out, b"\x1b]7501;"));
+    println!("RESULT agent {name}: asks 7501={} tells its status={}", has(&out, b"\x1b]7501;?"), has(&out, b"\x1b]7501;state"));
     let tail = &out[out.len().saturating_sub(5000)..];
     println!("RAW agent {name}: {}", show(tail));
     let ended = procs::end_all(shell);
