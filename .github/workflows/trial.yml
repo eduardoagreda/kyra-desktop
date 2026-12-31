@@ -1,0 +1,37 @@
+name: Windows trial
+on:
+  push:
+    branches: [windows-trial]
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    env:
+      CARGO_TERM_COLOR: never
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cmd /c ver; rustc --version; node --version; git --version
+      - run: cargo build --locked
+      - run: npm install -g @anthropic-ai/claude-code @openai/codex
+      - run: target/debug/trial.exe pipe
+        if: always()
+      - run: target/debug/trial.exe cursor
+        if: always()
+      - run: target/debug/trial.exe term
+        if: always()
+      - run: target/debug/trial.exe prompt
+        if: always()
+      - run: target/debug/trial.exe agent claude
+        if: always()
+      - run: target/debug/trial.exe agent codex
+        if: always()
