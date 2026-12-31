@@ -29,7 +29,8 @@ const ANSWER: &[u8] = b"\x1b[1;1R";
 
 /// What to start in a terminal.
 pub struct Command<'a> {
-    /// A path, taken from `cwd` if it is not whole, or a name looked for in the `PATH` the program gets.
+    /// A path, taken from `cwd` if it is not whole, or a name looked for in the `PATH` the program gets. Not a `.cmd`
+    /// or `.bat` file.
     pub program: &'a str,
     pub args: &'a [String],
     pub cwd: &'a Path,
@@ -160,6 +161,14 @@ impl Console {
     }
 }
 
+impl Drop for Console {
+    /// The thread that waits for the program holds the console too, so it is closed here. The program then ends, and
+    /// that thread with it.
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 /// The console itself.
 struct Pseudo(HPCON);
 
@@ -261,8 +270,18 @@ fn start(command: &Command, pseudo: &Pseudo, job: &Job) -> io::Result<(OwnedHand
     Ok((process, made.dwProcessId))
 }
 
-/// The file of `program`. A name is looked for in `path` alone, not in the folder this process is in.
+/// The file of `program`. A name is looked for in the whole folders of `path` alone, not in the folder this process
+/// is in, which an empty or a relative entry would name.
 fn find(program: &str, cwd: &Path, path: Option<OsString>) -> io::Result<PathBuf> {
+    // Windows drops the dots and spaces a name ends in.
+    let written = program.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    if written.ends_with(".cmd") || written.ends_with(".bat") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a .cmd or .bat file is not started by itself: Windows would run it through cmd, which reads the \
+             arguments its own way; run it from a shell",
+        ));
+    }
     if program.contains(['\\', '/']) {
         return Ok(cwd.join(program));
     }
@@ -273,6 +292,7 @@ fn find(program: &str, cwd: &Path, path: Option<OsString>) -> io::Result<PathBuf
     let names: Vec<OsString> = as_it_is.into_iter().chain([exe]).collect();
     path.iter()
         .flat_map(std::env::split_paths)
+        .filter(|folder| folder.is_absolute())
         .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
         .find(|file| file.is_file())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "program not found in PATH"))
@@ -802,6 +822,27 @@ mod tests {
     fn a_name_that_is_nowhere_is_refused() {
         let error = find("kyra-no-such-program", Path::new("."), None).expect_err("found");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn only_whole_folders_of_the_path_are_looked_in() {
+        // The tests run in the folder of this crate, so these are there for an empty or a relative entry to find.
+        let here = Path::new(".");
+        for (name, path) in [
+            ("Cargo.toml", ";"),
+            ("Cargo.toml", ";;"),
+            ("lib.rs", "src;"),
+        ] {
+            let error = find(name, here, Some(path.into())).expect_err(path);
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{path}");
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let tool = dir.path().join("tool.exe");
+        std::fs::write(&tool, "").expect("written");
+        let mut path = OsString::from(";;src;");
+        path.push(dir.path());
+        path.push(";");
+        assert_eq!(find("tool", here, Some(path)).expect("found"), tool);
     }
 
     #[test]
