@@ -257,6 +257,15 @@ mod on_windows {
     }
 
     #[test]
+    fn a_number_given_again_to_a_program_under_another_name_is_not_ended_by_force() {
+        let home = tempfile::tempdir().expect("home");
+        let mut other = runs(home.path(), "tool.exe");
+        system::kill(other.0.id(), home.path()).expect("left alone");
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(other.0.try_wait().expect("asked").is_none());
+    }
+
+    #[test]
     fn one_that_may_not_be_ended_is_said_and_left_running() {
         let home = tempfile::tempdir().expect("home");
         let mut stays = runs(home.path(), "kyra-sessiond.exe");

@@ -270,13 +270,23 @@ jobs:
           cd "$RUNNER_TEMP/installer"
           sha256sum "$setup" > "$setup.sha256"
           { echo "$setup: $(wc -c < "$setup") bytes"; cat "$setup.sha256"; } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Install it, install it again over a Kyra that runs, and remove it
+      # Only to try an upgrade against: the same programs under another number, out of the way of what is uploaded.
+      - name: Build an installer of a higher version
+        if: steps.version.outputs.build == 'true'
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          pnpm tauri bundle --bundles nsis --config '{"version":"99.0.0"}'
+          mkdir "$RUNNER_TEMP/higher"
+          mv ../../target/release/bundle/nsis/Kyra_99.0.0_x64-setup.exe "$RUNNER_TEMP/higher/"
+      - name: Install it, install it again over a Kyra that runs, upgrade it, and remove it
         if: steps.version.outputs.build == 'true'
         shell: pwsh
         run: |
           $setup = @(Get-ChildItem "$env:RUNNER_TEMP\installer\Kyra_*_x64-setup.exe")
           if ($setup.Count -ne 1) { throw "there is not one installer" }
-          ./scripts/try-installer.ps1 -Installer $setup[0].FullName -Question "$env:RUNNER_TEMP\windows_app.exe"
+          ./scripts/try-installer.ps1 -Installer $setup[0].FullName `
+            -Higher "$env:RUNNER_TEMP\higher\Kyra_99.0.0_x64-setup.exe" -Question "$env:RUNNER_TEMP\windows_app.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.version.outputs.build == 'true'
         with:

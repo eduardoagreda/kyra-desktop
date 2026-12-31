@@ -1,8 +1,11 @@
 # Tries the installer of Windows as a person would meet it, with no window: installs, installs again over a Kyra that
-# runs, and removes it. Only on a runner of CI, for it ends and removes the Kyra of the account that runs it.
-#   pwsh scripts/try-installer.ps1 -Installer <Kyra_x.y.z_x64-setup.exe> -Question <the built test windows_app.exe>
+# runs, and removes it. Then what the installer does when something is in its way, and, through its windows, an
+# upgrade. Only on a runner of CI, for it ends and removes the Kyra of the account that runs it.
+#   pwsh scripts/try-installer.ps1 -Installer <Kyra_x.y.z_x64-setup.exe> -Higher <one of a higher version>
+#     -Question <the built test windows_app.exe>
 param(
     [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory)][string]$Higher,
     [Parameter(Mandatory)][string]$Question
 )
 $ErrorActionPreference = 'Stop'
@@ -43,6 +46,20 @@ function Install([string]$arguments) {
     $null = $run.Handle
     Check ($run.WaitForExit(180000)) "the installer ends ($arguments)"
     Check ($run.ExitCode -eq 0) "the installer ends well ($arguments), not with $($run.ExitCode)"
+}
+
+# The exit code of the installer, which ran with no window.
+function Run-Installer([string]$arguments) {
+    $run = Start-Process $Installer -ArgumentList $arguments -PassThru
+    $null = $run.Handle
+    Check ($run.WaitForExit(180000)) "the installer ends ($arguments)"
+    return $run.ExitCode
+}
+
+function Remove-Installed([string]$folder) {
+    $null = Start-Process "$folder\uninstall.exe" -ArgumentList '/S' -PassThru
+    Check (Wait-Until 120 { -not (Test-Path $folder) -and -not (Test-Path $entry) }) "$folder is removed"
+    Start-Sleep -Seconds 3
 }
 
 function Check-Installed([string]$folder) {
@@ -141,6 +158,147 @@ function Try-Cycle([string]$folder, [string]$arguments, [string]$kyraHome) {
     Remove-Item "$kept\marker.txt"
 }
 
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class Ui {
+    delegate bool Each(IntPtr window, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Each each, IntPtr unused);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
+    static extern IntPtr GetText(IntPtr window, uint message, IntPtr size, StringBuilder text, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    static extern IntPtr SendTimeout(IntPtr window, uint message, IntPtr first, IntPtr second, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+
+    public static IntPtr[] Top() {
+        var found = new List<IntPtr>();
+        EnumWindows((window, unused) => { found.Add(window); return true; }, IntPtr.Zero);
+        return found.ToArray();
+    }
+    public static IntPtr[] Inside(IntPtr parent) {
+        var found = new List<IntPtr>();
+        EnumChildWindows(parent, (window, unused) => { found.Add(window); return true; }, IntPtr.Zero);
+        return found.ToArray();
+    }
+    public static string Class(IntPtr window) {
+        var name = new StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+    public static string Text(IntPtr window) {
+        var text = new StringBuilder(2048);
+        IntPtr result;
+        GetText(window, 0x000D, (IntPtr)text.Capacity, text, 2, 2000, out result);
+        return text.ToString();
+    }
+    public static long Send(IntPtr window, uint message, int first) {
+        IntPtr result;
+        SendTimeout(window, message, (IntPtr)first, IntPtr.Zero, 2, 2000, out result);
+        return result.ToInt64();
+    }
+}
+'@
+
+# Presses "next" through the windows of $file until none is left, as a person does. On the page about the version that
+# is there it notes what was chosen beforehand, and chooses to uninstall first when $uninstallFirst. Answers what it
+# met: how often it was said that Kyra was removed, any other box, and whether the uninstaller showed its window.
+function Drive([string]$file, [bool]$uninstallFirst) {
+    $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null; Windows = 0 }
+    $run = Start-Process $file -PassThru
+    $null = $run.Handle
+    $until = (Get-Date).AddMinutes(4)
+    $quiet = $null
+    while ($true) {
+        Start-Sleep -Milliseconds 1500
+        $ours = @([Ui]::Top() | Where-Object {
+            [Ui]::IsWindowVisible($_) -and [Ui]::Class($_) -eq '#32770' -and
+            [Ui]::Text($_) -match '^Kyra (Setup|Uninstall)'
+        })
+        if ((Get-Date) -gt $until) {
+            foreach ($window in $ours) {
+                Write-Host "left: $([Ui]::Text($window))"
+                [Ui]::Inside($window) | ForEach-Object { Write-Host "  $([Ui]::Text($_))" }
+            }
+            throw "FAILED: the windows of $file end"
+        }
+        if ($ours.Count -eq 0) {
+            # The installer hides while it waits for the uninstaller, which takes a moment to show.
+            if (-not $run.HasExited) { $quiet = $null; continue }
+            if (-not $quiet) { $quiet = Get-Date }
+            if ((Get-Date) -gt $quiet.AddSeconds(6)) { return $met }
+            continue
+        }
+        $quiet = $null
+        $met.Windows++
+        # A box has no page inside.
+        $boxes = @($ours | Where-Object {
+            @([Ui]::Inside($_) | Where-Object { [Ui]::Class($_) -eq '#32770' }).Count -eq 0
+        })
+        if ($boxes.Count -gt 0) {
+            foreach ($box in $boxes) {
+                $said = (@([Ui]::Inside($box) | ForEach-Object { [Ui]::Text($_) }) -join ' ')
+                Write-Host "box: $said"
+                if ($said -match 'Kyra was removed') { $met.Removed++ } else { $met.Boxes += $said }
+                $null = [Ui]::PostMessage($box, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+            continue
+        }
+        foreach ($window in $ours) {
+            if ([Ui]::Text($window) -match '^Kyra Uninstall') { $met.Uninstaller = $true }
+            $buttons = @{}
+            foreach ($child in [Ui]::Inside($window)) {
+                if ([Ui]::IsWindowVisible($child) -and [Ui]::Class($child) -eq 'Button') {
+                    $buttons[([Ui]::Text($child) -replace '&', '')] = $child
+                }
+            }
+            if ($buttons.ContainsKey('Do not uninstall') -and $null -eq $met.Chosen) {
+                $keep = [Ui]::Send($buttons['Do not uninstall'], 0x00F0, 0) -eq 1
+                $met.Chosen = if ($keep) { 'keep' } else { 'uninstall' }
+                if ($uninstallFirst) {
+                    $first = $buttons['Uninstall before installing']
+                    $null = [Ui]::Send($first, 0x00F5, 0)
+                    Check ([Ui]::Send($first, 0x00F0, 0) -eq 1) 'to uninstall first is chosen'
+                }
+            }
+            if ($buttons.ContainsKey('Run Kyra')) { $null = [Ui]::Send($buttons['Run Kyra'], 0x00F1, 0) }
+            $next = [Ui]::GetDlgItem($window, 1)
+            if ([Ui]::IsWindowVisible($next) -and [Ui]::IsWindowEnabled($next)) {
+                $null = [Ui]::PostMessage($window, 0x0111, [IntPtr]1, $next)
+            }
+        }
+    }
+}
+
+# Each on its own, so that one that fails does not hide what the others say.
+$failed = @()
+function Scenario([string]$name, [scriptblock]$try) {
+    Write-Host "===== $name"
+    try {
+        & $try
+    } catch {
+        Write-Host "$_"
+        $script:failed += "$name`: $_"
+    } finally {
+        Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
+        Remove-Item $blocked -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path "$program\uninstall.exe") {
+            Get-ChildItem $program -Force | ForEach-Object { $_.Attributes = 'Normal' }
+            Remove-Installed $program
+        }
+    }
+}
+
+# With this key, the helper the installer runs from its own folder cannot be started.
+$blocked = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\kyra-installer.exe'
+
 $version = [regex]::Match((Split-Path $Installer -Leaf), '^Kyra_(.+)_x64-setup\.exe$').Groups[1].Value
 Check ($version -ne '') "the installer is named after its version: $Installer"
 Check (-not (Test-Path $keeps) -and -not (Test-Path $program)) 'the runner starts with nothing of Kyra'
@@ -165,13 +323,6 @@ try {
     $root = "$env:RUNNER_TEMP\Prueba de Kyra ñ"
     Try-Cycle "$root\Kyra á" "/S /D=$root\Kyra á" "$root\casa á"
 
-    # Given the folder of what Kyra keeps, the program goes to its own.
-    Set-Content "$keeps\marker.txt" 'kept'
-    Install "/S /D=$keeps"
-    Check-Installed $program
-    $null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
-    Check (Wait-Until 120 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and is removed from there'
-    Check ((Get-Content "$keeps\marker.txt") -eq 'kept') "leaving $keeps whole"
 } catch {
     foreach ($log in @(Get-ChildItem "$keeps\sessiond.log", "$env:RUNNER_TEMP\*\casa*\sessiond.log" -ErrorAction SilentlyContinue)) {
         Write-Host "===== $log"
@@ -180,4 +331,94 @@ try {
     throw
 } finally {
     Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
+}
+
+# Given a folder of what Kyra keeps, or that folder written another way, the program goes to its own.
+$short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($keeps).ShortPath
+$given = @{
+    'the folder itself'     = $keeps
+    'with a backslash'      = "$keeps\"
+    'a folder inside it'    = "$keeps\inside"
+    'through another folder' = "$env:LOCALAPPDATA\Programs\..\Kyra"
+    'by its short name'     = $short
+}
+foreach ($way in @($given.Keys)) {
+    Scenario "given $way" {
+        if ($way -eq 'by its short name') { Check ($short -ne $keeps) "there is a short name: $short" }
+        Set-Content "$keeps\marker.txt" 'kept'
+        Install "/S /D=$($given[$way])"
+        Check-Installed $program
+        Check (@(Get-ChildItem $keeps -Recurse -Filter 'kyra-*.exe').Count -eq 0) "no program is inside $keeps"
+        Remove-Installed $program
+        Check ((Get-Content "$keeps\marker.txt") -eq 'kept') "leaving $keeps whole"
+    }
+}
+
+Scenario 'a helper that cannot run' {
+    $null = New-Item $blocked -Force
+    Set-ItemProperty $blocked -Name Debugger -Value "$env:RUNNER_TEMP\there-is-no-such-program.exe"
+    Check ((Run-Installer '/S') -eq 0) 'a first install goes on without it'
+    Check-Installed $program
+    # With Kyra's programs there, nothing can tell whether one runs.
+    Check ((Run-Installer '/S') -ne 0) 'and with Kyra there it stops'
+}
+
+Scenario 'a program that cannot be written over' {
+    Install '/S'
+    $programs = "$program\kyra-desktop.exe", "$program\kyra-sessiond.exe"
+    $old = Get-Date '2000-01-01'
+    foreach ($file in $programs) { (Get-Item $file).LastWriteTime = $old }
+    $held = [IO.File]::Open("$program\kyra-sessiond.exe", 'Open', 'Read', 'Read')
+    try {
+        $code = Run-Installer '/S'
+    } finally {
+        $held.Close()
+    }
+    Check ($code -ne 0) "the install fails, not with $code"
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
+    # One that opens to be written and still is not: a hidden file cannot be made again over itself.
+    (Get-Item "$program\kyra-sessiond.exe").Attributes = 'Hidden'
+    $code = Run-Installer '/S'
+    Check ($code -ne 0) "a file that cannot be written fails the install, not with $code"
+}
+
+$next = [regex]::Match((Split-Path $Higher -Leaf), '^Kyra_(.+)_x64-setup\.exe$').Groups[1].Value
+
+Scenario 'an upgrade that uninstalls first, then a removal' {
+    Check ($next -ne '' -and $next -ne $version) "there is a higher installer: $next"
+    Install '/S'
+    Set-Content "$keeps\marker.txt" 'kept'
+    $met = Drive $Higher $true
+    Check ($met.Chosen -eq 'keep') "not to uninstall is chosen beforehand, not '$($met.Chosen)'"
+    Check ($met.Uninstaller) 'the uninstaller of the one there showed its window'
+    Check ($met.Removed -eq 0) 'and did not say that Kyra was removed'
+    Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
+    Check ((Get-ItemProperty $entry).DisplayVersion -eq $next) "the higher version is installed"
+    Check (Test-Path "$program\kyra-desktop.exe") 'with its program'
+
+    # As the list of programs of Windows removes it.
+    $met = Drive "$program\uninstall.exe" $false
+    Check ($met.Uninstaller) 'the uninstaller showed its window'
+    Check ($met.Removed -eq 1) "removing it says so once, not $($met.Removed) times"
+    Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
+    Check (Wait-Until 60 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is gone'
+    Check ((Get-Content "$keeps\marker.txt") -eq 'kept') "what Kyra kept is in $keeps"
+}
+
+Scenario 'an upgrade as chosen beforehand' {
+    Install '/S'
+    $link = $shortcuts[1]
+    $made = Get-Date '2000-01-01'
+    (Get-Item $link).CreationTime = $made
+    $met = Drive $Higher $false
+    Check ($met.Chosen -eq 'keep') "not to uninstall is chosen beforehand, not '$($met.Chosen)'"
+    Check (-not $met.Uninstaller) 'no uninstaller ran'
+    Check ($met.Removed -eq 0 -and $met.Boxes.Count -eq 0) "no box: $($met.Boxes)"
+    Check ((Get-ItemProperty $entry).DisplayVersion -eq $next) "the higher version is installed"
+    Check ((Get-Item $link).CreationTime -eq $made) "$link is the one that was there"
+}
+
+if ($failed.Count -gt 0) {
+    $failed | ForEach-Object { Write-Host "::error::$_" }
+    throw "$($failed.Count) scenarios failed"
 }
