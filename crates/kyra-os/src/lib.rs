@@ -25,6 +25,7 @@ pub mod private;
 pub mod processes;
 pub mod registry;
 pub mod run;
+pub mod signed;
 pub mod stop;
 #[cfg(windows)]
 mod win;
