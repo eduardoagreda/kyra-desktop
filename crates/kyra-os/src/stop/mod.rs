@@ -56,6 +56,9 @@ pub fn plan(table: &[ProcessEntry], leader: ProcessEntry, shell: ProcessEntry) -
 /// are the agent and, of those not older, each whose chain of parents reaches it, or breaks before it reaches a process
 /// older than the agent: a parent that is gone, or whose number a younger process has, as Git Bash leaves its programs.
 /// Such an orphan counts only when it began no later than `orphans_until`, if one is said.
+///
+/// One limit is known: Git Bash leaves what is put in the background without a parent in the table, so what the person
+/// puts there after the agent began counts as the agent's.
 #[cfg(any(windows, test))]
 fn of_the_agent(
     table: &[ProcessEntry],
@@ -68,10 +71,15 @@ fn of_the_agent(
     let is_its = |mut at: ProcessEntry| {
         // No chain is longer than the table, unless two say each other to be the parent.
         for _ in 0..table.len() {
-            if at.pid == agent || at.ppid == agent {
+            // Another that has the agent's number now is not the agent, and what it begins is not the agent's.
+            if at.pid == agent {
+                return at.began == first;
+            }
+            let parent = row(at.ppid);
+            if at.ppid == agent && parent.is_none() {
                 return true;
             }
-            match row(at.ppid).filter(|parent| parent.began <= at.began) {
+            match parent.filter(|parent| parent.began <= at.began) {
                 None => return orphans_until.is_none_or(|last| at.began <= last),
                 Some(parent) if parent.began < first => return false,
                 Some(parent) => at = parent,
@@ -269,6 +277,20 @@ mod tests {
         // Two that say each other to be the parent end the walk.
         let table = [born(400, 401, 60), born(401, 400, 60)];
         assert_eq!(chosen(&table, None), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_number_the_agent_had_and_another_has_now_links_nothing_to_it() {
+        // The agent is gone and the shell's later child has its number, with a child and a grandchild of its own.
+        let table = [
+            born(100, 9, 10),
+            born(200, 100, 70),
+            born(201, 200, 80),
+            born(202, 201, 90),
+            // Begun by the agent, before its number was given again.
+            born(203, 200, 60),
+        ];
+        assert_eq!(chosen(&table, None), vec![203]);
     }
 
     #[test]
