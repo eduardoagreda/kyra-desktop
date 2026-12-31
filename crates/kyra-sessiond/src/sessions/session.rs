@@ -4,9 +4,8 @@ use super::agent;
 use super::scrollback::Scrollback;
 use super::status::{StatusTracker, ANSWER};
 use crate::place::{self, ProcessEntry};
-use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
+use crate::pty::{is_pty_closed, ChildEnv, PtyProcess, PtyWriter};
 use anyhow::{Context, Result};
-use kyra_os::stop;
 use kyra_protocol::{
     is_shell, AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec,
 };
@@ -51,8 +50,6 @@ pub struct Session {
     shared: Arc<Mutex<Shared>>,
     status: Arc<Mutex<StatusTracker>>,
 }
-
-type PtyWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
 /// State touched by the reader, the waiter and `attach`; one lock keeps replay and live stream gap-free.
 struct Shared {
@@ -175,20 +172,20 @@ impl Session {
         let Some((shell, front)) = self.live_front() else {
             return info;
         };
-        info.live_cwd = front
-            .and_then(place::process_cwd)
-            .or_else(|| place::process_cwd(shell));
+        info.live_cwd = self.process.folder(front, shell);
         // A lane opened for a program has it where the shell would be.
         let front = front.or(Some(shell));
-        info.foreground = front.and_then(place::process_name).and_then(|name| {
-            if front != Some(shell) || !is_shell(&name) {
-                return Some(name);
-            }
-            // The shell that reads a script the lane was opened for is not one that waits for the person.
-            let command = self.spec.command.first()?;
-            let script = command.rsplit('/').next().filter(|_| !is_shell(command))?;
-            Some(script.to_owned())
-        });
+        info.foreground = front
+            .and_then(|pid| self.process.program_name(pid))
+            .and_then(|name| {
+                if front != Some(shell) || !is_shell(&name) {
+                    return Some(name);
+                }
+                // The shell that reads a script the lane was opened for is not one that waits for the person.
+                let command = self.spec.command.first()?;
+                let script = command.rsplit('/').next().filter(|_| !is_shell(command))?;
+                Some(script.to_owned())
+            });
         // A program caught while it dies has no name any more, and its last words no longer hold.
         let named = front.filter(|_| info.foreground.is_some());
         info.agent = relock(&self.status).status(named);
@@ -221,7 +218,10 @@ impl Session {
     fn front_agent(&self, table: &[ProcessEntry]) -> Option<(String, ProcessEntry, ProcessEntry)> {
         let (shell, front) = self.live_front()?;
         let front = front?;
-        let name = place::process_name(front).filter(|name| agent::is_agent(name))?;
+        let name = self
+            .process
+            .program_name(front)
+            .filter(|name| agent::is_agent(name))?;
         let find = |pid| table.iter().copied().find(|e| e.pid == pid);
         let shell = find(shell).unwrap_or(ProcessEntry {
             pid: shell,
@@ -232,13 +232,13 @@ impl Session {
         Some((name, find(front)?, shell))
     }
 
-    /// The agent in front with the memory its whole process tree uses, read from `table`.
+    /// The agent in front with the memory it and its processes use, read from `table`.
     pub fn agent_info(&self, table: &[ProcessEntry]) -> Option<AgentInfo> {
         let (name, leader, _) = self.front_agent(table)?;
         Some(AgentInfo {
             session_id: self.id.clone(),
             name,
-            footprint_kib: agent::footprint_kib(table, leader.pid),
+            footprint_kib: self.process.footprint_kib(table, leader.pid),
         })
     }
 
@@ -249,13 +249,10 @@ impl Session {
         let Some((_, leader, shell)) = self.front_agent(&table) else {
             return false;
         };
-        let Some(plan) = stop::plan(&table, leader, shell) else {
-            return false;
-        };
-        stop::end(&plan, agent::STOP_GRACE, &|line| {
-            crate::daemon_log!("{line}")
-        });
-        true
+        self.process
+            .stop(&table, leader, shell, agent::STOP_GRACE, &|line| {
+                crate::daemon_log!("{line}")
+            })
     }
 
     pub fn scrollback(&self) -> Vec<u8> {
@@ -313,7 +310,7 @@ fn listen(
     on_output: OnOutput,
 ) -> OnOutput {
     let (id, process) = (id.clone(), Arc::clone(process));
-    let (writer, status) = (Arc::clone(writer), Arc::clone(status));
+    let (writer, status) = (process.answers(writer), Arc::clone(status));
     let asked = Arc::new(AtomicUsize::new(0));
     Box::new(move |data| {
         if relock(&status).feed(data, || process.foreground_pid()) {

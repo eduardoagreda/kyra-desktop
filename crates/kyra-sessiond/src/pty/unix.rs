@@ -1,14 +1,18 @@
 //! Adapter over portable-pty: nothing but this module touches it.
 
-use super::ChildEnv;
+use super::{ChildEnv, PtyWriter};
 use anyhow::{bail, Context, Result};
+use kyra_os::processes::{descendants, phys_footprint, process_cwd, process_name, ProcessEntry};
+use kyra_os::stop;
 use kyra_protocol::SpawnSpec;
 use portable_pty::{
     native_pty_system, Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize,
 };
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 pub struct PtyProcess {
     master: Mutex<Box<dyn MasterPty + Send>>,
@@ -94,6 +98,46 @@ impl PtyProcess {
     /// Leader of the terminal's foreground process group (the shell itself while it waits at a prompt).
     pub fn foreground_pid(&self) -> Option<u32> {
         foreground_pid(lock(&self.master).as_ref())
+    }
+
+    /// The name of the program `pid`, as an agent is recognized and a lane names what is in front.
+    pub fn program_name(&self, pid: u32) -> Option<String> {
+        process_name(pid)
+    }
+
+    /// The folder of the lane whose shell is `shell`, with `front` in front of it.
+    pub fn folder(&self, front: Option<u32>, shell: u32) -> Option<PathBuf> {
+        front.and_then(process_cwd).or_else(|| process_cwd(shell))
+    }
+
+    /// Summed physical footprint of `leader` and its descendants, in KiB; unreadable processes are skipped.
+    pub fn footprint_kib(&self, table: &[ProcessEntry], leader: u32) -> u64 {
+        std::iter::once(leader)
+            .chain(descendants(table, leader).iter().map(|e| e.pid))
+            .filter_map(phys_footprint)
+            .sum::<u64>()
+            / 1024
+    }
+
+    /// Stops `leader` and everything it started, never `shell`; false when that cannot be done.
+    pub fn stop(
+        &self,
+        table: &[ProcessEntry],
+        leader: ProcessEntry,
+        shell: ProcessEntry,
+        grace: Duration,
+        tell: &dyn Fn(String),
+    ) -> bool {
+        let Some(plan) = stop::plan(table, leader, shell) else {
+            return false;
+        };
+        stop::end(&plan, grace, tell);
+        true
+    }
+
+    /// Where the service writes its own answers to the program.
+    pub fn answers(&self, writer: &PtyWriter) -> PtyWriter {
+        Arc::clone(writer)
     }
 
     pub fn has_exited(&self) -> bool {

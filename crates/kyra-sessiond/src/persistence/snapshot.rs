@@ -94,6 +94,7 @@ mod tests {
     use super::*;
     use kyra_protocol::SessionStatus;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
@@ -166,6 +167,7 @@ mod tests {
         assert_eq!(read_snapshot(home.path()), two());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_snapshot_is_owner_only() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -181,10 +183,12 @@ mod tests {
         home.join("sessions.prev.json")
     }
 
+    #[cfg(unix)]
     fn mode_of(path: &Path) -> u32 {
         fs::metadata(path).expect("metadata").permissions().mode() & 0o777
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stale_loose_tmp_still_ends_owner_only() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -210,6 +214,7 @@ mod tests {
         assert_eq!(read_snapshot(home.path()), vec![]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_non_empty_snapshot_becomes_the_previous_one() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -236,6 +241,7 @@ mod tests {
         assert!(home.path().join("sessions.json").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_corrupt_snapshot_is_preserved_as_previous() {
         let home = tempfile::tempdir().expect("tempdir");

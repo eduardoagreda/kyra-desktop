@@ -2,7 +2,12 @@
 
 use kyra_protocol::{read_frame, write_frame, Message, Request, SessionInfo, SessionStatus};
 use serde_json::Value;
+// The harness's socket: a named pipe on Windows.
+#[cfg(windows)]
+use kyra_os::channel::{Listener, Stream as UnixStream};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
@@ -21,13 +26,17 @@ struct Home {
 
 impl Home {
     fn new() -> Home {
-        let tmp = tempfile::Builder::new()
-            .prefix("k")
-            .tempdir_in("/tmp")
-            .expect("tempdir");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("k");
+        let tmp = if cfg!(unix) {
+            builder.tempdir_in("/tmp")
+        } else {
+            builder.tempdir()
+        }
+        .expect("tempdir");
         let path = tmp.path().join("h");
-        std::fs::create_dir(&path).expect("home");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        // Of its owner alone on every system.
+        kyra_os::private::create_folder(&path).expect("home");
         Home {
             path,
             daemon: None,
@@ -58,7 +67,7 @@ impl Home {
     fn list(&self) -> Vec<SessionInfo> {
         let start = Instant::now();
         let mut stream = loop {
-            match UnixStream::connect(self.path.join("sessiond.sock")) {
+            match UnixStream::connect(self.path.join("sessiond.sock").as_path()) {
                 Ok(stream) => break stream,
                 Err(error) => {
                     assert!(start.elapsed() < DEADLINE, "no daemon answered: {error}");
@@ -82,16 +91,35 @@ impl Drop for Home {
             let _ = child.wait();
         }
         // A daemon `open` started answers on the socket; the socket says which process it is.
-        if let Some(pid) = UnixStream::connect(self.path.join("sessiond.sock"))
+        if let Some(pid) = UnixStream::connect(self.path.join("sessiond.sock").as_path())
             .ok()
             .and_then(|stream| peer_pid(&stream))
-            // A stand-in service listens in this very process.
-            .filter(|&pid| pid as u32 != std::process::id())
         {
-            // SAFETY: plain signal to a pid the system just named as the socket's owner.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            end(pid);
         }
     }
+}
+
+/// Ends the service that answered on a home's socket.
+#[cfg(unix)]
+fn end(pid: libc::pid_t) {
+    // A stand-in service listens in this very process.
+    if pid as u32 != std::process::id() {
+        // SAFETY: plain signal to a pid the system just named as the socket's owner.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
+#[cfg(windows)]
+fn end(pid: u32) {
+    if pid != std::process::id() {
+        let _ = kyra_os::stop::kill_hard(pid);
+    }
+}
+
+#[cfg(windows)]
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    stream.peer_pid()
 }
 
 /// Pid of the process listening on the other end of `stream`, if the system says.
@@ -138,9 +166,17 @@ fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
 /// A stand-in session service on `home`'s socket that answers each request with `reply`
 /// (`None` hangs up without answering).
 fn fake_service(home: &Home, reply: fn(Request) -> Option<Message>) {
-    let listener = UnixListener::bind(home.path.join("sessiond.sock")).expect("bind");
+    let socket = home.path.join("sessiond.sock");
+    #[cfg(unix)]
+    let listener = UnixListener::bind(socket).expect("bind");
+    #[cfg(windows)]
+    let listener = Listener::bind(&socket).expect("bind");
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
+        #[cfg(unix)]
+        let streams = listener.incoming();
+        #[cfg(windows)]
+        let streams = std::iter::repeat_with(|| listener.accept());
+        for stream in streams {
             let mut stream = stream.expect("stream");
             let Ok(request) = read_frame::<_, Request>(&mut stream) else {
                 continue;
@@ -166,6 +202,8 @@ fn folder() -> (TempDir, String) {
         .expect("canonical")
         .display()
         .to_string();
+    // Windows writes a whole path in a form that not every program takes as its folder.
+    let path = path.strip_prefix(r"\\?\").map(String::from).unwrap_or(path);
     (dir, path)
 }
 
@@ -301,6 +339,7 @@ fn a_service_that_hangs_up_after_the_request_is_no_reply() {
     assert_eq!(json_line(&out)["error"]["code"], "no_reply");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_socket_it_may_not_use_starts_no_service() {
     // SAFETY: plain query of this process's user.
@@ -353,6 +392,7 @@ fn two_opens_at_once_with_no_service_both_get_their_lane() {
     assert_eq!(home.list().len(), 2, "one service holds both lanes");
 }
 
+#[cfg(unix)]
 /// A caller reads `open`'s output to its end; a service `open` starts must not keep any of the caller's
 /// descriptors open, or the caller waits for that end forever.
 #[test]

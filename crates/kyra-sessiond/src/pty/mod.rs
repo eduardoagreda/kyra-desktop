@@ -1,5 +1,12 @@
 //! The terminal of a session: one adapter per system, `unix.rs` over portable-pty and `windows.rs` over ConPTY.
-//! Both give a `PtyProcess` with the same methods, and `is_pty_closed`.
+//! Both give a `PtyProcess` with the same methods, and `is_pty_closed`: besides the terminal itself, what each system
+//! tells of what runs in it, how that is stopped, and how the service answers it.
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+/// Where what is typed goes, shared by whoever writes.
+pub type PtyWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
 #[cfg(unix)]
 mod unix;

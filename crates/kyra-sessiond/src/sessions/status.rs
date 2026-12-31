@@ -18,11 +18,17 @@ const BEL: u8 = 0x07;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
 
-/// Finds the bodies of OSC 7501 in output that arrives in pieces cut anywhere.
-#[derive(Default)]
-struct Scanner {
+/// Finds the bodies of the OSC sequences that begin with `prefix` in output that arrives in pieces cut anywhere.
+pub(crate) struct Scanner {
+    prefix: &'static [u8],
     at: At,
     body: Vec<u8>,
+}
+
+impl Default for Scanner {
+    fn default() -> Self {
+        Self::new(PREFIX)
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -40,7 +46,15 @@ enum At {
 }
 
 impl Scanner {
-    fn feed(&mut self, mut data: &[u8], mut found: impl FnMut(&[u8])) {
+    pub(crate) fn new(prefix: &'static [u8]) -> Self {
+        Self {
+            prefix,
+            at: At::default(),
+            body: Vec::new(),
+        }
+    }
+
+    pub(crate) fn feed(&mut self, mut data: &[u8], mut found: impl FnMut(&[u8])) {
         while let Some((&byte, rest)) = data.split_first() {
             data = rest;
             self.at = match self.at {
@@ -79,7 +93,12 @@ impl Scanner {
     /// False when the sequence is not ours or is too long.
     fn push(&mut self, byte: u8) -> bool {
         let at = self.body.len();
-        if at >= MAX_SEQUENCE || PREFIX.get(at).is_some_and(|&expected| expected != byte) {
+        if at >= MAX_SEQUENCE
+            || self
+                .prefix
+                .get(at)
+                .is_some_and(|&expected| expected != byte)
+        {
             return false;
         }
         self.body.push(byte);
@@ -87,7 +106,7 @@ impl Scanner {
     }
 
     fn end(&mut self, keep: bool, found: &mut impl FnMut(&[u8])) -> At {
-        if let Some(body) = self.body.strip_prefix(PREFIX).filter(|_| keep) {
+        if let Some(body) = self.body.strip_prefix(self.prefix).filter(|_| keep) {
             found(body);
         }
         At::Text

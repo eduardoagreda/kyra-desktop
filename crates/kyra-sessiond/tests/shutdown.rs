@@ -1,5 +1,7 @@
 //! SIGTERM ends a process that watches for it, whatever becomes of its last words. Each case runs
 //! `on_sigterm` in a process of its own: this test binary, re-run as the helper.
+// Signals are Unix's own. Windows' request to end is tested in `kyra-os`.
+#![cfg(unix)]
 
 use kyra_sessiond::shutdown::on_sigterm;
 use std::os::unix::process::ExitStatusExt;

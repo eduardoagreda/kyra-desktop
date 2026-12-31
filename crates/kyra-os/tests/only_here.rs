@@ -21,7 +21,7 @@ const FOLDERS: [(&str, &str); 2] = [
 ];
 
 /// Files that may hold one of them, and hold it: the file, the mark, and why.
-const FILES: [(&str, &str, &str); 11] = [
+const FILES: [(&str, &str, &str); 12] = [
     (
         "apps/desktop/src-tauri/src/commands/review.rs",
         "target_os",
@@ -61,6 +61,11 @@ const FILES: [(&str, &str, &str); 11] = [
         "apps/desktop/src-tauri/src/review/watch.rs",
         "target_os",
         "the names macOS writes",
+    ),
+    (
+        "crates/kyra-protocol/src/lib.rs",
+        CONDITION,
+        "how a shell of Windows is named",
     ),
     (
         "crates/kyra-sessiond/src/paths.rs",

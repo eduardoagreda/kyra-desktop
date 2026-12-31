@@ -17,20 +17,33 @@ pub const REPLAY_CHUNK: usize = 1024 * 1024;
 
 /// Version of the session service and its wire; raised when a release changes either.
 /// `scripts/update-manifest.sh` reads this line.
-pub const SERVICE_VERSION: u32 = 2;
+pub const SERVICE_VERSION: u32 = 3;
+
+/// The shells of every system, by name.
+const SHELLS: [&str; 12] = [
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh",
+];
 
 /// Whether `program`, a path or a name, is a shell a person types in: one that waits is not at work.
 pub fn is_shell(program: &str) -> bool {
+    if cfg!(windows) {
+        return is_windows_shell(program);
+    }
     let name = |path: &str| {
         let last = path.rsplit('/').next().unwrap_or(path);
         last.trim_start_matches('-').to_owned()
     };
     let name = name(program);
-    let common = [
-        "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh",
-    ];
-    common.contains(&name.as_str())
+    SHELLS.contains(&name.as_str())
         || std::env::var("SHELL").is_ok_and(|own| own.rsplit('/').next() == Some(&name))
+}
+
+/// As Windows names them: either separator, capitals or not, with or without `.exe`, and its own two besides.
+fn is_windows_shell(program: &str) -> bool {
+    let last = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = last.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    SHELLS.contains(&name) || ["cmd", "powershell"].contains(&name)
 }
 
 /// Raw bytes, serialized as standard-alphabet base64.
@@ -292,6 +305,25 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<T, FrameErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shells_of_windows_are_shells() {
+        for program in [
+            "bash.exe",
+            "pwsh.exe",
+            "powershell.exe",
+            "cmd.exe",
+            "cmd",
+            "PowerShell",
+            r"C:\Program Files\Git\bin\bash.exe",
+            "C:/Windows/System32/CMD.EXE",
+        ] {
+            assert!(is_windows_shell(program), "{program}");
+        }
+        for program in ["claude.exe", "node", r"C:\cmd\git.exe", ""] {
+            assert!(!is_windows_shell(program), "{program}");
+        }
+    }
 
     #[test]
     fn a_spawn_spec_without_a_title_still_parses() {

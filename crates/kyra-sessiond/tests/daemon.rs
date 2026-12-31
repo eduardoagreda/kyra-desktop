@@ -1,15 +1,24 @@
 //! End-to-end tests: the real `kyra-sessiond` binary on a throwaway `KYRA_HOME`.
 
+#[cfg(unix)]
+use kyra_protocol::REPLAY_CHUNK;
 use kyra_protocol::{
     read_frame, write_frame, Bytes, Message, Request, SessionInfo, SessionStatus, SpawnSpec,
-    REPLAY_CHUNK,
 };
+#[cfg(unix)]
 use kyra_sessiond::persistence::read_snapshot;
+#[cfg(unix)]
 use kyra_sessiond::sessions::MAX_BYTES;
 use std::collections::BTreeMap;
+// The harness's socket: a named pipe on Windows.
+#[cfg(windows)]
+use kyra_os::channel::Stream as UnixStream;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -35,10 +44,22 @@ impl Drop for Daemon {
 
 /// Short path: macOS limits `sun_path` to about 104 bytes.
 fn short_tmp() -> TempDir {
-    tempfile::Builder::new()
-        .prefix("k")
-        .tempdir_in("/tmp")
-        .expect("tempdir")
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("k");
+    if cfg!(unix) {
+        builder.tempdir_in("/tmp").expect("tempdir")
+    } else {
+        builder.tempdir().expect("tempdir")
+    }
+}
+
+/// The folder the lanes of these tests begin in.
+fn lane_folder() -> PathBuf {
+    if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 fn daemon_command(home: &Path) -> Command {
@@ -55,8 +76,8 @@ fn start_daemon() -> Daemon {
 fn start_daemon_seeded(seed: impl FnOnce(&Path)) -> Daemon {
     let tmp = short_tmp();
     let home = tmp.path().join("h");
-    std::fs::create_dir(&home).expect("home");
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    // Of its owner alone on every system.
+    kyra_os::private::create_folder(&home).expect("home");
     seed(&home);
     let child = daemon_command(&home).spawn().expect("spawn daemon");
     Daemon {
@@ -73,7 +94,7 @@ struct Client {
 fn connect(home: &Path) -> Client {
     let start = Instant::now();
     loop {
-        match UnixStream::connect(home.join("sessiond.sock")) {
+        match UnixStream::connect(home.join("sessiond.sock").as_path()) {
             Ok(stream) => {
                 stream.set_read_timeout(Some(DEADLINE)).expect("timeout");
                 return Client { stream };
@@ -106,7 +127,7 @@ impl Client {
     fn create(&mut self, command: &[&str]) -> SessionInfo {
         let spec = SpawnSpec {
             command: command.iter().map(|s| s.to_string()).collect(),
-            cwd: PathBuf::from("/tmp"),
+            cwd: lane_folder(),
             env: BTreeMap::new(),
             cols: 80,
             rows: 24,
@@ -153,6 +174,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path)
         .expect("metadata")
@@ -304,6 +326,7 @@ fn the_snapshot_tracks_create_and_exit() {
     assert_eq!(snapshot["version"], 1);
     assert_eq!(snapshot["sessions"].as_array().map(Vec::len), Some(1));
     assert_eq!(snapshot["sessions"][0]["id"], info.id.as_str());
+    #[cfg(unix)]
     assert_eq!(mode(&daemon.home.join("sessions.json")), 0o600);
 }
 
@@ -320,6 +343,7 @@ fn a_restart_keeps_the_previous_snapshot() {
     let prev: serde_json::Value = serde_json::from_str(&text).expect("prev json");
     assert_eq!(prev["sessions"][0]["id"], "old-lane");
     assert_eq!(prev["sessions"].as_array().map(Vec::len), Some(1));
+    #[cfg(unix)]
     assert_eq!(mode(&daemon.home.join("sessions.prev.json")), 0o600);
 }
 
@@ -349,6 +373,7 @@ fn an_unknown_session_is_an_error_message() {
     assert!(client.list().is_empty(), "connection must stay usable");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_home_is_private_and_the_socket_owner_only() {
     let daemon = start_daemon();
@@ -357,6 +382,7 @@ fn the_home_is_private_and_the_socket_owner_only() {
     assert_eq!(mode(&daemon.home.join("sessiond.sock")), 0o600);
 }
 
+#[cfg(unix)]
 #[test]
 fn every_output_byte_arrives_before_exited() {
     let daemon = start_daemon();
@@ -378,6 +404,7 @@ fn every_output_byte_arrives_before_exited() {
     assert!(seen.ends_with(b"tail"), "tail missing before Exited");
 }
 
+#[cfg(unix)]
 #[test]
 fn attaching_mid_stream_loses_and_repeats_nothing() {
     let daemon = start_daemon();
@@ -500,6 +527,7 @@ fn a_relative_kyra_home_is_refused() {
     assert!(stderr.contains("absolute"), "stderr was: {stderr}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_socket_path_too_long_for_sun_path_is_a_clear_error() {
     let tmp = short_tmp();
@@ -509,6 +537,7 @@ fn a_socket_path_too_long_for_sun_path_is_a_clear_error() {
     assert!(stderr.contains("too long"), "stderr was: {stderr}");
 }
 
+#[cfg(unix)]
 #[test]
 fn an_empty_scrollback_attach_is_just_replay_end() {
     let daemon = start_daemon();
@@ -520,6 +549,7 @@ fn an_empty_scrollback_attach_is_just_replay_end() {
     assert_eq!(client.recv(), Message::ReplayEnd { id: info.id });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_full_scrollback_replays_in_bounded_chunks_and_reattaches_intact() {
     let daemon = start_daemon();
@@ -549,8 +579,7 @@ fn start_daemon_logged() -> (Daemon, PathBuf) {
     let tmp = short_tmp();
     let home = tmp.path().join("h");
     let log_path = tmp.path().join("stderr.log");
-    std::fs::create_dir(&home).expect("home");
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    kyra_os::private::create_folder(&home).expect("home");
     let log = std::fs::File::create(&log_path).expect("log");
     let child = daemon_command(&home)
         .stderr(Stdio::from(log))
@@ -572,7 +601,7 @@ fn a_client_that_hangs_up_before_setup_leaves_no_log_line() {
     let mut client = connect(&daemon.home);
     assert!(client.list().is_empty());
     for _ in 0..20 {
-        drop(UnixStream::connect(daemon.home.join("sessiond.sock")).expect("connect"));
+        drop(UnixStream::connect(daemon.home.join("sessiond.sock").as_path()).expect("connect"));
     }
     // Each hang-up is handled on its own thread; give them time to run (and to log, if they would).
     sleep(Duration::from_millis(300));
@@ -609,6 +638,7 @@ fn every_daemon_log_line_starts_with_a_utc_timestamp() {
     }
 }
 
+#[cfg(unix)]
 /// Collects everything the session prints until it exits.
 fn output_until_exit(client: &mut Client, id: &str) -> String {
     let mut seen = client.attach(id).concat();
@@ -623,6 +653,7 @@ fn output_until_exit(client: &mut Client, id: &str) -> String {
     String::from_utf8(seen).expect("utf8")
 }
 
+#[cfg(unix)]
 fn lines_starting(text: &str, prefix: &str) -> Vec<String> {
     text.split("\r\n")
         .filter(|line| line.starts_with(prefix))
@@ -630,6 +661,7 @@ fn lines_starting(text: &str, prefix: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_session_gets_kyras_terminal_identity_not_the_launching_terminals() {
     let tmp = short_tmp();
@@ -789,9 +821,10 @@ fn input(client: &mut Client, id: &str, text: &str) {
 /// not by what is installed, so that a failure is the same on every computer.
 #[cfg(target_os = "macos")]
 const SHELL: [&str; 3] = ["/bin/zsh", "-f", "-i"];
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const SHELL: [&str; 4] = ["/bin/bash", "--noprofile", "--norc", "-i"];
 
+#[cfg(unix)]
 #[test]
 fn a_shell_that_changes_folder_is_listed_in_its_new_folder() {
     let daemon = start_daemon();
@@ -820,12 +853,16 @@ fn a_shell_that_changes_folder_is_listed_in_its_new_folder() {
     input(&mut client, &info.id, "exit\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_foreground_program_is_named_and_the_bare_shell_is_not() {
     let daemon = start_daemon();
     let mut client = connect(&daemon.home);
     let info = client.create(&SHELL);
-    let bare = list_until(&mut client, "located", |s| s.live_cwd.is_some());
+    // Until the shell has its name, it may still be seen under that of the service.
+    let bare = list_until(&mut client, "at its prompt", |s| {
+        s.live_cwd.is_some() && s.foreground.is_none()
+    });
     assert_eq!(bare.foreground, None, "the shell itself at its prompt");
     input(&mut client, &info.id, "sleep 30\n");
     // A program just started still has the shell's name for an instant, until it takes the shell's place.
@@ -853,6 +890,7 @@ fn an_exited_session_has_no_place() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_run_through_a_symlink_is_named_after_the_symlink() {
     let daemon = start_daemon();
@@ -869,9 +907,11 @@ fn a_program_run_through_a_symlink_is_named_after_the_symlink() {
     assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
 }
 
+#[cfg(unix)]
 /// Pids a fake agent wrote; any still alive when the test ends (it failed midway) are SIGKILLed by exact pid.
 struct AgentPids(Vec<libc::pid_t>);
 
+#[cfg(unix)]
 impl Drop for AgentPids {
     fn drop(&mut self) {
         for &pid in self.0.iter().filter(|&&pid| alive(pid)) {
@@ -881,15 +921,18 @@ impl Drop for AgentPids {
     }
 }
 
+#[cfg(unix)]
 fn alive(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 only checks existence.
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+#[cfg(unix)]
 fn count_alive(pids: &[libc::pid_t]) -> usize {
     pids.iter().filter(|&&pid| alive(pid)).count()
 }
 
+#[cfg(unix)]
 /// A bash script run through a symlink named `claude`, so it is named like the real agent. It starts two
 /// children in its own group, one in a group of its own, and `extra` more; it writes every pid to `pids`.
 struct FakeAgent {
@@ -899,6 +942,7 @@ struct FakeAgent {
     pids: PathBuf,
 }
 
+#[cfg(unix)]
 fn fake_agent(extra: &str) -> FakeAgent {
     let dir = short_tmp();
     let link = dir.path().join("claude");
@@ -919,6 +963,7 @@ fn fake_agent(extra: &str) -> FakeAgent {
     }
 }
 
+#[cfg(unix)]
 impl FakeAgent {
     /// Types the agent's command into the session, then waits for its pids and for it to be in front.
     fn start(&self, client: &mut Client, id: &str) -> AgentPids {
@@ -948,6 +993,7 @@ impl FakeAgent {
     }
 }
 
+#[cfg(unix)]
 /// True once the shell echoes a fresh marker, proving it is alive and reading input.
 fn shell_answers(home: &Path, id: &str, marker: u32) -> bool {
     let mut watcher = connect(home);
@@ -992,12 +1038,14 @@ fn stop(client: &mut Client, id: &str) -> Message {
     reply
 }
 
+#[cfg(unix)]
 fn shell_session(client: &mut Client) -> SessionInfo {
     let info = client.create(&SHELL);
     list_until(client, "located", |s| s.live_cwd.is_some());
     info
 }
 
+#[cfg(unix)]
 #[test]
 fn an_agent_is_listed_once_with_the_footprint_of_its_process_tree() {
     let daemon = start_daemon();
@@ -1017,6 +1065,7 @@ fn an_agent_is_listed_once_with_the_footprint_of_its_process_tree() {
     assert_eq!(stop(&mut client, &bare.id), Message::Ok);
 }
 
+#[cfg(unix)]
 #[test]
 fn stopping_the_agent_ends_its_four_processes_and_keeps_the_shell() {
     let daemon = start_daemon();
@@ -1053,6 +1102,7 @@ fn stopping_the_agent_ends_its_four_processes_and_keeps_the_shell() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_that_is_not_an_agent_is_never_stopped() {
     let daemon = start_daemon();
@@ -1075,6 +1125,7 @@ fn a_program_that_is_not_an_agent_is_never_stopped() {
     assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_child_ignoring_sigterm_is_gone_after_the_kill_step() {
     let daemon = start_daemon();
@@ -1092,6 +1143,7 @@ fn a_child_ignoring_sigterm_is_gone_after_the_kill_step() {
     assert!(shell_answers(&daemon.home, &info.id, 3));
 }
 
+#[cfg(unix)]
 #[test]
 fn sigterm_writes_the_snapshot() {
     let mut daemon = start_daemon();
@@ -1118,4 +1170,214 @@ fn sigterm_writes_the_snapshot() {
     assert_eq!(written.len(), 1);
     assert_eq!(written[0].id, info.id);
     assert_eq!(written[0].status, SessionStatus::Running);
+}
+
+/// What every system's service does, on the system the tests run on: its `sh` and `sleep` are Git's on Windows.
+#[test]
+fn a_lane_outlives_the_client_that_made_it() {
+    let tmp = short_tmp();
+    let home = tmp.path().join("José Pérez");
+    kyra_os::private::create_folder(&home).expect("home");
+    let child = daemon_command(&home).spawn().expect("spawn daemon");
+    let daemon = Daemon {
+        child,
+        home,
+        _tmp: tmp,
+    };
+    let info = connect(&daemon.home).create(&["sh", "-c", "echo ready; sleep 30"]);
+
+    let start = Instant::now();
+    loop {
+        // Each look is a client of its own.
+        let replay = connect(&daemon.home).attach(&info.id).concat();
+        if contains(&replay, b"ready") {
+            break;
+        }
+        assert!(start.elapsed() < DEADLINE, "never replayed `ready`");
+        sleep(Duration::from_millis(50));
+    }
+    let mut client = connect(&daemon.home);
+    assert_eq!(client.list()[0].status, SessionStatus::Running);
+    assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use kyra_os::processes::exists;
+
+    /// A shell of Windows takes its time to start on a computer at work.
+    const PATIENCE: Duration = Duration::from_secs(30);
+    /// `cmd` with a prompt that says the folder, as Kyra starts it.
+    const CMD: [&str; 5] = ["cmd", "/d", "/k", "prompt", r"$e]9;9;$P$e\$P$G"];
+    const GIT_BASH: [&str; 3] = [r"C:\Program Files\Git\bin\bash.exe", "--login", "-i"];
+    /// Where the stand-in agent writes its number and that of its child.
+    const PIDS: &str = "KYRA_TEST_PIDS";
+
+    fn listed_until(
+        client: &mut Client,
+        what: &str,
+        done: impl Fn(&SessionInfo) -> bool,
+    ) -> SessionInfo {
+        let start = Instant::now();
+        loop {
+            let listed = client.list();
+            assert_eq!(listed.len(), 1, "one session: {listed:?}");
+            if done(&listed[0]) {
+                return listed[0].clone();
+            }
+            assert!(start.elapsed() < PATIENCE, "never {what}: {:?}", listed[0]);
+            sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn wait_to_show(home: &Path, id: &str, text: &str) {
+        let start = Instant::now();
+        loop {
+            let replay = connect(home).attach(id).concat();
+            if contains(&replay, text.as_bytes()) {
+                return;
+            }
+            assert!(
+                start.elapsed() < PATIENCE,
+                "never {text:?}: {:?}",
+                String::from_utf8_lossy(&replay)
+            );
+            sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn same_folder(said: Option<&Path>, folder: &Path) -> bool {
+        let whole = |path: &Path| std::fs::canonicalize(path).ok();
+        said.and_then(whole)
+            .is_some_and(|said| Some(said) == whole(folder))
+    }
+
+    #[test]
+    fn a_folder_the_prompt_says_is_where_the_lane_is() {
+        let daemon = start_daemon();
+        let mut client = connect(&daemon.home);
+        let info = client.create(&CMD);
+        let tmp = short_tmp();
+        let folder = tmp.path().join("José Pérez");
+        std::fs::create_dir(&folder).expect("folder");
+        wait_to_show(&daemon.home, &info.id, ">");
+        let bare = listed_until(&mut client, "at its prompt", |s| s.live_cwd.is_some());
+        assert_eq!(bare.foreground, None, "the shell itself");
+
+        let cd = format!("cd /d \"{}\"\r", folder.display());
+        input(&mut client, &info.id, &cd);
+
+        listed_until(&mut client, "moved", |s| {
+            same_folder(s.live_cwd.as_deref(), &folder)
+        });
+    }
+
+    #[test]
+    fn git_bash_at_its_prompt_has_nothing_in_front_and_then_its_newest_program() {
+        let daemon = start_daemon();
+        let mut client = connect(&daemon.home);
+        let info = client.create(&GIT_BASH);
+        wait_to_show(&daemon.home, &info.id, "$ ");
+        listed_until(&mut client, "at its prompt", |s| s.foreground.is_none());
+
+        input(&mut client, &info.id, "sleep 30\r");
+
+        listed_until(&mut client, "running sleep", |s| {
+            s.foreground.as_deref() == Some("sleep")
+        });
+        assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
+    }
+
+    /// Not a test by itself: the program the test below runs under the name of an agent, with a child of its own.
+    #[test]
+    #[ignore = "a stand-in agent for the tests"]
+    fn a_stand_in_agent() {
+        let Some(file) = std::env::var_os(PIDS) else {
+            return;
+        };
+        let mut child = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("ping");
+        let pids = format!("{} {}\n", std::process::id(), child.id());
+        std::fs::write(file, pids).expect("pids");
+        // Ends by itself if the test that started it is gone.
+        sleep(Duration::from_secs(60));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn an_agent_is_listed_with_its_folder_and_stopped_with_its_children_and_the_shell_stays() {
+        let daemon = start_daemon();
+        let mut client = connect(&daemon.home);
+        let tmp = short_tmp();
+        let folder = tmp.path().join("work");
+        std::fs::create_dir(&folder).expect("folder");
+        let claude = tmp.path().join("claude.exe");
+        std::fs::copy(std::env::current_exe().expect("this program"), &claude).expect("copy");
+        let pids = tmp.path().join("pids");
+        let spec = SpawnSpec {
+            command: CMD.map(String::from).to_vec(),
+            cwd: lane_folder(),
+            env: BTreeMap::from([(PIDS.to_string(), pids.display().to_string())]),
+            cols: 200,
+            rows: 24,
+            title: None,
+        };
+        let info = match client.request(&Request::Create(spec)) {
+            Message::Created(info) => info,
+            other => panic!("expected Created, got {other:?}"),
+        };
+        wait_to_show(&daemon.home, &info.id, ">");
+        match stop(&mut client, &info.id) {
+            Message::Error { code, .. } => assert_eq!(code, "no_agent"),
+            other => panic!("a bare shell has no agent to stop, got {other:?}"),
+        }
+
+        // In a folder of its own, while the prompt says the lane's.
+        let start = format!(
+            "start \"\" /d \"{}\" /b \"{}\" --exact windows::a_stand_in_agent --ignored --nocapture\r",
+            folder.display(),
+            claude.display()
+        );
+        input(&mut client, &info.id, &start);
+
+        let clock = Instant::now();
+        let pids: Vec<u32> = loop {
+            let text = std::fs::read_to_string(&pids).unwrap_or_default();
+            if text.ends_with('\n') {
+                break text
+                    .split_whitespace()
+                    .map(|pid| pid.parse().expect("pid"))
+                    .collect();
+            }
+            assert!(
+                clock.elapsed() < PATIENCE,
+                "no agent: {}",
+                String::from_utf8_lossy(&connect(&daemon.home).attach(&info.id).concat())
+            );
+            sleep(Duration::from_millis(50));
+        };
+        listed_until(&mut client, "the agent in front, in its folder", |s| {
+            s.foreground.as_deref() == Some("claude") && same_folder(s.live_cwd.as_deref(), &folder)
+        });
+        let listed = agents(&mut client);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(
+            (listed[0].session_id.as_str(), listed[0].name.as_str()),
+            (info.id.as_str(), "claude")
+        );
+        assert!(listed[0].footprint_kib > 0);
+
+        assert_eq!(stop(&mut client, &info.id), Message::Ok);
+
+        assert!(pids.iter().all(|&pid| !exists(pid)), "{pids:?}");
+        assert_eq!(agents(&mut client).len(), 0);
+        input(&mut client, &info.id, "echo kyra^-alive\r");
+        wait_to_show(&daemon.home, &info.id, "kyra-alive");
+        assert_eq!(client.request(&Request::Kill { id: info.id }), Message::Ok);
+    }
 }

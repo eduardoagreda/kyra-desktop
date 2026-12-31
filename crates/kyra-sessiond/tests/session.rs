@@ -66,6 +66,7 @@ impl Spawned {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn input_bytes_reach_the_child_and_come_back_unchanged() {
     // Raw mode: the tty must not translate bytes, so only Kyra's own path is measured.
@@ -181,6 +182,7 @@ fn attaching_after_exit_yields_the_scrollback_then_exited() {
     assert_eq!(code, Some(6));
 }
 
+#[cfg(unix)]
 #[test]
 fn an_explicit_spec_env_overrides_kyras_term_program() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -201,6 +203,7 @@ fn an_explicit_spec_env_overrides_kyras_term_program() {
     assert_eq!(String::from_utf8_lossy(&output.lock().unwrap()), "<Custom>");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_that_asks_is_answered_and_its_status_is_told_until_it_ends() {
     // Monitor mode gives the program its own foreground group, as a login shell does.
@@ -228,6 +231,7 @@ fn a_program_that_asks_is_answered_and_its_status_is_told_until_it_ends() {
     spawned.session.kill().expect("kill");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lane_whose_own_process_is_a_program_names_it_and_one_that_is_a_shell_does_not() {
     // As `open -- /bin/zsh -lc 'exec claude ...'` leaves it: the program took the shell's place.
@@ -241,6 +245,7 @@ fn a_lane_whose_own_process_is_a_program_names_it_and_one_that_is_a_shell_does_n
     shell.session.kill().expect("kill");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lane_opened_for_a_script_names_the_script_and_not_the_shell_that_reads_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -253,4 +258,46 @@ fn a_lane_opened_for_a_script_names_the_script_and_not_the_shell_that_reads_it()
     let front = lane.session.located_info().foreground;
     lane.session.kill().expect("kill");
     assert_eq!(front.as_deref(), Some("deploy.sh"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_that_asks_is_answered_in_keys_and_its_status_is_told() {
+    // A program below the shell, as an agent is. Without quotes or pipes, which `cmd` would read its own way.
+    let program = "$e=[char]27; [Console]::Write($e+']7501;?'+$e+'\\'); $h=@(); \
+        foreach($i in 1..10){$h+=[int][Console]::ReadKey($true).KeyChar}; [Console]::Write('HEARD:'+($h -join ',')+';'); \
+        [Console]::Write($e+']7501;state=blocked:kind=permission'+[char]7); Start-Sleep 30";
+    let command = [
+        "cmd",
+        "/d",
+        "/c",
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        program,
+    ];
+    let (spawned, _dir) = spawn("asks", &command);
+    let patient = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "timed out waiting for {what}: {:?}",
+                String::from_utf8_lossy(&spawned.output.lock().unwrap())
+            );
+            sleep(Duration::from_millis(100));
+        }
+    };
+    let heard = b"HEARD:27,93,55,53,48,49,59,63,27,92;";
+    patient("the answer, whole", &|| {
+        contains(&spawned.output.lock().unwrap(), heard)
+    });
+    let status = || spawned.session.located_info().agent;
+    patient("the status", &|| status().is_some());
+    let told = status().expect("status");
+    assert_eq!(
+        (told.state, told.need),
+        (AgentState::Blocked, Some(AgentNeed::Permission))
+    );
+    spawned.session.kill().expect("kill");
 }
