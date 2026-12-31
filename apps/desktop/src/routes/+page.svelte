@@ -1,6 +1,10 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { keepFocusOffButtons } from "$lib/platform/buttonfocus";
   import { cssVariables } from "$lib/platform/theme";
   import Workspace from "$lib/features/workspace/Workspace.svelte";
+
+  onMount(() => keepFocusOffButtons(document));
 </script>
 
 <svelte:head>

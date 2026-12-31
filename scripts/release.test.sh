@@ -58,10 +58,10 @@ uploaded() { [ -e "$dir/uploaded" ]; }
 first() { [ "$(head -n 1 "$dir/$1")" = "$2" ]; }
 exits() { local want="$1" status=0; shift; "$@" || status=$?; [ "$status" -eq "$want" ]; }
 
-# What the package job leaves for the release.
+# What the sign job leaves for the release.
 today="Nothing to download yet: build it from source as the README says."
-with_files="The files below are the app built for Apple Silicon, with no signing identity. To install Kyra, build it from source as the README says."
-files="Kyra-1.2.1-macos-aarch64.app.tar.gz Kyra-1.2.1-macos-aarch64.app.tar.gz.sig update.json"
+with_files="To install on Ubuntu, take the .deb for your computer. The macOS package is for Kyra to update itself: to install Kyra the first time on a Mac, build it from source as the README says."
+files="Kyra-1.2.1-macos-aarch64.app.tar.gz Kyra-1.2.1-macos-aarch64.app.tar.gz.sig update.json Kyra-1.2.1-linux-x86_64.deb Kyra-1.2.1-linux-aarch64.deb"
 mkdir "$dir/assets" "$dir/empty"
 for file in $files; do echo "$file" > "$dir/assets/$file"; done
 
@@ -88,7 +88,7 @@ check "and the text says there is nothing to download" first notes "$today"
 check "a release with its files is published" run --assets "$dir/assets"
 check "created on the tag" first created v1.2.1
 for file in $files; do check "and given $file as it is created" says created "$dir/assets/$file"; done
-check "those three and no other" test "$(grep -c "^$dir/assets/" "$dir/created")" -eq 3
+check "those five and no other" test "$(grep -c "^$dir/assets/" "$dir/created")" -eq 5
 check "so nothing is uploaded after it" not uploaded
 check "its text says what the files are" first notes "$with_files"
 check "and not that there is nothing to download" not says notes "$today"
@@ -99,6 +99,22 @@ check "a folder that is not there is refused" not run --assets "$dir/nowhere"
 check "before anything is created either" not created
 check "--assets with no folder is a usage error" exits 64 run --assets
 check "which creates nothing" not created
+
+# A release carries what was built for every system or is not made. GitHub does not answer meanwhile: the file that is
+# missing is told before it is asked anything.
+one_missing() {
+  for file in $files; do
+    mv "$dir/assets/$file" "$dir/aside"
+    check "without $file it fails" not run --assets "$dir/assets"
+    check "naming it" says out "release: there is no file $file in $dir/assets"
+    check "creating nothing" not created
+    check "and uploading nothing" not uploaded
+    mv "$dir/aside" "$dir/assets/$file"
+  done
+}
+touch "$dir/offline"
+one_missing
+rm "$dir/offline"
 
 touch "$dir/refused"
 check "a release GitHub refuses is a failure" not run
@@ -147,7 +163,7 @@ upload_to_tag() {
   check "into the tag that is there" first uploaded v1.2.1
   for file in $files; do check "among them $file" says uploaded "$dir/assets/$file"; done
   check "replacing what is there" says uploaded --clobber
-  check "those three and no other" test "$(wc -l < "$dir/uploaded")" -eq 5
+  check "those five and no other" test "$(wc -l < "$dir/uploaded")" -eq 7
   check "without a second release" not created
 }
 touch "$dir/no-upload"
@@ -158,6 +174,7 @@ check "running it again uploads the files" run --assets "$dir/assets"
 upload_to_tag
 check "and once more, with nothing to mend, is harmless" run --assets "$dir/assets"
 upload_to_tag
+one_missing
 
 in_repo tag -f v1.2.1 "$before" >/dev/null
 check "a release of another commit is a failure when there are files" exits 1 run --assets "$dir/assets"

@@ -13,16 +13,16 @@ Kyra shows the code they change next to the document where it was decided.
 Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
 works, and you decide.
 
-> **Status:** early, version 0.6.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
-> runs on Linux. To install it the first time you build it from source; on a Mac with Apple Silicon, an installed Kyra then
-> takes each new version from its release.
+> **Status:** early, version 0.7.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> runs on Linux. On a Mac, you build it from source to install it the first time, and an installed Kyra on Apple Silicon
+> then takes each new version from its release. On Ubuntu, each release carries a [`.deb` to install](#ubuntu).
 
 ## What it does
 
 **Terminals that stay**
 - One lane per terminal, with its folder, branch and worktree. The lane on screen has a bar on its edge and bold letters, and the others are dimmed.
 - Icons in each lane say what it shows: the agent in its terminal (Claude or Codex), the code of a repo and a document. Settings can show them as a line with their names.
-- Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later).
+- Settings can make the window see-through, down to 30%, with the macOS glass behind it (Liquid Glass on macOS 26 and later); on Linux what is behind it shows as it is, with no blur.
 - A separate process holds the terminals, so they keep running when the app closes.
 - A web address a terminal shows opens in the browser with Cmd+click (Ctrl+click on Linux), and so does a link a program prints with its own text.
 - The path of a Markdown file in a terminal, of any folder, opens it with Cmd+click (Ctrl+click on Linux), rendered above the terminal.
@@ -49,7 +49,8 @@ works, and you decide.
 - Kyra asks for its latest release when it opens, when the network comes back and when its window comes to the front, at most once an hour. When there is a newer one, it shows what each version in between brought.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
-- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself.
+- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself, except on a Kyra installed from its `.deb`.
+- On a Kyra installed from its `.deb`, "Download" opens the page of the release: you download the new `.deb`, install it, then close Kyra and open it again.
 - Before installing, the agents in your lanes are asked to save what they learned; while some are working, you choose to wait for them or to stop them. A card in the corner says how it goes, and Kyra stays free to use meanwhile.
 - An update that was not completed keeps its package: the next one to that version checks it again instead of downloading it.
 - Once ready, an update counts ten seconds before Kyra restarts, or waits until the next time you open it. Your terminals are opened again in their folders, and your preferences are kept. A new version that does not open within a minute is undone: the earlier one comes back and says so.
@@ -68,6 +69,31 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 | Open a web address or a document in a terminal | Cmd+click | Ctrl+click |
 | Settings | Cmd+, | Ctrl+Shift+, |
 | Quit | Cmd+Q | Ctrl+Shift+Q |
+
+## Install it
+
+### Ubuntu
+
+For Ubuntu 24.04 or later. From the [latest release](https://github.com/eduardoagreda/kyra-desktop/releases/latest),
+download the file of your computer's processor: `Kyra-<version>-linux-x86_64.deb` (Intel or AMD) or
+`Kyra-<version>-linux-aarch64.deb` (ARM). Then, in the folder where it is:
+
+```sh
+sudo apt install ./Kyra-<version>-linux-x86_64.deb
+```
+
+To remove it, quit Kyra first. The process that holds your terminals outlives the app, and ending it closes them:
+
+```sh
+pkill -u "$USER" -x kyra-sessiond
+sudo apt remove kyra
+```
+
+Your data stays: the list of your terminals and your reviews in `~/.local/share/kyra`, and your preferences, with the
+worktrees you picked, in `~/.config/dev.kyra.desktop` (under `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` if you set them).
+The web view leaves a small cache in `~/.local/share/dev.kyra.desktop`.
+
+On a Mac, install Kyra the first time by [building it](#macos).
 
 ## Build it
 

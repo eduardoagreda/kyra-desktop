@@ -1,4 +1,5 @@
-// Kyra's palette, sampled from docs/design/kyra-reference.png. The only place a color is written.
+// Kyra's palette, sampled from docs/design/kyra-reference.png. The only place a color is written,
+// but for the menu bar of Linux: src-tauri/src/menubar.css repeats some, and menubar.test.ts fails until both agree.
 export const palette = {
   canvas: "#17161f",
   surface: "#212130",
@@ -70,7 +71,7 @@ export const SURFACES = ["canvas", "surface", "raised"] as const;
 
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
-const onLinux = () => navigator.userAgent.includes("Linux");
+export const onLinux = () => navigator.userAgent.includes("Linux");
 
 /**
  * `:root` block exposing each palette color as `--k-<name>` for component styles, plus `--k-solid-<surface>`: a copy

@@ -90,9 +90,12 @@ fn nobody_connected(listener: &TcpListener) -> bool {
 #[test]
 fn nothing_is_offered_for_the_same_version_or_an_older_one() {
     let manifest = parsed(&release("0.2.9"));
-    assert_eq!(offer(&manifest, "0.2.9"), None);
-    assert_eq!(offer(&manifest, "0.3.0"), None);
-    assert_eq!(offer(&parsed(&release("0.2.9+rebuilt")), "0.2.9"), None);
+    assert_eq!(offer(&manifest, "0.2.9", false), None);
+    assert_eq!(offer(&manifest, "0.3.0", false), None);
+    assert_eq!(
+        offer(&parsed(&release("0.2.9+rebuilt")), "0.2.9", false),
+        None
+    );
 }
 
 #[test]
@@ -105,7 +108,7 @@ fn an_offer_carries_the_notes_of_every_version_in_between_newest_first() {
         note("0.3.1"),
         note("0.2.8")
     ]);
-    let offered = offer(&parsed(&value), "0.2.9").expect("an offer");
+    let offered = offer(&parsed(&value), "0.2.9", false).expect("an offer");
     assert_eq!(offered.version, "0.3.1");
     assert_eq!(offered.current, "0.2.9");
     assert_eq!(
@@ -117,7 +120,7 @@ fn an_offer_carries_the_notes_of_every_version_in_between_newest_first() {
         })
     );
     // By number, not by text.
-    assert!(offer(&parsed(&release("0.10.0")), "0.9.0").is_some());
+    assert!(offer(&parsed(&release("0.10.0")), "0.9.0", false).is_some());
 }
 
 #[test]
@@ -130,7 +133,7 @@ fn a_version_written_twice_keeps_its_first_note() {
         again("0.3.0"),
         again("0.3.1+rebuilt")
     ]);
-    let offered = offer(&parsed(&value), "0.2.9").expect("an offer");
+    let offered = offer(&parsed(&value), "0.2.9", false).expect("an offer");
     assert_eq!(
         offered.notes,
         ["0.3.1", "0.3.0"].map(|v| Note {
@@ -143,7 +146,7 @@ fn a_version_written_twice_keeps_its_first_note() {
 
 #[test]
 fn only_a_mac_on_apple_silicon_installs_and_the_interface_reads_camel_case() {
-    let offered = offer(&parsed(&release("0.3.0")), "0.2.9").expect("offer");
+    let offered = offer(&parsed(&release("0.3.0")), "0.2.9", false).expect("offer");
     let mac = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     assert_eq!(
         serde_json::to_value(offered).expect("json"),
@@ -152,6 +155,7 @@ fn only_a_mac_on_apple_silicon_installs_and_the_interface_reads_camel_case() {
             "current": "0.2.9",
             "notes": [note("0.3.0")],
             "canInstall": mac,
+            "download": null,
         })
     );
 }

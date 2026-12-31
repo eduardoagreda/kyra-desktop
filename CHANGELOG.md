@@ -3,6 +3,27 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.7.0
+
+This version is about Linux. On macOS nothing changes in how Kyra works.
+
+### Kyra on Ubuntu
+
+- Each release carries a `.deb` for Ubuntu 24.04 or later, one for Intel and AMD and another for ARM. The README says how
+  to install it and how to remove it.
+- On a Kyra installed from its `.deb`, the notice of a new version has "Download", which opens the page of that release.
+  Your terminals stay open while you install it.
+
+### Fixed on Linux
+
+- A letter with an accent, or `ñ`, reaches the terminal once, however fast you type. With Ubuntu's input method the
+  letters before it were typed again.
+- The key pressed right after a letter written with AltGr, as Enter after `€`, reaches the terminal.
+- After a click on the lane on screen, what you type goes to its terminal.
+- Ctrl+Shift+, opens Settings.
+- The menu bar and its menus are dark, as the rest of Kyra, and the desktop no longer shows through the bar.
+- "About" says the version.
+
 ## 0.6.0
 
 ### Kyra knows when there is no internet

@@ -474,6 +474,13 @@
     updates.close(found);
     void recoverTerminalFocus();
   }
+  /** The dialog goes once the page is open; the version stays pending. */
+  async function downloadUpdate(found: Offer) {
+    if (found.download === null) return;
+    await openUrl(found.download);
+    // It may have been closed while the browser was opening.
+    if (offerOpen) closeUpdate(found);
+  }
   const quit = createQuitFlow({
     agents: agentSummary,
     stop: agentStop,
@@ -913,7 +920,7 @@
 
 {#if offer && offerShown}
   {@const found = offer}
-  <UpdateDialog offer={found} lang={language()} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} />
+  <UpdateDialog offer={found} lang={language()} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} onDownload={() => downloadUpdate(found)} />
 {/if}
 
 {#if preparation && prepareShown}

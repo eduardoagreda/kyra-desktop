@@ -1,8 +1,8 @@
 [package]
 name = "kyra-desktop"
-version = "0.6.0"
+version = "0.7.0"
 description = "A Tauri App"
-authors = ["you"]
+authors = ["eduardoagreda <29966195+eduardoagreda@users.noreply.github.com>"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -42,6 +42,8 @@ dirs = "7"
 [target.'cfg(target_os = "linux")'.dependencies]
 # The version Tauri uses: Copy and Paste go to its webview.
 webkit2gtk = "3.1"
+# The version Tauri uses: its menu bar and its keys.
+gtk = "0.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The system's network monitor calls back a block. The version Tauri uses.

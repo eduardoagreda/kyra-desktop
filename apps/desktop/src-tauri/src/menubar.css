@@ -1,0 +1,38 @@
+/* The menu bar and what drops from it, in Kyra's colors whatever the theme of GTK, and solid at any opacity of the
+   window. The colors are those of `palette` in src/lib/platform/theme.ts; menubar.test.ts keeps them equal. */
+@define-color kyra_surface #212130;
+@define-color kyra_border #36354e;
+@define-color kyra_text #f4f1fd;
+@define-color kyra_idle #8b8aa3;
+@define-color kyra_accentStrong #795bdd;
+
+menubar,
+menubar menu {
+  background-color: @kyra_surface;
+  background-image: none;
+  color: @kyra_text;
+}
+menubar {
+  box-shadow: inset 0 -1px @kyra_border;
+}
+menubar menu {
+  border-color: @kyra_border;
+}
+menubar menuitem {
+  box-shadow: none;
+}
+menubar menuitem,
+menubar menuitem accelerator {
+  color: @kyra_text;
+}
+menubar menuitem:hover {
+  background-color: @kyra_accentStrong;
+  background-image: none;
+}
+menubar menuitem:disabled,
+menubar menuitem:disabled accelerator {
+  color: @kyra_idle;
+}
+menubar menu separator {
+  background-color: @kyra_border;
+}

@@ -21,7 +21,7 @@ const FOLDERS: [(&str, &str); 2] = [
 ];
 
 /// Files that may hold one of them, and hold it: the file, the mark, and why.
-const FILES: [(&str, &str, &str); 9] = [
+const FILES: [(&str, &str, &str); 10] = [
     (
         "apps/desktop/src-tauri/src/commands/review.rs",
         "target_os",
@@ -36,6 +36,11 @@ const FILES: [(&str, &str, &str); 9] = [
         "apps/desktop/src-tauri/src/daemon/mod.rs",
         "target_os",
         "where Kyra's folder is",
+    ),
+    (
+        "apps/desktop/src-tauri/src/lib.rs",
+        "target_os",
+        "what GTK leaves undone in the window, on Linux alone",
     ),
     (
         "apps/desktop/src-tauri/src/menu.rs",

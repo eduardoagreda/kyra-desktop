@@ -2021,12 +2021,13 @@ dependencies = [
 
 [[package]]
 name = "kyra-desktop"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "block2",
  "dirs",
+ "gtk",
  "kyra-gitdir",
  "kyra-os",
  "kyra-protocol",
@@ -2049,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-gitdir"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "kyra-protocol",
  "serde",
@@ -2059,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-mcp-proxy"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aho-corasick",
  "async-trait",
@@ -2082,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-os"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2091,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -2100,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "kyra-sessiond"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "kyra-gitdir",

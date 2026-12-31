@@ -15,7 +15,7 @@
     sessionList,
     sessionResize,
   } from "../../platform/tauri";
-  import { composeAtEnd } from "./composition";
+  import { composeAtEnd, typeCommitted } from "./composition";
   import { docLinkProvider } from "./doclinks";
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
@@ -83,6 +83,7 @@
     term.open(host);
     measureLettersExactly(term);
     if (term.textarea) composeAtEnd(term.textarea);
+    typeCommitted(term);
     const fitToHost = () => {
       if (fitWhenVisible({ width: host.clientWidth, height: host.clientHeight })) fit.fit();
     };

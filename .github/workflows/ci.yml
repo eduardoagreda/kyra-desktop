@@ -95,7 +95,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
 
-  # The app the release carries, built once, with no identity, and packed. This job runs the code of every dependency,
+  # The macOS app the release carries, built once, with no identity, and packed. This job runs the code of every dependency,
   # so it is given no secret. It runs on every push to main, so that the jobs after it do; it builds only when the
   # version changed.
   package:
@@ -106,6 +106,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       changed: ${{ steps.version.outputs.changed }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +158,7 @@ jobs:
           COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/unsigned/Kyra-$version-macos-aarch64.app.tar.gz" \
             -C target/release/bundle/macos Kyra.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         if: steps.version.outputs.changed == 'true'
         with:
           name: unsigned-package
@@ -165,11 +167,113 @@ jobs:
           # So that running all the jobs again replaces the artifact of the first run.
           overwrite: true
 
-  # Signs the package and describes it, apart from the build: no code of the project's dependencies runs here, neither
-  # installed nor restored from a cache. All it takes from outside is the signer, at the bytes the lockfile names.
+  # The .deb of each CPU Kyra is published for, built and then checked on a machine without its libraries. It runs the
+  # code of every dependency, so it is given no secret. It builds in every pull request, and on a push to main only when
+  # the version changed; with nothing to build it still ends well, so that the jobs after it run.
+  deb:
+    name: Debian package (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+            debian: amd64
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+            debian: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit main was at before.
+          fetch-depth: 0
+      - name: Is there a package to build
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          status=0
+          bash scripts/release.sh --changed || status=$?
+          case "$status" in
+            0) echo "build=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "build=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+      - name: Install the system libraries
+        if: steps.version.outputs.build == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.version.outputs.build == 'true'
+        with:
+          version: 11.5.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.version.outputs.build == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Install Rust
+        if: steps.version.outputs.build == 'true'
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      # Pull requests restore it and leave it as it is, so as not to push out the caches the rust job uses.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.version.outputs.build == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the package
+        if: steps.version.outputs.build == 'true'
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          sh scripts/prepare-sidecar.sh release
+          pnpm tauri build --bundles deb
+      # The runner has WebKit's libraries already, so a dependency the package forgot would not show on it.
+      - name: Check it on a clean Ubuntu
+        if: steps.version.outputs.build == 'true'
+        env:
+          DEBIAN_ARCH: ${{ matrix.debian }}
+        run: |
+          version="$(node -p 'require("./apps/desktop/package.json").version')"
+          docker run --rm \
+            -v "$PWD/scripts/check-deb.sh:/kyra/scripts/check-deb.sh:ro" \
+            -v "$PWD/apps/desktop/package.json:/kyra/apps/desktop/package.json:ro" \
+            -v "$PWD/target/release/bundle/deb/Kyra_${version}_$DEBIAN_ARCH.deb:/kyra/kyra.deb:ro" \
+            ubuntu:24.04 sh /kyra/scripts/check-deb.sh /kyra/kyra.deb
+      - name: Name it as the release does
+        if: steps.version.outputs.build == 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          DEBIAN_ARCH: ${{ matrix.debian }}
+        run: |
+          version="$(node -p 'require("./apps/desktop/package.json").version')"
+          mkdir "$RUNNER_TEMP/deb"
+          cp "target/release/bundle/deb/Kyra_${version}_$DEBIAN_ARCH.deb" "$RUNNER_TEMP/deb/Kyra-$version-linux-$ARCH.deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.build == 'true'
+        with:
+          name: deb-${{ matrix.arch }}
+          path: ${{ runner.temp }}/deb
+          if-no-files-found: error
+          overwrite: true
+
+  # Signs the macOS package and describes it, apart from the build: no code of the project's dependencies runs here,
+  # neither installed nor restored from a cache. All it takes from outside to sign is the signer, at the bytes the
+  # lockfile names. It also takes the two .deb as they are, unsigned, into what the release carries.
   sign:
     name: Sign
-    needs: package
+    needs: [package, deb]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -219,20 +323,43 @@ jobs:
             mkdir -p "node_modules/@tauri-apps/$name"
             tar -xzf "$file" -C "node_modules/@tauri-apps/$name" --strip-components=1
           done
+      # With no number, the download below would take every artifact of the run.
+      - name: Check that the package job numbered its package
+        if: needs.package.outputs.changed == 'true'
+        env:
+          ARTIFACT: ${{ needs.package.outputs.artifact }}
+        run: '[ -n "$ARTIFACT" ] || { echo "::error::the package job gave no artifact ID"; exit 1; }'
+      # By its number, not by its name: a name belongs to the whole run, and code in a deb job still running could put
+      # another package under it.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.package.outputs.changed == 'true'
         with:
-          name: unsigned-package
+          artifact-ids: ${{ needs.package.outputs.artifact }}
           path: ${{ runner.temp }}/unsigned
-      - name: Take the package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.package.outputs.changed == 'true'
+        with:
+          name: deb-x86_64
+          path: ${{ runner.temp }}/deb-x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.package.outputs.changed == 'true'
+        with:
+          name: deb-aarch64
+          path: ${{ runner.temp }}/deb-aarch64
+      - name: Take the packages
         id: package
         if: needs.package.outputs.changed == 'true'
         run: |
           version="$(node -p 'require("./apps/desktop/package.json").version')"
           file="Kyra-$version-macos-aarch64.app.tar.gz"
-          # Only the package: whatever else came with it is not published.
+          # Only the packages: whatever else came with them is not published.
           mkdir "$RUNNER_TEMP/assets"
           cp "$RUNNER_TEMP/unsigned/$file" "$RUNNER_TEMP/assets/$file"
+          # The .deb go unsigned: nothing reads a signature of theirs.
+          for arch in x86_64 aarch64; do
+            deb="Kyra-$version-linux-$arch.deb"
+            cp "$RUNNER_TEMP/deb-$arch/$deb" "$RUNNER_TEMP/assets/$deb"
+          done
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "path=$RUNNER_TEMP/assets/$file" >> "$GITHUB_OUTPUT"
       # The only step that is given the key.

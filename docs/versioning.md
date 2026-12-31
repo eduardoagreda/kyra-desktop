@@ -32,6 +32,10 @@ patches. They keep their numbers.
 
 ## Setting the number
 
+A release that changes `kyra-sessiond`, or what it and the app say to each other, raises `SERVICE_VERSION` in
+`crates/kyra-protocol/src/lib.rs`. On Linux the service outlives an update, and that number is all that tells Kyra to
+restart it.
+
 `scripts/bump-version.sh <x.y.z>` writes the version in every file that carries it. The version
 needs its section in `CHANGELOG.md` and `CHANGELOG.es.md` first. The tag and the release are made
 by CI when the change of version reaches `main`; see [How a release is signed](updates.md).

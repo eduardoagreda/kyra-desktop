@@ -5,6 +5,8 @@ use anyhow::{ensure, Context, Result};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::fs;
+use std::path::Path;
 
 use super::CAN_INSTALL;
 
@@ -14,6 +16,11 @@ const MAX_PACKAGE: usize = 255;
 const MAX_SIGNATURE: usize = 4096;
 const MAX_NOTES: usize = 1000;
 const MAX_NOTE: usize = 64 * 1024;
+
+/// The name of the `.deb` package, which dpkg names its list of files after.
+const DEB: &str = "kyra";
+/// The page of a release is `<RELEASE_PAGES>/v<version>`.
+const RELEASE_PAGES: &str = "https://github.com/eduardoagreda/kyra-desktop/releases/tag";
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct Manifest {
@@ -43,6 +50,8 @@ pub struct Offer {
     pub notes: Vec<Note>,
     /// Whether this build can install it, or only say that it exists.
     pub can_install: bool,
+    /// The page to download it from, for a Kyra of a `.deb`, which installs nothing itself.
+    pub download: Option<String>,
 }
 
 /// Whether `text` is a version a release may carry.
@@ -80,8 +89,40 @@ pub fn parse(body: &[u8]) -> Result<Manifest> {
     Ok(manifest)
 }
 
-/// What `manifest` offers a Kyra of version `current`; none unless its version is newer.
-pub fn offer(manifest: &Manifest, current: &str) -> Option<Offer> {
+/// The page of the release of `version`, which was checked to be semver: all it may hold that an address
+/// reads another way is `+`.
+fn release_page(version: &str) -> String {
+    format!("{RELEASE_PAGES}/v{}", version.replace('+', "%2B"))
+}
+
+/// Whether `program`, the one that runs, is a file of Kyra's `.deb`: dpkg, whose lists of installed files are in
+/// `info`, names it in `kyra.list`, or `kyra:<arch>.list`.
+pub(super) fn from_deb(info: &Path, program: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(info) else {
+        return false;
+    };
+    // Linux answers this for a program whose file was replaced while it ran, as an upgrade does.
+    let program = program
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map_or(program, Path::new);
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        name.to_str()
+            .and_then(|name| name.strip_suffix(".list"))
+            .is_some_and(|name| name.split_once(':').map_or(name, |(of, _)| of) == DEB)
+            && fs::read_to_string(entry.path())
+                .is_ok_and(|files| files.lines().any(|file| Path::new(file) == program))
+    })
+}
+
+fn download_page(version: &str, from_deb: bool, can_install: bool) -> Option<String> {
+    (from_deb && !can_install).then(|| release_page(version))
+}
+
+/// What `manifest` offers a Kyra of version `current`; none unless its version is newer. `from_deb` says
+/// whether this Kyra was installed from its `.deb`.
+pub fn offer(manifest: &Manifest, current: &str, from_deb: bool) -> Option<Offer> {
     let installed = version(current).ok()?;
     let latest = version(&manifest.version).ok()?;
     let newer = |a: &Version, b: &Version| a.cmp_precedence(b) == Ordering::Greater;
@@ -102,5 +143,65 @@ pub fn offer(manifest: &Manifest, current: &str) -> Option<Offer> {
         current: current.to_owned(),
         notes: notes.into_iter().map(|(_, note)| note.clone()).collect(),
         can_install: CAN_INSTALL,
+        download: download_page(&manifest.version, from_deb, CAN_INSTALL),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: &str = "https://github.com/eduardoagreda/kyra-desktop/releases/tag/v0.7.0";
+
+    #[test]
+    fn the_page_of_a_release_is_made_from_its_version() {
+        assert_eq!(release_page("0.7.0"), PAGE);
+        // A `+` can be read as a space in an address.
+        assert!(release_page("0.7.0+2").ends_with("/v0.7.0%2B2"));
+    }
+
+    #[test]
+    fn a_kyra_came_from_a_deb_when_dpkg_lists_the_program_that_runs() {
+        const FILES: &str = "/.\n/usr\n/usr/bin\n/usr/bin/kyra-desktop\n/usr/bin/kyra-sessiond\n";
+        let asked = |list: &str, program: &str| {
+            let info = tempfile::tempdir().expect("folder");
+            std::fs::write(info.path().join(list), FILES).expect("written");
+            from_deb(info.path(), Path::new(program))
+        };
+        let installed = "/usr/bin/kyra-desktop";
+        assert!(asked("kyra.list", installed));
+        assert!(asked("kyra:arm64.list", installed));
+        // Upgraded while it was open: the program that runs is no longer the one on disk.
+        assert!(asked("kyra.list", "/usr/bin/kyra-desktop (deleted)"));
+        assert!(!asked(
+            "kyra.list",
+            "/home/a/kyra/target/release/kyra-desktop"
+        ));
+        assert!(!asked("kyra-tools.list", installed));
+        assert!(!asked("kyra.md5sums", installed));
+        let info = tempfile::tempdir().expect("folder");
+        assert!(!from_deb(&info.path().join("none"), Path::new(installed)));
+    }
+
+    #[test]
+    fn only_a_deb_that_cannot_install_is_offered_the_page() {
+        assert_eq!(download_page("0.7.0", true, false).as_deref(), Some(PAGE));
+        assert_eq!(download_page("0.7.0", false, false), None);
+        assert_eq!(download_page("0.7.0", true, true), None);
+        assert_eq!(download_page("0.7.0", false, true), None);
+    }
+
+    #[test]
+    fn an_offer_carries_the_page_of_its_version_when_it_came_from_a_deb() {
+        let manifest = Manifest {
+            version: "0.7.0".into(),
+            service: 1,
+            package: "package".into(),
+            signature: String::new(),
+            notes: vec![],
+        };
+        let offered = |deb| offer(&manifest, "0.6.0", deb).expect("an offer").download;
+        assert_eq!(offered(true).as_deref(), (!CAN_INSTALL).then_some(PAGE));
+        assert_eq!(offered(false), None);
+    }
 }

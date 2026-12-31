@@ -59,6 +59,8 @@ pub fn update_dir_in(home: &Path) -> Result<PathBuf, UpdateError> {
 }
 
 const UPDATE: &str = "update";
+/// Where dpkg lists the files of each installed package.
+const DPKG_INFO: &str = "/var/lib/dpkg/info";
 /// In `update_dir`, while an update is not settled: what it replaced is still needed.
 const PENDING: &str = "pending.json";
 
@@ -85,7 +87,10 @@ pub fn check_within(
         return Ok(None);
     }
     let manifest = fetch(url, timeout).map_err(|error| format!("{error:#}"))?;
-    Ok(offer(&manifest, current))
+    let from_deb = cfg!(target_os = "linux")
+        && std::env::current_exe()
+            .is_ok_and(|program| manifest::from_deb(Path::new(DPKG_INFO), &program));
+    Ok(offer(&manifest, current, from_deb))
 }
 
 /// What asks for `url`, giving up on the whole request after `timeout`. Connecting is given up after
