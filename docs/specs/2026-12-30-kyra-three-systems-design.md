@@ -120,9 +120,12 @@ or to use PowerShell. Whoever skipped it is not asked again; Settings still offe
 with `/`; they become Windows paths in one function, which refuses names Windows gives another meaning
 (`CON`, a colon, a final dot). A link is never followed where today it is not.
 
-**Shortcuts and look.** Those of Linux (`Ctrl+Shift`), since `Ctrl` alone belongs to the terminal. The
-window has the buttons of Windows. Whether the transparent background holds is seen on a screen; if
-not, that setting is hidden there.
+**Shortcuts and look.** On Windows and Linux, `Ctrl` and the letter: `Ctrl+T` a new terminal, `Ctrl+V` paste,
+`Ctrl+,` Settings, `Ctrl+Q` quit. `Ctrl+C` copies what is selected; with nothing selected it reaches the program, which
+is how a command is stopped. Three keep `Ctrl+Shift`, since a shell and the agents use the plain ones: `W` closes the
+terminal (`Ctrl+W` deletes a word), `L` goes to the folder (`Ctrl+L` clears the screen) and `D` shows the review
+(`Ctrl+D` ends the session). The window has the buttons of Windows. Whether the transparent background holds is seen on
+a screen; if not, that setting is hidden there.
 
 ## Installing and updating
 
