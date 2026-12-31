@@ -21,7 +21,7 @@ const FOLDERS: [(&str, &str); 2] = [
 ];
 
 /// Files that may hold one of them, and hold it: the file, the mark, and why.
-const FILES: [(&str, &str, &str); 10] = [
+const FILES: [(&str, &str, &str); 11] = [
     (
         "apps/desktop/src-tauri/src/commands/review.rs",
         "target_os",
@@ -66,6 +66,11 @@ const FILES: [(&str, &str, &str); 10] = [
         "crates/kyra-sessiond/src/paths.rs",
         "target_os",
         "where Kyra's folder is",
+    ),
+    (
+        "crates/kyra-sessiond/src/pty/mod.rs",
+        CONDITION,
+        "one of two adapters",
     ),
     (
         "crates/kyra-sessiond/src/pty/unix.rs",

@@ -60,6 +60,9 @@ impl Console {
         // The console has its own copies; with these open, the output would not end with it.
         drop((their_input, their_output));
         let job = Job::new()?;
+        // The service is in a group of its own, where Ctrl+C is ignored, and a program would take that from it.
+        // SAFETY: no handler; the call only says that Ctrl+C is heard again.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
         let (process, pid) = start(command, &pseudo, &job)?;
         let console = Console {
             pseudo: Arc::new(Mutex::new(Some(pseudo))),
@@ -236,9 +239,6 @@ fn start(command: &Command, pseudo: &Pseudo, job: &Job) -> io::Result<(OwnedHand
     startup.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
     startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
     startup.lpAttributeList = attributes.list();
-    // The service is in a group of its own, where Ctrl+C is ignored, and a program would take that from it.
-    // SAFETY: no handler; the call only says that Ctrl+C is heard again.
-    unsafe { SetConsoleCtrlHandler(None, 0) };
     // SAFETY: the strings end in NUL, the environment in two, and `line` may be written to; `attributes` and the
     // array it names outlive the call.
     win::check(unsafe {
@@ -467,17 +467,7 @@ mod tests {
                 rows: 24,
             })
             .expect("spawn");
-            let mut reader = console.reader().expect("reader");
-            let shown = Arc::new(Mutex::new(Vec::new()));
-            let sink = Arc::clone(&shown);
-            let (done, ended) = mpsc::channel();
-            thread::spawn(move || {
-                let mut chunk = [0; 4096];
-                while let Ok(read @ 1..) = reader.read(&mut chunk) {
-                    lock(&sink).extend_from_slice(&chunk[..read]);
-                }
-                let _ = done.send(());
-            });
+            let (shown, ended) = collect(console.reader().expect("reader"));
             Lane {
                 console,
                 shown,
@@ -507,6 +497,23 @@ mod tests {
                 .filter(|&pid| process_name(pid).is_some_and(|n| n.eq_ignore_ascii_case(name)))
                 .collect()
         }
+    }
+
+    /// What `reader` gives, as it comes, and a word when it ends.
+    fn collect(
+        mut reader: impl Read + Send + 'static,
+    ) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&shown);
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(read @ 1..) = reader.read(&mut chunk) {
+                lock(&sink).extend_from_slice(&chunk[..read]);
+            }
+            let _ = done.send(());
+        });
+        (shown, ended)
     }
 
     fn wait_until(done: impl Fn() -> bool, say: impl Fn() -> String) {
@@ -654,11 +661,64 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_stops_a_program_though_this_process_ignored_it() {
+    fn ctrl_c_reaches_a_program_though_this_process_ignores_it() {
+        // In a process of its own: that Ctrl+C is ignored is said of the whole process, and every other test that
+        // opens a terminal takes it back.
+        const ALONE: &str = "KYRA_CONSOLE_IGNORES";
+        if std::env::var_os(ALONE).is_none() {
+            let mut alone = crate::ended::Ended(
+                std::process::Command::new(std::env::current_exe().expect("this program"))
+                    .args([
+                        "--exact",
+                        "console::tests::ctrl_c_reaches_a_program_though_this_process_ignores_it",
+                    ])
+                    .env(ALONE, "1")
+                    .spawn()
+                    .expect("started"),
+            );
+            let deadline = Instant::now() + 4 * PLENTY;
+            let status = loop {
+                if let Some(status) = alone.0.try_wait().expect("asked") {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "it did not end");
+                thread::sleep(Duration::from_millis(20));
+            };
+            assert!(status.success(), "{status}");
+            return;
+        }
         // As the service does, which is started in a group of its own.
         // SAFETY: no handler; the call only says that Ctrl+C is ignored.
         win::check(unsafe { SetConsoleCtrlHandler(None, 1) }).expect("ignored");
-        let lane = Lane::open("ping", &["-n", "60", "127.0.0.1"], &[]);
+        let args = ["-n", "60", "127.0.0.1"];
+
+        // Started as `spawn` starts it, but for taking that back: it takes it from this process, and goes on.
+        let (their_input, mut input) = io::pipe().expect("pipe");
+        let (output, their_output) = io::pipe().expect("pipe");
+        let pseudo = Pseudo::new(80, 24, &their_input, &their_output).expect("console");
+        drop((their_input, their_output));
+        let job = Job::new().expect("job");
+        let owned = args.map(String::from);
+        let ping = Command {
+            program: "ping",
+            args: &owned,
+            cwd: &std::env::temp_dir(),
+            unset: &[],
+            env: &[],
+            cols: 80,
+            rows: 24,
+        };
+        let (process, pid) = start(&ping, &pseudo, &job).expect("start");
+        let (shown, _ended) = collect(output);
+        let said = || String::from_utf8_lossy(&lock(&shown)).into_owned();
+        wait_until(|| said().contains("127.0.0.1"), said);
+        input.write_all(b"\x03").expect("typed");
+        // SAFETY: a handle this test owns.
+        let after = unsafe { WaitForSingleObject(process.as_raw_handle(), 2000) };
+        let _ = kill_hard(pid);
+        assert_ne!(after, WAIT_OBJECT_0, "{}", said());
+
+        let lane = Lane::open("ping", &args, &[]);
         lane.shows("127.0.0.1");
         lane.console
             .writer()
