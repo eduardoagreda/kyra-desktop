@@ -683,7 +683,16 @@
     !inTerminal(at) && (at instanceof HTMLTextAreaElement || (at instanceof HTMLInputElement && TEXT_INPUTS.includes(at.type)));
   /** The webview's menu of the right click offers to reload and to print: it opens only for its Copy and Paste. */
   function onContextMenu(event: MouseEvent) {
-    if (system() !== "macos" && !inTerminal(event.target) && !isField(event.target)) event.preventDefault();
+    if (system() === "macos" || inTerminal(event.target) || isField(event.target)) return;
+    // On selected text WebKitGTK's menu is its Copy alone.
+    if (system() === "linux" && onSelection(event)) return;
+    event.preventDefault();
+  }
+  function onSelection({ clientX: x, clientY: y }: MouseEvent) {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    const rects = Array.from(selection.getRangeAt(0).getClientRects());
+    return rects.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
   }
   function onShortcut(event: KeyboardEvent) {
     const edit = fieldEdit(event);

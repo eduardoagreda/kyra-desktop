@@ -178,6 +178,30 @@ describe("the webview's menu of the right click, which offers to reload and to p
     expect(kept.map(prevented)).toEqual(kept.map(() => false));
   });
 
+  /** A right click at a point, with text selected from (10, 10) to (50, 20). */
+  function preventedAt(x: number, y: number, collapsed = false) {
+    const range = { getClientRects: () => [{ left: 10, right: 50, top: 10, bottom: 20 }] };
+    const selection = { isCollapsed: collapsed, rangeCount: 1, getRangeAt: () => range };
+    vi.spyOn(window, "getSelection").mockReturnValue(selection as unknown as Selection);
+    const at = document.body.appendChild(document.createElement("p"));
+    const event = new MouseEvent("contextmenu", { clientX: x, clientY: y, bubbles: true, cancelable: true });
+    at.dispatchEvent(event);
+    at.remove();
+    return event.defaultPrevented;
+  }
+
+  it("opens on selected text of Linux, for its Copy", async () => {
+    await opened("linux");
+    expect(preventedAt(30, 15)).toBe(false);
+    // Off the selection, and with nothing selected.
+    expect([preventedAt(80, 15), preventedAt(30, 40), preventedAt(30, 15, true)]).toEqual([true, true, true]);
+  });
+
+  it("stays closed on selected text of Windows", async () => {
+    await opened("windows");
+    expect(preventedAt(30, 15)).toBe(true);
+  });
+
   it("opens anywhere on macOS, as it did", async () => {
     await opened("macos");
     expect([...elsewhere, ...kept].map(prevented)).toEqual([...elsewhere, ...kept].map(() => false));
