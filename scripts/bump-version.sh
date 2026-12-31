@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Sets Kyra's version in every place that writes it, and refreshes Cargo.lock.
 #   scripts/bump-version.sh <x.y.z>
+#   scripts/bump-version.sh <x.y.z-rc.n>   a pre-release, which CI builds and nobody commits: it needs no section
 # Every new version needs its own section in CHANGELOG.md first ("## x.y.z"); Kyra shows them when the middle or the
 # first number changes.
 # Which number changes is in docs/versioning.md: a new feature is a middle number, a patch only fixes.
 # Run it from anywhere; it changes files only, never git.
 set -euo pipefail
 
-usage() { echo "usage: $0 <x.y.z>" >&2; exit 64; }
+usage() { echo "usage: $0 <x.y.z[-rc.n]>" >&2; exit 64; }
 [ $# -eq 1 ] || usage
 next="$1"
-[[ "$next" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "bump-version: '$next' is not x.y.z" >&2; exit 64; }
+[[ "$next" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-rc\.[0-9]+)?$ ]] || { echo "bump-version: '$next' is not x.y.z or x.y.z-rc.n" >&2; exit 64; }
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -33,7 +34,7 @@ fi
 # "## 0.2.10" section does not count for 0.2.1. sed escapes it, not `${next//./\\.}`: how bash keeps the backslash of
 # that expansion inside double quotes changed between its versions.
 version_pattern="$(printf '%s' "$next" | sed 's/\./\\./g')"
-if ! grep -Eq "^## \[?${version_pattern}\]?([^0-9]|$)" CHANGELOG.md; then
+if [[ "$next" != *-rc.* ]] && ! grep -Eq "^## \[?${version_pattern}\]?([^0-9]|$)" CHANGELOG.md; then
   echo "bump-version: CHANGELOG.md has no '## ${next}' section; write what this version changes first" >&2
   exit 1
 fi
