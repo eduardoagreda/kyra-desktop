@@ -273,9 +273,7 @@ fn start(command: &Command, pseudo: &Pseudo, job: &Job) -> io::Result<(OwnedHand
 /// The file of `program`. A name is looked for in the whole folders of `path` alone, not in the folder this process
 /// is in, which an empty or a relative entry would name.
 fn find(program: &str, cwd: &Path, path: Option<OsString>) -> io::Result<PathBuf> {
-    // Windows drops the dots and spaces a name ends in.
-    let written = program.trim_end_matches(['.', ' ']).to_ascii_lowercase();
-    if written.ends_with(".cmd") || written.ends_with(".bat") {
+    if is_batch(program) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a .cmd or .bat file is not started by itself: Windows would run it through cmd, which reads the \
@@ -296,6 +294,16 @@ fn find(program: &str, cwd: &Path, path: Option<OsString>) -> io::Result<PathBuf
         .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
         .find(|file| file.is_file())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "program not found in PATH"))
+}
+
+/// Whether `program` is a `.cmd` or `.bat` file however it is written. What the system would open is judged: it takes
+/// away `.`, `..` and the dots and spaces a name ends in, and reads what follows a `:` as a stream of that file.
+fn is_batch(program: &str) -> bool {
+    let opened = std::path::absolute(program).unwrap_or_else(|_| program.into());
+    let name = opened.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.split(':').next().unwrap_or_default();
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.ends_with(".cmd") || name.ends_with(".bat")
 }
 
 fn size(cols: u16, rows: u16) -> COORD {
@@ -864,6 +872,24 @@ mod tests {
             let error = find(program, dir.path(), path.clone()).expect_err(program);
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{program}");
             assert!(error.to_string().contains("through cmd"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_batch_file_written_in_a_roundabout_way_is_refused_too() {
+        let dir = tempfile::tempdir().expect("dir");
+        let whole = dir.path().join("tool.cmd");
+        std::fs::write(&whole, "@echo off").expect("written");
+        let whole = whole.to_str().expect("a path in UTF-8");
+        for written in [r"\.", r"\sub\..", "::$DATA", ":stream", r"\.::$DATA"] {
+            for program in [format!("{whole}{written}"), format!("tool.cmd{written}")] {
+                let error = find(&program, dir.path(), None).expect_err(&program);
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{program}");
+            }
+        }
+        // A folder with such a name does not make one of what is in it.
+        for program in [r"tool.cmd\tool.exe", r"C:\tool.bat\tool"] {
+            assert!(!is_batch(program), "{program}");
         }
     }
 
