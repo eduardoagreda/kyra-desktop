@@ -2,7 +2,7 @@
 //! may come from, and what is run. Checking the signature and running the installer are `kyra_os::signed`.
 
 use kyra_os::lock::Lock;
-use kyra_os::{private, signed};
+use kyra_os::{private, processes, signed};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -145,9 +145,15 @@ pub fn clean(home: &Path) {
     under_way(home);
 }
 
-/// Whether Git is being installed: somebody holds the lock, or the installer of a Kyra that was quit still runs, so
-/// that its file cannot be deleted. What is only left over is deleted.
+/// Whether Git is being installed: somebody holds the lock, or the installer of a Kyra that was quit still runs from
+/// its folder. What is only left over is deleted. A folder that cannot be deleted and runs nothing is no install: it
+/// would leave Git Bash counted as missing for ever.
 pub fn under_way(home: &Path) -> bool {
+    under_way_with(home, &|folder| !processes::programs_in(folder).is_empty())
+}
+
+/// [`under_way`], with `runs` saying whether a program runs from a folder.
+fn under_way_with(home: &Path, runs: &dyn Fn(&Path) -> bool) -> bool {
     // Or two looks of this Kyra would take each other's lock for an install.
     static LOOKING: Mutex<()> = Mutex::new(());
     let folder = home.join(FOLDER);
@@ -156,7 +162,13 @@ pub fn under_way(home: &Path) -> bool {
         return false;
     }
     match alone(home) {
-        Ok(Some(_alone)) => !delete(&folder),
+        Ok(Some(_alone)) => {
+            let running = runs(&folder);
+            if !running {
+                delete(&folder);
+            }
+            running
+        }
         Ok(None) => true,
         Err(_) => false,
     }

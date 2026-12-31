@@ -240,7 +240,6 @@ export function reviewUnwatch(): Promise<void> {
 /** Exits the app; the sessions keep running in the daemon. */
 export const appQuit = () => call<void>("app_quit");
 
-/** The app menu's Quit item (Cmd+Q) emits this instead of quitting. */
 /** While listened to, the window is not closed by its button or Alt+F4: `handler` is told instead. */
 export const onCloseRequested = (handler: () => void): Promise<UnlistenFn> =>
   getCurrentWindow().onCloseRequested((event) => {
@@ -248,6 +247,7 @@ export const onCloseRequested = (handler: () => void): Promise<UnlistenFn> =>
     handler();
   });
 
+/** The app menu's Quit item (Cmd+Q) emits this instead of quitting. */
 export const QUIT_REQUESTED_EVENT = "quit-requested";
 
 /** Calls `handler` on every Cmd+Q; resolves to the function that stops listening. */

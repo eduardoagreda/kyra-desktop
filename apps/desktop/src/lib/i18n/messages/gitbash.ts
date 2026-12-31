@@ -20,7 +20,8 @@ export const en = {
   "gitBash.failed.file": "What was downloaded is not what it should be, so Kyra did not run it.",
   "gitBash.failed.space": "There is not enough space on the disk.",
   "gitBash.failed.installer": "The Git installer did not finish well.",
-  "gitBash.failed.busy": "Another install of Git is already under way.",
+  "gitBash.failed.busy":
+    "Another install of Git is already under way. Wait for it to end; if you see none, restart the computer and try again.",
   "gitBash.failed.unanswered": "GitHub is not answering now. Try again in a while.",
   "gitBash.retry": "Try again",
   "gitBash.usePowerShell": "Use PowerShell",
@@ -50,7 +51,8 @@ export const es: Record<keyof typeof en, string> = {
   "gitBash.failed.file": "Lo que se descargó no es lo que debía ser, así que Kyra no lo ejecutó.",
   "gitBash.failed.space": "No hay espacio suficiente en el disco.",
   "gitBash.failed.installer": "El instalador de Git no terminó bien.",
-  "gitBash.failed.busy": "Ya hay otra instalación de Git en curso.",
+  "gitBash.failed.busy":
+    "Ya hay otra instalación de Git en curso. Espera a que termine; si no ves ninguna, reinicia la computadora y vuelve a intentarlo.",
   "gitBash.failed.unanswered": "GitHub no está respondiendo ahora. Inténtalo de nuevo dentro de un rato.",
   "gitBash.retry": "Reintentar",
   "gitBash.usePowerShell": "Usar PowerShell",

@@ -438,6 +438,9 @@ mod stuck {
 
     #[cfg(unix)]
     impl Stuck {
+        /// Nothing runs: only the folder cannot be deleted.
+        pub const RUNS: bool = false;
+
         pub fn new(home: &Path) -> Stuck {
             use std::os::unix::fs::PermissionsExt;
             let folder = home.join(FOLDER);
@@ -461,6 +464,9 @@ mod stuck {
 
     #[cfg(windows)]
     impl Stuck {
+        /// A real process: a program that runs is what keeps its file.
+        pub const RUNS: bool = true;
+
         pub fn new(home: &Path) -> Stuck {
             let folder = home.join(FOLDER);
             fs::create_dir(&folder).expect("folder");
@@ -500,7 +506,7 @@ fn while_an_earlier_installer_still_runs_no_second_one_is_downloaded_or_run() {
 }
 
 #[test]
-fn an_install_is_under_way_while_its_file_cannot_be_deleted_or_another_has_it() {
+fn an_install_is_under_way_while_its_installer_runs_or_another_has_it() {
     let home = home();
     assert!(!under_way(home.path()));
     fs::create_dir(home.path().join(FOLDER)).expect("folder");
@@ -515,7 +521,23 @@ fn an_install_is_under_way_while_its_file_cannot_be_deleted_or_another_has_it() 
     drop(held);
     fs::remove_dir(home.path().join(FOLDER)).expect("folder");
     let _stuck = Stuck::new(home.path());
-    assert!(under_way(home.path()));
+    assert!(under_way_with(home.path(), &|_| true));
+    assert_eq!(under_way(home.path()), Stuck::RUNS);
+}
+
+/// A folder that nothing runs from and that cannot be deleted leaves no way on if it counts as an install.
+#[test]
+fn a_folder_that_cannot_be_deleted_and_runs_nothing_is_no_install_under_way() {
+    let home = home();
+    let folder = home.path().join(FOLDER);
+    let _stuck = Stuck::new(home.path());
+    let asked = RefCell::new(Vec::new());
+    let runs = |asked_of: &Path| {
+        asked.borrow_mut().push(asked_of.to_path_buf());
+        false
+    };
+    assert!(!under_way_with(home.path(), &runs));
+    assert_eq!(*asked.borrow(), [folder]);
 }
 
 #[test]

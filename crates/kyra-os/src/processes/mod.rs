@@ -2,7 +2,7 @@
 
 #[cfg(any(windows, test))]
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "linux", test))]
 mod linux;
@@ -18,11 +18,11 @@ use linux as system;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(unix)]
-use unix::exists as exists_here;
+use unix::{exists as exists_here, programs_in as system_programs_in};
 #[cfg(windows)]
 use windows as system;
 #[cfg(windows)]
-use windows::exists as exists_here;
+use windows::{exists as exists_here, programs_in as system_programs_in};
 
 /// One row of the kernel's process table: enough to walk a process tree and its groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,11 @@ pub fn command_line(pid: u32) -> Option<String> {
 /// where the system does not say it, its private bytes.
 pub fn phys_footprint(pid: u32) -> Option<u64> {
     system::phys_footprint(pid)
+}
+
+/// Each process whose program is a file directly in `folder`, with that file. None on Unix, where nothing asks yet.
+pub fn programs_in(folder: &Path) -> Vec<(u32, PathBuf)> {
+    system_programs_in(folder)
 }
 
 /// Every process below `root` in `table`, children before grandchildren; `root` itself is not included. A process

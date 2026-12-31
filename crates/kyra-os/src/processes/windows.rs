@@ -118,19 +118,37 @@ fn entries(rows: Vec<(u32, u32)>) -> Vec<ProcessEntry> {
         .collect()
 }
 
-/// The name of the program's file, without `.exe`.
-pub(super) fn process_name(pid: u32) -> Option<String> {
-    let process = open(pid, 0).ok()?;
+/// The file of the program of `process`.
+pub(crate) fn image_of(process: HANDLE) -> Option<PathBuf> {
     // The longest path there is.
     let mut path = vec![0_u16; 32 * 1024];
     let mut length = path.len() as u32;
     // SAFETY: the buffer is as long as said; both outlive the call.
-    win::check(unsafe {
-        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
-    })
-    .ok()?;
-    let path = PathBuf::from(OsString::from_wide(&path[..length as usize]));
-    name_of(&path)
+    win::check(unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) })
+        .ok()?;
+    Some(PathBuf::from(OsString::from_wide(&path[..length as usize])))
+}
+
+/// The name of the program's file, without `.exe`.
+pub(super) fn process_name(pid: u32) -> Option<String> {
+    let process = open(pid, 0).ok()?;
+    name_of(&image_of(process.as_raw_handle())?)
+}
+
+/// Both sides as the system writes them, so that neither capitals nor short names tell them apart.
+pub(super) fn programs_in(folder: &Path) -> Vec<(u32, PathBuf)> {
+    let Ok(folder) = folder.canonicalize() else {
+        return vec![];
+    };
+    let program = |pid| {
+        let image = image_of(open(pid, 0).ok()?.as_raw_handle())?;
+        let image = image.canonicalize().ok()?;
+        (image.parent() == Some(folder.as_path())).then_some((pid, image))
+    };
+    rows()
+        .into_iter()
+        .filter_map(|(pid, _)| program(pid))
+        .collect()
 }
 
 fn name_of(program: &Path) -> Option<String> {
@@ -307,6 +325,38 @@ mod tests {
         assert_eq!((mine.pgid, its.pgid, its.ppid), (me, its.pid, me));
         assert!(mine.began > 0 && its.began >= mine.began);
         assert!(phys_footprint(me).unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn the_programs_of_a_folder_are_those_whose_file_is_directly_in_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let inner = folder.path().join("Prueba ñ");
+        let empty = folder.path().join("empty");
+        fs::create_dir(&inner).expect("inner");
+        fs::create_dir(&empty).expect("empty");
+        let program = inner.join("copy.exe");
+        let system = std::env::var_os("SystemRoot").expect("SystemRoot");
+        fs::copy(Path::new(&system).join(r"System32\ping.exe"), &program).expect("copy");
+        let child = Ended(
+            Command::new(&program)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("run"),
+        );
+        let of = |folder: &Path| -> Vec<u32> {
+            programs_in(folder)
+                .into_iter()
+                .map(|(pid, _)| pid)
+                .collect()
+        };
+        // The system says the names with its own capitals.
+        let shouted = inner.to_string_lossy().to_uppercase();
+        assert_eq!(of(&inner), [child.0.id()]);
+        assert_eq!(of(Path::new(&shouted)), [child.0.id()]);
+        assert_eq!(of(folder.path()), Vec::<u32>::new());
+        assert_eq!(of(&empty), Vec::<u32>::new());
+        assert_eq!(of(&folder.path().join("none")), Vec::<u32>::new());
     }
 
     #[test]
