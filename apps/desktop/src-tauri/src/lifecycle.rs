@@ -169,6 +169,36 @@ mod tests {
         }
     }
 
+    /// `command` after the choice of shell had its say.
+    fn chosen_for(command: &[&str]) -> Vec<String> {
+        let mut spec = SpawnSpec {
+            command: command.iter().map(|part| part.to_string()).collect(),
+            cwd: std::env::temp_dir(),
+            env: BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            title: None,
+        };
+        in_chosen_shell(&mut spec);
+        assert!(spec.env.is_empty(), "{command:?}: {:?}", spec.env);
+        spec.command
+    }
+
+    #[test]
+    fn a_command_of_the_lanes_own_is_left_alone() {
+        for command in [&["node"][..], &["node", "x.js"]] {
+            assert_eq!(chosen_for(command), command);
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn off_windows_a_shell_alone_is_left_alone_too() {
+        for command in [&["bash"][..], &["zsh"], &["powershell.exe"], &["bash.exe"]] {
+            assert_eq!(chosen_for(command), command);
+        }
+    }
+
     #[test]
     fn a_listing_that_fails_is_asked_again_and_the_last_failure_is_answered() {
         let mut asked = 0;

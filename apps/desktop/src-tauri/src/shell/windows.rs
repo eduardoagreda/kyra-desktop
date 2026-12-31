@@ -14,9 +14,10 @@ pub struct Machine<'a> {
     pub exists: &'a dyn Fn(&Path) -> bool,
 }
 
-/// Says the folder in `OSC 9;9`, as Windows writes it, and leaves `$?` as it was for what runs next. It does not end
-/// with `;`, so that what a `.bashrc` appends to it is still read.
-const BASH_SAYS_THE_FOLDER: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; __kyra_r $__kyra_s"#;
+/// Says the folder in `OSC 9;9`, as Windows writes it, and leaves `$?` as it was for what runs next, but under
+/// `set -e`, where giving back a failure would end the shell. It does not end with `;`, so that what a `.bashrc`
+/// appends to it is still read.
+const BASH_SAYS_THE_FOLDER: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; case $- in *e*) ;; *) __kyra_r $__kyra_s ;; esac"#;
 
 /// Puts a prompt around the one there is once the person's profile ran, which says the folder in `OSC 9;9` and then
 /// calls it with `$?` as it was: an error nobody is told of is how it is set to false. It has no `"`, which would have
@@ -279,6 +280,10 @@ mod tests {
         computer.file("Windows/System32/git.exe");
         computer.in_path(&["Windows/System32"]);
         assert_eq!(computer.found(), None);
+        // Nor where the registry names a folder of Windows that has `bin\bash.exe`.
+        computer.file("Windows/Subsystem/bin/bash.exe");
+        computer.registered("Windows/Subsystem");
+        assert_eq!(computer.found(), None);
     }
 
     #[cfg(unix)]
@@ -293,7 +298,48 @@ mod tests {
         assert_eq!(computer.found(), None);
     }
 
-    const SAY: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; __kyra_r $__kyra_s"#;
+    const SAY: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; case $- in *e*) ;; *) __kyra_r $__kyra_s ;; esac"#;
+
+    /// The bash of this computer: on Windows Git's, since the one of `PATH` may be WSL's.
+    fn real_bash() -> PathBuf {
+        #[cfg(windows)]
+        return super::super::git_bash().expect("Git Bash");
+        #[cfg(not(windows))]
+        PathBuf::from("bash")
+    }
+
+    /// What an interactive bash with Kyra's prompt command prints when `typed` is typed into it.
+    fn typed_into_bash(typed: &str) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut bash = Command::new(real_bash())
+            .args(["--noprofile", "--norc", "-i"])
+            .env("PROMPT_COMMAND", BASH_SAYS_THE_FOLDER)
+            .env_remove("BASH_ENV")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("bash");
+        let mut stdin = bash.stdin.take().expect("stdin");
+        stdin.write_all(typed.as_bytes()).expect("typed");
+        drop(stdin);
+        let said = bash.wait_with_output().expect("bash ends");
+        String::from_utf8_lossy(&said.stdout).into_owned()
+    }
+
+    #[test]
+    fn the_prompt_command_leaves_the_last_status_as_it_was() {
+        let said = typed_into_bash("false\necho \"status=$?\"\n");
+        assert!(said.contains("status=1"), "{said:?}");
+    }
+
+    #[test]
+    fn under_set_e_the_prompt_command_does_not_end_the_shell() {
+        // A failure `set -e` lets through: giving it back from the prompt command would not be.
+        let said = typed_into_bash("set -e\nfalse && true\necho still-here\n");
+        assert!(said.contains("still-here"), "{said:?}");
+    }
 
     #[test]
     fn git_bash_is_a_login_shell_whose_prompt_command_says_the_folder() {

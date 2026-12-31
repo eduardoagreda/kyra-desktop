@@ -1,7 +1,7 @@
 //! What "new terminal" needs from the host: the user's login shell and home folder.
 
 use super::folder::{HOME_VARIABLE, NO_HOME};
-use super::session::CommandError;
+use super::session::{blocking, CommandError};
 use crate::lifecycle::own_shell;
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -29,8 +29,9 @@ fn defaults_from(shell: Option<OsString>, home: Option<OsString>) -> Result<Defa
 }
 
 #[tauri::command]
-pub fn app_defaults() -> Result<Defaults, CommandError> {
-    defaults_from(own_shell(), env::var_os(HOME_VARIABLE)).map_err(CommandError::from)
+pub async fn app_defaults() -> Result<Defaults, CommandError> {
+    // On Windows the shell is looked for in the registry and the folders of `PATH`: not on the window's thread.
+    blocking(|| defaults_from(own_shell(), env::var_os(HOME_VARIABLE))).await
 }
 
 #[cfg(test)]
