@@ -214,6 +214,34 @@ describe("the webview's menu of the right click, which offers to reload and to p
     expect([preventedAt(80, 15), preventedAt(30, 40), preventedAt(30, 15, true)]).toEqual([true, true, true]);
   });
 
+  /** As above, and the webview says that `under` is the text at the point: a selection scrolled out of view keeps its
+   * rectangles over what is drawn there instead. */
+  function preventedOver(under: Node) {
+    const chosen = document.createTextNode("chosen");
+    const range = {
+      getClientRects: () => [{ left: 10, right: 50, top: 10, bottom: 20 }],
+      isPointInRange: (node: Node) => node === chosen,
+    };
+    const selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range };
+    vi.spyOn(window, "getSelection").mockReturnValue(selection as unknown as Selection);
+    const caret = vi.fn(() => ({ startContainer: under === document ? chosen : under, startOffset: 0 }));
+    Object.assign(document, { caretRangeFromPoint: caret });
+    const at = document.body.appendChild(document.createElement("p"));
+    const event = new MouseEvent("contextmenu", { clientX: 30, clientY: 15, bubbles: true, cancelable: true });
+    at.dispatchEvent(event);
+    at.remove();
+    delete (document as { caretRangeFromPoint?: unknown }).caretRangeFromPoint;
+    expect(caret).toHaveBeenCalledWith(30, 15);
+    return event.defaultPrevented;
+  }
+
+  it("asks on Linux that the text under the point is selected too, not its rectangles alone", async () => {
+    await opened("linux");
+    // `document` stands here for the selected text itself.
+    expect(preventedOver(document)).toBe(false);
+    expect(preventedOver(document.body)).toBe(true);
+  });
+
   it("stays closed on selected text of Windows", async () => {
     await opened("windows");
     expect(preventedAt(30, 15)).toBe(true);

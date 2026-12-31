@@ -688,11 +688,17 @@
     if (system() === "linux" && onSelection(event)) return;
     event.preventDefault();
   }
+  /** Selected text scrolled out of view keeps its rectangles, over whatever is drawn there: the text under the point has
+   * to be selected too. */
   function onSelection({ clientX: x, clientY: y }: MouseEvent) {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed) return false;
-    const rects = Array.from(selection.getRangeAt(0).getClientRects());
-    return rects.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+    const range = selection.getRangeAt(0);
+    if (!Array.from(range.getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
+    // A webview that cannot tell what is at a point is left with the rectangles.
+    if (!document.caretRangeFromPoint) return true;
+    const at = document.caretRangeFromPoint(x, y);
+    return at !== null && range.isPointInRange(at.startContainer, at.startOffset);
   }
   function onShortcut(event: KeyboardEvent) {
     const edit = fieldEdit(event);
