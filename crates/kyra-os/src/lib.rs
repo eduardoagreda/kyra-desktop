@@ -23,6 +23,7 @@ pub mod open;
 mod pid;
 pub mod private;
 pub mod processes;
+pub mod registry;
 pub mod run;
 pub mod stop;
 #[cfg(windows)]
