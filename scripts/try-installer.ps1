@@ -211,10 +211,11 @@ public static class Ui {
 '@
 
 # Presses "next" through the windows of $file until none is left, as a person does. On the page about the version that
-# is there it notes what was chosen beforehand, and chooses to uninstall first when $uninstallFirst. Answers what it
-# met: how often it was said that Kyra was removed, any other box, and whether the uninstaller showed its window.
+# is there it notes what was chosen beforehand, and chooses to uninstall first when $uninstallFirst; so it does on
+# the page over the same version, where the choice is "Uninstall Kyra". Answers what it met: how often it was said
+# that Kyra was removed, any other box, and whether the uninstaller showed its window.
 function Drive([string]$file, [bool]$uninstallFirst) {
-    $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null }
+    $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null; Same = $false }
     $run = Start-Process $file -PassThru
     $null = $run.Handle
     $until = (Get-Date).AddMinutes(3)
@@ -288,6 +289,14 @@ function Drive([string]$file, [bool]$uninstallFirst) {
                     $first = $buttons['Uninstall before installing']
                     $null = [Ui]::Send($first, 0x00F5, 0)
                     Check ([Ui]::Send($first, 0x00F0, 0) -eq 1) 'to uninstall first is chosen'
+                }
+            }
+            if ($buttons.ContainsKey('Add/Reinstall components') -and -not $met.Same) {
+                $met.Same = $true
+                if ($uninstallFirst) {
+                    $remove = $buttons['Uninstall Kyra']
+                    $null = [Ui]::Send($remove, 0x00F5, 0)
+                    Check ([Ui]::Send($remove, 0x00F0, 0) -eq 1) 'to uninstall Kyra is chosen'
                 }
             }
             if ($buttons.ContainsKey('Run Kyra')) { $null = [Ui]::Send($buttons['Run Kyra'], 0x00F1, 0) }
@@ -427,6 +436,19 @@ Scenario 'a program that cannot be written over' {
     Check ($code -eq 2) "a file that cannot be written over fails the install: 2, not $code"
 }
 
+Scenario 'programs marked read only' {
+    Install '/S'
+    $programs = "$program\kyra-desktop.exe", "$program\kyra-sessiond.exe"
+    $old = Get-Date '2000-01-01'
+    foreach ($file in $programs) {
+        (Get-Item $file).LastWriteTime = $old
+        (Get-Item $file).IsReadOnly = $true
+        Check ((Get-Item $file).IsReadOnly) "$file is marked read only"
+    }
+    Install '/S'
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -ne $old) "$file is the new one" }
+}
+
 $next = [regex]::Match((Split-Path $Higher -Leaf), '^Kyra_(.+)_x64-setup\.exe$').Groups[1].Value
 
 Scenario 'an upgrade that uninstalls first, then a removal' {
@@ -448,6 +470,30 @@ Scenario 'an upgrade that uninstalls first, then a removal' {
     Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
     Check (Wait-Until 60 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is gone'
     Check ((Get-Content "$keeps\marker.txt") -eq 'kept') "what Kyra kept is in $keeps"
+}
+
+Scenario 'an upgrade of a folder written oddly' {
+    $folder = "$env:RUNNER_TEMP\odd\Kyra here"
+    # With `.`, `..`, a doubled backslash and a forward one.
+    Install "/S /D=$env:RUNNER_TEMP\odd\.\gone\..\\/Kyra here"
+    # It says the folder written one way.
+    Check-Installed $folder
+    $met = Drive $Higher $true
+    Check ($met.Uninstaller) 'the uninstaller of the one there showed its window'
+    Check ($met.Removed -eq 0) 'and did not say that Kyra was removed'
+    Check ((Get-ItemProperty $entry).DisplayVersion -eq $next) "the higher version is installed"
+    Check (Test-Path "$folder\kyra-desktop.exe") "in $folder"
+}
+
+Scenario 'uninstalling from the page over the same version' {
+    Install '/S'
+    $met = Drive $Installer $true
+    Check ($met.Same) 'the page over the same version was met'
+    Check ($met.Uninstaller) 'the uninstaller showed its window'
+    Check ($met.Removed -eq 1) "which the person chose, so it says so once, not $($met.Removed) times"
+    Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
+    # Tauri's installer then goes on to install it.
+    Check-Installed $program
 }
 
 Scenario 'an upgrade as chosen beforehand' {

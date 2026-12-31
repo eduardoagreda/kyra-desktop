@@ -186,7 +186,7 @@ says so.
 
 Over an older version, the installer chooses beforehand not to uninstall it first, so that its shortcuts and its pin
 to the taskbar stay. A person who chooses to uninstall first is not told that Kyra was removed: that text, which says
-where what Kyra kept is, is only for removing Kyra.
+where what Kyra kept is, is only for removing Kyra, also with "Uninstall Kyra" over the same version.
 
 ## How Kyra updates on Linux
 

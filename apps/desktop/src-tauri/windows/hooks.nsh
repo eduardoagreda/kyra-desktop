@@ -7,7 +7,8 @@ AllowSkipFiles off
 
 ; Tauri installs for one person in %LOCALAPPDATA%\Kyra, which is where Kyra keeps what is the person's. The program
 ; goes elsewhere, also when that folder, or one inside it, is chosen or given with /D, however it is written: with `.`
-; or `..`, a backslash at the end or a short name.
+; or `..`, a backslash at the end or a short name. Any other folder is stored written that one way too, as the
+; uninstaller compares it with the folder it runs from.
 Function KyraProgramFolder
   Push $0
   Push $1
@@ -41,6 +42,13 @@ Function KyraProgramFolder
   StrCpy $2 $0 $1
   ${If} $2 == "$LOCALAPPDATA\Kyra\"
     StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Kyra"
+  ${Else}
+    StrCpy $INSTDIR $0 -1
+    ; The root of a disk keeps its backslash.
+    StrLen $1 $INSTDIR
+    ${If} $1 = 2
+      StrCpy $INSTDIR "$INSTDIR\"
+    ${EndIf}
   ${EndIf}
   Pop $4
   Pop $3
@@ -63,6 +71,9 @@ SectionEnd
     Call KyraProgramFolder
     ; Over an older version, not to uninstall it first is chosen beforehand, as its shortcuts and its pin to the
     ; taskbar then stay. $ReinstallPageCheck is Tauri's: 2 is the second choice of that page.
+    ; Over this same version, that page's uninstaller runs only when the person chooses "Uninstall Kyra". It is told
+    ; so through the environment it starts with; what an installer before this one left there is taken out.
+    System::Call 'kernel32::SetEnvironmentVariableW(w "KYRA_SAME_VERSION", p 0)'
     Push $0
     ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
     ${If} $0 != ""
@@ -70,6 +81,8 @@ SectionEnd
       Pop $0
       ${If} $0 = 1
         StrCpy $ReinstallPageCheck 2
+      ${ElseIf} $0 = 0
+        System::Call 'kernel32::SetEnvironmentVariableW(w "KYRA_SAME_VERSION", w "1")'
       ${EndIf}
     ${EndIf}
     Pop $0
@@ -98,6 +111,8 @@ SectionEnd
 ; that just ended may hold its file a moment more, so it is tried for 10 s.
 !macro KyraWritable FILE
   ${If} ${FileExists} "${FILE}"
+    ; One marked read only cannot be opened to be written, and no restart would change that.
+    SetFileAttributes "${FILE}" NORMAL
     StrCpy $1 20
     ${Do}
       ClearErrors
@@ -162,15 +177,23 @@ SectionEnd
 !macro NSIS_HOOK_POSTUNINSTALL
   ; Only a person who removes Kyra is told what stays: one that reads it on the way to a new version could delete what
   ; is theirs. An installer runs this uninstaller where it is, from the program's folder; Windows' list of programs, as
-  ; a double click, runs it from a copy it makes elsewhere.
+  ; a double click, runs it from a copy it makes elsewhere. The one removal a person chooses inside an installer is
+  ; "Uninstall Kyra" over the same version (see KyraGuiInit); with /P nobody chose it.
+  Push $0
+  ReadEnvStr $0 KYRA_SAME_VERSION
+  ${If} $PassiveMode = 1
+    StrCpy $0 ""
+  ${EndIf}
+  ${If} $EXEDIR != $INSTDIR
+    StrCpy $0 1
+  ${EndIf}
   ${If} $UpdateMode <> 1
-  ${AndIf} $EXEDIR != $INSTDIR
-    Push $0
+  ${AndIf} $0 == 1
     !insertmacro KyraText \
       "Kyra was removed. What it kept, such as the list of your terminals, stays in $LOCALAPPDATA\Kyra. Delete that folder if you do not want it." \
       "Kyra se quitó. Lo que guardó, como la lista de tus terminales, sigue en $LOCALAPPDATA\Kyra. Borra esa carpeta si no la quieres."
     DetailPrint "$0"
     MessageBox MB_OK|MB_ICONINFORMATION "$0" /SD IDOK
-    Pop $0
   ${EndIf}
+  Pop $0
 !macroend
