@@ -18,6 +18,7 @@ pub mod files;
 #[cfg(windows)]
 pub mod job;
 pub mod lock;
+pub mod open;
 mod pid;
 pub mod private;
 pub mod processes;
