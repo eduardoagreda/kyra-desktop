@@ -114,8 +114,51 @@ mod on_windows {
     use crate::win::{self, Access};
     use std::fs;
     use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use std::process::{Command, Stdio};
-    use windows_sys::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATION};
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, SetKernelObjectSecurity,
+        DACL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, SE_DEBUG_NAME, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_PRIVILEGES,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// With the privilege to debug, which a runner of CI has, this process opens any other whatever its permissions.
+    fn without_the_privilege_to_debug() {
+        let mut token = std::ptr::null_mut();
+        // SAFETY: this process's own handle, and a place that outlives the call.
+        win::check(unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token)
+        })
+        .expect("token");
+        // SAFETY: a handle just opened, closed by nobody else.
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES::default()],
+        };
+        // SAFETY: a name of the system's and a place that outlives the call.
+        win::check(unsafe {
+            LookupPrivilegeValueW(
+                std::ptr::null(),
+                SE_DEBUG_NAME,
+                &mut privileges.Privileges[0].Luid,
+            )
+        })
+        .expect("privilege");
+        // SAFETY: an open token that allows it, and one privilege, as counted; with no attributes it is turned off.
+        win::check(unsafe {
+            AdjustTokenPrivileges(
+                token.as_raw_handle(),
+                0,
+                &privileges,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        })
+        .expect("adjust");
+    }
 
     /// A `ping` under a name of Kyra's, running from `folder`.
     fn runs(folder: &Path, name: &str) -> Ended {
@@ -153,6 +196,7 @@ mod on_windows {
     fn one_that_may_not_be_ended_is_said_and_left_running() {
         let home = tempfile::tempdir().expect("home");
         let mut stays = runs(home.path(), "kyra-sessiond.exe");
+        without_the_privilege_to_debug();
         // May be asked about and waited for, by this account, and nothing more.
         let own = win::own_account().expect("account");
         let access = Access::described(&format!("D:P(A;;0x101000;;;{own})")).expect("access");

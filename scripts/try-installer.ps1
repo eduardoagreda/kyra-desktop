@@ -149,6 +149,26 @@ Check (@(Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue).
 $mark = [IO.File]::ReadAllBytes("$PSScriptRoot\..\apps\desktop\src-tauri\windows\hooks.nsh")[0..2] -join ' '
 Check ($mark -eq '239 187 191') 'the hooks of the installer begin with the mark of UTF-8'
 
+# DIAG, to be taken out: how the app takes a close of its window.
+Install '/S'
+foreach ($lane in $false, $true) {
+    $k = Start-Kyra $program ''
+    if ($lane) { $null = Open-Lane $k $program; Start-Sleep 5 }
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    $posted = $k.App.CloseMainWindow()
+    $gone = $k.App.WaitForExit(30000)
+    Write-Host "DIAG lane=$lane posted=$posted gone=$gone code=$(if ($gone) { $k.App.ExitCode }) ms=$($t.ElapsedMilliseconds)"
+    $k = Start-Kyra $program ''
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    $o = & "$program\kyra-sessiond.exe" installer end $program 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $null = $k.App.WaitForExit(1000)
+    Write-Host "DIAG end=$code ms=$($t.ElapsedMilliseconds) app=$($k.App.HasExited)/$(if ($k.App.HasExited) { $k.App.ExitCode }) service=$($k.Service.HasExited)/$(if ($k.Service.HasExited) { $k.Service.ExitCode }) $o"
+}
+$null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
+$null = Wait-Until 120 { -not (Test-Path $program) -and -not (Test-Path $entry) }
+Start-Sleep -Seconds 3
+
 try {
     Try-Cycle $program '/S' ''
     # A computer may not have the runtime of C: neither program asks for it.
