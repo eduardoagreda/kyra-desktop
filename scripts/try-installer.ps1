@@ -303,11 +303,19 @@ function Scenario([string]$name, [scriptblock]$try) {
     } finally {
         Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
         Remove-Item $blocked -Recurse -Force -ErrorAction SilentlyContinue
-        # Wherever it went, and so that the next one does not go there again.
+        # Wherever it went, and so that the next one does not go there again. What fails here is said and passed
+        # over: the scenarios after it are still tried.
         if (Test-Path $entry) {
-            $folder = (Get-ItemProperty $entry).InstallLocation.Trim('"')
-            Get-ChildItem $folder -Force -File | ForEach-Object { $_.Attributes = 'Normal' }
-            Remove-Installed $folder
+            try {
+                $folder = (Get-ItemProperty $entry).InstallLocation.Trim('"')
+                Get-ChildItem $folder -Force -File | Where-Object Extension -eq '.exe' |
+                    ForEach-Object { $_.Attributes = 'Normal' }
+                $null = Start-Process "$folder\uninstall.exe" -ArgumentList '/S' -PassThru
+                Check (Wait-Until 120 { -not (Test-Path $entry) }) "what was left in $folder is removed"
+                Start-Sleep -Seconds 3
+            } catch {
+                Write-Host "left behind: $_"
+            }
         }
         Remove-Item $remembered -Recurse -Force -ErrorAction SilentlyContinue
     }
