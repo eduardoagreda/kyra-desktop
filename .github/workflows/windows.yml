@@ -37,6 +37,8 @@ jobs:
         run: |
           git clone --quiet . "$RUNNER_TEMP/copy"
           cd "$RUNNER_TEMP/copy"
+          git config core.autocrlf || true
+          git ls-files --eol apps/desktop/package.json scripts/release.sh CHANGELOG.md
           changed() {
             status=0
             BEFORE="$GITHUB_SHA" bash scripts/release.sh --changed || status=$?

@@ -17,6 +17,8 @@ $keeps = "$env:LOCALAPPDATA\Kyra"
 $program = "$env:LOCALAPPDATA\Programs\Kyra"
 $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kyra'
 $startup = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# Where the installer notes the folder it used, to go there again. Removing Kyra leaves it.
+$remembered = 'HKCU:\Software\kyra\Kyra'
 $shortcuts = @(
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kyra.lnk'),
     (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Kyra.lnk')
@@ -72,6 +74,7 @@ function Check-Installed([string]$folder) {
         Check (Test-Path $shortcut) "there is $shortcut"
         Check ($shell.CreateShortcut($shortcut).TargetPath -eq "$folder\kyra-desktop.exe") "$shortcut opens what was installed"
     }
+    Check (Test-Path $remembered) "the installer remembers where, in $remembered"
     $listed = Get-ItemProperty $entry
     Check ($listed.DisplayVersion -eq $version) "the list of programs says $version"
     Check ($listed.InstallLocation -eq "`"$folder`"") "the list of programs says where: $($listed.InstallLocation)"
@@ -214,19 +217,30 @@ function Drive([string]$file, [bool]$uninstallFirst) {
     $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null; Windows = 0 }
     $run = Start-Process $file -PassThru
     $null = $run.Handle
-    $until = (Get-Date).AddMinutes(4)
+    $until = (Get-Date).AddMinutes(3)
     $quiet = $null
+    $was = ''
+
     while ($true) {
         Start-Sleep -Milliseconds 1500
         $ours = @([Ui]::Top() | Where-Object {
             [Ui]::IsWindowVisible($_) -and [Ui]::Class($_) -eq '#32770' -and
             [Ui]::Text($_) -match '^Kyra (Setup|Uninstall)'
         })
+        # What is on the screen, each time it changes: without it a failure says nothing.
+        $now = "exited $($run.HasExited): " + (@($ours | ForEach-Object {
+            $shown = @([Ui]::Inside($_) | Where-Object { [Ui]::IsWindowVisible($_) -and [Ui]::Class($_) -eq 'Button' })
+            "$([Ui]::Text($_)) [$(@($shown | ForEach-Object { [Ui]::Text($_) }) -join ', ')]"
+        }) -join '; ')
+        if ($now -ne $was) { Write-Host "screen: $now"; $was = $now }
         if ((Get-Date) -gt $until) {
-            foreach ($window in $ours) {
-                Write-Host "left: $([Ui]::Text($window))"
-                [Ui]::Inside($window) | ForEach-Object { Write-Host "  $([Ui]::Text($_))" }
+            foreach ($window in [Ui]::Top() | Where-Object { [Ui]::IsWindowVisible($_) }) {
+                Write-Host "left: $([Ui]::Class($window)) '$([Ui]::Text($window))'"
+                [Ui]::Inside($window) | Select-Object -First 20 | ForEach-Object { Write-Host "  $([Ui]::Class($_)) '$([Ui]::Text($_))'" }
             }
+            Get-Process | Where-Object { $_.Name -match 'Kyra|^Un' } |
+                ForEach-Object { Write-Host "process: $($_.Id) $($_.Name) '$($_.MainWindowTitle)' $($_.Path)" }
+            Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
             throw "FAILED: the windows of $file end"
         }
         if ($ours.Count -eq 0) {
@@ -289,10 +303,13 @@ function Scenario([string]$name, [scriptblock]$try) {
     } finally {
         Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
         Remove-Item $blocked -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path "$program\uninstall.exe") {
-            Get-ChildItem $program -Force | ForEach-Object { $_.Attributes = 'Normal' }
-            Remove-Installed $program
+        # Wherever it went, and so that the next one does not go there again.
+        if (Test-Path $entry) {
+            $folder = (Get-ItemProperty $entry).InstallLocation.Trim('"')
+            Get-ChildItem $folder -Force -File | ForEach-Object { $_.Attributes = 'Normal' }
+            Remove-Installed $folder
         }
+        Remove-Item $remembered -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
