@@ -5,7 +5,14 @@ use std::fs;
 use std::path::Path;
 
 /// What gives away code written for one system, wherever it is in a line.
-const WORDS: [&str; 4] = ["libc::", "target_os", "target_family", "windows_sys"];
+const WORDS: [&str; 6] = [
+    "libc::",
+    "target_os",
+    "target_family",
+    "windows_sys",
+    "webview2_com",
+    "windows_core",
+];
 /// The mark of anything of `std::os`, also when `use std::{…}` leaves only `os::` in its line.
 const STD_OS: &str = "std::os";
 /// The mark of a condition on `unix` or `windows`, in `cfg(…)`, `cfg!(…)` or `cfg_attr(…)`, however deep.
@@ -21,7 +28,17 @@ const FOLDERS: [(&str, &str); 2] = [
 ];
 
 /// Files that may hold one of them, and hold it: the file, the mark, and why.
-const FILES: [(&str, &str, &str); 18] = [
+const FILES: [(&str, &str, &str); 20] = [
+    (
+        "apps/desktop/src-tauri/src/menu/windows.rs",
+        "webview2_com",
+        "Copy and Paste in Tauri's webview, which `kyra-os` does not know",
+    ),
+    (
+        "apps/desktop/src-tauri/src/menu/windows.rs",
+        "windows_core",
+        "Copy and Paste in Tauri's webview, which `kyra-os` does not know",
+    ),
     (
         "apps/desktop/src-tauri/src/commands/folder.rs",
         CONDITION,

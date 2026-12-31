@@ -340,6 +340,11 @@ fn editing_command(id: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::edit;
+
 /// Tauri's own Copy and Paste press Ctrl+C and Ctrl+V for the user, which the terminal takes for itself.
 #[cfg(target_os = "linux")]
 fn edit<R: Runtime>(app: &AppHandle<R>, command: &'static str) {
@@ -352,43 +357,6 @@ fn edit<R: Runtime>(app: &AppHandle<R>, command: &'static str) {
             eprintln!("kyra: cannot {command}: {error}");
         }
     }
-}
-
-/// As on Linux. WebView2 has no call for an edit, but its DevTools protocol takes one with a key, so no key is
-/// pressed and nothing reaches the terminal as Ctrl+C would.
-#[cfg(windows)]
-fn edit<R: Runtime>(app: &AppHandle<R>, command: &'static str) {
-    use tauri::Manager;
-    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
-    use windows_core::HSTRING;
-    let method = HSTRING::from("Input.dispatchKeyEvent");
-    let parameters = HSTRING::from(editing_parameters(command));
-    for window in app.webview_windows().values() {
-        let (method, parameters) = (method.clone(), parameters.clone());
-        let done = window.with_webview(move |webview| {
-            let handler =
-                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-            // SAFETY: a call on the webview's own thread, where `with_webview` runs this, with two strings that live
-            // through it.
-            let asked = unsafe {
-                webview.controller().CoreWebView2().and_then(|webview| {
-                    webview.CallDevToolsProtocolMethod(&method, &parameters, &handler)
-                })
-            };
-            if let Err(error) = asked {
-                eprintln!("kyra: cannot {command}: {error}");
-            }
-        });
-        if let Err(error) = done {
-            eprintln!("kyra: cannot {command}: {error}");
-        }
-    }
-}
-
-/// A key event that is no key: only the editing command it carries does something.
-#[cfg(any(windows, test))]
-fn editing_parameters(command: &str) -> String {
-    serde_json::json!({ "type": "keyDown", "commands": [command] }).to_string()
 }
 
 #[cfg(test)]
@@ -445,14 +413,6 @@ mod tests {
         assert!(windows_layout("Kyra")
             .iter()
             .all(|(_, entries)| !entries.contains(&Entry::Review)));
-    }
-
-    #[test]
-    fn copy_and_paste_ask_the_webview_of_windows_for_the_edit_with_no_key() {
-        let asked: serde_json::Value =
-            serde_json::from_str(&editing_parameters("Paste")).expect("json");
-        let expected = serde_json::json!({ "type": "keyDown", "commands": ["Paste"] });
-        assert_eq!(asked, expected);
     }
 
     #[test]
