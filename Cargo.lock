@@ -2044,6 +2044,7 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "ureq",
+ "uuid",
  "webkit2gtk",
  "webview2-com",
  "windows-core 0.62.2",

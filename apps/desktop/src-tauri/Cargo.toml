@@ -35,6 +35,8 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 # The one request the app makes: its latest release, over TLS and nothing more.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 semver = "1"
+# The name of the installer of Git that is downloaded: one nobody can guess.
+uuid.workspace = true
 # The config folder before there is an app to ask, as Tauri finds it.
 dirs = "7"
 

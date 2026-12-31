@@ -3,12 +3,13 @@
 
 import * as common from "./messages/common";
 import * as documents from "./messages/documents";
+import * as gitbash from "./messages/gitbash";
 import * as review from "./messages/review";
 import * as settings from "./messages/settings";
 import * as update from "./messages/update";
 import * as workspace from "./messages/workspace";
 
-export const en = { ...common.en, ...settings.en, ...workspace.en, ...review.en, ...documents.en, ...update.en } as const;
+export const en = { ...common.en, ...settings.en, ...workspace.en, ...review.en, ...documents.en, ...update.en, ...gitbash.en } as const;
 
 export type MessageKey = keyof typeof en;
 
@@ -19,4 +20,5 @@ export const es: Record<MessageKey, string> = {
   ...review.es,
   ...documents.es,
   ...update.es,
+  ...gitbash.es,
 };

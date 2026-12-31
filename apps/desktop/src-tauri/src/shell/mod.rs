@@ -1,6 +1,7 @@
 //! The shell a new terminal of Windows opens in: the person's choice, where it is, and what starts it. macOS and
 //! Linux have the shell the system says, and never ask here.
 
+pub mod install;
 mod windows;
 
 pub use windows::{command_on, git_bash_on, Machine};

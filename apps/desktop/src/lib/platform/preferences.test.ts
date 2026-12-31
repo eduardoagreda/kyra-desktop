@@ -43,6 +43,7 @@ describe("preferences", () => {
       announcedVersion: null,
       saveRequest: null,
       shell: "git-bash",
+      gitBashSkipped: false,
     });
   });
 

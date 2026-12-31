@@ -1,0 +1,53 @@
+// Git Bash is missing on Windows, and its install.
+
+export const en = {
+  "gitBash.title": "Git Bash is needed",
+  "gitBash.body":
+    "Kyra's terminals use Git Bash, and it is not installed on this computer. Kyra can download and install the latest version of Git for Windows.",
+  "gitBash.install": "Install",
+  "gitBash.skip": "Skip and use PowerShell",
+  "gitBash.close": "Close",
+  "gitBash.installing.title": "Installing Git Bash",
+  "gitBash.looking": "Looking for the latest version…",
+  "gitBash.downloading": "Downloading: {done} of {total} MB",
+  "gitBash.running": "Installing. Windows may ask for an administrator.",
+  "gitBash.ready.title": "Git Bash is installed",
+  "gitBash.ready.body": "New terminals open in it. Those already open keep theirs.",
+  "gitBash.failed.title": "Git Bash was not installed",
+  "gitBash.failed.network": "Kyra could not download it. Check your internet connection.",
+  "gitBash.failed.refused": "Windows asked for an administrator, and the permission was not given.",
+  "gitBash.failed.file": "What was downloaded is not what it should be, so Kyra did not run it.",
+  "gitBash.failed.space": "There is not enough space on the disk.",
+  "gitBash.failed.installer": "The Git installer did not finish well.",
+  "gitBash.failed.busy": "Another install of Git is already under way.",
+  "gitBash.retry": "Try again",
+  "gitBash.usePowerShell": "Use PowerShell",
+  "settings.shell.noGitBash": "Git Bash is not installed on this computer.",
+  "settings.shell.installGitBash": "Install Git Bash",
+} as const;
+
+export const es: Record<keyof typeof en, string> = {
+  "gitBash.title": "Hace falta Git Bash",
+  "gitBash.body":
+    "Las terminales de Kyra usan Git Bash, y no está instalado en esta computadora. Kyra puede descargar e instalar la última versión de Git para Windows.",
+  "gitBash.install": "Instalar",
+  "gitBash.skip": "Omitir y usar PowerShell",
+  "gitBash.close": "Cerrar",
+  "gitBash.installing.title": "Instalando Git Bash",
+  "gitBash.looking": "Buscando la última versión…",
+  "gitBash.downloading": "Descargando: {done} de {total} MB",
+  "gitBash.running": "Instalando. Windows puede pedir un administrador.",
+  "gitBash.ready.title": "Git Bash está instalado",
+  "gitBash.ready.body": "Las terminales nuevas se abren con él. Las que ya están abiertas siguen con la suya.",
+  "gitBash.failed.title": "No se instaló Git Bash",
+  "gitBash.failed.network": "Kyra no pudo descargarlo. Revisa tu conexión a internet.",
+  "gitBash.failed.refused": "Windows pidió un administrador y no se dio el permiso.",
+  "gitBash.failed.file": "Lo que se descargó no es lo que debía ser, así que Kyra no lo ejecutó.",
+  "gitBash.failed.space": "No hay espacio suficiente en el disco.",
+  "gitBash.failed.installer": "El instalador de Git no terminó bien.",
+  "gitBash.failed.busy": "Ya hay otra instalación de Git en curso.",
+  "gitBash.retry": "Reintentar",
+  "gitBash.usePowerShell": "Usar PowerShell",
+  "settings.shell.noGitBash": "Git Bash no está instalado en esta computadora.",
+  "settings.shell.installGitBash": "Instalar Git Bash",
+};

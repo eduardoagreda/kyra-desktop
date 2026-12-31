@@ -22,6 +22,8 @@
     onSee,
     installs = false,
     start = "appearance",
+    gitBashMissing = false,
+    onInstallGitBash = () => {},
   }: {
     preferences: Preferences;
     onChange: (patch: Partial<Preferences>) => void;
@@ -36,6 +38,9 @@
     installs?: boolean;
     /** The tab it opens at. */
     start?: SettingsTab;
+    /** Windows alone: this computer has no Git Bash. */
+    gitBashMissing?: boolean;
+    onInstallGitBash?: () => void;
   } = $props();
 
   let asked = $state.raw<Check>("none");
@@ -109,6 +114,12 @@
       ],
       t("settings.shell.newTerminals"),
     )}
+    {#if gitBashMissing}
+      <div class="missing">
+        <p class="note">{t("settings.shell.noGitBash")}</p>
+        <button type="button" onclick={onInstallGitBash}>{t("settings.shell.installGitBash")}</button>
+      </div>
+    {/if}
   {/if}
   {#if hasReview()}
     {@render choice("reviewLayout", t("settings.reviewLayout"), [
@@ -320,6 +331,13 @@
   }
   .options label {
     margin-bottom: 6px;
+  }
+  /* Under the choice of shell, in its column. */
+  .missing {
+    margin: -6px 0 14px 180px;
+  }
+  .missing button {
+    margin-top: 6px;
   }
   .note {
     margin: 0;

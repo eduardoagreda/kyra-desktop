@@ -5,7 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Effect, EffectState, getCurrentWindow } from "@tauri-apps/api/window";
 import { commandError } from "./errors";
-import type { AgentInfo, AttachEvent, Defaults, Offer, Preferences, SessionInfo, SpawnSpec, UpdateIdentity } from "./protocol";
+import type { AgentInfo, AttachEvent, Defaults, GitBashStep, Offer, Preferences, SessionInfo, SpawnSpec, UpdateIdentity } from "./protocol";
 import type { Changes, DocEntry, DocSource, DocView, LooseDoc, Evidence, FileView, InMain, Neighbour, Repo, ShownFile, Sol, Work, WorktreeMemory } from "./review";
 
 export { CommandFailed, CommandRefused } from "./errors";
@@ -21,6 +21,15 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 }
 
 export const appDefaults = () => call<Defaults>("app_defaults");
+/** Whether this computer has Git Bash now. */
+export const shellFound = () => call<{ gitBash: boolean }>("shell_found");
+/** Downloads and installs Git for Windows, telling `onStep` each step; the last one is `ready` or `failed`. Call it
+ * only when the person asked. */
+export function gitBashInstall(onStep: (step: GitBashStep) => void): Promise<void> {
+  const channel = new Channel<GitBashStep>();
+  channel.onmessage = onStep;
+  return call<void>("git_bash_install", { channel });
+}
 /** The version of this build, `x.y.z`, from tauri.conf.json. */
 export const appVersion = () => getVersion();
 /** Puts the native menu in the language of the interface. */

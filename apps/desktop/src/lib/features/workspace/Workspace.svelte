@@ -49,6 +49,8 @@
     sessionRestore,
     sessionSeen,
     sessionWrite,
+    shellFound,
+    gitBashInstall,
     updateCheck,
     updateDownload,
     updateIdentity,
@@ -90,7 +92,9 @@
   import SolCode from "../review/SolCode.svelte";
   import { createSolPath } from "../review/solpath";
   import type { SolRepo } from "../../platform/review";
-  import { hasReview, repoColor } from "../../platform/theme";
+  import { hasReview, repoColor, system } from "../../platform/theme";
+  import GitBashDialog from "../shell/GitBashDialog.svelte";
+  import { createGitBash, NO_GIT_BASH_NEWS } from "../shell/gitbash";
   import { laneShow } from "../lanes/shows";
   import DocTree from "../review/DocTree.svelte";
   import { createSpace, type Space } from "../review/space";
@@ -136,7 +140,7 @@
     dismiss: toasts.dismiss,
     busy: toasts.busy,
     asking: (open) => (restartDialog = open),
-    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown || prepareShown || progressShown,
+    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || gitBashShown || offerShown || prepareShown || progressShown,
   });
   function answerRestart(yes: boolean) {
     if (yes) void serviceMismatch.confirm();
@@ -380,6 +384,8 @@
     if (settingsOpen || !mayOpenSettings({ quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog })) return;
     settingsTab = tab;
     settingsOpen = true;
+    // It may have been installed by hand since it was last asked.
+    if (system() === "windows") void gitBashFlow.look();
   }
   function closeSettings() {
     settingsOpen = false;
@@ -394,6 +400,19 @@
   let offerAsked = $state(false);
   /** What would be under or over a dialog about an update. */
   const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
+  /** Git Bash missing on Windows, and its install. */
+  let gitBash = $state.raw(NO_GIT_BASH_NEWS);
+  const gitBashFlow = createGitBash({ found: shellFound, install: gitBashInstall, choose: changePreferences, changed: (next) => (gitBash = next) });
+  /** Its question is on screen; like the dialog of an update, it waits for the others. */
+  const gitBashShown = $derived(gitBash.asking && mayShowOffer(inTheWay));
+  function installFromSettings() {
+    settingsOpen = false;
+    gitBashFlow.ask();
+  }
+  function answerGitBash(answer: () => void) {
+    answer();
+    void recoverTerminalFocus();
+  }
   /** What will sign the new version, for what its dialog says; null while it is not known. */
   let identity = $state.raw<UpdateIdentity | null>(null);
   let preparation = $state.raw<Preparation | null>(null);
@@ -410,7 +429,7 @@
   const pauseShown = $derived(pause !== null && mayShowOffer(inTheWay));
   /** An update asks or tells something in a dialog; its cards, with how it goes, leave Kyra free. */
   const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null) || pauseShown);
-  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !updateUnderWay) && !updateDialog && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !updateUnderWay) && !updateDialog && !gitBashShown && mayShowOffer(inTheWay));
   // Those dialogs and cards also go by themselves, and take the focus with them.
   let drawn = "";
   $effect(() => {
@@ -580,7 +599,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || updateDialog;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || gitBashShown || offerShown || updateDialog;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -610,7 +629,7 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || updateDialog;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || gitBashShown || offerShown || updateDialog;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
@@ -639,6 +658,8 @@
         ),
       // Before the steps below, so that the first check for a new version comes after "What's new" is up.
       () => seen && showNews(seen.version),
+      // What was chosen says whether to tell that Git Bash is missing; unread, nothing is told.
+      () => (seen && system() === "windows" ? gitBashFlow.start(prefs) : undefined),
     ]);
     /** Whether this opening is being told, and the service restarted in the meantime. */
     let opening = false;
@@ -714,7 +735,7 @@
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
     const stopListening = workspace.listenForClose(onCloseView, (id) => {
       // Not behind the dialog the user is in.
-      if (!settingsOpen && !restartDialog && !offerShown && !updateDialog) void closeLane(id);
+      if (!settingsOpen && !restartDialog && !gitBashShown && !offerShown && !updateDialog) void closeLane(id);
     });
     const stopQuitListening = onQuitRequested(() => {
       settingsOpen = false;
@@ -927,6 +948,15 @@
   <WhatsNewDialog version={news.version} notes={newsNotes} onClose={closeNews} />
 {/if}
 
+{#if gitBash.step !== null || gitBashShown}
+  <GitBashDialog
+    step={gitBash.step}
+    onInstall={() => answerGitBash(gitBashFlow.install)}
+    onUsePowerShell={() => answerGitBash(gitBashFlow.usePowerShell)}
+    onClose={() => answerGitBash(gitBashFlow.close)}
+  />
+{/if}
+
 {#if offer && offerShown}
   {@const found = offer}
   <UpdateDialog offer={found} lang={language()} {identity} onClose={() => closeUpdate(found)} onUpdate={() => startUpdate(found)} onDownload={() => downloadUpdate(found)} />
@@ -966,6 +996,8 @@
     onSee={seeUpdate}
     installs={canInstall}
     start={settingsTab}
+    gitBashMissing={gitBash.missing}
+    onInstallGitBash={installFromSettings}
   />
 {/if}
 

@@ -19,6 +19,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   announcedVersion: null,
   saveRequest: null,
   shell: "git-bash",
+  gitBashSkipped: false,
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };

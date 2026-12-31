@@ -89,6 +89,8 @@ pub struct Preferences {
     pub save_request: Option<String>,
     /// The shell new terminals open in. Only Windows has the choice.
     pub shell: ShellChoice,
+    /// The person was told Git Bash is missing and chose to go without it: it is not told again. Only Windows.
+    pub git_bash_skipped: bool,
 }
 
 impl Default for Preferences {
@@ -109,6 +111,7 @@ impl Default for Preferences {
             announced_version: None,
             save_request: None,
             shell: ShellChoice::default(),
+            git_bash_skipped: false,
         }
     }
 }
@@ -150,6 +153,7 @@ impl<'de> Deserialize<'de> for Preferences {
             save_request: field::<String>(&map, "saveRequest")
                 .filter(|text| text.len() <= MAX_REQUEST_BYTES),
             shell: field(&map, "shell").unwrap_or(default.shell),
+            git_bash_skipped: field(&map, "gitBashSkipped").unwrap_or(default.git_bash_skipped),
         })
     }
 }
@@ -253,6 +257,7 @@ mod tests {
             announced_version: Some("0.4.0".into()),
             save_request: Some("Write it down.".into()),
             shell: ShellChoice::PowerShell,
+            git_bash_skipped: true,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -316,6 +321,7 @@ mod tests {
                 announced_version: None,
                 save_request: None,
                 shell: ShellChoice::GitBash,
+                git_bash_skipped: false,
             }
         );
     }
@@ -371,6 +377,25 @@ mod tests {
         save(dir.path(), &Preferences::default()).expect("save");
         let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
         assert!(text.contains(r#""shell": "git-bash""#), "{text}");
+    }
+
+    #[test]
+    fn git_bash_is_told_as_missing_until_it_was_skipped() {
+        assert!(!load_from("{}").git_bash_skipped);
+        assert!(load_from(r#"{"gitBashSkipped":true}"#).git_bash_skipped);
+        let loaded = load_from(r#"{"gitBashSkipped":"yes","windowOpacity":45}"#);
+        assert_eq!(
+            (loaded.git_bash_skipped, loaded.window_opacity),
+            (false, 45)
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            git_bash_skipped: true,
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""gitBashSkipped": true"#), "{text}");
     }
 
     #[test]

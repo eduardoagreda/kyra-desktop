@@ -50,6 +50,10 @@ pub fn run() {
             if let Ok(config) = app.path().app_config_dir() {
                 shell::choose(preferences::load(&config).shell);
             }
+            // An install of Git that was cut short leaves its installer: it goes, out of the window's way.
+            if let Ok(home) = kyra_home() {
+                std::thread::spawn(move || shell::install::clean(&home));
+            }
             #[cfg(target_os = "linux")]
             linux::prepare_windows(app.handle())?;
             let handle = app.handle().clone();
@@ -92,6 +96,7 @@ pub fn run() {
             session::lost_dismiss,
             defaults::app_defaults,
             shell_commands::shell_found,
+            shell_commands::git_bash_install,
             suggest::folder_suggestions,
             agents::agent_summary,
             agents::agent_stop,

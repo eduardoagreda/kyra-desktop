@@ -86,6 +86,7 @@ describe("quit wiring", () => {
       announcedVersion: "0.3.0",
       saveRequest: null,
       shell: "powershell" as const,
+      gitBashSkipped: true,
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([
