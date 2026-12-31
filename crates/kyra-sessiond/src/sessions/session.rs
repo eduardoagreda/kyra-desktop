@@ -227,6 +227,7 @@ impl Session {
             pid: shell,
             ppid: 0,
             pgid: shell,
+            began: 0,
         });
         Some((name, find(front)?, shell))
     }

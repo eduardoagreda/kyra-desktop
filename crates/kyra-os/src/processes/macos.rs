@@ -166,6 +166,7 @@ fn process_entry(pid: libc::pid_t) -> Option<ProcessEntry> {
         pid: u32::try_from(pid).ok()?,
         ppid: info.pbi_ppid,
         pgid: info.pbi_pgid,
+        began: 0,
     })
 }
 

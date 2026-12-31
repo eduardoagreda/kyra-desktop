@@ -5,49 +5,58 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 /// Opens what was just seen to be a regular file, to read: never through a link, never waiting on a pipe.
 pub fn open_regular(path: &Path) -> io::Result<File> {
-    unix::open_regular(path)
+    system::open_regular(path)
 }
 
 /// When the content was last modified, in nanoseconds since the epoch; negative before it.
 pub fn modified_nanos(meta: &Metadata) -> i128 {
-    unix::modified_nanos(meta)
+    system::modified_nanos(meta)
 }
 
 /// The seconds and nanoseconds of the last change of any kind to what is at `path`, permissions included; a link is
-/// not followed. Unlike the time of the content, it cannot be set back.
+/// not followed. Unlike the time of the content, it cannot be set back. On Windows it is the change time the volume
+/// keeps (NTFS), which a program can set back through the system's own calls; a volume that keeps none gives the time
+/// of the content.
 pub fn changed_at(path: &Path) -> io::Result<(i64, i64)> {
-    unix::changed_at(path)
+    system::changed_at(path)
 }
 
 /// Whether the file at `path`, of which `meta` was read, can be run: it has any of the three execute bits. A system
 /// without them tells by the name.
 pub fn is_program(path: &Path, meta: &Metadata) -> bool {
-    unix::is_program(path, meta)
+    system::is_program(path, meta)
 }
 
 /// Where the entry of a tree that `git` writes as `entry` is on disk, below `root`. An error (`InvalidInput`) when the
-/// system cannot hold that name. macOS and Linux hold any; Windows will refuse what it gives another meaning (`CON` and
-/// the like, a colon, a final dot or space) and what would leave `root`.
+/// system cannot hold that name. macOS and Linux hold any; Windows refuses what is not UTF-8, what it gives another
+/// meaning (`CON` and the like, a colon, a final dot or space) and what would leave `root`.
 pub fn path_in(root: &Path, entry: &[u8]) -> io::Result<PathBuf> {
-    unix::path_in(root, entry)
+    system::path_in(root, entry)
 }
 
-/// The path that `git` writes as `bytes`: a folder it says of the disk, or one to give back to it as an argument. For
+/// The path that `git` writes as `bytes` (on Windows UTF-8 with `/`; what is not UTF-8 is lost): a folder it says of the disk, or one to give back to it as an argument. For
 /// an entry of a tree there is [`path_in`].
 pub fn path_from_git(bytes: &[u8]) -> PathBuf {
-    unix::path_from_git(bytes)
+    system::path_from_git(bytes)
 }
 
 /// The bytes `git` writes for `path`.
 pub fn path_to_git(path: &Path) -> Cow<'_, [u8]> {
-    unix::path_to_git(path)
+    system::path_to_git(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::ffi::CString;

@@ -12,16 +12,14 @@ pub mod detached;
 #[cfg(test)]
 mod ended;
 pub mod ending;
-#[cfg(unix)]
 pub mod files;
+#[cfg(windows)]
+pub mod job;
 pub mod lock;
 mod pid;
 pub mod private;
-#[cfg(unix)]
 pub mod processes;
-#[cfg(unix)]
 pub mod run;
-#[cfg(unix)]
 pub mod stop;
 #[cfg(windows)]
 mod win;

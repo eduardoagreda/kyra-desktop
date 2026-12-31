@@ -5,15 +5,27 @@ use crate::processes::{descendants, ProcessEntry};
 use std::io;
 use std::time::Duration;
 
+#[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 /// What a stop signals: the agent's process group, plus every descendant that left it for a group of its own.
+/// Windows has no groups: there it is each member, known by when it began.
 #[derive(Debug, PartialEq)]
+#[cfg_attr(windows, allow(dead_code))]
 pub struct StopPlan {
     group: u32,
     strays: Vec<u32>,
     /// Every process expected gone afterwards: the leader and all its descendants.
     members: Vec<u32>,
+    /// Each member and when it began: a number may be given again.
+    #[cfg(windows)]
+    born: Vec<(u32, u64)>,
 }
 
 /// Plans the stop of `leader`'s tree from one table snapshot. `None` when the leader is the shell or shares
@@ -35,40 +47,66 @@ pub fn plan(table: &[ProcessEntry], leader: ProcessEntry, shell: ProcessEntry) -
             .map(|e| e.pid)
             .collect(),
         members: tree.iter().map(|e| e.pid).collect(),
+        #[cfg(windows)]
+        born: tree.iter().map(|e| (e.pid, e.began)).collect(),
     })
 }
 
+/// Plans the stop of the agent `leader` and of what it started among `members`, the list of its lane's job, which
+/// also holds what the table no longer links to the agent. Whatever began before the agent is left out: the lane's
+/// shell, and what was started apart. The caller leaves out what began later and is not the agent's. `None` when the
+/// agent is not in the list or cannot be read.
+#[cfg(windows)]
+pub fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
+    windows::plan_of(members, leader)
+}
+
 /// Asks everything in `plan` to end, waits up to `grace` for all of it to be gone, then ends what is left. Blocks for
-/// `grace` plus a settle time at most. A signal that cannot be sent is told to `tell`.
+/// `grace` plus a settle time at most. A signal that cannot be sent is told to `tell`. Windows has no request that
+/// every program hears: it ends them at once, and whatever they begin meanwhile, until nothing is left.
 pub fn end(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String)) {
-    unix::end(plan, grace, tell)
+    system::end(plan, grace, tell)
 }
 
 /// Ends the process `pid` without asking. One that is gone already is not an error.
 pub fn kill_hard(pid: u32) -> io::Result<()> {
-    unix::kill_hard(pid)
+    system::kill_hard(pid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::ended::Ended;
     use crate::pid::signalable;
+    #[cfg(unix)]
     use std::cell::RefCell;
-    use std::io::{self, Read};
+    use std::io;
+    #[cfg(unix)]
+    use std::io::Read;
+    #[cfg(unix)]
     use std::os::unix::process::{CommandExt, ExitStatusExt};
+    #[cfg(unix)]
     use std::process::{Command, ExitStatus, Stdio};
+    #[cfg(unix)]
     use std::thread;
+    #[cfg(unix)]
     use std::time::Instant;
 
     fn entry(pid: u32, ppid: u32, pgid: u32) -> ProcessEntry {
-        ProcessEntry { pid, ppid, pgid }
+        ProcessEntry {
+            pid,
+            ppid,
+            pgid,
+            began: 0,
+        }
     }
 
     const SHELL: ProcessEntry = ProcessEntry {
         pid: 100,
         ppid: 1,
         pgid: 100,
+        began: 0,
     };
 
     /// shell 100 -> agent 200 (group 200) -> 201, 202 in its group, 203 in group 203 -> 204 in group 203.
@@ -128,13 +166,16 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// No system gives a process a number this high: it stands for a shell and is nobody's.
     const NOBODYS: ProcessEntry = ProcessEntry {
         pid: 1_000_000_000,
         ppid: 1,
         pgid: 1_000_000_000,
+        began: 0,
     };
 
+    #[cfg(unix)]
     /// Starts `script` in a group of its own. It writes a line once it is ready to be asked.
     fn in_a_group(script: &str) -> Ended {
         let mut child = Ended(
@@ -150,6 +191,7 @@ mod tests {
         child
     }
 
+    #[cfg(unix)]
     /// Ends `script` as an agent is ended: how it went, and how long it took.
     fn end_one(script: &str, grace: Duration) -> (ExitStatus, Duration) {
         let mut child = in_a_group(script);
@@ -175,12 +217,14 @@ mod tests {
         (collector.join().expect("thread").expect("wait"), took)
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_that_ends_when_asked_is_only_asked() {
         let (status, _) = end_one("echo; exec /bin/sleep 30", Duration::from_secs(5));
         assert_eq!(status.signal(), Some(libc::SIGTERM));
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_that_ignores_the_request_is_ended_after_the_grace() {
         let grace = Duration::from_millis(200);
@@ -189,6 +233,7 @@ mod tests {
         assert!(took >= grace, "{took:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_that_left_the_group_is_ended_too() {
         let ready = "echo; exec /bin/sleep 30";
@@ -211,6 +256,7 @@ mod tests {
         assert_eq!(stray.expect("wait").signal(), Some(libc::SIGTERM));
     }
 
+    #[cfg(unix)]
     #[test]
     fn killing_one_that_is_running_ends_it() {
         let mut child = Ended(Command::new("/bin/sleep").arg("5").spawn().expect("sleep"));

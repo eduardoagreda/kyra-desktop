@@ -1,0 +1,328 @@
+//! The table of processes from Toolhelp, and what each one is from the process itself.
+
+use super::ProcessEntry;
+use crate::win;
+use std::ffi::OsString;
+use std::io;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
+};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, FILETIME, HANDLE, UNICODE_STRING, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
+};
+use windows_sys::Win32::System::Threading::{
+    GetProcessId, GetProcessTimes, IsWow64Process, QueryFullProcessImageNameW, WaitForSingleObject,
+    PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_VM_READ,
+};
+
+/// The process `pid`, opened for `access` and to be asked about itself. The system rounds a number down to one it
+/// gave, so a number it did not give is refused: there is no process of that number.
+pub(crate) fn open(pid: u32, access: u32) -> io::Result<OwnedHandle> {
+    let process = win::process(pid, access | PROCESS_QUERY_LIMITED_INFORMATION)?;
+    // SAFETY: an open handle.
+    if unsafe { GetProcessId(process.as_raw_handle()) } != pid {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(process)
+}
+
+/// When `process` began, in units of 100 ns since 1601.
+pub(crate) fn began_of(process: HANDLE) -> Option<u64> {
+    // SAFETY: all zeroes is a `FILETIME`.
+    let [mut began, mut ended, mut kernel, mut user]: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and four places that outlive the call.
+    let done =
+        unsafe { GetProcessTimes(process, &mut began, &mut ended, &mut kernel, &mut user) } != 0;
+    done.then(|| u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime))
+}
+
+pub(crate) fn began(pid: u32) -> Option<u64> {
+    began_of(open(pid, 0).ok()?.as_raw_handle())
+}
+
+/// Whether `process`, opened with `PROCESS_SYNCHRONIZE`, has not ended.
+pub(crate) fn running(process: HANDLE) -> bool {
+    // SAFETY: an open handle; nothing is waited for.
+    unsafe { WaitForSingleObject(process, 0) == WAIT_TIMEOUT }
+}
+
+pub(super) fn exists(pid: u32) -> bool {
+    match open(pid, PROCESS_SYNCHRONIZE) {
+        Ok(process) => running(process.as_raw_handle()),
+        // One that is there and not ours to open.
+        Err(error) => error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32),
+    }
+}
+
+/// Every process the system lists, read once. `began` is 0 for one that is not ours to ask.
+pub(super) fn process_table() -> Vec<ProcessEntry> {
+    // SAFETY: a plain call; the handle it gives is new.
+    let Ok(snapshot) = (unsafe { win::owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) })
+    else {
+        return vec![];
+    };
+    // SAFETY: all zeroes is a `PROCESSENTRY32W`.
+    let mut row: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    row.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut table = Vec::new();
+    // SAFETY: an open snapshot, and a row that says its size and outlives the calls.
+    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut row) };
+    while more != 0 {
+        let pid = row.th32ProcessID;
+        table.push(ProcessEntry {
+            pid,
+            ppid: row.th32ParentProcessID,
+            pgid: pid,
+            began: began(pid).unwrap_or(0),
+        });
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut row) };
+    }
+    table
+}
+
+/// The name of the program's file, without `.exe`.
+pub(super) fn process_name(pid: u32) -> Option<String> {
+    let process = open(pid, 0).ok()?;
+    // The longest path there is.
+    let mut path = vec![0_u16; 32 * 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: the buffer is as long as said; both outlive the call.
+    win::check(unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
+    })
+    .ok()?;
+    let path = PathBuf::from(OsString::from_wide(&path[..length as usize]));
+    name_of(&path)
+}
+
+fn name_of(program: &Path) -> Option<String> {
+    let exe = program
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    let name = if exe {
+        program.file_stem()
+    } else {
+        program.file_name()
+    };
+    Some(name?.to_string_lossy().into_owned())
+}
+
+pub(super) fn command_line(pid: u32) -> Option<String> {
+    let process = open(pid, 0).ok()?;
+    // A `UNICODE_STRING` and, after it, the text it points at: at most 64 KiB of it.
+    let mut room = vec![0_u64; 8 * 1024 + 2];
+    let mut needed = 0;
+    // SAFETY: the buffer is as long as said, aligned for a pointer, and outlives the call.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle(),
+            ProcessCommandLineInformation,
+            room.as_mut_ptr().cast(),
+            size_of_val(room.as_slice()) as u32,
+            &mut needed,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    // SAFETY: the call filled a `UNICODE_STRING` whose text lies in `room`, still alive.
+    let text = unsafe {
+        let line = &*room.as_ptr().cast::<UNICODE_STRING>();
+        if line.Buffer.is_null() {
+            return None;
+        }
+        std::slice::from_raw_parts(line.Buffer, usize::from(line.Length / 2))
+    };
+    Some(String::from_utf16_lossy(text))
+}
+
+pub(super) fn process_cwd(_: u32) -> Option<PathBuf> {
+    None
+}
+
+/// The folder in the process's own parameters. Only for a process of 64 bits, as this one is: one of 32 keeps it
+/// elsewhere. The places read are those Windows has kept since it has had 64 bits, and a read that fails gives
+/// nothing.
+pub(super) fn own_folder(pid: u32) -> Option<PathBuf> {
+    /// Where the block of a process says its parameters are.
+    const PARAMETERS: usize = 0x20;
+    /// Where the parameters keep the folder, as a `UNICODE_STRING`.
+    const FOLDER: usize = 0x38;
+
+    if cfg!(not(target_pointer_width = "64")) {
+        return None;
+    }
+    let process = open(pid, PROCESS_VM_READ).ok()?;
+    let process = process.as_raw_handle();
+    let mut narrow = 0;
+    // SAFETY: an open handle and a place that outlives the call.
+    win::check(unsafe { IsWow64Process(process, &mut narrow) }).ok()?;
+    if narrow != 0 {
+        return None;
+    }
+    // SAFETY: all zeroes is a `PROCESS_BASIC_INFORMATION`.
+    let mut basic: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is as long as said and outlives the call.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            ProcessBasicInformation,
+            (&raw mut basic).cast(),
+            size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+            null_mut(),
+        )
+    };
+    if status < 0 || basic.PebBaseAddress.is_null() {
+        return None;
+    }
+    let mut parameters = [0_u64; 1];
+    read(
+        process,
+        basic.PebBaseAddress as usize + PARAMETERS,
+        &mut parameters,
+    )?;
+    // The length in bytes, then the address of the text.
+    let mut folder = [0_u64; 2];
+    read(process, parameters[0] as usize + FOLDER, &mut folder)?;
+    let length = usize::from(folder[0] as u16);
+    let mut text = vec![0_u16; length / 2];
+    read(process, folder[1] as usize, &mut text)?;
+    // It ends in a separator, which only the root of a disk needs.
+    while text.len() > 3 && text.last() == Some(&u16::from(b'\\')) {
+        text.pop();
+    }
+    (!text.is_empty()).then(|| PathBuf::from(OsString::from_wide(&text)))
+}
+
+/// Fills `into` from the memory of `process` at `address`; `None` unless all of it was read.
+fn read<T: Copy>(process: HANDLE, address: usize, into: &mut [T]) -> Option<()> {
+    let size = size_of_val(into);
+    let mut got = 0;
+    // SAFETY: `into` holds `size` writable bytes of numbers; the address is only read by the system, in the other
+    // process, which fails the call if it is not memory of it.
+    let done = unsafe {
+        ReadProcessMemory(
+            process,
+            address as *const _,
+            into.as_mut_ptr().cast(),
+            size,
+            &mut got,
+        )
+    };
+    (done != 0 && got == size).then_some(())
+}
+
+pub(super) fn phys_footprint(pid: u32) -> Option<u64> {
+    let process = open(pid, 0).ok()?;
+    // SAFETY: all zeroes is a `PROCESS_MEMORY_COUNTERS_EX2`.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
+    let mut ask = |size: usize| {
+        // SAFETY: `counters` holds at least `size` bytes; the longer form begins as the shorter one.
+        unsafe {
+            K32GetProcessMemoryInfo(
+                process.as_raw_handle(),
+                (&raw mut counters).cast(),
+                size as u32,
+            ) != 0
+        }
+    };
+    if ask(size_of::<PROCESS_MEMORY_COUNTERS_EX2>()) {
+        return Some(counters.PrivateWorkingSetSize as u64);
+    }
+    // A Windows 11 without its updates of 2023 knows only the shorter form.
+    if ask(size_of::<PROCESS_MEMORY_COUNTERS_EX>()) {
+        return Some(counters.PrivateUsage as u64);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        command_line, exists, own_folder, phys_footprint, process_name, process_table,
+    };
+    use super::*;
+    use crate::ended::Ended;
+    use std::fs;
+    use std::process::{Command, Stdio};
+
+    fn ping() -> Command {
+        let mut command = Command::new("ping");
+        command
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null());
+        command
+    }
+
+    #[test]
+    fn this_process_and_its_child_are_in_the_table() {
+        let me = std::process::id();
+        let child = Ended(ping().spawn().expect("ping"));
+        let table = process_table();
+        let row = |pid| *table.iter().find(|e| e.pid == pid).expect("listed");
+        let (mine, its) = (row(me), row(child.0.id()));
+        assert_eq!((mine.pgid, its.pgid, its.ppid), (me, its.pid, me));
+        assert!(mine.began > 0 && its.began >= mine.began);
+        assert!(phys_footprint(me).unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn a_process_is_told_by_its_name_and_its_command_line() {
+        let child = Ended(ping().spawn().expect("ping"));
+        let pid = child.0.id();
+        let name = process_name(pid).expect("name");
+        assert!(name.eq_ignore_ascii_case("ping"), "{name}");
+        let line = command_line(pid).expect("line");
+        assert!(line.ends_with("-n 60 127.0.0.1"), "{line}");
+    }
+
+    #[test]
+    fn only_exe_is_taken_from_a_name() {
+        for (path, name) in [
+            (r"C:\a\claude.EXE", "claude"),
+            (r"C:\a\node.v2.exe", "node.v2"),
+            (r"C:\a\run.cmd", "run.cmd"),
+        ] {
+            assert_eq!(name_of(Path::new(path)).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn an_agents_folder_is_read_and_a_lanes_is_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("José Pérez");
+        fs::create_dir(&folder).expect("folder");
+        let child = Ended(ping().current_dir(&folder).spawn().expect("ping"));
+        let said = own_folder(child.0.id()).expect("its folder");
+        assert_eq!(
+            fs::canonicalize(said).expect("said"),
+            fs::canonicalize(&folder).expect("folder")
+        );
+        assert_eq!(super::super::process_cwd(child.0.id()), None);
+    }
+
+    #[test]
+    fn one_that_ended_is_gone_though_it_is_held() {
+        let mut child = Ended(ping().spawn().expect("ping"));
+        let pid = child.0.id();
+        assert!(exists(pid));
+        // A number the system rounds down to this one.
+        assert!(!exists(pid + 1));
+        child.0.kill().expect("kill");
+        child.0.wait().expect("wait");
+        assert!(!exists(pid));
+    }
+}

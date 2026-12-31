@@ -1,0 +1,365 @@
+//! A job that ends with the run, a thread for each pipe.
+
+use super::{Captured, Limits};
+use crate::win;
+use anyhow::{bail, Context, Result};
+use std::io::{self, Read, Write};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::ptr::null;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenThread, ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    THREAD_SUSPEND_RESUME,
+};
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
+
+/// How long a pipe is waited for once everything of the job is ended: only one outside it can still hold it.
+const LAST: Duration = Duration::from_millis(200);
+
+/// The end of what the program printed on stderr, all read by the time the run is given back.
+pub(super) struct Tail(Vec<u8>);
+
+impl Tail {
+    pub(super) fn end(&mut self) -> &[u8] {
+        &self.0
+    }
+}
+
+pub(super) fn capture(
+    command: &mut Command,
+    what: &str,
+    stdin: &[u8],
+    limits: Limits,
+) -> Result<Captured> {
+    let Limits {
+        output: limit,
+        errors: keep,
+        time,
+    } = limits;
+    let job = job_that_ends_with_us().with_context(|| format!("could not start {what}"))?;
+    // Suspended: it can start nothing before it is in the job.
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+        .spawn()
+        .with_context(|| format!("could not start {what}"))?;
+    let deadline = Instant::now() + time;
+    if let Err(error) = enter_and_go(&job, &child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error).with_context(|| format!("could not start {what}"));
+    }
+
+    let input = child.stdin.take();
+    let output = child.stdout.take();
+    let errors = child.stderr.take();
+    let head = Arc::new(Mutex::new(Vec::new()));
+    let tail = Arc::new(Mutex::new(Vec::new()));
+    let (done, said) = mpsc::channel();
+    let unsent = stdin.to_vec();
+    let writer = thread::spawn(move || {
+        if let Some(mut pipe) = input {
+            // The child may exit without reading everything; that is its answer, not an error.
+            let _ = pipe.write_all(&unsent);
+        }
+    });
+    let reader = thread::spawn({
+        let head = Arc::clone(&head);
+        move || {
+            let read = output.map_or(Ok(()), |pipe| {
+                read_to(pipe, |chunk| {
+                    let mut head = lock(&head);
+                    head.extend_from_slice(chunk);
+                    head.len() <= limit
+                })
+            });
+            let _ = done.send(read);
+        }
+    });
+    let error_reader = thread::spawn({
+        let tail = Arc::clone(&tail);
+        move || {
+            let _ = errors.map(|pipe| {
+                read_to(pipe, |chunk| {
+                    let mut tail = lock(&tail);
+                    tail.extend_from_slice(chunk);
+                    let extra = tail.len().saturating_sub(keep);
+                    tail.drain(..extra);
+                    true
+                })
+            });
+        }
+    });
+
+    // Its output ends, or passes the limit; then, unless it was cut, it has to exit.
+    let ended: io::Result<bool> = match said.recv_timeout(time) {
+        Ok(Ok(())) => Ok(lock(&head).len() > limit
+            || exits_within(&child, deadline.saturating_duration_since(Instant::now()))),
+        Ok(Err(error)) => Err(error),
+        // It still runs, or it exited and a helper holds its output.
+        Err(_) => Ok(false),
+    };
+    // SAFETY: a job this function owns; ending an empty one is harmless.
+    unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+    let status = child.wait();
+    for thread in [writer, reader, error_reader] {
+        finish(thread);
+    }
+
+    if !ended.with_context(|| format!("could not read {what}"))? {
+        bail!("{what} timed out after {} ms", time.as_millis());
+    }
+    let mut head = std::mem::take(&mut *lock(&head));
+    let cut = head.len() > limit;
+    head.truncate(limit);
+    let errors = Tail(std::mem::take(&mut *lock(&tail)));
+    Ok(Captured {
+        stdout: head,
+        cut,
+        status: status.with_context(|| format!("could not wait for {what}"))?,
+        errors,
+    })
+}
+
+fn lock(bytes: &Mutex<Vec<u8>>) -> std::sync::MutexGuard<'_, Vec<u8>> {
+    bytes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Gives `take` what comes out of `pipe`, until it ends or `take` wants no more.
+fn read_to(mut pipe: impl Read, mut take: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) if take(&chunk[..read]) => {}
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Waits for a thread of a pipe, and takes it out of its read or write if the pipe does not end.
+fn finish(thread: JoinHandle<()>) {
+    let deadline = Instant::now() + LAST;
+    while !thread.is_finished() {
+        if Instant::now() >= deadline {
+            // SAFETY: the handle of a thread not joined yet. Between two calls of the thread it does nothing, and
+            // the loop asks again.
+            unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let _ = thread.join();
+}
+
+fn exits_within(child: &Child, left: Duration) -> bool {
+    let left = u32::try_from(left.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: the handle of a child not collected.
+    unsafe { WaitForSingleObject(child.as_raw_handle(), left) == WAIT_OBJECT_0 }
+}
+
+/// A job whose processes end when it is let go, however this process ends.
+fn job_that_ends_with_us() -> io::Result<OwnedHandle> {
+    // SAFETY: no attributes and no name; the handle is new.
+    let job = unsafe { win::owned(CreateJobObjectW(null(), null()))? };
+    // SAFETY: all zeroes is a `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` with no limits.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: the structure is as long as said and outlives the call.
+    win::check(unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )
+    })?;
+    Ok(job)
+}
+
+/// Puts the suspended `child` in `job` and lets it run.
+fn enter_and_go(job: &OwnedHandle, child: &Child) -> io::Result<()> {
+    // SAFETY: two handles that live through the call.
+    win::check(unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) })?;
+    resume(child.id())
+}
+
+/// Lets the threads of the suspended process `pid` run. The standard library does not give the one it made, so it is
+/// looked for among those of the system.
+fn resume(pid: u32) -> io::Result<()> {
+    // SAFETY: a plain call; the handle it gives is new.
+    let snapshot = unsafe { win::owned(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0))? };
+    // SAFETY: all zeroes is a `THREADENTRY32`.
+    let mut row: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    row.dwSize = size_of::<THREADENTRY32>() as u32;
+    let mut resumed = false;
+    // SAFETY: an open snapshot, and a row that says its size and outlives the calls.
+    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut row) };
+    while more != 0 {
+        if row.th32OwnerProcessID == pid {
+            // SAFETY: plain calls; the handle is new, and the thread is of the child this process holds.
+            unsafe {
+                let thread = win::owned(OpenThread(THREAD_SUSPEND_RESUME, 0, row.th32ThreadID))?;
+                if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            resumed = true;
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut row) };
+    }
+    if resumed {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(ERROR_NO_MORE_FILES as i32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::capture;
+    use super::*;
+    use crate::processes::{descendants, exists, process_table};
+
+    fn cmd(script: &str) -> Command {
+        let mut command = Command::new("cmd");
+        command.args(["/d", "/c", script]);
+        command
+    }
+
+    fn limits(time: Duration) -> Limits {
+        Limits {
+            output: 2 * 1024 * 1024,
+            errors: 1024,
+            time,
+        }
+    }
+
+    const PLENTY: Duration = Duration::from_secs(10);
+    const PING: &str = "ping -n 60 127.0.0.1";
+
+    #[test]
+    fn what_it_says_and_how_it_ended() {
+        let mut command = cmd("echo out& echo wrong>&2& exit 3");
+        let mut run = capture(&mut command, "cmd", &[], limits(PLENTY)).expect("run");
+        assert_eq!(run.stdout, b"out\r\n");
+        assert!(!run.cut);
+        assert_eq!(run.status.code(), Some(3));
+        assert_eq!(run.stderr(), b"wrong\r\n");
+    }
+
+    #[test]
+    fn more_than_the_limit_is_cut_and_told() {
+        let started = Instant::now();
+        let ten = Limits {
+            output: 10,
+            ..limits(PLENTY)
+        };
+        let mut command = cmd(&format!("echo 12345678901234567890& {PING} >nul"));
+        let run = capture(&mut command, "cmd", &[], ten).expect("run");
+        assert_eq!(run.stdout, b"1234567890");
+        assert!(run.cut);
+        assert!(started.elapsed() < PLENTY, "the cut ended it");
+    }
+
+    #[test]
+    fn a_run_past_its_limit_leaves_none_of_its_children() {
+        let time = Duration::from_secs(3);
+        let started = Instant::now();
+        let runner = thread::spawn(move || {
+            let mut command = cmd(&format!("start /b {PING} & {PING}"));
+            capture(&mut command, "cmd", &[], limits(time))
+                .err()
+                .expect("too long")
+                .to_string()
+        });
+        let me = std::process::id();
+        // Other tests start programs too: only those of this command line are the run's.
+        let mine = || -> Vec<u32> {
+            let table = process_table();
+            let shells = descendants(&table, me);
+            shells
+                .iter()
+                .filter(|e| {
+                    crate::processes::command_line(e.pid)
+                        .is_some_and(|line| line.contains("start /b"))
+                })
+                .flat_map(|shell| descendants(&table, shell.pid))
+                .map(|e| e.pid)
+                .collect()
+        };
+        let mut children = mine();
+        while children.len() < 2 && started.elapsed() < time {
+            thread::sleep(Duration::from_millis(20));
+            children = mine();
+        }
+        assert!(children.len() >= 2, "{children:?}");
+        assert_eq!(
+            runner.join().expect("thread"),
+            "cmd timed out after 3000 ms"
+        );
+        assert!(started.elapsed() < PLENTY, "no thread was left waiting");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while children.iter().any(|&pid| exists(pid)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            children.iter().all(|&pid| !exists(pid)),
+            "nothing stays behind"
+        );
+    }
+
+    #[test]
+    fn a_large_input_and_a_large_output_do_not_block() {
+        let input = "a line\r\n".repeat(128 * 1024);
+        let mut command = Command::new("findstr");
+        command.arg("^");
+        let run = capture(&mut command, "findstr", input.as_bytes(), limits(PLENTY)).expect("run");
+        assert!(run.stdout == input.as_bytes(), "{} bytes", run.stdout.len());
+        assert!(!run.cut);
+        assert!(run.status.success());
+    }
+
+    #[test]
+    fn only_the_end_of_its_errors_is_kept() {
+        // More than a pipe holds: it is read while the program runs.
+        let mut command =
+            cmd("(for /l %i in (1,1,3000) do @echo 0123456789012345678901234567890123456789>&2)& echo END>&2");
+        let five = Limits {
+            errors: 5,
+            ..limits(PLENTY)
+        };
+        let mut run = capture(&mut command, "cmd", &[], five).expect("run");
+        assert!(run.status.success());
+        assert_eq!(run.stderr(), b"END\r\n");
+    }
+
+    #[test]
+    fn a_thread_whose_pipe_stays_open_is_taken_out_of_it() {
+        let (read, _write) = io::pipe().expect("pipe");
+        let thread = thread::spawn(move || {
+            let _ = read_to(read, |_| true);
+        });
+        let started = Instant::now();
+        finish(thread);
+        assert!(started.elapsed() < PLENTY);
+    }
+}
