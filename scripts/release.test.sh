@@ -60,8 +60,8 @@ exits() { local want="$1" status=0; shift; "$@" || status=$?; [ "$status" -eq "$
 
 # What the sign job leaves for the release.
 today="Nothing to download yet: build it from source as the README says."
-with_files="To install on Ubuntu, take the .deb for your computer. The macOS package is for Kyra to update itself: to install Kyra the first time on a Mac, build it from source as the README says."
-files="Kyra-1.2.1-macos-aarch64.app.tar.gz Kyra-1.2.1-macos-aarch64.app.tar.gz.sig update.json Kyra-1.2.1-linux-x86_64.deb Kyra-1.2.1-linux-aarch64.deb"
+with_files="To install on Ubuntu, take the .deb for your computer. The macOS package is for Kyra to update itself: to install Kyra the first time on a Mac, build it from source as the README says. On Windows 11, take the x64-setup.exe: it is a trial, and the README says what Windows warns when you open it and how to check the download."
+files="Kyra-1.2.1-macos-aarch64.app.tar.gz Kyra-1.2.1-macos-aarch64.app.tar.gz.sig update.json Kyra-1.2.1-linux-x86_64.deb Kyra-1.2.1-linux-aarch64.deb Kyra_1.2.1_x64-setup.exe Kyra_1.2.1_x64-setup.exe.sha256"
 mkdir "$dir/assets" "$dir/empty"
 for file in $files; do echo "$file" > "$dir/assets/$file"; done
 
@@ -88,7 +88,7 @@ check "and the text says there is nothing to download" first notes "$today"
 check "a release with its files is published" run --assets "$dir/assets"
 check "created on the tag" first created v1.2.1
 for file in $files; do check "and given $file as it is created" says created "$dir/assets/$file"; done
-check "those five and no other" test "$(grep -c "^$dir/assets/" "$dir/created")" -eq 5
+check "those seven and no other" test "$(grep -c "^$dir/assets/" "$dir/created")" -eq 7
 check "so nothing is uploaded after it" not uploaded
 check "its text says what the files are" first notes "$with_files"
 check "and not that there is nothing to download" not says notes "$today"
@@ -163,7 +163,7 @@ upload_to_tag() {
   check "into the tag that is there" first uploaded v1.2.1
   for file in $files; do check "among them $file" says uploaded "$dir/assets/$file"; done
   check "replacing what is there" says uploaded --clobber
-  check "those five and no other" test "$(wc -l < "$dir/uploaded")" -eq 7
+  check "those seven and no other" test "$(wc -l < "$dir/uploaded")" -eq 9
   check "without a second release" not created
 }
 touch "$dir/no-upload"

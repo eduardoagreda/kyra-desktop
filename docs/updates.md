@@ -3,7 +3,7 @@
 A release carries the app built once for Apple Silicon, with no signing identity. So that Kyra can
 later update itself from inside the app, that package is signed with a key of the project: what
 does not verify against the public key is not the release's build. It also carries a `.deb` for
-Ubuntu 24.04 or later on x86_64 and another on ARM, which are not signed.
+Ubuntu 24.04 or later on x86_64 and another on ARM, which are not signed, and an installer for Windows 11, not signed either.
 
 ## What a release carries
 
@@ -14,26 +14,31 @@ Ubuntu 24.04 or later on x86_64 and another on ARM, which are not signed.
 | `update.json` | the version, the session service version, the macOS package's name and signature, and the notes in English and Spanish |
 | `Kyra-<version>-linux-x86_64.deb` | Kyra for Ubuntu on x86_64, not signed |
 | `Kyra-<version>-linux-aarch64.deb` | Kyra for Ubuntu on ARM, not signed |
+| `Kyra_<version>_x64-setup.exe` | Kyra's installer for Windows 11, not signed, on trial |
+| `Kyra_<version>_x64-setup.exe.sha256` | its SHA-256, for whoever downloads it to check |
 
 A release carries what was built for every system or is not made.
 
 This signature is not Apple's. It only says that the package is the one the release published.
 
-The `.deb` files carry no signature of the project. What you can rely on is where they come from:
+The `.deb` files and the installer of Windows carry no signature of the project. What you can rely on is where they come from:
 the release page of this repository, over HTTPS. CI builds them and publishes them as built.
 
 ## What CI does
 
-On a push to `main` that changes the version, `.github/workflows/ci.yml` runs four jobs:
+On a push to `main` that changes the version, `.github/workflows/ci.yml` runs five jobs:
 
 1. `package` builds the macOS app and packs it. It has no secret.
 2. `deb` builds the `.deb` of each processor, installs and removes it on a clean Ubuntu with
    `scripts/check-deb.sh`, and names it as the release does. It has no secret. It also runs on
    every pull request.
-3. `sign` checks that both secrets are there, takes the macOS package, signs it with `tauri signer
-   sign` and writes `update.json` with `scripts/update-manifest.sh`. It takes the two `.deb` as
-   they are.
-4. `release` creates the release with `scripts/release.sh --assets`, which gives it the five
+3. `windows` (`.github/workflows/windows-build.yml`) runs the tests of Windows, builds the installer, installs it on
+   the runner, installs it again over a running Kyra and removes it (`scripts/try-installer.ps1`), and writes its
+   SHA-256. It has no secret. It also runs on every pull request.
+4. `sign` checks that both secrets are there, takes the macOS package, signs it with `tauri signer
+   sign` and writes `update.json` with `scripts/update-manifest.sh`. It takes the two `.deb` and the
+   installer of Windows as they are.
+5. `release` creates the release with `scripts/release.sh --assets`, which gives it the seven
    files.
 
 A push that does not change the version builds, signs and publishes nothing.
@@ -166,6 +171,14 @@ agents in the lanes (see the design), gets the new version ready, pauses, and th
 A dialog shows the steps and
 can be hidden; a failure of any of them brings it back, says why and leaves Kyra as it was. One
 download or install runs at a time.
+
+## How Kyra updates on Windows
+
+Kyra downloads and installs nothing on Windows. The notice of a new version has "Download", which opens the page of the
+release. The person downloads the installer and runs it. Before it changes a file, the installer says that open
+terminals will close, asks Kyra and then its session service to end, so that they save, waits, and ends what is left
+(`apps/desktop/src-tauri/windows/hooks.nsh`, `crates/kyra-os/src/installer`). It ends only Kyra's programs that run
+from the folder it changes. When one cannot be ended it changes nothing and says so.
 
 ## How Kyra updates on Linux
 

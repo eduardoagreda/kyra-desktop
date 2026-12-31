@@ -50,7 +50,7 @@ requests take numbers of the same count: the name of the pre-release says which 
 - A pre-release is older than its final version, for Kyra and for `apt`: whoever tried `0.7.2-rc.30` is told of `0.7.2`
   and installs it over. Inside the `.deb` it is written `0.7.2~rc.30`, since Debian orders `0.7.2-rc.30` after `0.7.2`.
 - GitHub never gives it as the latest release, so no Kyra offers it as an update.
-- It carries the two `.deb`, unsigned, and nothing for macOS.
+- It carries the two `.deb` and the installer of Windows with its SHA-256, unsigned, and nothing for macOS.
 - Nobody commits its number. `ci.yml` writes it while it builds, with no permission to publish, and
   `.github/workflows/prerelease.yml` publishes what was built without running any of the pull request's code. That
   workflow runs as it is on `main`, so a change to it is not tried by its own pull request.

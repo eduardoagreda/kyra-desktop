@@ -53,7 +53,7 @@ check "a build with no number is refused" not run --version
 check "and one that is not a number" not run --version 3x
 
 mkdir "$dir/debs"
-files="Kyra-1.2.10-rc.30-linux-x86_64.deb Kyra-1.2.10-rc.30-linux-aarch64.deb"
+files="Kyra-1.2.10-rc.30-linux-x86_64.deb Kyra-1.2.10-rc.30-linux-aarch64.deb Kyra_1.2.10-rc.30_x64-setup.exe Kyra_1.2.10-rc.30_x64-setup.exe.sha256"
 for file in $files; do echo "$file" > "$dir/debs/$file"; done
 echo v1.2.9 > "$dir/releases"
 check "a build is published" run --publish "$dir/debs"
@@ -62,7 +62,8 @@ check "as a pre-release" says created --prerelease
 check "never as the latest version" says created --latest=false
 check "named after its pull request" says created "Kyra 1.2.10-rc.30 (#14)"
 for file in $files; do check "with $file" says created "$dir/debs/$file"; done
-check "and says which commit it was built from" mentions notes "https://github.com/me/kyra/commit/c0de"
+check "and says how to check the installer of Windows" mentions notes "Get-FileHash"
+check "and which commit it was built from" mentions notes "https://github.com/me/kyra/commit/c0de"
 check "and which pull request it tries" mentions notes "https://github.com/me/kyra/pull/14"
 
 pr='' check "a build whose pull request is not known is published too" run --publish "$dir/debs"
@@ -91,6 +92,7 @@ check "and nothing is created with it" not created
 rm "$dir/debs/other.sh"
 mkdir "$dir/final"
 for arch in x86_64 aarch64; do echo x > "$dir/final/Kyra-1.2.10-linux-$arch.deb"; done
+for file in Kyra_1.2.10_x64-setup.exe Kyra_1.2.10_x64-setup.exe.sha256; do echo x > "$dir/final/$file"; done
 check "a version that is no pre-release is refused" not run --publish "$dir/final"
 check "and is not created" not created
 

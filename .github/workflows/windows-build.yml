@@ -1,0 +1,288 @@
+# What CI does on Windows, for both that call it: ci.yml, and windows.yml while Kyra for Windows is made.
+name: Windows build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # The one ci.yml pins.
+  RUST_VERSION: 1.100.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo test -p kyra-os -p kyra-protocol --locked --no-fail-fast
+      # From Git's shell, so that the service's tests find `sh`, `sleep` and `cat`, as a person with Git Bash does.
+      - run: cargo test -p kyra-sessiond --locked --no-fail-fast
+        if: ${{ !cancelled() }}
+        shell: bash
+
+  app-tests:
+    name: App tests (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      # The app does not compile without the session service beside it.
+      - name: Build the session service
+        shell: bash
+        run: sh apps/desktop/scripts/prepare-sidecar.sh
+      - run: cargo test -p kyra-desktop --locked --no-fail-fast
+
+  app-starts:
+    name: App starts (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.5.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Build the app
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          sh scripts/prepare-sidecar.sh
+          pnpm tauri build --debug --no-bundle
+          # Out of the way of the test's build, which would write over the app with one that has no interface in it.
+          mkdir "$RUNNER_TEMP/app"
+          cp ../../target/debug/kyra-desktop.exe ../../target/debug/kyra-sessiond.exe "$RUNNER_TEMP/app/"
+      # Built now and run by its path, so that no build passes between the start of the app and the question.
+      - name: Build the question for the service
+        shell: pwsh
+        run: |
+          $built = cargo test -p kyra-desktop --locked --test windows_app --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_app' }
+          if ($LASTEXITCODE -ne 0 -or -not $built.executable) { throw "the question was not built" }
+          Copy-Item $built.executable "$env:RUNNER_TEMP\app\windows_app.exe"
+      - name: Start it, and ask for its window and its terminals
+        shell: pwsh
+        run: |
+          $env:KYRA_HOME = "$env:RUNNER_TEMP\kyra-home"
+          $app = Start-Process "$env:RUNNER_TEMP\app\kyra-desktop.exe" -PassThru -NoNewWindow `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\app.out" -RedirectStandardError "$env:RUNNER_TEMP\app.err"
+          try {
+            # One limit for both, from the start of the app.
+            $until = $app.StartTime.AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) { throw "Kyra ended with $($app.ExitCode)" }
+            } until ($app.MainWindowTitle -eq 'Kyra' -or (Get-Date) -gt $until)
+            if ($app.MainWindowTitle -ne 'Kyra') { throw "no window within 30 s: '$($app.MainWindowTitle)'" }
+            Write-Host "window: $($app.MainWindowTitle)"
+            $env:KYRA_TEST_LEFT_MS = [Math]::Max(0, [int]($until - (Get-Date)).TotalMilliseconds)
+            Write-Host "left for the service: $env:KYRA_TEST_LEFT_MS ms"
+            & "$env:RUNNER_TEMP\app\windows_app.exe" --ignored
+            if ($LASTEXITCODE -ne 0) { throw "the service did not answer" }
+            $app.Refresh()
+            if ($app.HasExited) { throw "Kyra ended with $($app.ExitCode)" }
+          } finally {
+            # Only this runner's own: the app and the service it started.
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            Get-Process kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
+      - name: What the app and the service said
+        if: failure()
+        shell: pwsh
+        run: |
+          foreach ($log in "$env:RUNNER_TEMP\app.out", "$env:RUNNER_TEMP\app.err", "$env:RUNNER_TEMP\kyra-home\sessiond.log") {
+            Write-Host "===== $log"
+            if (Test-Path $log) { Get-Content $log }
+          }
+
+  git-install:
+    name: Git is installed (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - name: Build the session service
+        shell: bash
+        run: sh apps/desktop/scripts/prepare-sidecar.sh
+      # Built while the runner has its Git, and run by its path once it has none.
+      - name: Build the test of the install
+        shell: pwsh
+        run: |
+          $built = cargo test -p kyra-desktop --locked --test windows_git --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_git' }
+          if ($LASTEXITCODE -ne 0 -or -not $built.executable) { throw "the test was not built" }
+          Copy-Item $built.executable "$env:RUNNER_TEMP\windows_git.exe"
+      # From here on no step may need Git or its bash.
+      - name: Remove the runner's Git
+        shell: pwsh
+        run: |
+          $git = "$env:ProgramFiles\Git"
+          Start-Process "$git\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          # The uninstaller works from a copy of itself, which may still be at it.
+          $until = (Get-Date).AddMinutes(3)
+          while ((Test-Path "$git\bin\bash.exe") -and (Get-Date) -lt $until) { Start-Sleep -Seconds 2 }
+          if (Test-Path "$git\bin\bash.exe") { throw "Git was not removed" }
+      - name: Refuse what must not run, then install Git as the app does
+        shell: pwsh
+        run: |
+          $env:KYRA_TEST_OTHER_SIGNED = (Get-Command node.exe).Source
+          Get-AuthenticodeSignature $env:KYRA_TEST_OTHER_SIGNED | ForEach-Object { Write-Host "other signer: $($_.SignerCertificate.Subject)" }
+          $test = 'git_is_installed_where_there_was_none'
+          & "$env:RUNNER_TEMP\windows_git.exe" $test --exact --ignored --nocapture | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw "Git was not installed" }
+          # A name that matches nothing also ends well.
+          if (-not ($said -match 'test result: ok\. 1 passed; 0 failed')) { throw "$test did not run" }
+
+  # The installer a person gets, built as it is published and then tried on this runner. It runs the code of every
+  # dependency, so it is given no secret. On a push to main it builds only when the version changed; with nothing to
+  # build it still ends well, so that the jobs after it run.
+  installer:
+    name: Installer (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit main was at before, and the tags.
+          fetch-depth: 0
+      - name: Is there an installer to build
+        id: version
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" != push ] || [ "$REF" != refs/heads/main ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          status=0
+          bash scripts/release.sh --changed || status=$?
+          case "$status" in
+            0) echo "build=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "build=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.version.outputs.build == 'true'
+        with:
+          version: 11.5.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.version.outputs.build == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Install Rust
+        if: steps.version.outputs.build == 'true'
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.version.outputs.build == 'true'
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      # As the .deb of a pull request: see ci.yml.
+      - name: Give the pull request's build its version
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          NUMBER: ${{ github.run_number }}
+        run: |
+          version="$(bash scripts/prerelease.sh --version "$NUMBER")"
+          KYRA_BUMP_SKIP_LOCK=1 bash scripts/bump-version.sh "$version"
+          cargo update --workspace
+      - name: Build the installer
+        if: steps.version.outputs.build == 'true'
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          sh scripts/prepare-sidecar.sh release
+          pnpm tauri build --bundles nsis
+      - name: Build the question for the service
+        if: steps.version.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $built = cargo test -p kyra-desktop --locked --test windows_app --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_app' }
+          if ($LASTEXITCODE -ne 0 -or -not $built.executable) { throw "the question was not built" }
+          Copy-Item $built.executable "$env:RUNNER_TEMP\windows_app.exe"
+      # The SHA-256 is published beside it, for whoever downloads it to check.
+      - name: Name it as the release does
+        if: steps.version.outputs.build == 'true'
+        shell: bash
+        run: |
+          version="$(node -p 'require("./apps/desktop/package.json").version')"
+          setup="Kyra_${version}_x64-setup.exe"
+          mkdir "$RUNNER_TEMP/installer"
+          cp "target/release/bundle/nsis/$setup" "$RUNNER_TEMP/installer/"
+          cd "$RUNNER_TEMP/installer"
+          sha256sum "$setup" > "$setup.sha256"
+          { echo "$setup: $(wc -c < "$setup") bytes"; cat "$setup.sha256"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install it, install it again over a Kyra that runs, and remove it
+        if: steps.version.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem "$env:RUNNER_TEMP\installer\Kyra_*_x64-setup.exe")
+          if ($setup.Count -ne 1) { throw "there is not one installer" }
+          ./scripts/try-installer.ps1 -Installer $setup[0].FullName -Question "$env:RUNNER_TEMP\windows_app.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.build == 'true'
+        with:
+          name: windows-installer
+          path: ${{ runner.temp }}/installer
+          if-no-files-found: error
+          overwrite: true
+          # Of a pull request it only takes it to prerelease.yml, which publishes it.
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 90 }}
