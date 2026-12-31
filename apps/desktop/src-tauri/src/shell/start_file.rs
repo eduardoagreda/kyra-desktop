@@ -13,7 +13,7 @@ const NAME: &str = "git-bash.bashrc";
 
 /// Writes the file in `home`, when it is missing or differs, and says where it is.
 pub fn write(home: &Path) -> io::Result<PathBuf> {
-    // A replacement goes through one temporary file: two terminals that open at once take turns.
+    // A replacement goes through one temporary file of this process: two terminals that open at once take turns.
     static WRITING: Mutex<()> = Mutex::new(());
     let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let quoted = format!("'{}'", BASH_SAYS_THE_FOLDER.replace('\'', r"'\''"));
@@ -21,7 +21,7 @@ pub fn write(home: &Path) -> io::Result<PathBuf> {
     let path = home.join(NAME);
     if !fs::read(&path).is_ok_and(|there| there == text.as_bytes()) {
         private::create_folder(home)?;
-        private::replace(home, NAME, text.as_bytes())?;
+        private::replace_shared(home, NAME, text.as_bytes())?;
     }
     Ok(path)
 }
@@ -43,6 +43,20 @@ mod tests {
         let bash = PathBuf::from("bash");
         bash.into_os_string().into_string().expect("text")
     }
+
+    /// What a bash of these tests inherits, and no more: nothing of who runs them, their history file above all.
+    const INHERITED: [&str; 10] = [
+        "PATH",
+        "SystemRoot",
+        "SystemDrive",
+        "windir",
+        "ComSpec",
+        "PATHEXT",
+        "ProgramFiles",
+        "ProgramW6432",
+        "TEMP",
+        "TMP",
+    ];
 
     /// A person's home, and Kyra's apart from it.
     struct Person {
@@ -125,14 +139,25 @@ mod tests {
             let mut shell = Command::new(&command.program);
             shell
                 .args(&command.args)
-                .env_remove("PROMPT_COMMAND")
-                .env_remove("BASH_ENV")
+                .env_clear()
+                .envs(
+                    INHERITED
+                        .iter()
+                        .filter_map(|&name| Some((name, std::env::var_os(name)?))),
+                )
                 .envs(&command.env)
                 .env("HOME", self.home())
+                .env("USERPROFILE", self.home())
+                .env("HISTFILE", self.home().join(".bash_history"))
                 .current_dir(self.home())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            // Without a locale, the line editing of bash 3.2 reads an accent as a key. Git Bash has its own.
+            #[cfg(target_os = "macos")]
+            shell.env("LC_CTYPE", "en_US.UTF-8");
+            #[cfg(target_os = "linux")]
+            shell.env("LC_CTYPE", "C.UTF-8");
             // Only the `pwd` of Git Bash has `-W`: elsewhere it is stood in for.
             #[cfg(not(windows))]
             shell.env("BASH_FUNC_pwd%%", "() { builtin pwd; }");
@@ -203,14 +228,17 @@ mod tests {
             "echo \"#:$((BASH_VERSINFO[0]*100+BASH_VERSINFO[1]))\"\n",
         );
         let version: u32 = version.asked()[0].parse().expect("version");
-        assert!(
-            version >= 501,
-            "this test needs bash 5.1 or newer, which runs each part of an array; this one is {version}"
-        );
         person.has_bashrc(r#"PROMPT_COMMAND=('printf "ONE:%s;" "$?"' 'printf "TWO:%s;" "$?"')"#);
         let said = person.typed(&person.command(true), GOES_AND_FAILS);
         assert!(said.folder("José Pérez"), "{:?}", said.out);
-        assert!(said.out.contains("ONE:7;TWO:7;"), "{}", said.out);
+        assert!(said.out.contains("ONE:7;"), "{}", said.out);
+        if version >= 501 {
+            assert!(said.out.contains("ONE:7;TWO:7;"), "{}", said.out);
+        } else {
+            eprintln!(
+                "bash {version}: that the rest of an array runs needs 5.1, and is not checked"
+            );
+        }
     }
 
     #[test]
@@ -260,6 +288,57 @@ mod tests {
         let said = person.typed(&person.command(true), child);
         assert_eq!(said.asked(), ["none"], "{}", said.err);
         assert!(!said.err.contains("theirs: command"), "{}", said.err);
+    }
+
+    #[test]
+    fn a_bash_that_their_profile_starts_in_its_place_still_says_the_folder() {
+        let person = Person::new();
+        person.has(".bash_profile", "exec bash -i\n");
+        let said = person.typed(&person.command(true), GOES_AND_FAILS);
+        assert!(said.folder("José Pérez"), "{:?}\n{}", said.out, said.err);
+        assert_eq!(said.asked(), ["S=7"], "{}", said.err);
+    }
+
+    #[test]
+    fn kyras_part_is_there_once_whatever_their_files_do_with_it() {
+        // How many times `pwd -W`, which is six letters, is in the variable.
+        let typed =
+            "w=${PROMPT_COMMAND//'pwd -W'/}; echo \"#:$(( (${#PROMPT_COMMAND} - ${#w}) / 6 ))\"\n";
+        for bashrc in [
+            "",
+            "PROMPT_COMMAND=true\n",
+            "PROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND;}true\"\n",
+            "PROMPT_COMMAND=\"true;$PROMPT_COMMAND\"\n",
+        ] {
+            let person = Person::new();
+            person.has_bashrc(bashrc);
+            let said = person.typed(&person.command(true), typed);
+            assert_eq!(said.asked(), ["1"], "{bashrc:?}: {}", said.err);
+        }
+    }
+
+    #[test]
+    fn theirs_sees_the_status_of_each_program_of_a_pipeline() {
+        let person = Person::new();
+        person.has_bashrc(r#"PROMPT_COMMAND='echo "PIPE:${PIPESTATUS[*]}:$?;"'"#);
+        for (typed, seen) in [
+            ("false | (exit 3) | true", "PIPE:1 3 0:0;"),
+            ("true | false", "PIPE:0 1:1;"),
+            (
+                "(exit 2) | (exit 3) | (exit 4) | (exit 5) | (exit 6)",
+                "PIPE:2 3 4 5 6:6;",
+            ),
+            ("set -o pipefail; false | true", "PIPE:1 0:1;"),
+            ("(exit 7)", "PIPE:7:7;"),
+        ] {
+            let said = person.typed(&person.command(true), &format!("{typed}\n"));
+            assert!(
+                said.out.contains(seen),
+                "{typed}: {}\n{}",
+                said.out,
+                said.err
+            );
+        }
     }
 
     #[test]
@@ -358,6 +437,14 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn what_another_kyra_left_under_way_is_not_in_the_way() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Where one temporary name for all would be: another Kyra may be writing it.
+        fs::create_dir(dir.path().join(format!("{NAME}.tmp"))).expect("folder");
+        write(dir.path()).expect("written");
     }
 
     #[test]

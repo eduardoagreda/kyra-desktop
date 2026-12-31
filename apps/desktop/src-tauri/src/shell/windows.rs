@@ -16,10 +16,20 @@ pub struct Machine<'a> {
     pub start_file: &'a dyn Fn() -> Option<String>,
 }
 
-/// Says the folder in `OSC 9;9`, as Windows writes it, and leaves `$?` as it was for what runs next, but under
-/// `set -e`, where giving back a failure would end the shell. It does not end with `;`, so that what a `.bashrc`
-/// appends to it is still read.
-pub(super) const BASH_SAYS_THE_FOLDER: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; case $- in *e*) ;; *) __kyra_r $__kyra_s ;; esac"#;
+/// Says the folder in `OSC 9;9`, as Windows writes it, and leaves `$?` and `PIPESTATUS` as they were for what runs next,
+/// but under `set -e`, where giving back a failure would end the shell. `PIPESTATUS` is only made by a pipeline, written
+/// out for each length up to five: a single command starts no process for it, and a longer one keeps its `$?` alone. It
+/// does not end with `;`, so that what a `.bashrc` appends to it is still read.
+pub(super) const BASH_SAYS_THE_FOLDER: &str = concat!(
+    r#"__kyra_s=$? __kyra_p=("${PIPESTATUS[@]}"); printf '\e]9;9;%s\e\\' "$(pwd -W)"; "#,
+    "__kyra_r() { return $1; }; case $- in *e*) ;; *) case ${#__kyra_p[@]} in ",
+    "2) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} ;; ",
+    "3) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} | __kyra_r ${__kyra_p[2]} ;; ",
+    "4) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} | __kyra_r ${__kyra_p[2]} | __kyra_r ${__kyra_p[3]} ;; ",
+    "5) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} | __kyra_r ${__kyra_p[2]} | __kyra_r ${__kyra_p[3]} ",
+    "| __kyra_r ${__kyra_p[4]} ;; ",
+    "*) __kyra_r $__kyra_s ;; esac ;; esac",
+);
 
 /// Puts a prompt around the one there is once the person's profile ran, which says the folder in `OSC 9;9` and then
 /// calls it with `$?` as it was: an error nobody is told of is how it is set to false. It has no `"`, which would have
@@ -315,7 +325,7 @@ mod tests {
         assert_eq!(computer.found(), None);
     }
 
-    const SAY: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; case $- in *e*) ;; *) __kyra_r $__kyra_s ;; esac"#;
+    const SAY: &str = r#"__kyra_s=$? __kyra_p=("${PIPESTATUS[@]}"); printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; case $- in *e*) ;; *) case ${#__kyra_p[@]} in 2) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} ;; 3) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} | __kyra_r ${__kyra_p[2]} ;; 4) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} | __kyra_r ${__kyra_p[2]} | __kyra_r ${__kyra_p[3]} ;; 5) __kyra_r ${__kyra_p[0]} | __kyra_r ${__kyra_p[1]} | __kyra_r ${__kyra_p[2]} | __kyra_r ${__kyra_p[3]} | __kyra_r ${__kyra_p[4]} ;; *) __kyra_r $__kyra_s ;; esac ;; esac"#;
 
     /// The bash of this computer: on Windows Git's, since the one of `PATH` may be WSL's.
     fn real_bash() -> PathBuf {
@@ -329,8 +339,12 @@ mod tests {
     fn typed_into_bash(typed: &str) -> String {
         use std::io::Write;
         use std::process::{Command, Stdio};
+        let home = tempfile::tempdir().expect("tempdir");
         let mut bash = Command::new(real_bash())
             .args(["--noprofile", "--norc", "-i"])
+            // Nothing of who runs the tests: their history above all.
+            .env("HOME", home.path())
+            .env("HISTFILE", home.path().join(".bash_history"))
             .env("PROMPT_COMMAND", BASH_SAYS_THE_FOLDER)
             .env_remove("BASH_ENV")
             .stdin(Stdio::piped())
