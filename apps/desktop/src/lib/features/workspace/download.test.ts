@@ -14,7 +14,9 @@ vi.mock("../../platform/tauri", async (original) => {
 
 const PAGE = "https://example.test/releases/tag/v9.9.9";
 
-it("once the page of the release opened, the notice closes and the version stays pending", async () => {
+/** The window with the notice of a new version, and its Download pressed: the browser is still opening. */
+async function downloading() {
+  vi.clearAllMocks();
   vi.mocked(tauri.preferencesLoad).mockResolvedValue({ ...DEFAULT_PREFERENCES, seenVersion: "0.6.0" });
   vi.mocked(tauri.preferencesSave).mockResolvedValue(undefined);
   vi.mocked(tauri.appVersion).mockResolvedValue("0.6.0");
@@ -27,15 +29,34 @@ it("once the page of the release opened, the notice closes and the version stays
   vi.mocked(tauri.openUrl).mockReturnValue(new Promise((resolve) => (opened = () => resolve(undefined))));
   const app = mount(Workspace, { target: document.body });
   const dialog = () => document.querySelector("[role=dialog]");
+  const press = (name: string) => {
+    [...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.startsWith(name))!.click();
+    flushSync();
+  };
   await vi.waitFor(() => expect(dialog()?.textContent ?? "").toContain("Kyra 9.9.9 is available"));
-
-  [...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Download"))!.click();
-  flushSync();
+  press("Download");
   expect(tauri.openUrl).toHaveBeenCalledWith(PAGE);
   expect(dialog()).not.toBeNull();
+  return { app, dialog, press, opened: () => opened() };
+}
 
+it("once the page of the release opened, the notice closes and the version stays pending", async () => {
+  const { app, dialog, opened } = await downloading();
   opened();
   await vi.waitFor(() => expect(dialog()).toBeNull());
   expect([...document.querySelectorAll("[role=status]")].map((s) => s.textContent?.trim())).toContain("Kyra 9.9.9 available");
+  unmount(app);
+});
+
+it("a notice closed while the browser was opening is not closed again", async () => {
+  const { app, dialog, press, opened } = await downloading();
+  press("Later");
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  await new Promise((done) => setTimeout(done));
+  const saved = vi.mocked(tauri.preferencesSave).mock.calls.length;
+  expect(saved).toBeGreaterThan(0);
+  opened();
+  await new Promise((done) => setTimeout(done));
+  expect(tauri.preferencesSave).toHaveBeenCalledTimes(saved);
   unmount(app);
 });

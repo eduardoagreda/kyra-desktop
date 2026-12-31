@@ -478,7 +478,8 @@
   async function downloadUpdate(found: Offer) {
     if (found.download === null) return;
     await openUrl(found.download);
-    closeUpdate(found);
+    // It may have been closed while the browser was opening.
+    if (offerOpen) closeUpdate(found);
   }
   const quit = createQuitFlow({
     agents: agentSummary,
