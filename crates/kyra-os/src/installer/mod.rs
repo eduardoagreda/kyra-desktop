@@ -6,7 +6,7 @@ use crate::processes;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod unix;
@@ -51,9 +51,17 @@ trait System {
     fn ask(&self, pid: u32, program: Program) -> io::Result<()>;
     fn kill(&self, pid: u32) -> io::Result<()>;
     fn wait(&self, time: Duration);
+    /// The time passed since some moment of the computer's own.
+    fn passed(&self) -> Duration;
 }
 
-struct Computer(PathBuf);
+struct Computer(PathBuf, Instant);
+
+impl Computer {
+    fn of(folder: &Path) -> Computer {
+        Computer(folder.into(), Instant::now())
+    }
+}
 
 impl System for Computer {
     fn running(&self) -> Vec<(u32, Program)> {
@@ -76,16 +84,20 @@ impl System for Computer {
     fn wait(&self, time: Duration) {
         thread::sleep(time);
     }
+
+    fn passed(&self) -> Duration {
+        self.1.elapsed()
+    }
 }
 
 /// Whether a program of Kyra runs from `folder`.
 pub fn runs_from(folder: &Path) -> bool {
-    !Computer(folder.into()).running().is_empty()
+    !Computer::of(folder).running().is_empty()
 }
 
 /// Ends the programs of Kyra that run from `folder`; says which one could not be ended.
 pub fn end_in(folder: &Path) -> Result<(), Program> {
-    end(&Computer(folder.into()))
+    end(&Computer::of(folder))
 }
 
 /// The app first: one that is left would start the service again.
@@ -95,14 +107,18 @@ fn end(system: &dyn System) -> Result<(), Program> {
             let all = system.running().into_iter();
             all.filter(|&(_, one)| one == program).map(|(pid, _)| pid)
         };
+        // By the clock and not by the number of looks: a look reads every process, which may take long.
         let gone = |within: Duration| {
-            for _ in 0..within.as_millis() / POLL.as_millis() {
+            let until = system.passed() + within;
+            loop {
                 if running().next().is_none() {
                     return true;
                 }
+                if system.passed() >= until {
+                    return false;
+                }
                 system.wait(POLL);
             }
-            running().next().is_none()
         };
         for pid in running() {
             if let Err(error) = system.ask(pid, program) {

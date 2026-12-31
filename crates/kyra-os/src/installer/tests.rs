@@ -1,11 +1,15 @@
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// A computer whose programs end when they are asked, killed, or never, and which notes what it was asked.
 #[derive(Default)]
 struct Fake {
     running: RefCell<Vec<(u32, Program, Ends)>>,
     done: RefCell<Vec<String>>,
+    /// How long one look at the running programs takes.
+    look: Duration,
+    /// How long has passed: what was waited and what was looked.
+    spent: Cell<Duration>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,6 +43,7 @@ impl Fake {
 
 impl System for Fake {
     fn running(&self) -> Vec<(u32, Program)> {
+        self.spent.set(self.spent.get() + self.look);
         let running = self.running.borrow();
         running.iter().map(|&(pid, one, _)| (pid, one)).collect()
     }
@@ -56,8 +61,13 @@ impl System for Fake {
         Ok(())
     }
 
-    fn wait(&self, _: Duration) {
+    fn wait(&self, time: Duration) {
+        self.spent.set(self.spent.get() + time);
         self.note("wait".into());
+    }
+
+    fn passed(&self) -> Duration {
+        self.spent.get()
     }
 }
 
@@ -95,6 +105,19 @@ fn an_app_that_cannot_be_ended_leaves_the_service_alone() {
 fn a_service_that_cannot_be_ended_is_said() {
     let fake = Fake::of(&[(2, Program::Service, Ends::Never)]);
     assert_eq!(end(&fake), Err(Program::Service));
+}
+
+/// The hook of the installer gives up on the ending after 60 s.
+#[test]
+fn the_whole_ending_takes_less_than_the_installer_gives_it_however_long_a_look_takes() {
+    let mut fake = Fake::of(&[
+        (1, Program::App, Ends::Killed),
+        (2, Program::Service, Ends::Never),
+    ]);
+    fake.look = Duration::from_secs(2);
+    assert_eq!(end(&fake), Err(Program::Service));
+    let spent = fake.spent.get();
+    assert!(spent <= Duration::from_secs(45), "{spent:?}");
 }
 
 #[test]
