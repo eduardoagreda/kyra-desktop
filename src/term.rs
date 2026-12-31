@@ -115,6 +115,7 @@ pub fn bash() {
     std::thread::sleep(Duration::from_secs(1));
     lane.send(b"\x03");
     let start = Instant::now();
+    std::thread::sleep(Duration::from_millis(1000));
     lane.send(b"echo ba''ck\r");
     let back = lane.wait_for(b"back", 10);
     println!("RESULT bash: first={first} after cd={moved}, Ctrl+C gave the prompt back={back} after {} ms", start.elapsed().as_millis());
@@ -209,6 +210,7 @@ pub fn agent(name: &str, in_bash: bool) {
         true => Lane::open(BASH, &["--login", "-i"], &[], true),
         false => Lane::open("pwsh.exe", &["-NoLogo", "-NoProfile"], &[], true),
     };
+    let job = procs::Job::around(lane.child.process_id().expect("pid"));
     println!("shell ready={}", lane.wait_for(if in_bash { b"$" } else { b">" }, 30));
     lane.send(format!("{name}\r").as_bytes());
     std::thread::sleep(Duration::from_secs(12));
@@ -217,10 +219,14 @@ pub fn agent(name: &str, in_bash: bool) {
     for p in procs::below(shell) {
         println!("  PROC depth={} pid={} exe={} line={:?}", p.depth, p.pid, p.exe, p.line);
     }
+    for p in job.members() {
+        println!("  JOB parent={} pid={} exe={} line={:?}", p.depth, p.pid, p.exe, p.line);
+    }
     let out = lane.text();
     println!("RESULT agent {name}: asks 7501={} tells its status={}", has(&out, b"\x1b]7501;?"), has(&out, b"\x1b]7501;state"));
     let tail = &out[out.len().saturating_sub(5000)..];
     println!("RAW agent {name}: {}", show(tail));
     let ended = procs::end_all(shell);
+    println!("RESULT agent {name}: still in the job after ending the ones below: {:?}", job.members().iter().map(|p| &p.exe[..]).collect::<Vec<_>>());
     println!("RESULT agent {name}: ended {ended:?}, left below the shell: {}", procs::below(shell).len());
 }

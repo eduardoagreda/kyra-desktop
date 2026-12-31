@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022]
+        os: [windows-2025]
     env:
       CARGO_TERM_COLOR: never
       TRIAL_STATUS: 1
@@ -23,13 +23,11 @@ jobs:
       - run: cmd /c ver; rustc --version; node --version; git --version
       - run: cargo build --locked
       - run: npm install -g @anthropic-ai/claude-code @openai/codex
-      - run: target/debug/trial.exe answers
-        if: always()
       - run: target/debug/trial.exe bash
-        if: always()
-      - run: target/debug/trial.exe agent claude
         if: always()
       - run: target/debug/trial.exe agent claude bash
         if: always()
       - run: target/debug/trial.exe agent codex bash
+        if: always()
+      - run: target/debug/trial.exe agent codex
         if: always()

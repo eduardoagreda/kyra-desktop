@@ -1,6 +1,7 @@
 use std::mem::{size_of, zeroed};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::*;
 
 #[link(name = "ntdll")]
@@ -102,4 +103,35 @@ pub fn end_all(root: u32) -> Vec<u32> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     ended
+}
+
+/// Everything begun from a program, whoever its parent is now. It ends nothing by itself.
+pub struct Job(HANDLE);
+impl Job {
+    pub fn around(pid: u32) -> Job {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            println!("job around the shell: {}", AssignProcessToJobObject(job, h) != 0);
+            CloseHandle(h);
+            Job(job)
+        }
+    }
+    pub fn members(&self) -> Vec<Proc> {
+        let mut buf = vec![0usize; 1026];
+        let ids = unsafe {
+            QueryInformationJobObject(self.0, JobObjectBasicProcessIdList, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, std::ptr::null_mut());
+            let n = *(buf.as_ptr().cast::<u32>().add(1)) as usize;
+            buf[1..1 + n].to_vec()
+        };
+        let rows = table();
+        ids.iter()
+            .map(|id| {
+                let pid = *id as u32;
+                let row = rows.iter().find(|r| r.0 == pid);
+                let (ppid, exe) = row.map_or((0, String::new()), |r| (r.1, r.2.clone()));
+                Proc { pid, depth: ppid as usize, exe, line: command_line(pid) }
+            })
+            .collect()
+    }
 }
