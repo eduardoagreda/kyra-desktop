@@ -3,6 +3,7 @@
 
 ; A file that cannot be written ends the install, instead of being passed over, which with no window is what NSIS does
 ; by default: a Kyra made of two versions would be left.
+AllowSkipFiles off
 
 ; Tauri installs for one person in %LOCALAPPDATA%\Kyra, which is where Kyra keeps what is the person's. The program
 ; goes elsewhere, also when that folder, or one inside it, is chosen or given with /D, however it is written: with `.`
