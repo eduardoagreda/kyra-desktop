@@ -59,6 +59,8 @@ impl System for Computer {
     fn running(&self) -> Vec<(u32, Program)> {
         processes::programs_in(&self.0)
             .into_iter()
+            // The one who asks, when it is run from the folder itself.
+            .filter(|&(pid, _)| pid != std::process::id())
             .filter_map(|(pid, image)| Some((pid, Program::of(&image)?)))
             .collect()
     }

@@ -122,6 +122,10 @@ mod on_windows {
         TOKEN_PRIVILEGES,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, PeekMessageW, MSG, PM_REMOVE, WM_CLOSE, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
 
     /// With the privilege to debug, which a runner of CI has, this process opens any other whatever its permissions.
     fn without_the_privilege_to_debug() {
@@ -173,6 +177,43 @@ mod on_windows {
                 .spawn()
                 .expect("run"),
         )
+    }
+
+    #[test]
+    fn only_a_window_the_person_sees_is_asked_to_close() {
+        let window = |ex_style: u32, style: u32| {
+            // SAFETY: a class of the system's and a name that ends in zero; the window lives as long as this thread.
+            let window = unsafe {
+                CreateWindowExW(
+                    ex_style,
+                    win::wide("STATIC").expect("name").as_ptr(),
+                    std::ptr::null(),
+                    style,
+                    0,
+                    0,
+                    10,
+                    10,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!window.is_null());
+            window
+        };
+        let asked = |window| {
+            let mut message = MSG::default();
+            // SAFETY: a window of this thread and a place that outlives the call.
+            unsafe { PeekMessageW(&mut message, window, WM_CLOSE, WM_CLOSE, PM_REMOVE) != 0 }
+        };
+        let seen = window(0, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        let tool = window(WS_EX_TOOLWINDOW, WS_VISIBLE);
+        let hidden = window(0, WS_OVERLAPPEDWINDOW);
+        system::close_windows(std::process::id()).expect("asked");
+        assert!(asked(seen));
+        assert!(!asked(tool), "a window of tools");
+        assert!(!asked(hidden), "a window not shown");
     }
 
     #[test]

@@ -12,7 +12,8 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    EnumWindows, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible,
+    PostMessageW, GWL_EXSTYLE, GW_OWNER, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
 pub(super) fn ask(pid: u32, program: Program) -> io::Result<()> {
@@ -47,8 +48,8 @@ struct Closing {
     asked: u32,
 }
 
-/// Asks each window of `pid` that is seen to close, as its button does.
-fn close_windows(pid: u32) -> io::Result<()> {
+/// Asks each window of `pid` that the person sees to close, as its button does.
+pub(super) fn close_windows(pid: u32) -> io::Result<()> {
     let mut closing = Closing { pid, asked: 0 };
     // SAFETY: the call runs `close_one` on this thread only, with the address of a value that outlives it.
     win::check(unsafe { EnumWindows(Some(close_one), (&raw mut closing) as LPARAM) })?;
@@ -64,10 +65,20 @@ unsafe extern "system" fn close_one(window: HWND, closing: LPARAM) -> i32 {
     let mut owner = 0;
     // SAFETY: a window the system just listed, and a place that outlives the call.
     unsafe { GetWindowThreadProcessId(window, &mut owner) };
-    // SAFETY: as above; one gone meanwhile answers that it is not seen.
-    if owner == closing.pid && unsafe { IsWindowVisible(window) } != 0 {
+    if owner == closing.pid && is_the_persons(window) {
         // SAFETY: a message with no pointers, left for the window.
         closing.asked += u32::from(unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0);
     }
     1
+}
+
+/// A window with a button of its own to close it. The library that draws the app keeps one that is "visible" and never
+/// seen, through which its events pass: closed, the app no longer closes at all.
+fn is_the_persons(window: HWND) -> bool {
+    // SAFETY: questions about a window the system just listed, with no pointers; one gone meanwhile answers no.
+    unsafe {
+        IsWindowVisible(window) != 0
+            && GetWindow(window, GW_OWNER).is_null()
+            && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
+    }
 }

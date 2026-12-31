@@ -69,4 +69,11 @@ fn the_service_of_a_folder_is_asked_to_end_and_saves() {
     assert_eq!(service.0.wait().expect("wait").code(), Some(0));
     assert!(snapshot.exists(), "it saved");
     assert_eq!(installer("running"), Some(0));
+    // Run from the folder itself, it does not take itself for Kyra's service.
+    let itself = Command::new(&program)
+        .args(["installer", "running"])
+        .arg(&folder)
+        .status()
+        .expect("installer");
+    assert_eq!(itself.code(), Some(0));
 }
