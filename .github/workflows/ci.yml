@@ -48,6 +48,7 @@ jobs:
       - run: |
           bash scripts/bump-version.test.sh
           bash scripts/release.test.sh
+          bash scripts/prerelease.test.sh
           bash scripts/release.sh --notes
           sh scripts/update-manifest.test.sh
         working-directory: .
@@ -232,6 +233,16 @@ jobs:
         if: steps.version.outputs.build == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # What a pull request builds is published to be tried (prerelease.yml), so it has a version of its own, which
+      # Kyra and apt both take for older than the final one. Nothing of this is committed.
+      - name: Give the pull request's build its version
+        if: github.event_name == 'pull_request'
+        env:
+          NUMBER: ${{ github.run_number }}
+        run: |
+          version="$(bash scripts/prerelease.sh --version "$NUMBER")"
+          KYRA_BUMP_SKIP_LOCK=1 bash scripts/bump-version.sh "$version"
+          cargo update --workspace
       - name: Build the package
         if: steps.version.outputs.build == 'true'
         working-directory: apps/desktop
@@ -239,6 +250,9 @@ jobs:
           pnpm install --frozen-lockfile
           sh scripts/prepare-sidecar.sh release
           pnpm tauri build --bundles deb
+      - name: Write the pre-release's version as Debian orders it
+        if: github.event_name == 'pull_request'
+        run: bash scripts/prerelease.sh --deb target/release/bundle/deb/Kyra_*.deb
       # The runner has WebKit's libraries already, so a dependency the package forgot would not show on it.
       - name: Check it on a clean Ubuntu
         if: steps.version.outputs.build == 'true'
@@ -267,6 +281,8 @@ jobs:
           path: ${{ runner.temp }}/deb
           if-no-files-found: error
           overwrite: true
+          # Of a pull request it only takes the package to prerelease.yml, which publishes it.
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 90 }}
 
   # Signs the macOS package and describes it, apart from the build: no code of the project's dependencies runs here,
   # neither installed nor restored from a cache. All it takes from outside to sign is the signer, at the bytes the
