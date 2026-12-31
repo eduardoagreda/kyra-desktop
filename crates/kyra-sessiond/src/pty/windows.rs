@@ -120,7 +120,11 @@ impl PtyProcess {
         if self.has_exited() {
             return Cow::Owned(Vec::new());
         }
-        Cow::Owned(table_of(&self.console.members()))
+        let members = self.console.members();
+        let mut rows = table_of(&members);
+        // The table adds the parent of each, such as this service, parent of the shell: it is not of the lane.
+        rows.retain(|row| members.contains(&row.pid));
+        Cow::Owned(rows)
     }
 
     /// The processes of the lane, those of `rows`, with what each of them says.
@@ -299,6 +303,14 @@ mod tests {
         assert!(!process.console.members().is_empty(), "ping goes on");
         assert!(process.rows(&[]).is_empty());
         assert_eq!(process.front(), None);
+    }
+
+    #[test]
+    fn what_started_the_shell_is_not_of_the_lane() {
+        let process = spawn(&["cmd", "/d", "/k"]);
+        let rows = process.rows(&[]);
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row.pid != std::process::id()));
     }
 
     /// Prints how long it takes, and asserts nothing of the time: the log of CI is where it is read.
