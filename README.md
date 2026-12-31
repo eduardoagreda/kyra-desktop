@@ -51,7 +51,7 @@ works, and you decide.
 - Settings can include test versions, the pre-releases of what is still being tried: off unless you turn it on. Kyra says there is one and, when it was installed from its `.deb`, opens its page; it does not install them by itself. The final version is offered over them.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
-- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself, except on a Kyra installed from its `.deb`.
+- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. On an Intel Mac, and on Linux unless Kyra was installed from its `.deb`, Kyra says it cannot install the version by itself.
 - On Windows, "Download" opens the page of the release: you download the new installer and run it.
 - On a Kyra installed from its `.deb`, "Download" opens the page of the release: you download the new `.deb`, install it, then close Kyra and open it again.
 - Before installing, the agents in your lanes are asked to save what they learned; while some are working, you choose to wait for them or to stop them. A card in the corner says how it goes, and Kyra stays free to use meanwhile.
