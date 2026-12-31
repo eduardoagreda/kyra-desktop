@@ -3,6 +3,23 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.9.0
+
+Esta versión lleva Kyra a Windows, como prueba. En macOS nada cambia en cómo funciona Kyra.
+
+### Kyra en Windows 11
+
+- Cada release trae un instalador para Windows 11 en Intel y AMD, solo para tu cuenta: no pide administrador. No está
+  firmado, así que Windows te advierte al abrirlo: el README dice qué es esa advertencia y cómo comprobar la descarga.
+- Tus terminales siguen corriendo cuando la app se cierra, con Git Bash o PowerShell, como elijas en Configuración. Cada
+  carril muestra el agente de su terminal y sigue la carpeta en la que estás.
+- Si falta Git Bash, Kyra ofrece instalarlo.
+- Una dirección web que muestra una terminal se abre en el navegador con Ctrl+clic.
+- Todavía no en Windows: la revisión de cambios, los documentos que la acompañan y actualizar desde la propia app. Kyra
+  te avisa de una versión nueva y abre su página: descargas el instalador y lo ejecutas. Antes dice que cierra Kyra y
+  todas las terminales abiertas.
+- Quitar Kyra deja lo que guardó, en `%LOCALAPPDATA%\Kyra`, y lo dice.
+
 ## 0.8.0
 
 ### Versiones de prueba
