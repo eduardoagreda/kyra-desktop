@@ -26,20 +26,23 @@ the release page of this repository, over HTTPS. CI builds them and publishes th
 
 ## What CI does
 
-On a push to `main` that changes the version, `.github/workflows/ci.yml` runs five jobs:
+On a push to `main` that changes the version, `.github/workflows/ci.yml` runs five jobs for the release:
 
 1. `package` builds the macOS app and packs it. It has no secret.
 2. `deb` builds the `.deb` of each processor, installs and removes it on a clean Ubuntu with
    `scripts/check-deb.sh`, and names it as the release does. It has no secret. It also runs on
    every pull request.
 3. `windows` (`.github/workflows/windows-build.yml`) runs the tests of Windows, builds the installer, installs it on
-   the runner, installs it again over a running Kyra and removes it (`scripts/try-installer.ps1`), and writes its
-   SHA-256. It has no secret. It also runs on every pull request.
+   the runner, installs it again over a running Kyra, upgrades it through its windows and removes it
+   (`scripts/try-installer.ps1`), and writes its SHA-256. It has no secret. It also runs on every pull request.
 4. `sign` checks that both secrets are there, takes the macOS package, signs it with `tauri signer
    sign` and writes `update.json` with `scripts/update-manifest.sh`. It takes the two `.deb` and the
    installer of Windows as they are.
 5. `release` creates the release with `scripts/release.sh --assets`, which gives it the seven
    files.
+
+Beside them, `windows-git` (`.github/workflows/windows-git.yml`) installs Git on a Windows that has none, as the app
+does. It downloads Git from the internet: it runs on every push and pull request, and the release does not wait for it.
 
 A push that does not change the version builds, signs and publishes nothing.
 
@@ -178,7 +181,12 @@ Kyra downloads and installs nothing on Windows. The notice of a new version has 
 release. The person downloads the installer and runs it. Before it changes a file, the installer says that open
 terminals will close, asks Kyra and then its session service to end, so that they save, waits, and ends what is left
 (`apps/desktop/src-tauri/windows/hooks.nsh`, `crates/kyra-os/src/installer`). It ends only Kyra's programs that run
-from the folder it changes. When one cannot be ended it changes nothing and says so.
+from the folder it changes. When one cannot be ended, or a program cannot be written over, it changes nothing and
+says so.
+
+Over an older version, the installer chooses beforehand not to uninstall it first, so that its shortcuts and its pin
+to the taskbar stay. A person who chooses to uninstall first is not told that Kyra was removed: that text, which says
+where what Kyra kept is, is only for removing Kyra.
 
 ## How Kyra updates on Linux
 

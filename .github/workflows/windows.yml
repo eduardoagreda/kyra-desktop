@@ -17,6 +17,10 @@ jobs:
   windows:
     name: Windows
     uses: ./.github/workflows/windows-build.yml
+
+  windows-git:
+    name: Windows Git
+    uses: ./.github/workflows/windows-git.yml
   # ci.yml runs these scripts on Windows only on main or on a pull request: here they run once from this branch, on a
   # copy of the repository that is then thrown away.
   scripts:

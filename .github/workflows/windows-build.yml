@@ -3,6 +3,10 @@ name: Windows build
 
 on:
   workflow_call:
+    outputs:
+      installer:
+        description: The number of the artifact that holds the installer and its SHA-256.
+        value: ${{ jobs.installer.outputs.artifact }}
 
 permissions:
   contents: read
@@ -135,51 +139,6 @@ jobs:
             if (Test-Path $log) { Get-Content $log }
           }
 
-  git-install:
-    name: Git is installed (Windows)
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Rust
-        shell: bash
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustup default "$RUST_VERSION"
-      - name: Build the session service
-        shell: bash
-        run: sh apps/desktop/scripts/prepare-sidecar.sh
-      # Built while the runner has its Git, and run by its path once it has none.
-      - name: Build the test of the install
-        shell: pwsh
-        run: |
-          $built = cargo test -p kyra-desktop --locked --test windows_git --no-run --message-format=json |
-            ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_git' }
-          if ($LASTEXITCODE -ne 0 -or -not $built.executable) { throw "the test was not built" }
-          Copy-Item $built.executable "$env:RUNNER_TEMP\windows_git.exe"
-      # From here on no step may need Git or its bash.
-      - name: Remove the runner's Git
-        shell: pwsh
-        run: |
-          $git = "$env:ProgramFiles\Git"
-          Start-Process "$git\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
-          # The uninstaller works from a copy of itself, which may still be at it.
-          $until = (Get-Date).AddMinutes(3)
-          while ((Test-Path "$git\bin\bash.exe") -and (Get-Date) -lt $until) { Start-Sleep -Seconds 2 }
-          if (Test-Path "$git\bin\bash.exe") { throw "Git was not removed" }
-      - name: Refuse what must not run, then install Git as the app does
-        shell: pwsh
-        run: |
-          $env:KYRA_TEST_OTHER_SIGNED = (Get-Command node.exe).Source
-          Get-AuthenticodeSignature $env:KYRA_TEST_OTHER_SIGNED | ForEach-Object { Write-Host "other signer: $($_.SignerCertificate.Subject)" }
-          $test = 'git_is_installed_where_there_was_none'
-          & "$env:RUNNER_TEMP\windows_git.exe" $test --exact --ignored --nocapture | Tee-Object -Variable said
-          if ($LASTEXITCODE -ne 0) { throw "Git was not installed" }
-          # A name that matches nothing also ends well.
-          if (-not ($said -match 'test result: ok\. 1 passed; 0 failed')) { throw "$test did not run" }
-
   # The installer a person gets, built as it is published and then tried on this runner. It runs the code of every
   # dependency, so it is given no secret. On a push to main it builds only when the version changed; with nothing to
   # build it still ends well, so that the jobs after it run.
@@ -187,6 +146,8 @@ jobs:
     name: Installer (Windows)
     runs-on: windows-2025
     timeout-minutes: 45
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -287,7 +248,8 @@ jobs:
           if ($setup.Count -ne 1) { throw "there is not one installer" }
           ./scripts/try-installer.ps1 -Installer $setup[0].FullName `
             -Higher "$env:RUNNER_TEMP\higher\Kyra_99.0.0_x64-setup.exe" -Question "$env:RUNNER_TEMP\windows_app.exe"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.version.outputs.build == 'true'
         with:
           name: windows-installer

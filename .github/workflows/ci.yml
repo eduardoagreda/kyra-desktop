@@ -101,6 +101,11 @@ jobs:
     name: Windows
     uses: ./.github/workflows/windows-build.yml
 
+  # On a job of its own, which the release does not wait for: it downloads Git from the internet.
+  windows-git:
+    name: Windows Git
+    uses: ./.github/workflows/windows-git.yml
+
   # The macOS app the release carries, built once, with no identity, and packed. This job runs the code of every dependency,
   # so it is given no secret. It runs on every push to main, so that the jobs after it do; it builds only when the
   # version changed.
@@ -351,6 +356,11 @@ jobs:
         env:
           ARTIFACT: ${{ needs.package.outputs.artifact }}
         run: '[ -n "$ARTIFACT" ] || { echo "::error::the package job gave no artifact ID"; exit 1; }'
+      - name: Check that the Windows job numbered its installer
+        if: needs.package.outputs.changed == 'true'
+        env:
+          ARTIFACT: ${{ needs.windows.outputs.installer }}
+        run: '[ -n "$ARTIFACT" ] || { echo "::error::the Windows job gave no artifact ID"; exit 1; }'
       # By its number, not by its name: a name belongs to the whole run, and code in a deb job still running could put
       # another package under it.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -371,7 +381,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.package.outputs.changed == 'true'
         with:
-          name: windows-installer
+          artifact-ids: ${{ needs.windows.outputs.installer }}
           path: ${{ runner.temp }}/windows
       - name: Take the packages
         id: package
