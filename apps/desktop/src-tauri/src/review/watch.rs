@@ -778,11 +778,13 @@ mod tests {
     }
 
     /// Runs git in `dir` and returns what it printed.
+    #[cfg(unix)]
     fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
         let git = Git::locate().expect("git is installed");
         git.run(dir, args).expect("git runs")
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_is_gone_is_silent_only_if_it_was_removed_and_ignored() {
         let tmp = tempfile::tempdir().expect("tempdir");

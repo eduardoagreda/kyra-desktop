@@ -220,6 +220,7 @@ mod tests {
         assert!(release_page("0.7.0+2").ends_with("/v0.7.0%2B2"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_kyra_came_from_a_deb_when_dpkg_lists_the_program_that_runs() {
         const FILES: &str = "/.\n/usr\n/usr/bin\n/usr/bin/kyra-desktop\n/usr/bin/kyra-sessiond\n";

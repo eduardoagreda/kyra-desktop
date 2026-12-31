@@ -67,6 +67,7 @@ mod tests {
         assert_eq!(resolved("~other/dir"), PathBuf::from("/Users/x/~other/dir"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn dot_and_dot_dot_are_normalized_lexically() {
         // Compared as text: `PathBuf` equality ignores `.` components, the lane would not.

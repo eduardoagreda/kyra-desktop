@@ -24,14 +24,18 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use std::fs;
 
+    #[cfg(unix)]
     fn failure(dir: &Path, name: &str) -> (String, String) {
         let error = write_atomic(dir, name, b"x").expect_err("fails");
         (error.to_string(), format!("{error:#}"))
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_write_says_which_step_failed() {
         let dir = tempfile::tempdir().expect("tempdir");
