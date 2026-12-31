@@ -237,7 +237,15 @@ fn resume(pid: u32) -> io::Result<()> {
 mod tests {
     use super::super::capture;
     use super::*;
+    use crate::processes::windows::open;
     use crate::processes::{descendants, exists, process_table};
+    use std::ptr::null_mut;
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_BASIC_INFORMATION, PROCESS_DUP_HANDLE, PROCESS_VM_READ,
+    };
 
     fn cmd(script: &str) -> Command {
         let mut command = Command::new("cmd");
@@ -350,6 +358,103 @@ mod tests {
         let mut run = capture(&mut command, "cmd", &[], five).expect("run");
         assert!(run.status.success());
         assert_eq!(run.stderr(), b"END\r\n");
+    }
+
+    /// The three ends of its pipes that the process `pid` has, made this process's too: a holder outside the job.
+    fn hold_the_pipes_of(pid: u32) -> Vec<OwnedHandle> {
+        /// Where the block of a process of 64 bits says its parameters are, and where those say its three handles.
+        const PARAMETERS: usize = 0x20;
+        const STANDARD: usize = 0x20;
+
+        let child = open(pid, PROCESS_DUP_HANDLE | PROCESS_VM_READ).expect("open");
+        let child = child.as_raw_handle();
+        // SAFETY: all zeroes is a `PROCESS_BASIC_INFORMATION`.
+        let mut basic: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the buffer is as long as said and outlives the call.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                child,
+                ProcessBasicInformation,
+                (&raw mut basic).cast(),
+                size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+                null_mut(),
+            )
+        };
+        assert!(status >= 0, "{status}");
+        let read = |address: usize, into: &mut [usize]| {
+            // SAFETY: `into` holds that many writable bytes; the system refuses an address that is not the child's.
+            win::check(unsafe {
+                ReadProcessMemory(
+                    child,
+                    address as *const _,
+                    into.as_mut_ptr().cast(),
+                    size_of_val(into),
+                    null_mut(),
+                )
+            })
+            .expect("read");
+        };
+        let mut parameters = [0];
+        read(basic.PebBaseAddress as usize + PARAMETERS, &mut parameters);
+        let mut theirs = [0; 3];
+        read(parameters[0] + STANDARD, &mut theirs);
+        theirs
+            .iter()
+            .map(|&handle| {
+                let mut ours = null_mut();
+                // SAFETY: a handle of the child, into this process; `ours` outlives the call.
+                unsafe {
+                    win::check(DuplicateHandle(
+                        child,
+                        handle as HANDLE,
+                        GetCurrentProcess(),
+                        &mut ours,
+                        0,
+                        0,
+                        DUPLICATE_SAME_ACCESS,
+                    ))
+                    .expect("duplicate");
+                    win::owned(ours).expect("a handle")
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pipe_held_from_outside_the_job_does_not_hold_the_run() {
+        let time = Duration::from_secs(5);
+        let (done, ended) = mpsc::channel();
+        // A thread of its own: a run that never returns fails the test instead of holding the job of CI.
+        thread::spawn(move || {
+            let mut command = cmd(&format!("echo kyra-held>nul& {PING} >nul"));
+            // More than a pipe holds, to a program that reads none of it.
+            let input = vec![b'x'; 1024 * 1024];
+            let run = capture(&mut command, "cmd", &input, limits(time));
+            let _ = done.send(run.err().map(|error| error.to_string()));
+        });
+        let started = Instant::now();
+        let shell = loop {
+            let table = process_table();
+            let found = descendants(&table, std::process::id())
+                .into_iter()
+                .find(|e| {
+                    crate::processes::command_line(e.pid)
+                        .is_some_and(|line| line.contains("kyra-held"))
+                        // With a child, it runs: its parameters are in place.
+                        && !descendants(&table, e.pid).is_empty()
+                });
+            if let Some(found) = found {
+                break found.pid;
+            }
+            assert!(started.elapsed() < time, "the shell did not start");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let held = hold_the_pipes_of(shell);
+        let said = ended
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the run returned");
+        assert_eq!(said.as_deref(), Some("cmd timed out after 5000 ms"));
+        drop(held);
     }
 
     #[test]
