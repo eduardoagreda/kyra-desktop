@@ -415,7 +415,7 @@ Scenario 'a program that cannot be written over' {
     # made empty. The service's, since Tauri's installer ends whatever it finds using the app's. The check above lets it
     # by, so what stops is NSIS itself, which ends a script it gives up on with 2; the hooks' own refusals say 1.
     $stream = [IO.File]::Open("$program\kyra-sessiond.exe", 'Open', 'Read', 'ReadWrite')
-    $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($stream, $null, 0, 'Read', 'None', $false)
+    $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($stream, [NullString]::Value, 0, 'Read', 'None', $false)
     $view = $map.CreateViewAccessor(0, 0, 'Read')
     try {
         $code = Run-Installer '/S'
