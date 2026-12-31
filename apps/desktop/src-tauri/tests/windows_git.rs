@@ -83,6 +83,9 @@ fn git_is_installed_where_there_was_none() {
 
     let told = told(&Computer, &home);
     println!("{told:?}");
+    let at = |state| told.iter().position(|told| *told == state);
+    let installing = at(State::Installing).expect("the installer was run");
+    assert!(Some(installing) < at(State::Ready), "{told:?}");
     assert_eq!(told.last(), Some(&State::Ready));
     let bash = git_bash().expect("Git Bash is found");
     println!("{}", bash.display());

@@ -173,5 +173,8 @@ jobs:
         run: |
           $env:KYRA_TEST_OTHER_SIGNED = (Get-Command node.exe).Source
           Get-AuthenticodeSignature $env:KYRA_TEST_OTHER_SIGNED | ForEach-Object { Write-Host "other signer: $($_.SignerCertificate.Subject)" }
-          & "$env:RUNNER_TEMP\windows_git.exe" --ignored --nocapture
+          $test = 'git_is_installed_where_there_was_none'
+          & "$env:RUNNER_TEMP\windows_git.exe" $test --exact --ignored --nocapture | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw "Git was not installed" }
+          # A name that matches nothing also ends well.
+          if (-not ($said -match 'test result: ok\. 1 passed; 0 failed')) { throw "$test did not run" }
