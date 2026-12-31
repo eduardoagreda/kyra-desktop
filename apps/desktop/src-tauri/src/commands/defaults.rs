@@ -1,6 +1,6 @@
 //! What "new terminal" needs from the host: the user's login shell and home folder.
 
-use super::folder::HOME_VARIABLE;
+use super::folder::{HOME_VARIABLE, NO_HOME};
 use super::session::CommandError;
 use crate::lifecycle::own_shell;
 use anyhow::{Context, Result};
@@ -17,7 +17,7 @@ pub struct Defaults {
 fn defaults_from(shell: Option<OsString>, home: Option<OsString>) -> Result<Defaults> {
     let home = home
         .filter(|h| !h.is_empty())
-        .context("the home folder is not set (HOME; USERPROFILE on Windows)")?
+        .context(NO_HOME)?
         .into_string()
         .map_err(|_| anyhow::anyhow!("HOME is not valid UTF-8"))?;
     let shell = shell
@@ -47,6 +47,13 @@ mod tests {
                 home: "/Users/x".into(),
             }
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_home_is_said_as_before_on_macos_and_linux() {
+        let error = defaults_from(Some("/bin/zsh".into()), None).unwrap_err();
+        assert_eq!(format!("{error:#}"), "HOME is not set");
     }
 
     #[test]

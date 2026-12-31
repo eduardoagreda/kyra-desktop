@@ -12,6 +12,13 @@ pub fn user_home() -> Option<PathBuf> {
 /// What names the home folder.
 pub const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
+/// What to say when [`HOME_VARIABLE`] is not there.
+pub const NO_HOME: &str = if cfg!(windows) {
+    "the home folder is not set (HOME; USERPROFILE on Windows)"
+} else {
+    "HOME is not set"
+};
+
 /// Trimmed; `~`/`~/…` and any other relative path resolve against `home`; `.`/`..` are folded lexically.
 /// Without a home a relative path stays relative, and the daemon refuses it.
 pub fn resolve_folder(typed: &Path, home: Option<&Path>) -> PathBuf {

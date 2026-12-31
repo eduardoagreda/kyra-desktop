@@ -63,7 +63,10 @@ export const terminalScrollbar = { overviewRuler: { width: 8 } };
 
 export const terminalFont = {
   fontSize: 13,
-  fontFamily: '"SF Mono", Menlo, Monaco, "Cascadia Mono", Consolas, monospace',
+  get fontFamily() {
+    const windows = system() === "windows" ? '"Cascadia Mono", Consolas, ' : "";
+    return `"SF Mono", Menlo, Monaco, ${windows}monospace`;
+  },
 };
 
 /** The colors that paint a background; below 100% opacity they let the desktop through (see `glass.ts`). */

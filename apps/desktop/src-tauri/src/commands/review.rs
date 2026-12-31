@@ -518,6 +518,12 @@ pub fn web_url(url: &str) -> Result<&str> {
     Ok(url)
 }
 
+/// `url` with no `"`: the program that Windows hands it to reads its command line, where one would end the address.
+#[cfg(any(windows, test))]
+fn quoted_for_windows(url: &str) -> String {
+    url.replace('"', "%22")
+}
+
 /// Hands an address to the user's browser, or a file to the program that opens it.
 const OPENER: &str = if cfg!(target_os = "macos") {
     "/usr/bin/open"
@@ -533,7 +539,8 @@ pub async fn open_url(url: String) -> Result<(), CommandError> {
 
 fn open_web(url: &str) -> Result<()> {
     #[cfg(windows)]
-    return kyra_os::open::open_address(url).context("could not open the address");
+    return kyra_os::open::open_address(&quoted_for_windows(url))
+        .context("could not open the address");
     #[cfg(not(windows))]
     hand_over(OPENER, url.as_ref(), OPENING)
 }
@@ -610,6 +617,16 @@ mod tests {
         ] {
             assert!(web_url(other).is_err(), "{other}");
         }
+    }
+
+    #[test]
+    fn a_quote_in_an_address_is_encoded_for_windows() {
+        assert_eq!(
+            quoted_for_windows(r#"https://example.com/?q="a b""#),
+            "https://example.com/?q=%22a b%22"
+        );
+        let plain = "https://example.com/a%22?b=c#d";
+        assert_eq!(quoted_for_windows(plain), plain);
     }
 
     #[cfg(windows)]

@@ -52,8 +52,13 @@ describe("the system", () => {
     }
   });
 
-  it("has the fonts of Windows after those of macOS", () => {
+  it("has the fonts of Windows on Windows alone", () => {
+    on("windows");
     expect(terminalFont.fontFamily).toBe('"SF Mono", Menlo, Monaco, "Cascadia Mono", Consolas, monospace');
+    for (const name of ["linux", "macos"] as const) {
+      on(name);
+      expect(terminalFont.fontFamily).toBe('"SF Mono", Menlo, Monaco, monospace');
+    }
   });
 });
 
