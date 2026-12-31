@@ -33,6 +33,8 @@ same() { # what, found, expected
 field() { dpkg-deb -f "$deb" "$1"; }
 
 version="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$repo/apps/desktop/package.json")"
+# Debian orders "0.7.2-rc.1" after "0.7.2" and "0.7.2~rc.1" before it: a pre-release is written with the second.
+version="$(printf '%s' "$version" | sed 's/-/~/')"
 arch="$(dpkg --print-architecture)"
 same "the package's name" "$(field Package)" kyra
 same "the package's version" "$(field Version)" "$version"

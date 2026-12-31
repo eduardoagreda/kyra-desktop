@@ -85,4 +85,10 @@ check "in all eleven places, too" test "$(count "$dir" "$next_minor")" = "11"
 check "and the PKGBUILD's pkgver() follows it" grep -q "printf '$next_minor.r" "$dir/packaging/arch/PKGBUILD"
 rm -rf "$dir"
 
+dir="$(fresh)"
+check "a pre-release is written with no section of its own" bump "$dir" "$next_patch-rc.29"
+check "in the app, its crates and the PKGBUILD" test "$(count "$dir" "$next_patch-rc.29")" = "9"
+rm -rf "$dir"
+check "a pre-release that is not rc.<n> is refused" bash -c "! KYRA_BUMP_SKIP_LOCK=1 bash '$repo/scripts/bump-version.sh' $next_patch-beta >/dev/null 2>&1"
+
 [ "$failures" -eq 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
