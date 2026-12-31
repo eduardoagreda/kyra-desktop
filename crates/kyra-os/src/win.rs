@@ -6,13 +6,14 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{LocalFree, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER,
+    GetTokenInformation, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken,
@@ -82,17 +83,51 @@ pub(crate) fn account_of(process: HANDLE) -> io::Result<String> {
             &mut length,
         )
     })?;
-    let mut text = null_mut();
     // SAFETY: the call above filled a `TOKEN_USER`, whose identifier lies in `user`, still alive.
-    check(unsafe {
-        ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text)
-    })?;
+    unsafe { sid_text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+}
+
+/// `sid` written `S-1-…`.
+///
+/// # Safety
+/// `sid` points at a security identifier.
+unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = null_mut();
+    // SAFETY: an identifier, as the caller says, and `text` outlives the call.
+    check(unsafe { ConvertSidToStringSidW(sid, &mut text) })?;
     // SAFETY: `text` ends in NUL, is read up to it, and is freed once, as the call that made it asks.
     unsafe {
         let length = (0..).take_while(|&at| *text.add(at) != 0).count();
         let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
         LocalFree(text.cast());
         Ok(sid)
+    }
+}
+
+/// The identifier of the account that owns the object behind `handle`, which has to allow reading that.
+pub(crate) fn owner_of(handle: HANDLE, kind: SE_OBJECT_TYPE) -> io::Result<String> {
+    let (mut owner, mut descriptor) = (null_mut(), null_mut());
+    // SAFETY: the places outlive the call; the descriptor it gives is freed below.
+    let code = unsafe {
+        GetSecurityInfo(
+            handle,
+            kind,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    // SAFETY: `owner` points into `descriptor`, which is freed once, after the identifier is read.
+    unsafe {
+        let sid = sid_text(owner);
+        LocalFree(descriptor);
+        sid
     }
 }
 
@@ -107,7 +142,7 @@ pub(crate) fn own_account() -> io::Result<&'static str> {
     Ok(ACCOUNT.get_or_init(|| account))
 }
 
-/// An access list that lets this process's account do everything and nobody else anything. It takes nothing from the
+/// What this process's account owns and may do everything with, and nobody else anything. It takes nothing from the
 /// folder it is made in.
 pub(crate) struct Access(PSECURITY_DESCRIPTOR);
 
@@ -124,7 +159,14 @@ impl Access {
     }
 
     fn granting(flags: &str, rights: &str) -> io::Result<Access> {
-        let list = wide(format!("D:P(A;{flags};{rights};;;{})", own_account()?))?;
+        // The owner is named too: what an elevated process makes would belong to the administrators.
+        let own = own_account()?;
+        Access::described(&format!("O:{own}D:P(A;{flags};{rights};;;{own})"))
+    }
+
+    /// A security descriptor written in the system's own language, SDDL.
+    pub(crate) fn described(sddl: &str) -> io::Result<Access> {
+        let list = wide(sddl)?;
         let mut descriptor = null_mut();
         // SAFETY: `list` ends in NUL and `descriptor` outlives the call; `drop` frees what it gives.
         check(unsafe {
@@ -163,10 +205,8 @@ impl Drop for Access {
 pub(crate) mod tests {
     use super::*;
     use std::path::Path;
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-        GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 

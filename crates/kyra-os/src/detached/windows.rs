@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -71,7 +71,7 @@ fn spawn(
             SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
         })?;
     }
-    let attributes = Attributes::naming(&inherited)?;
+    let mut attributes = Attributes::naming(&inherited)?;
     // SAFETY: all zeroes is a `STARTUPINFOEXW` and a `PROCESS_INFORMATION` with nothing in them.
     let (mut startup, mut made): (STARTUPINFOEXW, PROCESS_INFORMATION) =
         unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
@@ -96,7 +96,8 @@ fn spawn(
                 | EXTENDED_STARTUPINFO_PRESENT,
             environment.as_ptr().cast(),
             null(),
-            &startup.StartupInfo,
+            // From the whole of it: the system reads past `StartupInfo`, as the flag above says.
+            (&raw const startup).cast(),
             &mut made,
         )
     })?;
@@ -126,7 +127,7 @@ impl<'a> Attributes<'a> {
         win::check(unsafe {
             InitializeProcThreadAttributeList(room.as_mut_ptr().cast(), 1, 0, &mut size)
         })?;
-        let attributes = Attributes {
+        let mut attributes = Attributes {
             room,
             _handles: handles,
         };
@@ -145,8 +146,8 @@ impl<'a> Attributes<'a> {
         Ok(attributes)
     }
 
-    fn list(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.room.as_ptr().cast_mut().cast()
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.room.as_mut_ptr().cast()
     }
 }
 
@@ -207,8 +208,7 @@ fn environment(
         .map(|&(name, value)| (OsString::from(name), value.to_os_string()));
     let mut variables = BTreeMap::new();
     for (name, value) in current.chain(added) {
-        let units: Vec<u16> = name.encode_wide().collect();
-        let key = OsString::from_wide(&units).to_string_lossy().to_uppercase();
+        let key = name.to_string_lossy().to_uppercase();
         variables.insert(key, (name, value));
     }
     let mut block = Vec::new();

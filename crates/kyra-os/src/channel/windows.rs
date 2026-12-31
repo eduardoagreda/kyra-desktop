@@ -14,6 +14,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
     ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
     OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
@@ -25,7 +26,6 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{
     SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
-    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -131,7 +131,9 @@ impl Write for Socket {
         if buf.is_empty() {
             return Ok(0);
         }
-        let length = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        // No more than the pipe holds, so that the limit of a write is one on a peer that takes nothing, not on how
+        // long all of a large one takes to pass.
+        let length = u32::try_from(buf.len()).unwrap_or(u32::MAX).min(BUFFER);
         let from = buf.as_ptr();
         // SAFETY: one `WriteFile` from `buf`, which is borrowed until `run` has returned.
         let done = unsafe {
@@ -177,11 +179,8 @@ unsafe fn overlapped(
     }
     let waited_on = [state.hEvent, stop.unwrap_or(null_mut())];
     let count = if stop.is_some() { 2 } else { 1 };
-    let milliseconds = limit.map_or(INFINITE, |limit| {
-        u32::try_from(limit.as_millis()).map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1))
-    });
     // SAFETY: the first `count` handles are open events.
-    let woke = unsafe { WaitForMultipleObjects(count, waited_on.as_ptr(), 0, milliseconds) };
+    let woke = unsafe { WaitForMultipleObjects(count, waited_on.as_ptr(), 0, milliseconds(limit)) };
     if woke != WAIT_OBJECT_0 {
         // SAFETY: cancels only the operation started with `state`. It may have ended in between, which is no harm.
         unsafe { CancelIoEx(handle, &state) };
@@ -191,7 +190,8 @@ unsafe fn overlapped(
     // only after this call returns.
     let ended = unsafe { GetOverlappedResult(handle, &state, &mut moved, 1) };
     let error = io::Error::last_os_error();
-    // What moved before a cancellation took effect is not lost.
+    // What a read got before its cancellation took effect is given. A write cut short may have been read in part all
+    // the same, without the system counting it: after one that ran out of time the stream is of no use.
     if ended != 0 || (woke != WAIT_OBJECT_0 && moved > 0) {
         return Ok(Some(moved));
     }
@@ -201,6 +201,14 @@ unsafe fn overlapped(
         _ if woke == WAIT_OBJECT_0 + 1 => Ok(None),
         _ => Err(error),
     }
+}
+
+/// `limit` as a wait takes it. Part of a millisecond counts as a whole one: 0 would not wait at all.
+fn milliseconds(limit: Option<Duration>) -> u32 {
+    limit.map_or(INFINITE, |limit| {
+        u32::try_from(limit.as_nanos().div_ceil(1_000_000))
+            .map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1))
+    })
 }
 
 fn set_limit(of: &Mutex<Option<Duration>>, limit: Option<Duration>) -> io::Result<()> {
@@ -256,16 +264,13 @@ fn same_account(server: &str, own: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The process that serves the pipe `client` is connected to is of this account, or an error.
-fn check_server(client: &OwnedHandle) -> io::Result<()> {
-    let mut pid = 0;
-    // SAFETY: `pid` outlives the call.
-    win::check(unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &mut pid) })?;
-    let server = win::process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
-        .and_then(|process| win::account_of(process.as_raw_handle()))
-        // A process that may not be asked is not known to be of this account.
+/// The pipe behind `client` belongs to this account, or an error. The owner is that of whoever made the name, which
+/// every instance of it shares; the number of the process that serves it could be another's by the time it is asked.
+fn check_owner(client: &OwnedHandle) -> io::Result<()> {
+    let owner = win::owner_of(client.as_raw_handle(), SE_KERNEL_OBJECT)
+        // What may not be asked is not known to be of this account.
         .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
-    same_account(&server, win::own_account()?)
+    same_account(&owner, win::own_account()?)
 }
 
 pub(super) fn connect(address: &Path) -> io::Result<Socket> {
@@ -300,7 +305,7 @@ pub(super) fn connect(address: &Path) -> io::Result<Socket> {
         // SAFETY: `name` ends in NUL.
         unsafe { WaitNamedPipeW(name.as_ptr(), (left.as_millis() as u32).max(1)) };
     };
-    check_server(&pipe)?;
+    check_owner(&pipe)?;
     Socket::new(pipe, false)
 }
 
@@ -332,10 +337,9 @@ pub(super) fn peer_pid(socket: &Socket) -> Option<u32> {
     (told != 0 && pid > 0).then_some(pid)
 }
 
-/// An instance of the pipe `name`, of this account alone and closed to other computers. The `first` one fails if the
-/// name is taken.
-fn instance(name: &[u16], first: bool) -> io::Result<OwnedHandle> {
-    let access = Access::own()?;
+/// An instance of the pipe `name`, closed to other computers and, with `Access::own`, to other accounts. The `first`
+/// one fails if the name is taken.
+fn instance(name: &[u16], first: bool, access: &Access) -> io::Result<OwnedHandle> {
     let attributes = access.attributes();
     let first = if first {
         FILE_FLAG_FIRST_PIPE_INSTANCE
@@ -360,7 +364,7 @@ fn instance(name: &[u16], first: bool) -> io::Result<OwnedHandle> {
 pub(super) fn bind(address: &Path) -> Result<Accepting, BindError> {
     name_of(address)
         .and_then(|name| {
-            let next = Mutex::new(instance(&name, true)?);
+            let next = Mutex::new(instance(&name, true, &Access::own()?)?);
             Ok(Accepting { name, next })
         })
         .map_err(|source| BindError::Failed {
@@ -386,7 +390,7 @@ pub(super) fn accept(listener: &Accepting) -> io::Result<Socket> {
         }
     }
     // The next instance is made before this one is handed over, so the name is never free.
-    match instance(&listener.name, false) {
+    match Access::own().and_then(|access| instance(&listener.name, false, &access)) {
         Ok(fresh) => Socket::new(std::mem::replace(&mut *next, fresh), true),
         Err(error) => {
             // This one has to go on listening: the client is turned away.
@@ -404,7 +408,10 @@ pub(super) fn is_peer_gone(error: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
+    use crate::channel::{Listener, Stream};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_NOT_ENOUGH_MEMORY, ERROR_OPERATION_ABORTED,
+    };
 
     #[test]
     fn a_client_refuses_a_server_of_another_account() {
@@ -428,10 +435,68 @@ mod tests {
     fn only_its_account_may_open_a_pipe() {
         let name =
             win::wide(format!(r"\\.\pipe\kyra-test-dacl-{}", std::process::id())).expect("name");
-        let pipe = instance(&name, true).expect("pipe");
+        let pipe = instance(&name, true, &Access::own().expect("own")).expect("pipe");
+        let owner = win::owner_of(pipe.as_raw_handle(), SE_KERNEL_OBJECT).expect("owner");
+        assert_eq!(owner, win::own_account().expect("account"));
         win::tests::assert_of_this_account_alone(&win::tests::access_list_of_handle(
             pipe.as_raw_handle(),
             SE_KERNEL_OBJECT,
         ));
+    }
+
+    /// Stands for one of another account: it belongs to the administrators and lets anyone in. Making it takes an
+    /// elevated process, as CI's runner is.
+    #[test]
+    fn a_name_another_account_holds_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let address = dir.path().join("s");
+        let access = Access::described("O:BAD:(A;;GA;;;WD)").expect("access");
+        let name = name_of(&address).expect("name");
+        let _theirs = instance(&name, true, &access).expect("their pipe");
+        let error = Stream::connect(&address).expect_err("not ours");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        let error = Listener::bind(&address).expect_err("taken");
+        assert!(
+            matches!(error, BindError::Failed { doing: "bind", .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_millisecond_is_waited_as_a_whole_one() {
+        assert_eq!(milliseconds(None), INFINITE);
+        assert_eq!(milliseconds(Some(Duration::from_nanos(1))), 1);
+        assert_eq!(milliseconds(Some(Duration::from_millis(2))), 2);
+        assert_eq!(milliseconds(Some(Duration::from_micros(2001))), 3);
+        assert_eq!(milliseconds(Some(Duration::MAX)), INFINITE - 1);
+    }
+
+    #[test]
+    fn one_write_takes_no_more_than_the_pipe_holds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let address = dir.path().join("s");
+        let listener = Listener::bind(&address).expect("bind");
+        let mut near = Stream::connect(&address).expect("connect");
+        let _far = listener.accept().expect("accept");
+        near.set_write_timeout(Some(Duration::from_secs(2)))
+            .expect("limit");
+        let written = near.write(&vec![0; 1 << 20]).expect("write");
+        assert_eq!(written, BUFFER as usize);
+    }
+
+    #[test]
+    fn only_a_hung_up_peer_counts_as_gone() {
+        let error = |code: u32| io::Error::from_raw_os_error(code as i32);
+        for code in [ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED] {
+            assert!(is_peer_gone(&error(code)), "{code}");
+        }
+        for code in [
+            ERROR_ACCESS_DENIED,
+            ERROR_NOT_ENOUGH_MEMORY,
+            ERROR_OPERATION_ABORTED,
+        ] {
+            assert!(!is_peer_gone(&error(code)), "{code}");
+        }
+        assert!(!is_peer_gone(&io::Error::other("no code")));
     }
 }

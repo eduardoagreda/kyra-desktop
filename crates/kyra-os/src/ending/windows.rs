@@ -1,6 +1,7 @@
 //! A named event, and the close of the session of Windows, which a program with no console hears through a window.
 
 use crate::pid::signalable;
+use crate::processes::windows::open;
 use crate::win::{self, Access};
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -9,7 +10,8 @@ use std::ptr::{null, null_mut};
 use std::sync::{mpsc, Mutex, PoisonError};
 use std::thread;
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
+    WAIT_TIMEOUT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -27,6 +29,8 @@ const WINDOW_CLASS: &str = "kyra-end";
 /// What `on_request` was given, until the first request takes it.
 static LAST: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
+/// `Local\` is of one session of Windows, while the pipe is reached from all of them: a service of the same account in
+/// another session can be talked to, and not asked to end.
 fn event_name(pid: u32) -> io::Result<Vec<u16>> {
     win::wide(format!(r"Local\kyra-end-{pid}"))
 }
@@ -39,9 +43,24 @@ pub(super) fn ask(pid: u32) -> io::Result<()> {
     match event {
         // SAFETY: an event just opened for this.
         Ok(event) => win::check(unsafe { SetEvent(event.as_raw_handle()) }),
-        // No event: the process is gone, or it is one that does not listen, which cannot be asked.
+        // No event to reach: the process is gone, or it is another account's, or it does not listen.
+        Err(_) if is_of_another_account(pid) => Err(io::ErrorKind::PermissionDenied.into()),
         Err(error) if is_running(pid) => Err(error),
         Err(_) => Ok(()),
+    }
+}
+
+/// Whether there is a process `pid`, and it is not this account's.
+fn is_of_another_account(pid: u32) -> bool {
+    let denied = |error: io::Error| error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
+    let process = match open(pid, 0) {
+        Ok(process) => process,
+        // One that is there and not ours to open.
+        Err(error) => return denied(error),
+    };
+    match win::account_of(process.as_raw_handle()) {
+        Ok(account) => win::own_account().is_ok_and(|own| own != account),
+        Err(error) => denied(error),
     }
 }
 

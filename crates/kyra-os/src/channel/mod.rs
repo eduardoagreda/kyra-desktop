@@ -45,7 +45,8 @@ impl Stream {
         self.0.set_read_timeout(limit)
     }
 
-    /// How long one write may take; `None` for as long as it needs.
+    /// How long one write may take; `None` for as long as it needs. On Windows one that ran out of time may have
+    /// arrived in part, and the stream is of no use after it.
     pub fn set_write_timeout(&self, limit: Option<Duration>) -> io::Result<()> {
         self.0.set_write_timeout(limit)
     }
@@ -320,6 +321,22 @@ mod tests {
             "{error}"
         );
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn more_than_a_connection_holds_arrives_whole() {
+        let dir = folder();
+        let (mut near, mut far) = pair(&dir);
+        near.set_write_timeout(Some(Duration::from_secs(5)))
+            .expect("limit");
+        far.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("limit");
+        let sent: Vec<u8> = (0..1_u32 << 20).map(|n| (n % 251) as u8).collect();
+        let mut heard = vec![0; sent.len()];
+        let reader = thread::spawn(move || far.read_exact(&mut heard).map(|()| heard));
+        near.write_all(&sent).expect("write");
+        let heard = reader.join().expect("reader").expect("read");
+        assert!(heard == sent, "not what was sent");
     }
 
     #[test]

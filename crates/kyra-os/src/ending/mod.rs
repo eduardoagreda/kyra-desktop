@@ -11,8 +11,9 @@ mod windows;
 #[cfg(windows)]
 use windows as system;
 
-/// Asks the process `pid` to end. One that is gone already is not an error. On Windows only a process that called
-/// [`on_request`] can be asked: for another that is alive this fails.
+/// Asks the process `pid` to end. One that is gone already is not an error, and another account's is refused with
+/// `PermissionDenied`. On Windows only a process that called [`on_request`] can be asked: for another that is alive
+/// this fails.
 pub fn ask(pid: u32) -> io::Result<()> {
     system::ask(pid)
 }
@@ -77,6 +78,15 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{pid}");
             assert!(!is_running(pid), "{pid}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_of_another_account_may_not_be_asked() {
+        // 4 is the system's own process.
+        let error = ask(4).expect_err("not ours");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert!(!is_running(4));
     }
 
     /// Run by the tests below, as a program of its own: it says its last words to the files of a folder.
