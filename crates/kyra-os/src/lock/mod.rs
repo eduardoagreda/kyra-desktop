@@ -4,7 +4,14 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
+#[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 /// Holding this value holds the lock; it is freed when dropped or when its process ends.
 pub struct Lock {
@@ -15,7 +22,7 @@ impl Lock {
     /// Takes the lock at `path` without waiting, creating the file for its owner alone; `None` when somebody else
     /// holds it. The error names its step, "open" or "lock": see [`crate::step_of`].
     pub fn acquire(path: &Path) -> io::Result<Option<Lock>> {
-        Ok(unix::acquire(path)?.map(|file| Lock { _file: file }))
+        Ok(system::acquire(path)?.map(|file| Lock { _file: file }))
     }
 }
 
@@ -23,6 +30,7 @@ impl Lock {
 mod tests {
     use super::*;
     use crate::ended::soon;
+    #[cfg(unix)]
     use std::os::unix::io::AsRawFd;
 
     #[test]
@@ -37,6 +45,7 @@ mod tests {
         assert!(soon(|| Lock::acquire(&path).expect("third")).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_lock_held_by_an_earlier_kyra_is_seen() {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -8,21 +8,30 @@ use std::time::Duration;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 #[cfg(target_os = "linux")]
 use linux::peer_pid;
 #[cfg(target_os = "macos")]
 use macos::peer_pid;
+#[cfg(windows)]
+use windows::peer_pid;
 
 /// One end of a connection; its clones share it.
 #[derive(Debug)]
-pub struct Stream(unix::Socket);
+pub struct Stream(system::Socket);
 
 impl Stream {
     /// Connects to whoever listens on `address`.
     pub fn connect(address: &Path) -> io::Result<Stream> {
-        unix::connect(address).map(Stream)
+        system::connect(address).map(Stream)
     }
 
     /// Another handle on the same connection.
@@ -42,7 +51,7 @@ impl Stream {
 
     /// Both directions, for every clone; unblocks a read or a write under way.
     pub fn close(&self) -> io::Result<()> {
-        unix::close(&self.0)
+        system::close(&self.0)
     }
 
     /// The process on the other end, if the system says.
@@ -69,18 +78,18 @@ impl Write for Stream {
 
 /// An address this user alone connects to.
 #[derive(Debug)]
-pub struct Listener(unix::Accepting);
+pub struct Listener(system::Accepting);
 
 impl Listener {
     /// Listens on `address`, for its owner alone. What a dead listener left there is taken away first: the caller
     /// makes sure that none is alive.
     pub fn bind(address: &Path) -> Result<Listener, BindError> {
-        unix::bind(address).map(Listener)
+        system::bind(address).map(Listener)
     }
 
     /// Waits for the next connection.
     pub fn accept(&self) -> io::Result<Stream> {
-        unix::accept(&self.0).map(Stream)
+        system::accept(&self.0).map(Stream)
     }
 }
 
@@ -106,23 +115,33 @@ pub fn is_nobody_there(error: &io::Error) -> bool {
 
 /// Setup on a socket whose client already hung up fails this way (macOS gives EINVAL): nothing to report.
 pub fn is_peer_gone(error: &io::Error) -> bool {
-    unix::is_peer_gone(error)
+    system::is_peer_gone(error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ended::soon;
+    use crate::ended::{soon, Ended};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+    #[cfg(unix)]
     use std::path::PathBuf;
+    use std::process::Command;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
 
+    #[cfg(unix)]
     /// Short, for an address has a limit of bytes.
     fn folder() -> tempfile::TempDir {
         tempfile::tempdir_in("/tmp").expect("tempdir")
+    }
+
+    #[cfg(windows)]
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().expect("tempdir")
     }
 
     /// The end that connected and the end that accepted.
@@ -185,6 +204,7 @@ mod tests {
         assert_eq!(far.peer_pid(), Some(std::process::id()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_leftover_address_is_taken() {
         let dir = folder();
@@ -193,6 +213,7 @@ mod tests {
         Listener::bind(&address).expect("bind");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_leftover_that_cannot_be_removed_is_told() {
         let dir = folder();
@@ -211,6 +232,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_its_owner_may_open_it() {
         let dir = folder();
@@ -223,6 +245,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_address_too_long_is_told() {
         let address = PathBuf::from(format!("/tmp/{}", "a".repeat(99)));
@@ -234,6 +257,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn nobody_there_is_told_apart() {
         let dir = folder();
@@ -250,6 +274,7 @@ mod tests {
         )));
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_hung_up_peer_counts_as_gone() {
         let gone = [libc::EINVAL, libc::ENOTCONN, libc::EPIPE];
@@ -263,5 +288,179 @@ mod tests {
         assert_eq!(classify(&gone), 3);
         assert_eq!(classify(&kept), 0);
         assert!(!is_peer_gone(&io::Error::other("no errno")));
+    }
+
+    #[test]
+    fn a_read_ends_at_its_limit_and_the_next_one_reads() {
+        let dir = folder();
+        let (mut near, mut far) = pair(&dir);
+        near.set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("limit");
+        near.read(&mut [0; 4]).expect_err("nobody writes yet");
+        far.write_all(b"late").expect("write");
+        let mut heard = [0; 4];
+        near.read_exact(&mut heard).expect("read");
+        assert_eq!(&heard, b"late");
+    }
+
+    #[test]
+    fn a_write_that_nobody_reads_ends_at_its_limit() {
+        let dir = folder();
+        let (mut near, _far) = pair(&dir);
+        near.set_write_timeout(Some(Duration::from_millis(100)))
+            .expect("limit");
+        let start = Instant::now();
+        let error = near.write_all(&vec![0; 8 << 20]).expect_err("nobody reads");
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ),
+            "{error}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn close_from_another_thread_ends_a_read_under_way() {
+        let dir = folder();
+        let (mut near, mut far) = pair(&dir);
+        let mut reader = near.try_clone().expect("clone");
+        near.write_all(b"last").expect("write");
+        let (done, read) = mpsc::channel();
+        thread::spawn(move || {
+            let first = reader.read(&mut [0; 1]).expect("read");
+            let after = reader.read(&mut [0; 1]).expect("read after");
+            done.send((first, after))
+        });
+        thread::sleep(Duration::from_millis(100));
+        near.close().expect("close");
+        assert_eq!(read.recv_timeout(Duration::from_secs(2)), Ok((0, 0)));
+        near.write_all(b"more").expect_err("closed");
+        // The other end has what was written before, and then the end.
+        let mut heard = Vec::new();
+        far.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("limit");
+        far.read_to_end(&mut heard).expect("to the end");
+        assert_eq!(heard, b"last");
+    }
+
+    #[test]
+    fn a_read_under_way_does_not_hold_a_write() {
+        let dir = folder();
+        let (near, mut far) = pair(&dir);
+        let mut reader = near.try_clone().expect("clone");
+        let (done, read) = mpsc::channel();
+        thread::spawn(move || {
+            let mut heard = [0; 4];
+            reader.read_exact(&mut heard).expect("read");
+            done.send(heard)
+        });
+        thread::sleep(Duration::from_millis(100));
+        let mut writer = near.try_clone().expect("clone");
+        writer.write_all(b"ping").expect("write beside a read");
+        let mut heard = [0; 4];
+        far.read_exact(&mut heard).expect("read");
+        far.write_all(&heard).expect("echo");
+        assert_eq!(read.recv_timeout(Duration::from_secs(2)), Ok(*b"ping"));
+    }
+
+    #[test]
+    fn a_client_that_leaves_at_once_does_not_end_the_listener() {
+        let dir = folder();
+        let address = dir.path().join("s");
+        let listener = Listener::bind(&address).expect("bind");
+        drop(Stream::connect(&address).expect("connect"));
+        let mut gone = listener.accept().expect("accept one that left");
+        assert_eq!(gone.read(&mut [0; 1]).expect("read"), 0);
+        drop(gone);
+        let mut near = Stream::connect(&address).expect("connect again");
+        let mut far = listener.accept().expect("accept again");
+        near.write_all(b"here").expect("write");
+        let mut heard = [0; 4];
+        far.read_exact(&mut heard).expect("read");
+        assert_eq!(&heard, b"here");
+    }
+
+    /// Run by the next test, as a program of its own.
+    #[test]
+    #[ignore = "a program that another test starts"]
+    fn connects_to_the_address_it_is_given() {
+        let address = std::env::var_os("KYRA_TEST_ADDRESS").expect("address");
+        let server = std::env::var("KYRA_TEST_SERVER").expect("server");
+        let mut stream = Stream::connect(address.as_ref()).expect("connect");
+        assert_eq!(stream.peer_pid(), server.parse().ok());
+        // Until the test lets go.
+        let _ = stream.read(&mut [0; 1]);
+    }
+
+    #[test]
+    fn the_other_end_is_told_by_its_pid() {
+        let dir = folder();
+        let address = dir.path().join("s");
+        let listener = Listener::bind(&address).expect("bind");
+        let mut other = Ended(
+            Command::new(std::env::current_exe().expect("this program"))
+                .args([
+                    "--exact",
+                    "channel::tests::connects_to_the_address_it_is_given",
+                ])
+                .arg("--ignored")
+                .env("KYRA_TEST_ADDRESS", &address)
+                .env("KYRA_TEST_SERVER", std::process::id().to_string())
+                .spawn()
+                .expect("spawn"),
+        );
+        let stream = listener.accept().expect("accept");
+        assert_eq!(stream.peer_pid(), Some(other.0.id()));
+        stream.close().expect("close");
+        assert!(other.0.wait().expect("wait").success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_listener_on_a_taken_name_is_refused() {
+        let dir = folder();
+        let address = dir.path().join("s");
+        let listener = Listener::bind(&address).expect("bind");
+        let refused = |when| {
+            let error = Listener::bind(&address).expect_err(when);
+            assert!(
+                matches!(error, BindError::Failed { doing: "bind", .. }),
+                "{when}: {error:?}"
+            );
+        };
+        refused("nobody connected");
+        let _near = Stream::connect(&address).expect("connect");
+        refused("one connected");
+        let _far = listener.accept().expect("accept");
+        refused("one accepted");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pipe_nobody_made_has_nobody_there() {
+        let dir = folder();
+        let address = dir.path().join("s");
+        let missing = Stream::connect(&address).expect_err("no pipe");
+        assert!(is_nobody_there(&missing), "{missing}");
+        drop(Listener::bind(&address).expect("bind"));
+        let dead = soon(|| Stream::connect(&address).err()).expect("no listener");
+        assert!(is_nobody_there(&dead), "{dead}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pipe_with_no_instance_free_is_somebody_there() {
+        let dir = folder();
+        let address = dir.path().join("s");
+        let _listener = Listener::bind(&address).expect("bind");
+        // Takes the one instance, as nobody accepts it.
+        let _first = Stream::connect(&address).expect("connect");
+        let start = Instant::now();
+        let error = Stream::connect(&address).expect_err("busy");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+        assert!(!is_nobody_there(&error));
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }
