@@ -3,6 +3,14 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.7.1
+
+- Ctrl+C detiene un programa que imprime sin pausa. Mientras la terminal decía "Restaurando…", algo que un programa así
+  puede mantener todo el tiempo que corre, la tecla se perdía.
+- Mover el trackpad o la rueda de lado, o la rueda con Shift, llega al programa que sigue el ratón.
+- Los emojis más nuevos, como 🫡, ocupan las dos celdas que la shell cuenta para ellos, y ya no se enciman con lo que
+  sigue.
+
 ## 0.7.0
 
 Esta versión es para Linux. En macOS nada cambia en cómo funciona Kyra.
