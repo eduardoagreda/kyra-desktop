@@ -318,27 +318,37 @@ mod tests {
     }
 
     #[test]
-    fn theirs_sees_the_status_of_each_program_of_a_pipeline() {
+    fn theirs_sees_the_status_of_the_last_command() {
         let person = Person::new();
-        person.has_bashrc(r#"PROMPT_COMMAND='echo "PIPE:${PIPESTATUS[*]}:$?;"'"#);
-        for (typed, seen) in [
-            ("false | (exit 3) | true", "PIPE:1 3 0:0;"),
-            ("true | false", "PIPE:0 1:1;"),
-            (
-                "(exit 2) | (exit 3) | (exit 4) | (exit 5) | (exit 6)",
-                "PIPE:2 3 4 5 6:6;",
-            ),
-            ("set -o pipefail; false | true", "PIPE:1 0:1;"),
-            ("(exit 7)", "PIPE:7:7;"),
+        person.has_bashrc(r#"PROMPT_COMMAND='echo "ST:$?;"'"#);
+        let (mut all_seen, mut all_expected) = (Vec::new(), Vec::new());
+        // Each line with the `$?` a prompt after it has, here where the last pipeline said something else.
+        for lines in [
+            [("true | false", "1"), ("sleep 0 &", "0")],
+            [("true | false", "1"), ("f() { :; }", "0")],
+            [("if true | false; then :; fi", "0"), ("(exit 7)", "7")],
+            [("! false | true", "1"), ("true", "0")],
         ] {
-            let said = person.typed(&person.command(true), &format!("{typed}\n"));
-            assert!(
-                said.out.contains(seen),
-                "{typed}: {}\n{}",
-                said.out,
-                said.err
+            let typed: String = lines.iter().map(|(line, _)| format!("{line}\n")).collect();
+            let said = person.typed(&person.command(true), &typed);
+            all_seen.push(
+                said.out
+                    .split("ST:")
+                    .skip(1)
+                    .filter_map(|after| after.split(';').next())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            );
+            // The first is that of the prompt the shell opens with.
+            all_expected.push(
+                ["0"]
+                    .into_iter()
+                    .chain(lines.iter().map(|&(_, status)| status))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
             );
         }
+        assert_eq!(all_seen, all_expected);
     }
 
     #[test]
