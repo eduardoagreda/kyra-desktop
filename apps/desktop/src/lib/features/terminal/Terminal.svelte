@@ -25,6 +25,7 @@
   import { t } from "../../i18n/language.svelte";
   import { createTerminalSession } from "./session";
   import { useShellWidths, WIDTH_OPTIONS } from "./widths";
+  import { wheelSideways } from "./wheel";
 
   let {
     sessionId,
@@ -84,6 +85,7 @@
     measureLettersExactly(term);
     if (term.textarea) composeAtEnd(term.textarea);
     typeCommitted(term);
+    wheelSideways(term);
     const fitToHost = () => {
       if (fitWhenVisible({ width: host.clientWidth, height: host.clientHeight })) fit.fit();
     };
