@@ -26,6 +26,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const HELPER_HOME: &str = "KYRA_TEST_HOME";
 const CLIENT: &str = "helper_client_that_creates_a_lane";
 const STAND_IN: &str = "helper_service_of_another_version";
+const MUTE: &str = "helper_service_that_answers_nothing";
 
 fn sessiond_bin() -> PathBuf {
     if let Some(bin) = std::env::var_os("KYRA_SESSIOND_BIN") {
@@ -111,11 +112,14 @@ impl Drop for Home {
             let _ = helper.kill();
             let _ = helper.wait();
         }
-        let Some((Message::Sessions(list), pid)) = self.raw(&Request::List) else {
-            return;
-        };
-        for info in list {
-            self.raw(&Request::Kill { id: info.id });
+        // Asked of the pipe itself, so that a service that gives no answer is ended too: the one that serves this
+        // home, and no other.
+        let serving = Stream::connect(&self.socket()).ok();
+        let pid = serving.and_then(|stream| stream.peer_pid());
+        if let Some((Message::Sessions(list), _)) = self.raw(&Request::List) {
+            for info in list {
+                self.raw(&Request::Kill { id: info.id });
+            }
         }
         if let Some(pid) = pid.filter(|&pid| pid != std::process::id()) {
             kill_process(pid);
@@ -430,6 +434,43 @@ fn a_service_of_another_version_is_restarted_as_this_one() {
     assert_eq!(client.service_version().expect("version"), SERVICE_VERSION);
     assert_eq!(client.serving_pid(), client.spawned_pid());
     assert_eq!(reported.load(Ordering::SeqCst), 1);
+}
+
+/// A service that takes each connection and never answers.
+#[test]
+#[ignore = "helper process"]
+fn helper_service_that_answers_nothing() {
+    let Some(home) = std::env::var_os(HELPER_HOME).map(PathBuf::from) else {
+        return;
+    };
+    private::create_folder(&home).expect("home");
+    let listener = Listener::bind(&home.join("sessiond.sock")).expect("bind");
+    let mut taken = Vec::new();
+    loop {
+        taken.push(listener.accept().expect("accept"));
+    }
+}
+
+#[test]
+fn the_end_of_a_test_ends_its_service_that_gives_no_answer_and_no_other() {
+    let other = Home::new();
+    let others = other.client().spawned_pid().expect("a service");
+    let mut home = Home::new();
+    home.helper(MUTE);
+    wait_for("the mute service to listen", || {
+        Stream::connect(&home.socket()).is_ok()
+    });
+    // Kept apart, so that the end of the home finds it by its pipe alone, as it would a real one.
+    let mut mute = home.helpers.pop().expect("helper");
+
+    drop(home);
+
+    let gone = !ending::is_running(mute.id());
+    // Fails only for one that ended already.
+    let _ = mute.kill();
+    let _ = mute.wait();
+    assert!(gone, "the mute service was left running");
+    assert!(ending::is_running(others), "another home's was ended");
 }
 
 /// This computer, but for what `var` says of a variable.
