@@ -115,20 +115,21 @@ impl PtyProcess {
     }
 
     /// The rows of the table for this lane alone: opening every process of the computer to ask when it began costs.
+    /// None once the shell ended, though what it started goes on: nothing is looked at in a lane that ended.
     pub fn rows<'a>(&self, _shared: &'a [ProcessEntry]) -> Cow<'a, [ProcessEntry]> {
+        if self.has_exited() {
+            return Cow::Owned(Vec::new());
+        }
         Cow::Owned(table_of(&self.console.members()))
     }
 
-    /// The processes of the lane, as the table and each of them say.
+    /// The processes of the lane, those of `rows`, with what each of them says.
     fn listed(&self, rows: &[ProcessEntry]) -> Vec<Member> {
-        self.console
-            .members()
-            .into_iter()
-            .filter_map(|pid| {
-                let row = rows.iter().find(|e| e.pid == pid)?;
-                let (name, line) = named(pid)?;
+        rows.iter()
+            .filter_map(|row| {
+                let (name, line) = named(row.pid)?;
                 Some(Member {
-                    pid,
+                    pid: row.pid,
                     ppid: row.ppid,
                     began: row.began,
                     name,
@@ -263,11 +264,9 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Instant;
 
-    /// Prints how long it takes, and asserts nothing of the time: the log of CI is where it is read.
-    #[test]
-    fn one_look_at_a_lane_is_timed() {
+    fn spawn(command: &[&str]) -> PtyProcess {
         let spec = SpawnSpec {
-            command: ["cmd", "/d", "/k"].map(String::from).to_vec(),
+            command: command.iter().map(|s| s.to_string()).collect(),
             cwd: std::env::temp_dir(),
             env: BTreeMap::new(),
             cols: 80,
@@ -279,7 +278,33 @@ mod tests {
             defaults: &[],
             forced: &[],
         };
-        let process = PtyProcess::spawn(&spec, &env).expect("spawn");
+        PtyProcess::spawn(&spec, &env).expect("spawn")
+    }
+
+    #[test]
+    fn a_lane_that_ended_lists_nothing_though_what_it_started_goes_on() {
+        let process = spawn(&[
+            "cmd",
+            "/d",
+            "/c",
+            "start",
+            "/b",
+            "ping",
+            "-n",
+            "30",
+            "127.0.0.1",
+        ]);
+        process.wait().expect("wait");
+
+        assert!(!process.console.members().is_empty(), "ping goes on");
+        assert!(process.rows(&[]).is_empty());
+        assert_eq!(process.front(), None);
+    }
+
+    /// Prints how long it takes, and asserts nothing of the time: the log of CI is where it is read.
+    #[test]
+    fn one_look_at_a_lane_is_timed() {
+        let process = spawn(&["cmd", "/d", "/k"]);
         let timed = |look: &dyn Fn() -> Option<(u32, u64)>| {
             let start = Instant::now();
             for _ in 0..20 {

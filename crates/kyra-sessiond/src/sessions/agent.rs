@@ -47,13 +47,13 @@ pub(crate) fn agent_of(name: &str, line: &str) -> Option<&'static str> {
 }
 
 /// The script that the command line of a Node runs: its first argument that is no flag nor a flag's value. None when
-/// the line only checks a script, or runs what is written in it.
+/// the line only checks a script, or runs what is written in it or typed to it.
 fn script_of(line: &str) -> Option<String> {
     let mut arguments = arguments(line).into_iter().skip(1);
     while let Some(argument) = arguments.next() {
         let flag = argument.split('=').next().unwrap_or_default();
         match flag {
-            "-c" | "--check" | "-e" | "--eval" | "-p" | "--print" => return None,
+            "-" | "-c" | "--check" | "-e" | "--eval" | "-p" | "--print" => return None,
             "-r"
             | "--require"
             | "--import"
@@ -257,6 +257,8 @@ mod tests {
             (format!(r#"node --check "{CODEX}""#), None),
             (format!(r#"node -c "{CODEX}""#), None),
             (format!(r#"node -e "0" "{CODEX}""#), None),
+            // A lone `-` reads the program from what is typed: what follows is that program's own.
+            (format!(r#"node - "{CODEX}""#), None),
             (format!(r#"node C:\lint\eslint.js "{CODEX}""#), None),
             (format!(r#"node "C:\lint dir\eslint.js" "{CODEX}""#), None),
             (format!(r#"node "{CODEX}.map""#), None),
