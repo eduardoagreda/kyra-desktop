@@ -11,7 +11,11 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_BASIC_PROCESS_ID_LIST,
 };
 
+/// How many times the list is asked for again with more room.
+const TRIES: usize = 8;
+
 /// The list of what a lane started. It has no limits: letting it go ends nobody, and nothing leaves it by itself.
+// Breakaway stays refused: MSYS2 asks for it by itself whenever the job allows it, and Git Bash's programs would leave.
 pub struct Job(OwnedHandle);
 
 impl Job {
@@ -26,11 +30,14 @@ impl Job {
         self.0.as_raw_handle()
     }
 
-    /// The numbers of the processes in the job now; none if the system does not say.
+    /// The numbers of the processes in the job now; none if the system does not say. A job that outgrows the room
+    /// every time it is asked gives those that fit the last time.
     pub fn members(&self) -> Vec<u32> {
         // Words, for the alignment: one for the two counts, then one for each number.
         let mut room = vec![0_usize; 9];
+        let mut tries = 0;
         loop {
+            tries += 1;
             // SAFETY: the buffer is as long as said and outlives the call.
             let done = unsafe {
                 QueryInformationJobObject(
@@ -52,7 +59,7 @@ impl Job {
                 counts.NumberOfAssignedProcesses as usize,
                 counts.NumberOfProcessIdsInList as usize,
             );
-            if !more && listed >= all {
+            if (!more && listed >= all) || tries == TRIES {
                 return room[1..=listed]
                     .iter()
                     .filter_map(|&pid| u32::try_from(pid).ok())

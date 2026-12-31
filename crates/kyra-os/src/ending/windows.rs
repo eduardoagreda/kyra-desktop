@@ -69,7 +69,8 @@ pub(super) fn is_running(pid: u32) -> bool {
         return false;
     }
     let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
-    let Ok(process) = win::process(pid, access) else {
+    // Not `win::process` alone, which answers for a number the system rounds down to one it gave.
+    let Ok(process) = open(pid, access) else {
         return false;
     };
     // A process that ended is still there while somebody keeps a handle on it, and is then signalled.
@@ -204,4 +205,26 @@ unsafe extern "system" fn hear(window: HWND, message: u32, how: WPARAM, what: LP
     // Among the rest, it agrees to the close when asked.
     // SAFETY: the arguments Windows gave, passed on.
     unsafe { DefWindowProcW(window, message, how, what) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ended::Ended;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_number_the_system_never_gave_is_not_running() {
+        let child = Ended(
+            Command::new("ping")
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("ping"),
+        );
+        let pid = child.0.id();
+        assert!(is_running(pid));
+        // Windows rounds it down to the child's.
+        assert!(!is_running(pid + 1));
+    }
 }
