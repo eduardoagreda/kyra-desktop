@@ -411,8 +411,9 @@ Scenario 'a program that cannot be written over' {
     }
     Check ($code -ne 0) "the install fails, not with $code"
     foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
-    # One that opens to be written and still is not: a hidden file cannot be made again over itself.
-    (Get-Item "$program\kyra-sessiond.exe").Attributes = 'Hidden'
+    # One that opens to be written and still is not: a hidden file cannot be made again over itself. The app's, as
+    # NSIS clears the attributes of the service's before it writes it.
+    (Get-Item "$program\kyra-desktop.exe").Attributes = 'Hidden'
     $code = Run-Installer '/S'
     Check ($code -ne 0) "a file that cannot be written fails the install, not with $code"
 }
