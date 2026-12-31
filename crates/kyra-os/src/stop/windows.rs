@@ -1,8 +1,8 @@
 //! No request to end that every program hears: each member is ended, and what it begins meanwhile.
 
-use super::StopPlan;
+use super::{of_the_agent, StopPlan};
 use crate::pid::signalable;
-use crate::processes::windows::{began, began_of, open, running};
+use crate::processes::windows::{began_of, ended_of, open, running};
 use crate::processes::{process_table, ProcessEntry};
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -22,13 +22,13 @@ pub(super) fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
     if !members.contains(&leader) {
         return None;
     }
-    let first = began(leader)?;
-    let born: Vec<(u32, u64)> = members
-        .into_iter()
-        .filter(|&pid| signalable(pid).is_some() && pid != std::process::id())
-        .filter_map(|pid| Some((pid, began(pid)?)))
-        .filter(|&(_, born)| born >= first)
-        .collect();
+    let table = process_table();
+    let first = table.iter().find(|e| e.pid == leader)?.began;
+    // Not one that cannot be read.
+    if first == 0 {
+        return None;
+    }
+    let born = chosen(&table, &members, (leader, first), None);
     let members: Vec<u32> = born.iter().map(|&(pid, _)| pid).collect();
     Some(StopPlan {
         group: leader,
@@ -36,6 +36,18 @@ pub(super) fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
         members,
         born,
     })
+}
+
+/// [`of_the_agent`], without this process or a number that cannot be signalled.
+fn chosen(
+    table: &[ProcessEntry],
+    members: &[u32],
+    leader: (u32, u64),
+    orphans_until: Option<u64>,
+) -> Vec<(u32, u64)> {
+    let mut chosen = of_the_agent(table, members, leader, orphans_until);
+    chosen.retain(|&(pid, _)| signalable(pid).is_some() && pid != std::process::id());
+    chosen
 }
 
 /// A process of the plan, held so that its number is given to no other.
@@ -82,13 +94,57 @@ fn begun_by(held: &[Held], table: &[ProcessEntry]) -> Vec<(u32, u64)> {
         .collect()
 }
 
+/// When the last of `held` exited: `None` while one still runs.
+fn last_exit(held: &[Held]) -> Option<u64> {
+    let ended = |one: &Held| {
+        let process = one.process.as_raw_handle();
+        (!running(process)).then(|| ended_of(process).unwrap_or(0))
+    };
+    // With none held there is no exit to compare with, and no orphan counts.
+    held.iter()
+        .try_fold(0, |last, one| Some(last.max(ended(one)?)))
+}
+
 pub(super) fn end(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String)) {
+    end_all(plan, grace, tell, &|held| begun_by(held, &process_table()));
+}
+
+pub(super) fn end_listed(
+    plan: &StopPlan,
+    members: &dyn Fn() -> Vec<u32>,
+    grace: Duration,
+    tell: &dyn Fn(String),
+) {
+    let leader = plan
+        .born
+        .iter()
+        .copied()
+        .find(|&(pid, _)| pid == plan.group);
+    end_all(plan, grace, tell, &|held| {
+        // The list first: what it holds is then in the table, unless it is gone.
+        let listed = members();
+        let table = process_table();
+        let mut found = begun_by(held, &table);
+        if let Some(leader) = leader {
+            found.extend(chosen(&table, &listed, leader, last_exit(held)));
+        }
+        found
+    });
+}
+
+/// The processes, each with when it began, that a pass of a stop finds from those held.
+type Found<'a> = dyn Fn(&[Held]) -> Vec<(u32, u64)> + 'a;
+
+/// Ends what `plan` names, and then whatever `more` finds from those held, until nothing is left or the time is up.
+fn end_all(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String), more: &Found) {
     let deadline = Instant::now() + grace + SETTLE;
     let mut held: Vec<Held> = plan
         .born
         .iter()
         .filter_map(|&(pid, born)| hold(pid, born, tell))
         .collect();
+    // One that could not be held is tried, and told, only once.
+    let mut tried: Vec<(u32, u64)> = Vec::new();
     loop {
         for one in &mut held {
             let process = one.process.as_raw_handle();
@@ -97,10 +153,13 @@ pub(super) fn end(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String)) {
                 one.refused = Some(io::Error::last_os_error());
             }
         }
-        let new: Vec<Held> = begun_by(&held, &process_table())
-            .into_iter()
-            .filter_map(|(pid, born)| hold(pid, born, tell))
-            .collect();
+        let mut new: Vec<Held> = Vec::new();
+        for (pid, born) in more(&held) {
+            if !tried.contains(&(pid, born)) && held.iter().all(|h| h.pid != pid) {
+                tried.push((pid, born));
+                new.extend(hold(pid, born, tell));
+            }
+        }
         let left = |held: &[Held]| held.iter().any(|h| running(h.process.as_raw_handle()));
         if new.is_empty() && !left(&held) {
             return;
@@ -139,12 +198,17 @@ pub(super) fn kill_hard(pid: u32) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{end, kill_hard, plan, plan_of};
+    use super::super::{end, end_listed, kill_hard, plan, plan_of};
     use super::*;
     use crate::ended::Ended;
-    use crate::processes::{descendants, exists};
+    use crate::job::Job;
+    use crate::processes::windows::began;
+    use crate::processes::{descendants, exists, process_name};
+    use crate::win;
     use std::cell::RefCell;
+    use std::io::Write;
     use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 
     fn ping() -> Ended {
         Ended(
@@ -237,11 +301,73 @@ mod tests {
         let (agent, stray) = (ping(), ping());
         let (shell, pid, stray) = (shell.0.id(), agent.0.id(), stray.0.id());
         let plan = plan_of(vec![shell, pid, stray], pid).expect("a plan");
-        assert_eq!(plan.members, vec![pid, stray]);
+        // The other is this process's, which is older than the agent: not the agent's.
+        assert_eq!(plan.members, vec![pid]);
         assert_eq!(plan_of(vec![shell], pid), None);
         end(&plan, Duration::from_secs(5), &|_| {});
-        assert!(!exists(pid) && !exists(stray));
-        assert!(exists(shell));
+        assert!(!exists(pid));
+        assert!(exists(shell) && exists(stray));
+    }
+
+    #[test]
+    fn what_the_lanes_list_shows_while_it_is_stopped_is_ended_too() {
+        let job = Job::new().expect("job");
+        let assign = |child: &Ended| {
+            // SAFETY: two handles that live through the call.
+            win::check(unsafe { AssignProcessToJobObject(job.handle(), child.0.as_raw_handle()) })
+                .expect("assign");
+        };
+        let before = ping();
+        assign(&before);
+        thread::sleep(Duration::from_millis(50));
+        let mut agent = Ended(
+            Command::new("cmd")
+                .arg("/q")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("cmd"),
+        );
+        assign(&agent);
+        let pid = agent.0.id();
+        // The inner shell ends at once: what it started has no parent in the table. The agent then waits on its own.
+        agent
+            .0
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(b"cmd /c start /b ping -n 60 127.0.0.1\r\nping -n 60 127.0.0.1\r\n")
+            .expect("said");
+        let after = ping();
+        assign(&after);
+        let (before, after) = (before.0.id(), after.0.id());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pings = loop {
+            let table = process_table();
+            let pings: Vec<ProcessEntry> = job
+                .members()
+                .into_iter()
+                .filter(|&p| p != before && p != after)
+                .filter(|&p| process_name(p).is_some_and(|n| n.eq_ignore_ascii_case("ping")))
+                .filter_map(|p| table.iter().find(|e| e.pid == p).copied())
+                .collect();
+            let orphan = |e: &ProcessEntry| table.iter().all(|parent| parent.pid != e.ppid);
+            if pings.iter().any(|e| e.ppid == pid) && pings.iter().any(orphan) {
+                break pings;
+            }
+            assert!(Instant::now() < deadline, "{pings:?}");
+            thread::sleep(Duration::from_millis(20));
+        };
+        // As planned before the orphan was there.
+        let plan = plan_of(vec![pid], pid).expect("a plan");
+        let told = RefCell::new(Vec::new());
+        end_listed(&plan, &|| job.members(), Duration::from_secs(5), &|said| {
+            told.borrow_mut().push(said)
+        });
+        assert_eq!(told.into_inner(), Vec::<String>::new());
+        agent.0.wait().expect("wait");
+        assert!(pings.iter().all(|e| !exists(e.pid)), "{pings:?}");
+        assert!(exists(before) && exists(after), "not the agent's");
     }
 
     #[test]

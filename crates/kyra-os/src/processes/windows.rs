@@ -40,12 +40,23 @@ pub(crate) fn open(pid: u32, access: u32) -> io::Result<OwnedHandle> {
 
 /// When `process` began, in units of 100 ns since 1601.
 pub(crate) fn began_of(process: HANDLE) -> Option<u64> {
+    times_of(process).map(|(began, _)| began)
+}
+
+/// When `process`, which has ended, did so, in the units of [`began_of`].
+pub(crate) fn ended_of(process: HANDLE) -> Option<u64> {
+    times_of(process).map(|(_, ended)| ended)
+}
+
+fn times_of(process: HANDLE) -> Option<(u64, u64)> {
     // SAFETY: all zeroes is a `FILETIME`.
     let [mut began, mut ended, mut kernel, mut user]: [FILETIME; 4] = unsafe { std::mem::zeroed() };
     // SAFETY: an open handle and four places that outlive the call.
     let done =
         unsafe { GetProcessTimes(process, &mut began, &mut ended, &mut kernel, &mut user) } != 0;
-    done.then(|| u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime))
+    let whole =
+        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    done.then(|| (whole(began), whole(ended)))
 }
 
 pub(crate) fn began(pid: u32) -> Option<u64> {
@@ -207,8 +218,13 @@ pub(super) fn own_folder(pid: u32) -> Option<PathBuf> {
     (!text.is_empty()).then(|| PathBuf::from(OsString::from_wide(&text)))
 }
 
+/// What [`read`] may fill: a number, for which any bytes are a value.
+trait Number: Copy {}
+impl Number for u16 {}
+impl Number for u64 {}
+
 /// Fills `into` from the memory of `process` at `address`; `None` unless all of it was read.
-fn read<T: Copy>(process: HANDLE, address: usize, into: &mut [T]) -> Option<()> {
+fn read<T: Number>(process: HANDLE, address: usize, into: &mut [T]) -> Option<()> {
     let size = size_of_val(into);
     let mut got = 0;
     // SAFETY: `into` holds `size` writable bytes of numbers; the address is only read by the system, in the other
