@@ -1,5 +1,4 @@
 //! Lost sessions: what the app keeps of the session service's previous list, and what it never touches.
-#![cfg(unix)]
 
 use kyra_desktop_lib::lost::{collect, dismiss, FILE};
 use kyra_protocol::{SessionInfo, SessionStatus};
@@ -150,6 +149,7 @@ fn the_daemons_file_is_never_modified() {
     assert_eq!(names, ["sessions.prev.json"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_list_is_private_to_the_owner() {
     use std::os::unix::fs::PermissionsExt;

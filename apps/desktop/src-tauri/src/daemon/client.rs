@@ -429,26 +429,28 @@ fn spawn_daemon(home: &Path, bin: &Path) -> Result<u32> {
     Ok(pid)
 }
 
-#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use kyra_os::channel::Listener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    /// A service in `home` that lists no terminals, whatever it is asked.
+    fn answering(home: &Path) {
+        let listener = Listener::bind(&home.join("sessiond.sock")).expect("bind");
+        std::thread::spawn(move || loop {
+            let mut stream = listener.accept().expect("accept");
+            let _ = read_frame::<_, Request>(&mut stream);
+            let _ = write_frame(&mut stream, &Message::Sessions(vec![]));
+        });
+    }
 
     /// Racing requests reach `revive` one after another: the first one reports, the rest find it done.
     #[test]
     fn a_service_replaced_before_the_gate_is_reported_once() {
         let home = tempfile::tempdir().expect("home");
-        let listener = UnixListener::bind(home.path().join("sessiond.sock")).expect("bind");
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.expect("stream");
-                let _ = read_frame::<_, Request>(&mut stream);
-                let _ = write_frame(&mut stream, &Message::Sessions(vec![]));
-            }
-        });
+        answering(home.path());
         let reported = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&reported);
         let client = DaemonClient::connect_or_spawn(home.path(), Path::new("/nonexistent"))
@@ -473,14 +475,7 @@ mod tests {
     #[test]
     fn restart_without_a_known_pid_stops_nothing() {
         let home = tempfile::tempdir().expect("home");
-        let listener = UnixListener::bind(home.path().join("sessiond.sock")).expect("bind");
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.expect("stream");
-                let _ = read_frame::<_, Request>(&mut stream);
-                let _ = write_frame(&mut stream, &Message::Sessions(vec![]));
-            }
-        });
+        answering(home.path());
         let reported = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&reported);
         let client = DaemonClient::connect_or_spawn(home.path(), Path::new("/nonexistent"))

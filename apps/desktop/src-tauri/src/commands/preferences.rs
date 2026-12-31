@@ -208,7 +208,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// `write_atomic`'s temp file for `FILE`.
-    #[cfg(unix)]
     const TMP: &str = "preferences.json.tmp";
 
     #[cfg(unix)]
@@ -519,15 +518,16 @@ mod tests {
         assert!(text.contains(r#""terminalStripPx": 144"#), "{text}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_write_is_atomic_and_owner_only_even_over_a_loose_stale_temp() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = dir.path().join("dev.kyra.desktop");
         fs::create_dir(&config).expect("config");
         fs::write(config.join(TMP), "x".repeat(10_000)).expect("stale tmp");
+        #[cfg(unix)]
         fs::set_permissions(config.join(TMP), fs::Permissions::from_mode(0o644)).expect("loosen");
         save(&config, &Preferences::default()).expect("save");
+        #[cfg(unix)]
         assert_eq!(mode(&config.join(FILE)), 0o600);
         assert!(
             !config.join(TMP).exists(),
@@ -541,13 +541,15 @@ mod tests {
         assert_eq!(load(&config), Preferences::default());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_missing_config_folder_is_created_owner_only() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = dir.path().join("a/b");
         save(&config, &Preferences::default()).expect("save");
+        assert_eq!(load(&config), Preferences::default());
+        #[cfg(unix)]
         assert_eq!(mode(&config), 0o700);
+        #[cfg(unix)]
         assert_eq!(mode(&config.join(FILE)), 0o600);
     }
 }

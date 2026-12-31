@@ -124,23 +124,18 @@ mod tests {
         assert_eq!(bin, folder.join(name));
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_override_is_used_only_when_allowed() {
-        let exe = Path::new("/app/Kyra");
+        let folder = env::temp_dir();
+        let exe = folder.join("Kyra");
+        let beside = folder.join(format!("kyra-sessiond{}", env::consts::EXE_SUFFIX));
         let over = Some(OsString::from("/evil/bin"));
         assert_eq!(
-            resolve_bin(over.clone(), true, exe).unwrap(),
+            resolve_bin(over.clone(), true, &exe).unwrap(),
             Path::new("/evil/bin")
         );
-        assert_eq!(
-            resolve_bin(over, false, exe).unwrap(),
-            Path::new("/app/kyra-sessiond")
-        );
-        assert_eq!(
-            resolve_bin(None, true, exe).unwrap(),
-            Path::new("/app/kyra-sessiond")
-        );
+        assert_eq!(resolve_bin(over, false, &exe).unwrap(), beside);
+        assert_eq!(resolve_bin(None, true, &exe).unwrap(), beside);
     }
 
     #[cfg(unix)]

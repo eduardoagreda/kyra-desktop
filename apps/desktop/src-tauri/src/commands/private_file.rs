@@ -24,18 +24,14 @@ pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::*;
-    #[cfg(unix)]
     use std::fs;
 
-    #[cfg(unix)]
     fn failure(dir: &Path, name: &str) -> (String, String) {
         let error = write_atomic(dir, name, b"x").expect_err("fails");
         (error.to_string(), format!("{error:#}"))
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_write_says_which_step_failed() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -43,11 +39,16 @@ mod tests {
         let (short, long) = failure(dir.path(), "a");
         let tmp = dir.path().join("a.tmp");
         assert_eq!(short, format!("cannot write {}", tmp.display()));
+        assert!(long.starts_with(&format!("{short}: ")), "{long}");
+        // The number of the system's error for "it is a folder".
+        #[cfg(unix)]
         assert!(long.ends_with("(os error 21)"), "{long}");
 
         fs::create_dir(dir.path().join("b")).expect("in the way");
         let (short, long) = failure(dir.path(), "b");
         assert_eq!(short, "cannot replace b");
+        assert!(long.starts_with("cannot replace b: "), "{long}");
+        #[cfg(unix)]
         assert!(long.ends_with("(os error 21)"), "{long}");
 
         fs::write(dir.path().join("file"), "").expect("file");
