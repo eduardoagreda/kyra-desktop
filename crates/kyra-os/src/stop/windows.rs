@@ -15,6 +15,8 @@ use windows_sys::Win32::System::Threading::{
 
 /// How long the ended processes get to be gone, beyond the grace, before the stop reports done anyway.
 const SETTLE: Duration = Duration::from_secs(1);
+/// How long those ended as the time runs out get to be gone, before what is left is told.
+const LAST: Duration = Duration::from_millis(200);
 const POLL: Duration = Duration::from_millis(20);
 
 pub(super) fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
@@ -145,14 +147,9 @@ fn end_all(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String), more: &Found
         .collect();
     // One that could not be held is tried, and told, only once.
     let mut tried: Vec<(u32, u64)> = Vec::new();
+    let left = |held: &[Held]| held.iter().any(|h| running(h.process.as_raw_handle()));
     loop {
-        for one in &mut held {
-            let process = one.process.as_raw_handle();
-            // SAFETY: an open handle that allows it.
-            if running(process) && unsafe { TerminateProcess(process, 1) } == 0 {
-                one.refused = Some(io::Error::last_os_error());
-            }
-        }
+        terminate(&mut held);
         let mut new: Vec<Held> = Vec::new();
         for (pid, born) in more(&held) {
             if !tried.contains(&(pid, born)) && held.iter().all(|h| h.pid != pid) {
@@ -160,7 +157,6 @@ fn end_all(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String), more: &Found
                 new.extend(hold(pid, born, tell));
             }
         }
-        let left = |held: &[Held]| held.iter().any(|h| running(h.process.as_raw_handle()));
         if new.is_empty() && !left(&held) {
             return;
         }
@@ -170,10 +166,31 @@ fn end_all(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String), more: &Found
         }
         thread::sleep(POLL);
     }
+    // Those of the last pass are held and not yet ended. The system ends one a moment after it is told to.
+    terminate(&mut held);
+    let last = Instant::now() + LAST;
+    while left(&held) && Instant::now() < last {
+        thread::sleep(POLL);
+    }
+    // One that was ending already refuses to be ended again, and is gone by now.
+    for one in held
+        .into_iter()
+        .filter(|h| running(h.process.as_raw_handle()))
+    {
+        match one.refused {
+            Some(error) => tell(format!("cannot end pid {}: {error}", one.pid)),
+            None => tell(format!("pid {} is still running", one.pid)),
+        }
+    }
+}
+
+/// Ends each of `held` that still runs, and keeps why one could not be.
+fn terminate(held: &mut [Held]) {
     for one in held {
-        // One that was ending already refuses to be ended again, and is gone by now.
-        if let Some(error) = one.refused.filter(|_| running(one.process.as_raw_handle())) {
-            tell(format!("cannot end pid {}: {error}", one.pid));
+        let process = one.process.as_raw_handle();
+        // SAFETY: an open handle that allows it.
+        if running(process) && unsafe { TerminateProcess(process, 1) } == 0 {
+            one.refused = Some(io::Error::last_os_error());
         }
     }
 }
@@ -390,6 +407,20 @@ mod tests {
         });
         assert!(!exists(pid));
         assert_eq!(told.into_inner(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_members_of_an_agent_are_those_its_plan_would_end() {
+        let shell = ping();
+        thread::sleep(Duration::from_millis(50));
+        let agent = ping();
+        let (shell, agent) = (shell.0.id(), agent.0.id());
+        assert_eq!(
+            super::super::members_of(vec![shell, agent], agent),
+            vec![agent]
+        );
+        let gone: Vec<u32> = Vec::new();
+        assert_eq!(super::super::members_of(vec![shell], agent), gone);
     }
 
     #[test]

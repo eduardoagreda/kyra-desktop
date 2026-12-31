@@ -105,8 +105,15 @@ pub fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
     windows::plan_of(members, leader)
 }
 
+/// Those of `members`, the list of a lane's job, that are of the agent `leader`, chosen as [`plan_of`] does; none when
+/// the agent is not in the list or cannot be read.
+#[cfg(windows)]
+pub fn members_of(members: Vec<u32>, leader: u32) -> Vec<u32> {
+    plan_of(members, leader).map_or_else(Vec::new, |plan| plan.members)
+}
+
 /// Asks everything in `plan` to end, waits up to `grace` for all of it to be gone, then ends what is left. Blocks for
-/// `grace` plus a settle time at most. A signal that cannot be sent is told to `tell`. Windows has no request that
+/// `grace` plus a settle time, and a moment more, at most. A signal that cannot be sent is told to `tell`. Windows has no request that
 /// every program hears: it ends them at once, and whatever they begin meanwhile, until nothing is left.
 pub fn end(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String)) {
     system::end(plan, grace, tell)
