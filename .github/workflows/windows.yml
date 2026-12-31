@@ -90,8 +90,14 @@ jobs:
           # Out of the way of the test's build, which would write over the app with one that has no interface in it.
           mkdir "$RUNNER_TEMP/app"
           cp ../../target/debug/kyra-desktop.exe ../../target/debug/kyra-sessiond.exe "$RUNNER_TEMP/app/"
+      # Built now and run by its path, so that no build passes between the start of the app and the question.
       - name: Build the question for the service
-        run: cargo test -p kyra-desktop --locked --test windows_app --no-run
+        shell: pwsh
+        run: |
+          $built = cargo test -p kyra-desktop --locked --test windows_app --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_app' }
+          if ($LASTEXITCODE -ne 0 -or -not $built.executable) { throw "the question was not built" }
+          Copy-Item $built.executable "$env:RUNNER_TEMP\app\windows_app.exe"
       - name: Start it, and ask for its window and its terminals
         shell: pwsh
         run: |
@@ -99,7 +105,8 @@ jobs:
           $app = Start-Process "$env:RUNNER_TEMP\app\kyra-desktop.exe" -PassThru -NoNewWindow `
             -RedirectStandardOutput "$env:RUNNER_TEMP\app.out" -RedirectStandardError "$env:RUNNER_TEMP\app.err"
           try {
-            $until = (Get-Date).AddSeconds(30)
+            # One limit for both, from the start of the app.
+            $until = $app.StartTime.AddSeconds(30)
             do {
               Start-Sleep -Milliseconds 500
               $app.Refresh()
@@ -107,7 +114,9 @@ jobs:
             } until ($app.MainWindowTitle -eq 'Kyra' -or (Get-Date) -gt $until)
             if ($app.MainWindowTitle -ne 'Kyra') { throw "no window within 30 s: '$($app.MainWindowTitle)'" }
             Write-Host "window: $($app.MainWindowTitle)"
-            cargo test -p kyra-desktop --locked --test windows_app -- --ignored
+            $env:KYRA_TEST_LEFT_MS = [Math]::Max(0, [int]($until - (Get-Date)).TotalMilliseconds)
+            Write-Host "left for the service: $env:KYRA_TEST_LEFT_MS ms"
+            & "$env:RUNNER_TEMP\app\windows_app.exe" --ignored
             if ($LASTEXITCODE -ne 0) { throw "the service did not answer" }
             $app.Refresh()
             if ($app.HasExited) { throw "Kyra ended with $($app.ExitCode)" }
