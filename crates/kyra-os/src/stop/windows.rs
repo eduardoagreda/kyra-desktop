@@ -371,6 +371,28 @@ mod tests {
     }
 
     #[test]
+    fn what_is_found_as_the_time_runs_out_is_ended_too() {
+        let late = ping();
+        let pid = late.0.id();
+        let born = began(pid).expect("began");
+        let nothing = StopPlan {
+            group: pid,
+            strays: vec![],
+            members: vec![],
+            born: vec![],
+        };
+        let told = RefCell::new(Vec::new());
+        let tell = |said| told.borrow_mut().push(said);
+        // The first pass takes all of the time, and finds one.
+        end_all(&nothing, Duration::ZERO, &tell, &|_| {
+            thread::sleep(SETTLE + Duration::from_millis(50));
+            vec![(pid, born)]
+        });
+        assert!(!exists(pid));
+        assert_eq!(told.into_inner(), Vec::<String>::new());
+    }
+
+    #[test]
     fn killing_one_that_is_running_or_gone() {
         let mut child = ping();
         let pid = child.0.id();
