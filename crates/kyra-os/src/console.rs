@@ -491,11 +491,27 @@ mod tests {
         }
 
         fn named(&self, name: &str) -> Vec<u32> {
-            self.console
-                .members()
-                .into_iter()
-                .filter(|&pid| process_name(pid).is_some_and(|n| n.eq_ignore_ascii_case(name)))
-                .collect()
+            named(&self.console, name)
+        }
+    }
+
+    /// The processes of `console` that are of the program `name`.
+    fn named(console: &Console, name: &str) -> Vec<u32> {
+        console
+            .members()
+            .into_iter()
+            .filter(|&pid| process_name(pid).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            .collect()
+    }
+
+    /// Ends these when it is let go, for a test whose console is gone by then.
+    struct Ending(Vec<u32>);
+
+    impl Drop for Ending {
+        fn drop(&mut self) {
+            for &pid in &self.0 {
+                let _ = kill_hard(pid);
+            }
         }
     }
 
@@ -653,6 +669,34 @@ mod tests {
     }
 
     #[test]
+    fn a_console_let_go_is_closed_and_leaves_what_was_started_apart() {
+        let args = ["/d", "/k", "start", "/min", "ping", "-n", "60", "127.0.0.1"].map(String::from);
+        let console = Console::spawn(&Command {
+            program: "cmd",
+            args: &args,
+            cwd: &std::env::temp_dir(),
+            unset: &[],
+            env: &[],
+            cols: 80,
+            rows: 24,
+        })
+        .expect("spawn");
+        let (shown, _ended) = collect(console.reader().expect("reader"));
+        let said = || String::from_utf8_lossy(&lock(&shown)).into_owned();
+        wait_until(|| named(&console, "ping").len() == 1, said);
+        let (shell, apart) = (console.pid(), named(&console, "ping")[0]);
+        let _ending = Ending(vec![shell, apart]);
+        // Its prompt is up: the shell is past its start.
+        wait_until(|| said().contains('>'), said);
+        // Also held by the thread that waits for the shell, for as long as that runs.
+        let held = Arc::downgrade(&console.pseudo);
+        drop(console);
+        wait_until(|| !exists(shell), || "the shell goes on".to_owned());
+        wait_until(|| held.strong_count() == 0, || "still waited".to_owned());
+        assert!(exists(apart), "what was started apart goes on");
+    }
+
+    #[test]
     fn a_shell_that_stays_can_be_ended() {
         let lane = Lane::open("cmd", &["/d", "/k"], &[]);
         lane.console.end().expect("ended");
@@ -756,6 +800,33 @@ mod tests {
     fn a_name_that_is_nowhere_is_refused() {
         let error = find("kyra-no-such-program", Path::new("."), None).expect_err("found");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_batch_file_is_refused_and_told_why() {
+        let dir = tempfile::tempdir().expect("dir");
+        for file in ["tool.cmd", "tool.bat"] {
+            std::fs::write(dir.path().join(file), "@echo off").expect("written");
+        }
+        let whole = dir.path().join("tool.cmd");
+        let path = Some(dir.path().as_os_str().to_owned());
+        for program in [
+            "tool.cmd",
+            "TOOL.BAT",
+            whole.to_str().expect("a path in UTF-8"),
+            // Windows drops these from the end of a name.
+            "tool.cmd.",
+            "tool.bat . ",
+        ] {
+            let error = find(program, dir.path(), path.clone()).expect_err(program);
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{program}");
+            assert!(error.to_string().contains("through cmd"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_character_of_two_units_is_heard_whole_as_keys() {
+        assert_eq!(heard(&as_keys("\u{1FAE1}")), "\u{1FAE1}");
     }
 
     /// What a greeting shows of `chunks`, and how often it was asked.
