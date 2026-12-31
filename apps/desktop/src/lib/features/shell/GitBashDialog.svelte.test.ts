@@ -32,6 +32,9 @@ let saved: Preferences[] = [];
 /** How the install the window asked for is told each step. */
 let tell: (step: GitBashStep) => void;
 let settingsAsked: () => void;
+let quitAsked: () => void;
+/** The window's close button, while Kyra listens for it. */
+let closeAsked: (() => void) | null;
 
 beforeEach(() => {
   saved = [];
@@ -41,6 +44,15 @@ beforeEach(() => {
   vi.mocked(tauri.gitBashInstall).mockImplementation((onStep) => {
     tell = onStep;
     return new Promise(() => {});
+  });
+  closeAsked = null;
+  vi.mocked(tauri.onQuitRequested).mockImplementation(async (handler) => {
+    quitAsked = handler;
+    return () => {};
+  });
+  vi.mocked(tauri.onCloseRequested).mockImplementation(async (handler) => {
+    closeAsked = handler;
+    return () => void (closeAsked = null);
   });
   vi.mocked(tauri.onOpenSettings).mockImplementation(async (handler) => {
     settingsAsked = handler;
@@ -58,9 +70,9 @@ afterEach(() => {
 });
 
 /** The window, once it read its preferences and, on Windows, asked for Git Bash. */
-async function opened({ system = "windows" as keyof typeof AGENTS, gitBash = false, preferences = {} as Partial<Preferences> } = {}) {
+async function opened({ system = "windows" as keyof typeof AGENTS, gitBash = false, gitInstalling = false, preferences = {} as Partial<Preferences> } = {}) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(AGENTS[system]);
-  vi.mocked(tauri.shellFound).mockResolvedValue({ gitBash });
+  vi.mocked(tauri.shellFound).mockResolvedValue({ gitBash, gitInstalling });
   vi.mocked(tauri.preferencesLoad).mockResolvedValue({ ...DEFAULT_PREFERENCES, language: "en", ...preferences });
   app = mount(Workspace, { target: document.body });
   await settled();
@@ -106,6 +118,7 @@ describe("when Git Bash is missing", () => {
   it.each([
     ["with Git Bash there", { gitBash: true }],
     ["once it was skipped", { preferences: { gitBashSkipped: true } }],
+    ["while an install an earlier Kyra began still runs", { gitInstalling: true }],
     ["with PowerShell chosen", { preferences: { shell: "powershell" as const } }],
     ["on macOS", { system: "macos" as const }],
     ["on Linux", { system: "linux" as const }],
@@ -157,8 +170,8 @@ describe("while Git is installed", () => {
   }
 
   it.each([
-    ["en", "Installing Git Bash", "Looking for the latest version…", "Downloading: 36 of 72 MB", "Installing. Windows may ask for an administrator."],
-    ["es", "Instalando Git Bash", "Buscando la última versión…", "Descargando: 36 de 72 MB", "Instalando. Windows puede pedir un administrador."],
+    ["en", "Installing Git Bash", "Looking for the latest version…", "36 of 72 MB", "Installing. Windows may ask for an administrator."],
+    ["es", "Instalando Git Bash", "Buscando la última versión…", "36 de 72 MB", "Instalando. Windows puede pedir un administrador."],
   ] as const)("says how far it is, in a card that cannot be closed (%s)", async (language, title, looking, downloading, running) => {
     await installing(language);
     expect(card()!.querySelector("h2")!.textContent).toBe(title);
@@ -196,6 +209,7 @@ describe("while Git is installed", () => {
     file: ["What was downloaded is not what it should be, so Kyra did not run it.", "Lo que se descargó no es lo que debía ser, así que Kyra no lo ejecutó."],
     space: ["There is not enough space on the disk.", "No hay espacio suficiente en el disco."],
     installer: ["The Git installer did not finish well.", "El instalador de Git no terminó bien."],
+    unanswered: ["GitHub is not answering now. Try again in a while.", "GitHub no está respondiendo ahora. Inténtalo de nuevo dentro de un rato."],
     busy: ["Another install of Git is already under way.", "Ya hay otra instalación de Git en curso."],
   } as const;
 
@@ -254,7 +268,7 @@ describe("Settings without Git Bash", () => {
 
   it("offers nothing with Git Bash there, however it got there", async () => {
     await opened(skipped);
-    vi.mocked(tauri.shellFound).mockResolvedValue({ gitBash: true });
+    vi.mocked(tauri.shellFound).mockResolvedValue({ gitBash: true, gitInstalling: false });
     settingsAsked();
     await settled();
     expect(document.querySelector('[role="tablist"]')).not.toBeNull();
@@ -270,5 +284,97 @@ describe("Settings without Git Bash", () => {
     await click("Install Git Bash");
     expect(dialog()).toBeNull();
     expect(tauri.gitBashInstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("how the install is said to a screen reader", () => {
+  it("says each step once, in one region that stays, and not each percent", async () => {
+    await opened();
+    expect(document.getElementById(dialog()!.getAttribute("aria-describedby")!)!.textContent).toContain("Kyra's terminals use Git Bash");
+    await click("Install");
+    const region = card()!.querySelector('[role="status"]')!;
+    await step({ state: "downloading", done: 1, total: 100 });
+    const said = region.textContent;
+    expect(said).toBe("Downloading…");
+    await step({ state: "downloading", done: 50, total: 100 });
+    expect(region.textContent).toBe(said);
+    expect(card()!.querySelector("progress")!.getAttribute("aria-label")).toBe("Downloading…");
+    for (const next of [{ state: "installing" }, { state: "failed", reason: "network" }] as const) {
+      await step(next);
+      expect(card()!.querySelector('[role="status"]')).toBe(region);
+    }
+  });
+});
+
+describe("quitting while Git is installed", () => {
+  const WARNINGS = {
+    downloading: ["Git is being downloaded. If you quit Kyra, it will not be installed.", "Git se está descargando. Si cierras Kyra, no se instalará."],
+    installing: [
+      "Git is being installed. If you quit Kyra, it goes on, but you will not see when it ends.",
+      "Git se está instalando. Si cierras Kyra, la instalación sigue, pero no verás cuándo termina.",
+    ],
+  } as const;
+  const AGENT = { session_id: "a", name: "claude", footprint_kib: 1024 };
+  const quitting = () => document.querySelector<HTMLElement>('[aria-labelledby="quit-title"]');
+
+  beforeEach(() => {
+    vi.mocked(tauri.appQuit).mockClear().mockResolvedValue(undefined);
+    vi.mocked(tauri.agentStop).mockClear().mockResolvedValue(undefined as never);
+    vi.mocked(tauri.agentSummary).mockResolvedValue([]);
+  });
+
+  async function during(at: keyof typeof WARNINGS, preferences: Partial<Preferences> = {}, language: "en" | "es" = "en") {
+    await opened({ preferences: { ...preferences, language } });
+    await click(language === "en" ? "Install" : "Instalar");
+    await step(at === "installing" ? { state: "installing" } : { state: "downloading", done: 0, total: 1 });
+  }
+  async function asked(how: () => void) {
+    how();
+    await settled();
+  }
+
+  for (const at of ["downloading", "installing"] as const) {
+    it.each([
+      ["en", "with lanes", [AGENT]],
+      ["en", "without", []],
+      ["es", "with lanes", [AGENT]],
+      ["es", "without", []],
+    ] as const)(`says what becomes of it while ${at} (%s, %s)`, async (language, _, agents) => {
+      vi.mocked(tauri.agentSummary).mockResolvedValue([...agents]);
+      await during(at, {}, language);
+      await asked(quitAsked);
+      expect(quitting()!.textContent).toContain(WARNINGS[at][language === "en" ? 0 : 1]);
+      expect(tauri.appQuit).not.toHaveBeenCalled();
+    });
+  }
+
+  it("is told even to who asked not to be asked, keeping what they chose for the agents", async () => {
+    vi.mocked(tauri.agentSummary).mockResolvedValue([AGENT]);
+    await during("installing", { confirmQuit: false, stopAgents: false });
+    await asked(quitAsked);
+    expect(quitting()!.textContent).toContain(WARNINGS.installing[0]);
+    await click("Quit");
+    expect(tauri.appQuit).toHaveBeenCalledTimes(1);
+    expect(tauri.agentStop).not.toHaveBeenCalled();
+  });
+
+  it("is said too when the window is closed, and only then is the close held back", async () => {
+    await opened();
+    expect(closeAsked).toBeNull();
+    await click("Install");
+    await asked(() => closeAsked!());
+    expect(quitting()!.textContent).toContain(WARNINGS.downloading[0]);
+    await step({ state: "installing" });
+    expect(quitting()!.textContent).toContain(WARNINGS.installing[0]);
+    await step({ state: "ready" });
+    expect(closeAsked).toBeNull();
+    expect(quitting()!.textContent).not.toContain("Git");
+  });
+
+  it("leaves the quit dialog as it was with no install", async () => {
+    await opened({ gitBash: true });
+    await asked(quitAsked);
+    expect(quitting()!.textContent).not.toContain("Git");
+    expect(closeAsked).toBeNull();
   });
 });

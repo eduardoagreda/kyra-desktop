@@ -22,7 +22,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export const appDefaults = () => call<Defaults>("app_defaults");
 /** Whether this computer has Git Bash now. */
-export const shellFound = () => call<{ gitBash: boolean }>("shell_found");
+export const shellFound = () => call<{ gitBash: boolean; gitInstalling: boolean }>("shell_found");
 /** Downloads and installs Git for Windows, telling `onStep` each step; the last one is `ready` or `failed`. Call it
  * only when the person asked. */
 export function gitBashInstall(onStep: (step: GitBashStep) => void): Promise<void> {
@@ -241,6 +241,13 @@ export function reviewUnwatch(): Promise<void> {
 export const appQuit = () => call<void>("app_quit");
 
 /** The app menu's Quit item (Cmd+Q) emits this instead of quitting. */
+/** While listened to, the window is not closed by its button or Alt+F4: `handler` is told instead. */
+export const onCloseRequested = (handler: () => void): Promise<UnlistenFn> =>
+  getCurrentWindow().onCloseRequested((event) => {
+    event.preventDefault();
+    handler();
+  });
+
 export const QUIT_REQUESTED_EVENT = "quit-requested";
 
 /** Calls `handler` on every Cmd+Q; resolves to the function that stops listening. */

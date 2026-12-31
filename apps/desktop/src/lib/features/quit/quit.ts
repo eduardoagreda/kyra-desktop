@@ -5,7 +5,8 @@ import { DEFAULT_PREFERENCES, type PreferencesStore } from "../../platform/prefe
 import type { AgentInfo } from "../../platform/protocol";
 import { t } from "../../i18n/language.svelte";
 
-export type QuitDialogState = { agents: AgentInfo[] };
+/** `stopAgents` is how the box for the agents starts, when it is not ticked by default. */
+export type QuitDialogState = { agents: AgentInfo[]; stopAgents?: boolean };
 export type QuitChoice = { stopAgents: boolean; dontAsk: boolean };
 
 export type QuitDeps = {
@@ -17,6 +18,8 @@ export type QuitDeps = {
   /** Opens the dialog, or closes it with `null`. */
   show: (dialog: QuitDialogState | null) => void;
   notify: (message: string) => void;
+  /** Git is being downloaded or installed: the person is told before Kyra goes, asked for it or not. */
+  installingGit?: () => boolean;
 };
 
 const describe = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
@@ -69,8 +72,10 @@ export function createQuitFlow(deps: QuitDeps) {
         deps.notify(t("quit.error.agents", { error: describe(cause) }));
         return [];
       });
-      if (!preferences.confirmQuit) return finish(preferences.stopAgents);
-      deps.show({ agents });
+      if (preferences.confirmQuit) return deps.show({ agents });
+      if (!deps.installingGit?.()) return finish(preferences.stopAgents);
+      // Not asked about the agents: what was chosen for them stays unless it is changed here.
+      deps.show({ agents, stopAgents: preferences.stopAgents });
     },
 
     /** Quit: "Don't ask again" saves this choice first; a failed save is reported and the quit goes on. */

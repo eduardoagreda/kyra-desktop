@@ -12,7 +12,7 @@ export type GitBash = {
 };
 
 export type GitBashDeps = {
-  found(): Promise<{ gitBash: boolean }>;
+  found(): Promise<{ gitBash: boolean; gitInstalling: boolean }>;
   install(onStep: (step: GitBashStep) => void): Promise<void>;
   choose(patch: Partial<Preferences>): void;
   changed(state: GitBash): void;
@@ -28,12 +28,15 @@ export function createGitBash(deps: GitBashDeps) {
   };
   const running = () => state.step !== null && state.step.state !== "ready" && state.step.state !== "failed";
 
-  async function look() {
+  /** Whether an installer of Git still runs, from an install that is not this one. */
+  async function look(): Promise<boolean> {
     try {
-      const { gitBash } = await deps.found();
+      const { gitBash, gitInstalling } = await deps.found();
       set({ missing: !gitBash });
+      return gitInstalling;
     } catch (cause) {
       console.error("shell_found failed", cause);
+      return false;
     }
   }
 
@@ -41,8 +44,8 @@ export function createGitBash(deps: GitBashDeps) {
     look,
     /** At start: says it is missing, unless the person went without it. */
     async start(preferences: Pick<Preferences, "shell" | "gitBashSkipped">) {
-      await look();
-      if (state.missing && !preferences.gitBashSkipped && preferences.shell !== "powershell") set({ asking: true });
+      const installing = await look();
+      if (state.missing && !installing && !preferences.gitBashSkipped && preferences.shell !== "powershell") set({ asking: true });
     },
     /** The person asks for the install, from Settings. One under way is on screen already. */
     ask() {

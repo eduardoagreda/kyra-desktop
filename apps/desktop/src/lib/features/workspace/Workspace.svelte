@@ -51,6 +51,7 @@
     sessionWrite,
     shellFound,
     gitBashInstall,
+    onCloseRequested,
     updateCheck,
     updateDownload,
     updateIdentity,
@@ -391,6 +392,12 @@
     settingsOpen = false;
     void recoverTerminalFocus();
   }
+  /** What quitting now would touch of an install of Git. */
+  const gitAtWork = $derived.by(() => {
+    const at = gitBash.step?.state;
+    if (at === "installing") return "installing";
+    return at === "looking" || at === "downloading" ? "downloading" : null;
+  });
   let quitDialog = $state<QuitDialogState | null>(null);
   /** The newer version found: pending until the app closes. */
   let offer = $state.raw<Offer | null>(null);
@@ -516,6 +523,23 @@
     preferences,
     show: (dialog) => (quitDialog = dialog),
     notify: toasts.push,
+    installingGit: () => gitAtWork !== null,
+  });
+  function askToQuit() {
+    settingsOpen = false;
+    // Both dialogs would take the same Enter.
+    serviceMismatch.cancel();
+    void quit.requested();
+  }
+  // Only while there is something to lose, which is only on Windows: listening holds the window's close back.
+  const holdsClose = $derived(gitAtWork !== null);
+  $effect(() => {
+    if (!holdsClose) return;
+    const stop = onCloseRequested(askToQuit).catch((cause) => {
+      console.error("close requests are not listened to", cause);
+      return () => {};
+    });
+    return () => void stop.then((unlisten) => unlisten());
   });
   const titleOf = (sessionId: string) => {
     const lane = lanes.find((l) => l.id === sessionId);
@@ -737,12 +761,7 @@
       // Not behind the dialog the user is in.
       if (!settingsOpen && !restartDialog && !gitBashShown && !offerShown && !updateDialog) void closeLane(id);
     });
-    const stopQuitListening = onQuitRequested(() => {
-      settingsOpen = false;
-      // Both dialogs would take the same Enter.
-      serviceMismatch.cancel();
-      void quit.requested();
-    }).catch((cause) => {
+    const stopQuitListening = onQuitRequested(askToQuit).catch((cause) => {
       toasts.push(t("workspace.error.cmdQ", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
@@ -934,6 +953,8 @@
 {#if quitDialog}
   <QuitDialog
     agents={quitDialog.agents}
+    stopAtFirst={quitDialog.stopAgents}
+    git={gitAtWork}
     {titleOf}
     onConfirm={(choice) => void quit.confirm(choice)}
     onCancel={quit.cancel}

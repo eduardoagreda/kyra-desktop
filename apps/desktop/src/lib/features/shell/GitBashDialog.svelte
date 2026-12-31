@@ -28,47 +28,48 @@
   }
 
   const mb = (bytes: number) => Math.round(bytes / (1024 * 1024));
-  const under = $derived.by(() => {
-    if (step?.state === "downloading") return t("gitBash.downloading", { done: mb(step.done), total: mb(step.total) });
+  const title = $derived.by(() => {
+    if (step?.state === "ready") return t("gitBash.ready.title");
+    return step?.state === "failed" ? t("gitBash.failed.title") : t("gitBash.installing.title");
+  });
+  /** What is read out: it changes when the step does, and not with each part downloaded. */
+  const said = $derived.by(() => {
+    if (step?.state === "ready") return t("gitBash.ready.body");
+    if (step?.state === "failed") return t(`gitBash.failed.${step.reason}`);
+    if (step?.state === "downloading") return t("gitBash.downloading");
     return step?.state === "installing" ? t("gitBash.running") : t("gitBash.looking");
   });
 </script>
 
 {#if step === null}
   <div class="backdrop">
-    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="git-bash-title" tabindex="-1" use:asks={onClose}>
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="git-bash-title" aria-describedby="git-bash-body" tabindex="-1" use:asks={onClose}>
       <button type="button" class="close" aria-label={t("gitBash.close")} onclick={onClose}>×</button>
       <h2 id="git-bash-title">{t("gitBash.title")}</h2>
-      <p>{t("gitBash.body")}</p>
+      <p id="git-bash-body">{t("gitBash.body")}</p>
       <div class="buttons">
         <button type="button" onclick={onUsePowerShell}>{t("gitBash.skip")}</button>
         <button type="button" class="primary" onclick={onInstall}>{t("gitBash.install")}</button>
       </div>
     </div>
   </div>
-{:else if step.state === "ready"}
-  <FloatingCard id="git-bash-card" title={t("gitBash.ready.title")}>
-    <span role="status">{t("gitBash.ready.body")}</span>
-    {#snippet buttons()}
-      <button type="button" onclick={onClose}>{t("dialog.done")}</button>
-    {/snippet}
-  </FloatingCard>
-{:else if step.state === "failed"}
-  <FloatingCard id="git-bash-card" title={t("gitBash.failed.title")}>
-    <span role="status">{t(`gitBash.failed.${step.reason}`)}</span>
-    {#snippet buttons()}
-      <button type="button" onclick={onClose}>{t("gitBash.close")}</button>
-      <button type="button" onclick={onUsePowerShell}>{t("gitBash.usePowerShell")}</button>
-      <button type="button" class="primary" onclick={onInstall}>{t("gitBash.retry")}</button>
-    {/snippet}
-  </FloatingCard>
 {:else}
-  <FloatingCard id="git-bash-card" title={t("gitBash.installing.title")}>
-    <span role="status">{under}</span>
+  <!-- One card for every step: a screen reader tells only what changes in a region that was there. -->
+  <FloatingCard id="git-bash-card" {title}>
+    <span role="status">{said}</span>
     {#if step.state === "downloading"}
-      <progress max={step.total} value={step.done}></progress>
+      <progress max={step.total} value={step.done} aria-label={said}></progress>
+      <span>{t("gitBash.size", { done: mb(step.done), total: mb(step.total) })}</span>
     {/if}
-    {#snippet buttons()}{/snippet}
+    {#snippet buttons()}
+      {#if step?.state === "ready"}
+        <button type="button" onclick={onClose}>{t("dialog.done")}</button>
+      {:else if step?.state === "failed"}
+        <button type="button" onclick={onClose}>{t("gitBash.close")}</button>
+        <button type="button" onclick={onUsePowerShell}>{t("gitBash.usePowerShell")}</button>
+        <button type="button" class="primary" onclick={onInstall}>{t("gitBash.retry")}</button>
+      {/if}
+    {/snippet}
   </FloatingCard>
 {/if}
 

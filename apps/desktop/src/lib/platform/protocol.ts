@@ -107,7 +107,7 @@ export type Preferences = {
 };
 
 /** Why an install of Git ended with no Git Bash. */
-export type GitBashFailure = "network" | "refused" | "file" | "space" | "installer" | "busy";
+export type GitBashFailure = "network" | "refused" | "file" | "space" | "installer" | "busy" | "unanswered";
 
 /** How far an install of Git is; `done` and `total` are bytes of its installer. */
 export type GitBashStep =
