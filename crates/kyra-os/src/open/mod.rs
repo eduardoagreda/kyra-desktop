@@ -2,13 +2,7 @@
 
 use std::io;
 
-#[cfg(unix)]
-mod unix;
-#[cfg(unix)]
-use unix as system;
-#[cfg(windows)]
 mod windows;
-#[cfg(windows)]
 use windows as system;
 
 /// Opens `url` in what the person has for its kind of address. An error is one the system told at once; what the
