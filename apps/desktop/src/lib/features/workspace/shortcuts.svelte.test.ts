@@ -155,6 +155,23 @@ describe("Ctrl+Z", () => {
   });
 });
 
+describe("a choice of Settings that could not be saved", () => {
+  it("goes with the next one that is saved", async () => {
+    await opened("windows");
+    vi.mocked(tauri.preferencesSave).mockRejectedValueOnce(new Error("disk")).mockResolvedValue(undefined);
+    press(",");
+    const choose = (name: string, at: number) => {
+      document.querySelectorAll<HTMLInputElement>(`input[name="${name}"]`)[at].click();
+      flushSync();
+    };
+    choose("shell", 1);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("disk"));
+    choose("language", 1);
+    await vi.waitFor(() => expect(tauri.preferencesSave).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(tauri.preferencesSave).mock.lastCall![0]).toMatchObject({ shell: "powershell", language: "en" });
+  });
+});
+
 describe("the webview's menu of the right click, which offers to reload and to print", () => {
   function prevented(markup: string) {
     const host = document.body.appendChild(document.createElement("div"));

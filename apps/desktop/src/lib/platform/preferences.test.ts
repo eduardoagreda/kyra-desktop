@@ -112,6 +112,31 @@ describe("preferences", () => {
     expect(next).toEqual({ ...DEFAULT_PREFERENCES, stopAgents: false });
   });
 
+  it.each([
+    ["the shell", { shell: "powershell" }],
+    ["the opacity", { windowOpacity: 70 }],
+  ] as const)("the next save carries %s, chosen when its own save failed", async (_, choice) => {
+    const h = harness();
+    h.failNextSaves(2);
+    // Asked before the first one failed, and failing too.
+    const first = h.preferences.choose(choice);
+    const second = h.preferences.choose({ docsShare: 0.6 });
+    await expect(first).rejects.toThrow("disk");
+    await expect(second).rejects.toThrow("disk");
+    await h.preferences.update({ stopAgents: false });
+    await h.preferences.update({ confirmQuit: false });
+    const kept = { ...DEFAULT_PREFERENCES, ...choice, docsShare: 0.6, stopAgents: false };
+    expect(h.saves).toEqual([kept, { ...kept, confirmQuit: false }]);
+  });
+
+  it("a choice made again replaces the one that could not be saved", async () => {
+    const h = harness();
+    h.failNextSaves(1);
+    await expect(h.preferences.choose({ shell: "powershell" })).rejects.toThrow("disk");
+    const next = await h.preferences.choose({ shell: "git-bash" });
+    expect(next).toEqual(DEFAULT_PREFERENCES);
+  });
+
   it("when the file cannot be read, nothing is saved over it", async () => {
     const h = harness(new Error("unreadable"));
     await expect(h.preferences.get()).rejects.toThrow("unreadable");

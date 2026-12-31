@@ -317,7 +317,7 @@
     if (patch.checkUpdates === false) updates.stopRetries();
     // One already found goes with the choice.
     if (patch.prereleases === false) offer = wanted(offer, false);
-    const saved = preferences.update(patch);
+    const saved = preferences.choose(patch);
     // The check reads the choice from the file.
     if (patch.prereleases) saved.then(updates.auto, () => {});
     saved.catch((cause) => toasts.push(t("workspace.error.saveSettings", { error: cause instanceof Error ? cause.message : String(cause) })));
