@@ -49,14 +49,46 @@ pub fn sync_folder(path: &Path) -> io::Result<()> {
 /// a crash leaves one whole file. `dir` must exist. The error names its step, "write", "rename" or "sync": see
 /// [`crate::step_of`].
 pub fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let tmp = dir.join(format!("{name}.tmp"));
-    create_over(&tmp)
+    write_and_rename(dir, &dir.join(format!("{name}.tmp")), name, bytes)
+}
+
+/// [`replace`] for a file that several processes may write at once: each through a temp file of its own,
+/// `<name>.<pid>.tmp`, so that none publishes what another has half written. What a process that is gone left under way
+/// is removed.
+pub fn replace_shared(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    remove_left(dir, name);
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    write_and_rename(dir, &tmp, name, bytes).inspect_err(|_| {
+        // Not there when it could not be made.
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// The temp files of `name` whose process is gone. One that cannot be listed or removed only takes room.
+fn remove_left(dir: &Path, name: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let pid = file
+            .to_str()
+            .and_then(|file| file.strip_prefix(name)?.strip_prefix('.'))
+            .and_then(|rest| rest.strip_suffix(".tmp")?.parse().ok());
+        if pid.is_some_and(|pid| !crate::ending::is_running(pid)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn write_and_rename(dir: &Path, tmp: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    create_over(tmp)
         .and_then(|mut file| {
             file.write_all(bytes)?;
             file.sync_all()
         })
         .map_err(failed("write"))?;
-    system::rename(&tmp, &dir.join(name)).map_err(failed("rename"))?;
+    system::rename(tmp, &dir.join(name)).map_err(failed("rename"))?;
     sync_folder(dir).map_err(failed("sync"))
 }
 
@@ -110,6 +142,34 @@ mod tests {
         fs::create_dir(dir.path().join("taken")).expect("folder");
         let taken = replace(dir.path(), "taken", b"x").expect_err("a folder");
         assert!(taken.to_string().starts_with("rename: "), "{taken}");
+    }
+
+    #[test]
+    fn a_shared_file_goes_through_a_temp_file_of_its_process() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let own = dir.path().join(format!("a.{}.tmp", std::process::id()));
+        fs::create_dir(&own).expect("folder");
+        let taken = replace_shared(dir.path(), "a", b"x").expect_err("taken");
+        assert!(taken.to_string().starts_with("write: "), "{taken}");
+        fs::remove_dir(own).expect("free");
+        replace_shared(dir.path(), "a", b"new").expect("replace");
+        assert_eq!(fs::read(dir.path().join("a")).expect("read"), b"new");
+        assert_eq!(fs::read_dir(dir.path()).expect("list").count(), 1);
+    }
+
+    #[test]
+    fn what_a_process_that_is_gone_left_under_way_is_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // No process has this number; the one that runs this test keeps its own.
+        let gone = dir.path().join(format!("a.{}.tmp", u32::MAX));
+        let running = dir.path().join("a.tmp");
+        let another = dir.path().join(format!("b.{}.tmp", u32::MAX));
+        for path in [&gone, &running, &another] {
+            fs::write(path, "half").expect("left");
+        }
+        replace_shared(dir.path(), "a", b"new").expect("replace");
+        assert!(!gone.exists());
+        assert!(running.exists() && another.exists());
     }
 
     #[cfg(unix)]
