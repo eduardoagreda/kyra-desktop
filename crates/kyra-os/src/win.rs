@@ -1,7 +1,9 @@
 //! What several pieces ask of Windows: names as it takes them, handles with an owner, accounts and access lists.
 
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{c_void, OsStr, OsString};
 use std::io;
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
@@ -16,7 +18,9 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+    CreateEventW, DeleteProcThreadAttributeList, GetCurrentProcess,
+    InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken, UpdateProcThreadAttribute,
+    LPPROC_THREAD_ATTRIBUTE_LIST,
 };
 
 /// `text` with the NUL that ends it. A NUL inside would cut it short, so it is refused.
@@ -199,6 +203,135 @@ impl Drop for Access {
         // SAFETY: the descriptor was allocated for this value and is freed once.
         unsafe { LocalFree(self.0) };
     }
+}
+
+/// The list of attributes a new process is made with.
+pub(crate) struct Attributes<'a> {
+    /// The system's own structure, of a size it says; words, for its alignment.
+    room: Vec<usize>,
+    /// The list points at what it was given.
+    _given: PhantomData<&'a ()>,
+}
+
+impl<'a> Attributes<'a> {
+    /// A list with room for `count` attributes.
+    pub(crate) fn new(count: u32) -> io::Result<Attributes<'a>> {
+        let mut size = 0;
+        // SAFETY: with no list the call only says the size, and fails saying so.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
+        let mut room = vec![0_usize; size.div_ceil(size_of::<usize>())];
+        // SAFETY: `room` is at least as long as the call above asked.
+        check(unsafe {
+            InitializeProcThreadAttributeList(room.as_mut_ptr().cast(), count, 0, &mut size)
+        })?;
+        Ok(Attributes {
+            room,
+            _given: PhantomData,
+        })
+    }
+
+    /// An attribute that is a list of `items`, such as handles.
+    pub(crate) fn naming<T>(&mut self, attribute: u32, items: &'a [T]) -> io::Result<()> {
+        // SAFETY: the items are as long as said and live as long as the list.
+        unsafe { self.set(attribute, items.as_ptr().cast(), size_of_val(items)) }
+    }
+
+    /// # Safety
+    /// `value` and `size` are what `attribute` asks, and good as long as the list.
+    pub(crate) unsafe fn set(
+        &mut self,
+        attribute: u32,
+        value: *const c_void,
+        size: usize,
+    ) -> io::Result<()> {
+        // SAFETY: an initialized list; the value is as the caller says.
+        check(unsafe {
+            UpdateProcThreadAttribute(
+                self.list(),
+                0,
+                attribute as usize,
+                value,
+                size,
+                null_mut(),
+                null(),
+            )
+        })
+    }
+
+    pub(crate) fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.room.as_mut_ptr().cast()
+    }
+}
+
+impl Drop for Attributes<'_> {
+    fn drop(&mut self) {
+        // SAFETY: an initialized list, taken apart once.
+        unsafe { DeleteProcThreadAttributeList(self.list()) };
+    }
+}
+
+/// The one string a Windows program is given, which it takes apart again by the rules of the C runtime: each argument
+/// with a space or a quote goes between quotes, and the backslashes before a quote are doubled.
+pub(crate) fn command_line(program: &OsStr, args: &[&str]) -> io::Result<Vec<u16>> {
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    // The program's own name is read without escapes, and no file name has a quote.
+    let mut line = vec![QUOTE];
+    line.extend(program.encode_wide());
+    line.push(QUOTE);
+    for arg in args {
+        line.push(u16::from(b' '));
+        let quoted = arg.is_empty() || arg.contains([' ', '\t', '"']);
+        if quoted {
+            line.push(QUOTE);
+        }
+        let mut backslashes = 0;
+        for unit in arg.encode_utf16() {
+            if unit == QUOTE {
+                line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
+            }
+            backslashes = if unit == BACKSLASH {
+                backslashes + 1
+            } else {
+                0
+            };
+            line.push(unit);
+        }
+        if quoted {
+            line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+            line.push(QUOTE);
+        }
+    }
+    if line.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    line.push(0);
+    Ok(line)
+}
+
+/// The variables of `current` with those of `added`, as a block of `name=value`, each ended by NUL, and one more NUL.
+/// A name is the same whatever its capitals, and the system wants them in order.
+pub(crate) fn environment(
+    current: impl Iterator<Item = (OsString, OsString)>,
+    added: &[(&str, &OsStr)],
+) -> io::Result<Vec<u16>> {
+    let added = added
+        .iter()
+        .map(|&(name, value)| (OsString::from(name), value.to_os_string()));
+    let mut variables = BTreeMap::new();
+    for (name, value) in current.chain(added) {
+        let key = name.to_string_lossy().to_uppercase();
+        variables.insert(key, (name, value));
+    }
+    let mut block = Vec::new();
+    for (name, value) in variables.into_values() {
+        let mut entry = name;
+        entry.push("=");
+        entry.push(value);
+        block.extend(wide(entry)?);
+    }
+    block.push(0);
+    Ok(block)
 }
 
 #[cfg(test)]

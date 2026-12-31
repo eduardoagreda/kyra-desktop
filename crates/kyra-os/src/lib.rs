@@ -8,6 +8,8 @@ use std::io;
 compile_error!("kyra-os has no code for this system yet: each piece needs a file for it");
 
 pub mod channel;
+#[cfg(windows)]
+pub mod console;
 pub mod detached;
 #[cfg(test)]
 mod ended;

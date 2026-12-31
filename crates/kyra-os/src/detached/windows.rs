@@ -1,24 +1,21 @@
 //! `CreateProcessW`, naming the handles the program inherits: the standard library passes on every handle that may be
 //! inherited.
 
-use crate::{failed, private, win};
-use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use crate::win::{self, command_line, environment};
+use crate::{failed, private};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
-use std::ptr::{null, null_mut};
+use std::ptr::null;
 use windows_sys::Win32::Foundation::{
     SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
-    CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CreateProcessW, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
+    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 #[derive(Debug)]
@@ -71,7 +68,8 @@ fn spawn(
             SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
         })?;
     }
-    let mut attributes = Attributes::naming(&inherited)?;
+    let mut attributes = win::Attributes::new(1)?;
+    attributes.naming(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
     // SAFETY: all zeroes is a `STARTUPINFOEXW` and a `PROCESS_INFORMATION` with nothing in them.
     let (mut startup, mut made): (STARTUPINFOEXW, PROCESS_INFORMATION) =
         unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
@@ -107,119 +105,6 @@ fn spawn(
         process,
         pid: made.dwProcessId,
     })
-}
-
-/// The list of attributes that says which handles the program inherits.
-struct Attributes<'a> {
-    /// The system's own structure, of a size it says; words, for its alignment.
-    room: Vec<usize>,
-    /// The list points at the handles.
-    _handles: &'a [HANDLE],
-}
-
-impl<'a> Attributes<'a> {
-    fn naming(handles: &'a [HANDLE]) -> io::Result<Attributes<'a>> {
-        let mut size = 0;
-        // SAFETY: with no list the call only says the size, and fails saying so.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
-        let mut room = vec![0_usize; size.div_ceil(size_of::<usize>())];
-        // SAFETY: `room` is at least as long as the call above asked.
-        win::check(unsafe {
-            InitializeProcThreadAttributeList(room.as_mut_ptr().cast(), 1, 0, &mut size)
-        })?;
-        let mut attributes = Attributes {
-            room,
-            _handles: handles,
-        };
-        // SAFETY: an initialized list; the handles live as long as it does.
-        win::check(unsafe {
-            UpdateProcThreadAttribute(
-                attributes.list(),
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_ptr().cast(),
-                size_of_val(handles),
-                null_mut(),
-                null(),
-            )
-        })?;
-        Ok(attributes)
-    }
-
-    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.room.as_mut_ptr().cast()
-    }
-}
-
-impl Drop for Attributes<'_> {
-    fn drop(&mut self) {
-        // SAFETY: an initialized list, taken apart once.
-        unsafe { DeleteProcThreadAttributeList(self.list()) };
-    }
-}
-
-/// The one string a Windows program is given, which it takes apart again by the rules of the C runtime: each argument
-/// with a space or a quote goes between quotes, and the backslashes before a quote are doubled.
-fn command_line(program: &OsStr, args: &[&str]) -> io::Result<Vec<u16>> {
-    const QUOTE: u16 = b'"' as u16;
-    const BACKSLASH: u16 = b'\\' as u16;
-    // The program's own name is read without escapes, and no file name has a quote.
-    let mut line = vec![QUOTE];
-    line.extend(program.encode_wide());
-    line.push(QUOTE);
-    for arg in args {
-        line.push(u16::from(b' '));
-        let quoted = arg.is_empty() || arg.contains([' ', '\t', '"']);
-        if quoted {
-            line.push(QUOTE);
-        }
-        let mut backslashes = 0;
-        for unit in arg.encode_utf16() {
-            if unit == QUOTE {
-                line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
-            }
-            backslashes = if unit == BACKSLASH {
-                backslashes + 1
-            } else {
-                0
-            };
-            line.push(unit);
-        }
-        if quoted {
-            line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
-            line.push(QUOTE);
-        }
-    }
-    if line.contains(&0) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    line.push(0);
-    Ok(line)
-}
-
-/// The variables of `current` with those of `added`, as a block of `name=value`, each ended by NUL, and one more NUL.
-/// A name is the same whatever its capitals, and the system wants them in order.
-fn environment(
-    current: impl Iterator<Item = (OsString, OsString)>,
-    added: &[(&str, &OsStr)],
-) -> io::Result<Vec<u16>> {
-    let added = added
-        .iter()
-        .map(|&(name, value)| (OsString::from(name), value.to_os_string()));
-    let mut variables = BTreeMap::new();
-    for (name, value) in current.chain(added) {
-        let key = name.to_string_lossy().to_uppercase();
-        variables.insert(key, (name, value));
-    }
-    let mut block = Vec::new();
-    for (name, value) in variables.into_values() {
-        let mut entry = name;
-        entry.push("=");
-        entry.push(value);
-        block.extend(win::wide(entry)?);
-    }
-    block.push(0);
-    Ok(block)
 }
 
 #[cfg(test)]

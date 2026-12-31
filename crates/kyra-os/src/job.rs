@@ -25,7 +25,6 @@ impl Job {
     }
 
     /// What to put a process in the job with, good while `self` lives.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn handle(&self) -> HANDLE {
         self.0.as_raw_handle()
     }
