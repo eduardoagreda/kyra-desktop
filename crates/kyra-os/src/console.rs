@@ -688,6 +688,8 @@ mod tests {
         let _ending = Ending(vec![shell, apart]);
         // Its prompt is up: the shell is past its start.
         wait_until(|| said().contains('>'), said);
+        // Held on, as a session holds it: with no end of the input left open, the console would end by itself.
+        let _writer = console.writer().expect("writer");
         // Also held by the thread that waits for the shell, for as long as that runs.
         let held = Arc::downgrade(&console.pseudo);
         drop(console);
