@@ -44,7 +44,8 @@ const LOCAL_TEST_SERVER: &str = "http://127.0.0.1:";
 const USER_AGENT: &str = "kyra-desktop";
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 const MIB: u64 = 1024 * 1024;
-const MAX_BODY: u64 = MIB;
+/// scripts/update-manifest.sh reads this line: its value stays written in numbers.
+const MAX_BODY: u64 = 1024 * 1024;
 /// A hundred releases with their texts and files.
 const MAX_LIST: u64 = 4 * MIB;
 
