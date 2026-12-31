@@ -19,6 +19,7 @@ En Linux algunas teclas cambiaron. En Windows son estas desde el principio.
   antes: una shell y los agentes usan Ctrl+W, Ctrl+L y Ctrl+D.
 - En Linux, Ctrl+Z deshace en un campo de texto, y Ctrl+Shift+Z rehace. En una terminal Ctrl+Z llega al programa.
 - En Linux, con una distribución que no es latina, Ctrl y una letra llegan al programa, según el lugar de la tecla.
+- El menú del clic derecho, con su Recargar e Imprimir, solo se abre en una terminal y en un campo de texto.
 
 ### Kyra en Windows 11
 

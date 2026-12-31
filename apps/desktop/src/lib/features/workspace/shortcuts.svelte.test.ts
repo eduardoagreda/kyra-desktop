@@ -47,8 +47,8 @@ async function opened(system: keyof typeof AGENTS) {
   flushSync();
 }
 
-function press(key: string, shiftKey = false) {
-  const event = new KeyboardEvent("keydown", { key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true });
+function press(key: string, shiftKey = false, repeat = false) {
+  const event = new KeyboardEvent("keydown", { key, shiftKey, repeat, ctrlKey: true, bubbles: true, cancelable: true });
   const reached = vi.fn();
   // Where the terminal's input is: under the window, which takes the key first.
   const target = document.body.appendChild(document.createElement("textarea"));
@@ -93,6 +93,17 @@ describe("on Windows", () => {
     expect(document.activeElement?.tagName).toBe("INPUT");
   });
 
+  it("a shortcut held acts once, and its repeats reach neither the terminal nor the webview", async () => {
+    await opened("windows");
+    const held = [["t", false], [",", false], ["q", false], ["W", true], ["L", true]] as const;
+    for (const [key, shift] of held) expect(press(key, shift, true).taken).toBe(true);
+    await settled();
+    expect(tauri.sessionCreate).not.toHaveBeenCalled();
+    expect(tauri.sessionKill).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
+    expect(document.activeElement?.tagName).not.toBe("INPUT");
+  });
+
   it("Ctrl+W, Ctrl+L, Ctrl+D and Ctrl+C are the program's", async () => {
     await opened("windows");
     for (const letter of ["w", "l", "d", "c"]) expect(press(letter).taken).toBe(false);
@@ -114,24 +125,61 @@ describe.each(["linux", "macos"] as const)("on %s", (system) => {
 });
 
 describe("Ctrl+Z", () => {
-  function pressed(system: keyof typeof AGENTS, within: string) {
+  function pressed(markup: string) {
     const asked = (document.execCommand = vi.fn(() => true));
     const host = document.body.appendChild(document.createElement("div"));
-    host.innerHTML = `<div class="${within}"><textarea></textarea></div>`;
+    host.innerHTML = markup;
     const event = new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true });
-    host.querySelector("textarea")!.dispatchEvent(event);
+    host.querySelector("input, textarea")!.dispatchEvent(event);
     host.remove();
     return { asked: asked.mock.calls, taken: event.defaultPrevented };
   }
+  const undone = { asked: [["undo"]], taken: true };
+  const left = { asked: [], taken: false };
 
   it("undoes in a text field of Linux, and is the program's in a terminal", async () => {
     await opened("linux");
-    expect(pressed("linux", "notes")).toEqual({ asked: [["undo"]], taken: true });
-    expect(pressed("linux", "xterm")).toEqual({ asked: [], taken: false });
+    for (const field of ["<textarea></textarea>", "<input>", '<input type="text">', '<input type="search">'])
+      expect(pressed(field)).toEqual(undone);
+    expect(pressed('<div class="xterm"><textarea></textarea></div>')).toEqual(left);
+  });
+
+  it("is left alone where there is no text to undo", async () => {
+    await opened("linux");
+    for (const type of ["checkbox", "radio", "range", "button"]) expect(pressed(`<input type="${type}">`)).toEqual(left);
   });
 
   it.each(["windows", "macos"] as const)("is the webview's own on %s", async (system) => {
     await opened(system);
-    expect(pressed(system, "notes")).toEqual({ asked: [], taken: false });
+    expect(pressed("<textarea></textarea>")).toEqual(left);
+  });
+});
+
+describe("the webview's menu of the right click, which offers to reload and to print", () => {
+  function prevented(markup: string) {
+    const host = document.body.appendChild(document.createElement("div"));
+    host.innerHTML = markup;
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    host.querySelector("[data-at]")!.dispatchEvent(event);
+    host.remove();
+    return event.defaultPrevented;
+  }
+  const elsewhere = ["<div data-at></div>", '<input type="checkbox" data-at>', "<button data-at>x</button>"];
+  const kept = [
+    "<input data-at>",
+    "<textarea data-at></textarea>",
+    '<div class="xterm"><textarea data-at></textarea></div>',
+    '<div class="xterm"><div data-at></div></div>',
+  ];
+
+  it.each(["windows", "linux"] as const)("opens only in a text field and in a terminal, on %s", async (system) => {
+    await opened(system);
+    expect(elsewhere.map(prevented)).toEqual(elsewhere.map(() => true));
+    expect(kept.map(prevented)).toEqual(kept.map(() => false));
+  });
+
+  it("opens anywhere on macOS, as it did", async () => {
+    await opened("macos");
+    expect([...elsewhere, ...kept].map(prevented)).toEqual([...elsewhere, ...kept].map(() => false));
   });
 });

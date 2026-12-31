@@ -21,6 +21,7 @@ On Linux some keys moved. On Windows they are these from the start.
   before: a shell and the agents use Ctrl+W, Ctrl+L and Ctrl+D.
 - On Linux, Ctrl+Z undoes in a text field, and Ctrl+Shift+Z does again. In a terminal Ctrl+Z reaches the program.
 - On Linux, with a layout that is not Latin, Ctrl and a letter reach the program, by the place of the key.
+- The menu of the right click, with its Reload and Print, opens only in a terminal and in a text field.
 
 ### Kyra on Windows 11
 

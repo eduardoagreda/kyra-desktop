@@ -676,9 +676,15 @@
     },
     folder: goToFolder,
   };
+  const inTerminal = (at: EventTarget | null) => at instanceof Element && at.closest(".xterm") !== null;
+  const TEXT_INPUTS = ["text", "search", "url", "tel", "email", "password", "number"];
   /** A text field, which the terminal's input is not. */
   const isField = (at: EventTarget | null) =>
-    (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) && !at.closest(".xterm");
+    !inTerminal(at) && (at instanceof HTMLTextAreaElement || (at instanceof HTMLInputElement && TEXT_INPUTS.includes(at.type)));
+  /** The webview's menu of the right click offers to reload and to print: it opens only for its Copy and Paste. */
+  function onContextMenu(event: MouseEvent) {
+    if (system() !== "macos" && !inTerminal(event.target) && !isField(event.target)) event.preventDefault();
+  }
   function onShortcut(event: KeyboardEvent) {
     const edit = fieldEdit(event);
     if (edit && isField(event.target)) {
@@ -691,7 +697,8 @@
     // Neither the terminal nor the webview has it too.
     event.preventDefault();
     event.stopPropagation();
-    SHORTCUTS[shortcut]();
+    // Held, it acts once: Ctrl+Shift+W would close one terminal after another.
+    if (!event.repeat) SHORTCUTS[shortcut]();
   }
 
   onMount(() => {
@@ -856,7 +863,7 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={onShortcut} />
+<svelte:window onkeydowncapture={onShortcut} oncontextmenu={onContextMenu} />
 
 <div class="workspace">
   <aside>
