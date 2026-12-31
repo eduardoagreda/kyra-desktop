@@ -77,7 +77,6 @@ pub fn run() {
             session::session_restore,
             session::session_attach,
             session::session_detach,
-            session::session_input,
             session::session_write,
             session::session_resize,
             session::session_kill,

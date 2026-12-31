@@ -3,7 +3,7 @@
 
 import type { AttachEvent } from "../../platform/protocol";
 import { t } from "../../i18n/language.svelte";
-import { createInputGate, createInputQueue } from "./input";
+import { createInputGate, createInputQueue, isInterrupt } from "./input";
 import { createReattacher } from "./reattach";
 import { createAttachStream, exitLine, toTerminalWrite, type StreamAction } from "./stream";
 
@@ -16,6 +16,7 @@ export type TerminalSessionDeps = {
   backend: {
     attach: (onEvent: (event: AttachEvent) => void) => Promise<void>;
     detach: () => Promise<void>;
+    /** Reaches the session whether or not its stream is attached: Ctrl+C is sent between two streams too. */
     input: (bytes: Uint8Array) => Promise<void>;
     resize: (cols: number, rows: number) => Promise<void>;
     exists: () => Promise<boolean>;
@@ -48,7 +49,7 @@ export function createTerminalSession(deps: TerminalSessionDeps) {
   const reportInput = (error: unknown) => {
     if (!gate.sealed()) report("terminal.error.input")(error);
   };
-  const gate = createInputGate(createInputQueue(backend.input, reportInput));
+  const gate = createInputGate(createInputQueue(backend.input, reportInput), isInterrupt);
   if (deps.alreadyExited) gate.seal();
   let exitShown = false;
 

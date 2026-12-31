@@ -11,9 +11,9 @@
     openUrl,
     sessionAttach,
     sessionDetach,
-    sessionInput,
     sessionList,
     sessionResize,
+    sessionWrite,
   } from "../../platform/tauri";
   import { composeAtEnd, typeCommitted } from "./composition";
   import { docLinkProvider } from "./doclinks";
@@ -97,7 +97,7 @@
       backend: {
         attach: (onEvent) => sessionAttach(sessionId, onEvent),
         detach: () => sessionDetach(sessionId),
-        input: (bytes) => sessionInput(sessionId, bytes),
+        input: (bytes) => sessionWrite(sessionId, bytes),
         resize: (cols, rows) => sessionResize(sessionId, cols, rows),
         exists: async () => (await sessionList()).some((s) => s.id === sessionId),
       },

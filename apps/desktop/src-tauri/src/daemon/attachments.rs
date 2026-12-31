@@ -2,7 +2,7 @@
 //! An entry also owns the session's input channel, so every path that drops the stream closes it too.
 
 use super::{AttachEvent, AttachHandle, DaemonClient, InputChannel};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use kyra_protocol::{Bytes, Message, Request, SessionId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,15 +68,9 @@ impl Attachments {
         Ok(())
     }
 
-    /// The input channel of an attached session, opened on first use.
-    pub fn input_channel(&self, client: &DaemonClient, id: &str) -> Result<InputChannel> {
-        self.channel_if_attached(client, id)?
-            .with_context(|| format!("session {id} is not attached"))
-    }
-
-    /// [`Self::input_channel`], or none when the session is not attached: one look, so that nothing detaches it
-    /// between asking and taking the channel. The channel delivers what it is given even if that happens later.
-    fn channel_if_attached(&self, client: &DaemonClient, id: &str) -> Result<Option<InputChannel>> {
+    /// The input channel of a session, opened on first use, or none when it is not attached: one look, so that nothing
+    /// detaches it between asking and taking the channel. The channel delivers what it is given even if that happens later.
+    pub fn input_channel(&self, client: &DaemonClient, id: &str) -> Result<Option<InputChannel>> {
         let mut map = lock(&self.entries);
         let Some(entry) = map.get_mut(id) else {
             return Ok(None);
@@ -89,15 +83,10 @@ impl Attachments {
         Ok(Some(channel))
     }
 
-    /// Writes `data` to the session behind every earlier input, waiting for the daemon's `Ok`.
-    pub fn input(&self, client: &DaemonClient, id: &str, data: Vec<u8>) -> Result<()> {
-        self.input_channel(client, id)?.send(data)
-    }
-
-    /// Writes `data` to the session whether or not it is attached: only the terminal on screen is.
-    /// An attached one gets it behind every earlier input.
+    /// Writes `data` to the session whether or not it is attached: only the terminal on screen is, and not between two
+    /// of its streams. An attached one gets it behind every earlier input. Waits for the daemon's `Ok`.
     pub fn write(&self, client: &DaemonClient, id: &str, data: Vec<u8>) -> Result<()> {
-        if let Some(channel) = self.channel_if_attached(client, id)? {
+        if let Some(channel) = self.input_channel(client, id)? {
             return channel.send(data);
         }
         client.request_ok(Request::Input {
