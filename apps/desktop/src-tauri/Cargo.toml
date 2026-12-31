@@ -43,7 +43,7 @@ dirs = "7"
 [target.'cfg(target_os = "linux")'.dependencies]
 # The version Tauri uses: Copy and Paste go to its webview.
 webkit2gtk = "3.1"
-# The version Tauri uses: its menu bar and its keys.
+# The version Tauri uses: its menu bar.
 gtk = "0.19"
 
 [target.'cfg(unix)'.dependencies]

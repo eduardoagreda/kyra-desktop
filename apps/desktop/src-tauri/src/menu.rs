@@ -1,6 +1,6 @@
 //! The app menu: the standard macOS items, except that Cmd+W closes the shown view instead of the window
-//! and Cmd+Q asks the frontend to confirm instead of quitting. On Linux the shortcuts are Ctrl+Shift, as in other
-//! terminals, and the menu has no item whose shortcut the programs in the terminal need.
+//! and Cmd+Q asks the frontend to confirm instead of quitting. On Windows and Linux the shortcuts are Ctrl and the
+//! letter, and the menu has no item whose shortcut the programs in the terminal need.
 
 use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Runtime};
@@ -11,9 +11,22 @@ macro_rules! shortcut {
         concat!("CmdOrCtrl+", $key)
     };
 }
-/// Ctrl and a letter belong to the terminal: Ctrl+D ends a session, Ctrl+W deletes a word, Ctrl+L clears.
 #[cfg(not(target_os = "macos"))]
 macro_rules! shortcut {
+    ($key:literal) => {
+        concat!("Ctrl+", $key)
+    };
+}
+
+/// The keys a shell and the agents use without Shift: Ctrl+W deletes a word, Ctrl+L clears, Ctrl+D ends a session.
+#[cfg(target_os = "macos")]
+macro_rules! shifted {
+    ($key:literal) => {
+        shortcut!($key)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! shifted {
     ($key:literal) => {
         concat!("Ctrl+Shift+", $key)
     };
@@ -22,7 +35,7 @@ macro_rules! shortcut {
 /// Menu id of the Close item; the frontend listens for `CLOSE_VIEW_EVENT`.
 pub const CLOSE_VIEW_ID: &str = "close-view";
 pub const CLOSE_VIEW_EVENT: &str = "close-view";
-pub const CLOSE_VIEW_ACCELERATOR: &str = shortcut!("W");
+pub const CLOSE_VIEW_ACCELERATOR: &str = shifted!("W");
 
 /// Menu id of New Terminal; the frontend opens one where the shown terminal is on `NEW_TERMINAL_EVENT`.
 pub const NEW_TERMINAL_ID: &str = "new-terminal";
@@ -32,12 +45,12 @@ pub const NEW_TERMINAL_ACCELERATOR: &str = shortcut!("T");
 /// Menu id of Go to Folder; the frontend focuses the folder field on `FOCUS_FOLDER_EVENT`.
 pub const FOCUS_FOLDER_ID: &str = "focus-folder";
 pub const FOCUS_FOLDER_EVENT: &str = "focus-folder";
-pub const FOCUS_FOLDER_ACCELERATOR: &str = shortcut!("L");
+pub const FOCUS_FOLDER_ACCELERATOR: &str = shifted!("L");
 
 /// Menu id of Review; the frontend shows or hides the shown lane's review on `TOGGLE_REVIEW_EVENT`.
 pub const TOGGLE_REVIEW_ID: &str = "toggle-review";
 pub const TOGGLE_REVIEW_EVENT: &str = "toggle-review";
-pub const TOGGLE_REVIEW_ACCELERATOR: &str = shortcut!("D");
+pub const TOGGLE_REVIEW_ACCELERATOR: &str = shifted!("D");
 
 /// Menu id of Settings…; the frontend opens its dialog on `OPEN_SETTINGS_EVENT`.
 pub const OPEN_SETTINGS_ID: &str = "open-settings";
@@ -49,7 +62,11 @@ pub const QUIT_REQUESTED_ID: &str = "quit-requested";
 pub const QUIT_REQUESTED_EVENT: &str = "quit-requested";
 pub const QUIT_ACCELERATOR: &str = shortcut!("Q");
 
-/// Menu ids of Copy and Paste where they are not native items: the webview does them, on `shortcut!`.
+/// Ctrl+C is not on the menu's Copy, which would take it from the program: the page copies with it.
+#[cfg(not(target_os = "macos"))]
+pub const PASTE_ACCELERATOR: &str = shortcut!("V");
+
+/// Menu ids of Copy and Paste where they are not native items: the webview does them.
 #[cfg(not(target_os = "macos"))]
 const COPY_ID: &str = "copy";
 #[cfg(not(target_os = "macos"))]
@@ -245,14 +262,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R
                 (Entry::Paste, None) => submenu.paste(),
                 #[cfg(not(target_os = "macos"))]
                 (Entry::Copy, _) => submenu.item(
-                    &MenuItemBuilder::with_id(COPY_ID, custom(entry, "Copy".into()))
-                        .accelerator(shortcut!("C"))
-                        .build(app)?,
+                    &MenuItemBuilder::with_id(COPY_ID, custom(entry, "Copy".into())).build(app)?,
                 ),
                 #[cfg(not(target_os = "macos"))]
                 (Entry::Paste, _) => submenu.item(
                     &MenuItemBuilder::with_id(PASTE_ID, custom(entry, "Paste".into()))
-                        .accelerator(shortcut!("V"))
+                        .accelerator(PASTE_ACCELERATOR)
                         .build(app)?,
                 ),
                 (Entry::SelectAll, Some(text)) => submenu.select_all_with_text(text),
@@ -372,8 +387,72 @@ mod tests {
         if cfg!(target_os = "macos") {
             format!("CmdOrCtrl+{key}")
         } else {
+            format!("Ctrl+{key}")
+        }
+    }
+
+    /// The same for the keys a shell and the agents use without Shift.
+    fn shifted(key: &str) -> String {
+        if cfg!(target_os = "macos") {
+            format!("CmdOrCtrl+{key}")
+        } else {
             format!("Ctrl+Shift+{key}")
         }
+    }
+
+    /// Each as its system has it: the three are read here, whichever runs the tests.
+    #[test]
+    fn the_shortcuts_of_each_system() {
+        let all = [
+            NEW_TERMINAL_ACCELERATOR,
+            OPEN_SETTINGS_ACCELERATOR,
+            QUIT_ACCELERATOR,
+            CLOSE_VIEW_ACCELERATOR,
+            FOCUS_FOLDER_ACCELERATOR,
+            TOGGLE_REVIEW_ACCELERATOR,
+        ];
+        let mac = [
+            "CmdOrCtrl+T",
+            "CmdOrCtrl+,",
+            "CmdOrCtrl+Q",
+            "CmdOrCtrl+W",
+            "CmdOrCtrl+L",
+            "CmdOrCtrl+D",
+        ];
+        let others = [
+            "Ctrl+T",
+            "Ctrl+,",
+            "Ctrl+Q",
+            "Ctrl+Shift+W",
+            "Ctrl+Shift+L",
+            "Ctrl+Shift+D",
+        ];
+        assert_eq!(
+            all,
+            if cfg!(target_os = "macos") {
+                mac
+            } else {
+                others
+            }
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn paste_is_ctrl_v() {
+        assert_eq!(PASTE_ACCELERATOR, "Ctrl+V");
+    }
+
+    /// WebView2 has keys of its own, which reload, print, search and zoom, and it takes them from the terminal.
+    #[test]
+    fn the_webview_of_windows_has_no_keys_of_its_own() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("the configuration");
+        assert_eq!(config["app"]["windows"][0]["browserAcceleratorKeys"], false);
+        // That of Windows would replace the list of windows, and the setting with it.
+        let windows: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.windows.conf.json")).expect("Windows'");
+        assert!(windows.get("app").is_none());
     }
 
     #[test]
@@ -435,7 +514,7 @@ mod tests {
             entries().iter().filter(|e| **e == Entry::CloseView).count(),
             1
         );
-        assert_eq!(CLOSE_VIEW_ACCELERATOR, on("W"));
+        assert_eq!(CLOSE_VIEW_ACCELERATOR, shifted("W"));
         assert_eq!(CLOSE_VIEW_ID, "close-view");
         assert_eq!(CLOSE_VIEW_EVENT, "close-view");
     }
@@ -471,7 +550,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(FOCUS_FOLDER_ACCELERATOR, on("L"));
+        assert_eq!(FOCUS_FOLDER_ACCELERATOR, shifted("L"));
         assert_eq!(forwarded_event(FOCUS_FOLDER_ID), Some("focus-folder"));
     }
 
@@ -479,7 +558,7 @@ mod tests {
     #[test]
     fn exactly_one_review_item_is_bound_to_cmd_d_and_asks_the_frontend() {
         assert_eq!(entries().iter().filter(|e| **e == Entry::Review).count(), 1);
-        assert_eq!(TOGGLE_REVIEW_ACCELERATOR, on("D"));
+        assert_eq!(TOGGLE_REVIEW_ACCELERATOR, shifted("D"));
         assert_eq!(forwarded_event(TOGGLE_REVIEW_ID), Some("toggle-review"));
         let titles: Vec<String> = layout("Kyra").into_iter().map(|(title, _)| title).collect();
         let mac = ["Kyra", "File", "Edit", "View", "Window"];

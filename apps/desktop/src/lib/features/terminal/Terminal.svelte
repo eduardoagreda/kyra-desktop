@@ -19,7 +19,7 @@
   import { docLinkProvider } from "./doclinks";
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
-  import { lineJump, wordJump } from "./keys";
+  import { copyKey, lineJump, pasteKey, wordJump } from "./keys";
   import { hyperlinkHandler, linkHandler } from "./links";
   import { measureLettersExactly } from "./letters";
   import { t } from "../../i18n/language.svelte";
@@ -118,6 +118,14 @@
     });
 
     term.attachCustomKeyEventHandler((ev) => {
+      if (copyKey(ev, term.getSelection() !== "")) {
+        ev.preventDefault();
+        // As the Copy of the menu does: xterm puts its selection on the clipboard when asked to copy.
+        document.execCommand("copy");
+        term.clearSelection();
+        return false;
+      }
+      if (pasteKey(ev)) return false;
       const sequence = wordJump(ev) ?? lineJump(ev);
       if (sequence === null) return true;
       ev.preventDefault();

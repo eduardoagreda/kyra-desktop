@@ -101,6 +101,7 @@
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
+  import { fieldEdit, shortcutName, windowsShortcut, type Shortcut } from "../../platform/shortcuts";
   import RestartDialog from "../service/RestartDialog.svelte";
   import PrepareDialog from "../update/PrepareDialog.svelte";
   import type { Preparation } from "../update/preparing";
@@ -657,6 +658,42 @@
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
   }
 
+  // What the menu asks for, which on Windows the page asks too.
+  function closeShown(id: string) {
+    // Not behind the dialog the user is in.
+    if (!settingsOpen && !restartDialog && !gitBashShown && !offerShown && !updateDialog) void closeLane(id);
+  }
+  function newTerminal() {
+    if (shell) void workspace.newTerminalHere(shell, folder);
+  }
+  const goToFolder = () => folderInput.focusField();
+  const SHORTCUTS: Record<Shortcut, () => void> = {
+    newTerminal,
+    settings: () => openSettings(),
+    quit: askToQuit,
+    close: () => {
+      if (current.view.shown !== null) closeShown(current.view.shown);
+    },
+    folder: goToFolder,
+  };
+  /** A text field, which the terminal's input is not. */
+  const isField = (at: EventTarget | null) =>
+    (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) && !at.closest(".xterm");
+  function onShortcut(event: KeyboardEvent) {
+    const edit = fieldEdit(event);
+    if (edit && isField(event.target)) {
+      event.preventDefault();
+      document.execCommand(edit);
+      return;
+    }
+    const shortcut = windowsShortcut(event);
+    if (!shortcut) return;
+    // Neither the terminal nor the webview has it too.
+    event.preventDefault();
+    event.stopPropagation();
+    SHORTCUTS[shortcut]();
+  }
+
   onMount(() => {
     workspace.defaults().then((defaults) => {
       if (!defaults) return;
@@ -757,30 +794,25 @@
     };
     followVisibility();
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
-    const stopListening = workspace.listenForClose(onCloseView, (id) => {
-      // Not behind the dialog the user is in.
-      if (!settingsOpen && !restartDialog && !gitBashShown && !offerShown && !updateDialog) void closeLane(id);
-    });
+    const stopListening = workspace.listenForClose(onCloseView, closeShown);
     const stopQuitListening = onQuitRequested(askToQuit).catch((cause) => {
-      toasts.push(t("workspace.error.cmdQ", { error: cause instanceof Error ? cause.message : String(cause) }));
+      toasts.push(t("workspace.error.cmdQ", { key: shortcutName("Q"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
-    const stopNewTerminalListening = onNewTerminal(() => {
-      if (shell) void workspace.newTerminalHere(shell, folder);
-    }).catch((cause) => {
-      toasts.push(t("workspace.error.cmdT", { error: cause instanceof Error ? cause.message : String(cause) }));
+    const stopNewTerminalListening = onNewTerminal(newTerminal).catch((cause) => {
+      toasts.push(t("workspace.error.cmdT", { key: shortcutName("T"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
-    const stopFocusFolderListening = onFocusFolder(() => folderInput.focusField()).catch((cause) => {
-      toasts.push(t("workspace.error.cmdL", { error: cause instanceof Error ? cause.message : String(cause) }));
+    const stopFocusFolderListening = onFocusFolder(goToFolder).catch((cause) => {
+      toasts.push(t("workspace.error.cmdL", { key: shortcutName("L"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
-      toasts.push(t("workspace.error.cmdD", { error: cause instanceof Error ? cause.message : String(cause) }));
+      toasts.push(t("workspace.error.cmdD", { key: shortcutName("D"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopSettingsListening = onOpenSettings(() => openSettings()).catch((cause) => {
-      toasts.push(t("workspace.error.cmdComma", { error: cause instanceof Error ? cause.message : String(cause) }));
+      toasts.push(t("workspace.error.cmdComma", { key: shortcutName(","), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopRestartListening = onDaemonRestarted(() => {
@@ -823,6 +855,8 @@
     };
   });
 </script>
+
+<svelte:window onkeydowncapture={onShortcut} />
 
 <div class="workspace">
   <aside>

@@ -3,6 +3,7 @@
 
 import { CommandRefused } from "../../platform/errors";
 import { t } from "../../i18n/language.svelte";
+import { shortcutName } from "../../platform/shortcuts";
 import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
 import type { Reopened } from "../../platform/tauri";
 import { initialLanes, lanesReducer, type LaneEvent, type LanesState } from "../lanes/lanes";
@@ -85,7 +86,8 @@ export function createWorkspace(
   const view = (ev: ViewEvent) => set({ ...state, view: viewReducer(state.view, ev) });
   // A refusal is already worded for the user; anything else says what was being done.
   const fail = (key: ErrorKey) => (cause: unknown) =>
-    notify(cause instanceof CommandRefused ? cause.message : t(key, { error: describe(cause) }));
+    // `key` is for the one that names a shortcut.
+    notify(cause instanceof CommandRefused ? cause.message : t(key, { key: shortcutName("W"), error: describe(cause) }));
 
   /** The lost ones the app keeps come back as lanes that only show what was; said once if they cannot be read. */
   async function bringBackLost() {

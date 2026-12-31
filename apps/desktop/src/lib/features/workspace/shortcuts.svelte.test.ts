@@ -1,0 +1,137 @@
+// @vitest-environment happy-dom
+// The window's shortcuts on Windows, where the page takes the menu's keys itself.
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PREFERENCES } from "../../platform/preferences";
+import * as tauri from "../../platform/tauri";
+import Workspace from "./Workspace.svelte";
+
+vi.mock("../../platform/tauri", async (original) => {
+  const real = await original<Record<string, unknown>>();
+  const unanswered = () => new Promise(() => {});
+  return Object.fromEntries(Object.entries(real).map(([name, value]) => [name, typeof value === "function" ? vi.fn(unanswered) : value]));
+});
+// xterm draws on a canvas, which this page does not have.
+vi.mock("../terminal/Terminal.svelte", () => ({ default: () => {} }));
+// There is no window to see through here.
+vi.mock("../../platform/glass", async (original) => ({ ...(await original<object>()), applyGlass: async () => {} }));
+
+const AGENTS = {
+  windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  linux: "Mozilla/5.0 (X11; Linux x86_64)",
+  macos: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+};
+
+let app: Record<string, unknown> | undefined;
+afterEach(() => {
+  if (app) unmount(app);
+  app = undefined;
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+/** The window with one terminal, once it listed it. */
+async function opened(system: keyof typeof AGENTS) {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(AGENTS[system]);
+  vi.mocked(tauri.appDefaults).mockResolvedValue({ shell: "the-shell", home: "/tmp" });
+  vi.mocked(tauri.preferencesLoad).mockResolvedValue(DEFAULT_PREFERENCES);
+  vi.mocked(tauri.sessionRestore).mockResolvedValue([
+    { id: "a", command: ["sh"], cwd: "/tmp/repo", created_at: "2026-12-30T00:00:00Z", status: "Running" },
+  ]);
+  vi.mocked(tauri.lostSessions).mockResolvedValue([]);
+  vi.mocked(tauri.sessionList).mockResolvedValue([]);
+  vi.mocked(tauri.agentSummary).mockResolvedValue([]);
+  app = mount(Workspace, { target: document.body });
+  await vi.waitFor(() => expect(document.body.textContent).toContain("repo"));
+  flushSync();
+}
+
+function press(key: string, shiftKey = false) {
+  const event = new KeyboardEvent("keydown", { key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true });
+  const reached = vi.fn();
+  // Where the terminal's input is: under the window, which takes the key first.
+  const target = document.body.appendChild(document.createElement("textarea"));
+  target.addEventListener("keydown", reached);
+  target.dispatchEvent(event);
+  target.remove();
+  flushSync();
+  return { taken: event.defaultPrevented && reached.mock.calls.length === 0 };
+}
+
+const settled = () => new Promise((done) => setTimeout(done, 0));
+
+describe("on Windows", () => {
+  it("Ctrl+T opens a terminal", async () => {
+    await opened("windows");
+    expect(press("t").taken).toBe(true);
+    await vi.waitFor(() => expect(tauri.sessionCreate).toHaveBeenCalledOnce());
+  });
+
+  it("Ctrl+, opens Settings", async () => {
+    await opened("windows");
+    expect(press(",").taken).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("Ctrl+Q asks to quit", async () => {
+    await opened("windows");
+    expect(press("q").taken).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"], [role="dialog"]')).not.toBeNull());
+    expect(tauri.appQuit).not.toHaveBeenCalled();
+  });
+
+  it("Ctrl+Shift+W closes the shown terminal", async () => {
+    await opened("windows");
+    expect(press("W", true).taken).toBe(true);
+    await vi.waitFor(() => expect(tauri.sessionKill).toHaveBeenCalledWith("a"));
+  });
+
+  it("Ctrl+Shift+L goes to the folder", async () => {
+    await opened("windows");
+    expect(press("L", true).taken).toBe(true);
+    expect(document.activeElement?.tagName).toBe("INPUT");
+  });
+
+  it("Ctrl+W, Ctrl+L, Ctrl+D and Ctrl+C are the program's", async () => {
+    await opened("windows");
+    for (const letter of ["w", "l", "d", "c"]) expect(press(letter).taken).toBe(false);
+    await settled();
+    expect(tauri.sessionKill).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(["linux", "macos"] as const)("on %s", (system) => {
+  it("the page takes none of the menu's keys", async () => {
+    await opened(system);
+    for (const [key, shift] of [["t", false], [",", false], ["q", false], ["W", true], ["L", true]] as const)
+      expect(press(key, shift).taken).toBe(false);
+    await settled();
+    expect(tauri.sessionCreate).not.toHaveBeenCalled();
+    expect(tauri.sessionKill).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+describe("Ctrl+Z", () => {
+  function pressed(system: keyof typeof AGENTS, within: string) {
+    const asked = (document.execCommand = vi.fn(() => true));
+    const host = document.body.appendChild(document.createElement("div"));
+    host.innerHTML = `<div class="${within}"><textarea></textarea></div>`;
+    const event = new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true });
+    host.querySelector("textarea")!.dispatchEvent(event);
+    host.remove();
+    return { asked: asked.mock.calls, taken: event.defaultPrevented };
+  }
+
+  it("undoes in a text field of Linux, and is the program's in a terminal", async () => {
+    await opened("linux");
+    expect(pressed("linux", "notes")).toEqual({ asked: [["undo"]], taken: true });
+    expect(pressed("linux", "xterm")).toEqual({ asked: [], taken: false });
+  });
+
+  it.each(["windows", "macos"] as const)("is the webview's own on %s", async (system) => {
+    await opened(system);
+    expect(pressed(system, "notes")).toEqual({ asked: [], taken: false });
+  });
+});

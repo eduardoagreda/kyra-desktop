@@ -55,7 +55,7 @@ pub fn run() {
                 std::thread::spawn(move || shell::install::clean(&home));
             }
             #[cfg(target_os = "linux")]
-            linux::prepare_windows(app.handle())?;
+            linux::paint_menu_bar();
             let handle = app.handle().clone();
             let client = DaemonClient::connect_or_spawn(&kyra_home()?, &sessiond_bin()?)?
                 .with_on_respawn(move || {

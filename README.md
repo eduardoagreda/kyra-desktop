@@ -63,15 +63,20 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 
 ## Shortcuts
 
-| Action | macOS | Linux |
+| Action | macOS | Windows and Linux |
 |---|---|---|
-| New terminal | Cmd+T | Ctrl+Shift+T |
+| New terminal | Cmd+T | Ctrl+T |
 | Go to folder | Cmd+L | Ctrl+Shift+L |
-| Show or hide the review | Cmd+D | Ctrl+Shift+D |
+| Show or hide the review (not on Windows yet) | Cmd+D | Ctrl+Shift+D |
 | Close the terminal | Cmd+W | Ctrl+Shift+W |
+| Copy what is selected in a terminal | Cmd+C | Ctrl+C |
+| Paste | Cmd+V | Ctrl+V |
 | Open a web address or a document in a terminal | Cmd+click | Ctrl+click |
-| Settings | Cmd+, | Ctrl+Shift+, |
-| Quit | Cmd+Q | Ctrl+Shift+Q |
+| Settings | Cmd+, | Ctrl+, |
+| Quit | Cmd+Q | Ctrl+Q |
+
+On Windows and Linux, Ctrl+C with nothing selected reaches the program, which is how a command is stopped, and in a
+terminal Ctrl+Shift+C and Ctrl+Shift+V copy and paste too.
 
 ## Install it
 

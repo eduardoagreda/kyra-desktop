@@ -1,5 +1,8 @@
 // Keys xterm would encode differently from Terminal.app, translated before xterm sees them.
 
+import { keyOf } from "../../platform/shortcuts";
+import { system } from "../../platform/theme";
+
 const WORD_JUMPS: Record<string, string> = { ArrowLeft: "\x1bb", ArrowRight: "\x1bf" };
 
 /** Option+Left/Right as ESC b / ESC f, which zsh and readline bind to backward/forward-word.
@@ -17,3 +20,16 @@ export function lineJump(ev: KeyboardEvent): string | null {
   if (ev.type !== "keydown" || ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return null;
   return LINE_JUMPS[ev.key] ?? null;
 }
+
+/** Ctrl and that letter on Windows or Linux, Shift or not. Ctrl with Alt is AltGr, which writes a letter. */
+function ctrlLetter(ev: KeyboardEvent, letter: string): boolean {
+  return system() !== "macos" && ev.type === "keydown" && ev.ctrlKey && !ev.altKey && !ev.metaKey && keyOf(ev) === letter;
+}
+
+/** Ctrl+C with a selection copies it. With none it is left to xterm, which interrupts the program. */
+export function copyKey(ev: KeyboardEvent, hasSelection: boolean): "copy" | null {
+  return hasSelection && ctrlLetter(ev, "c") ? "copy" : null;
+}
+
+/** Ctrl+V, which xterm would send as ^V: left to the webview, it pastes, and xterm hears the paste. */
+export const pasteKey = (ev: KeyboardEvent) => ctrlLetter(ev, "v");

@@ -15,7 +15,8 @@
         "title": "Kyra",
         "width": 1280,
         "height": 800,
-        "transparent": true
+        "transparent": true,
+        "browserAcceleratorKeys": false
       }
     ],
     "macOSPrivateApi": true,

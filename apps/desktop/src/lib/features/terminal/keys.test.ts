@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { lineJump, wordJump } from "./keys";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { copyKey, lineJump, pasteKey, wordJump } from "./keys";
 
 const key = (code: string, mods: Partial<KeyboardEvent> = {}, type = "keydown") =>
   ({ type, key: code, altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, ...mods }) as KeyboardEvent;
@@ -40,5 +40,44 @@ describe("fn+Left/Right (Home/End) move to the line's start and end", () => {
       key("PageUp"),
     ];
     expect(untouched.map(lineJump)).toEqual(untouched.map(() => null));
+  });
+});
+
+const AGENTS = {
+  windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  linux: "Mozilla/5.0 (X11; Linux x86_64)",
+  macos: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+};
+const on = (name: keyof typeof AGENTS) => vi.stubGlobal("navigator", { userAgent: AGENTS[name] });
+const ctrl = (value: string, mods: Partial<KeyboardEvent> = {}, type = "keydown") => key(value, { ctrlKey: true, ...mods }, type);
+
+describe("Ctrl+C and Ctrl+V of Windows and Linux", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["windows", "linux"] as const)("copy a selection and paste, with and without Shift, on %s", (system) => {
+    on(system);
+    for (const ev of [ctrl("c"), ctrl("C", { shiftKey: true }), ctrl("C")]) expect(copyKey(ev, true)).toBe("copy");
+    expect(copyKey(ctrl("с", { code: "KeyC" }), true)).toBe("copy");
+    for (const ev of [ctrl("v"), ctrl("V", { shiftKey: true })]) expect(pasteKey(ev)).toBe(true);
+  });
+
+  it("leave Ctrl+C to the program with nothing selected", () => {
+    on("linux");
+    expect(copyKey(ctrl("c"), false)).toBe(null);
+    expect(copyKey(ctrl("C", { shiftKey: true }), false)).toBe(null);
+  });
+
+  it("leave AltGr, Cmd, a released key and no Ctrl alone", () => {
+    on("windows");
+    for (const letter of ["c", "v"]) {
+      const others = [ctrl(letter, { altKey: true }), ctrl(letter, { metaKey: true }), ctrl(letter, {}, "keyup"), key(letter)];
+      for (const ev of others) expect([copyKey(ev, true), pasteKey(ev)]).toEqual([null, false]);
+    }
+  });
+
+  it("change nothing on macOS", () => {
+    on("macos");
+    for (const ev of [ctrl("c"), ctrl("v"), key("c", { metaKey: true }), key("v", { metaKey: true })])
+      expect([copyKey(ev, true), pasteKey(ev)]).toEqual([null, false]);
   });
 });

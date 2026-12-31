@@ -5,7 +5,21 @@ since the version you last opened, once. A change of the last number alone shows
 
 ## 0.9.0
 
-This version brings Kyra to Windows, as a trial. On macOS nothing changes in how Kyra works.
+This version brings Kyra to Windows, as a trial, and changes shortcuts on Linux. On macOS nothing changes in how Kyra
+works.
+
+### Shortcuts on Windows and Linux
+
+On Linux some keys moved. On Windows they are these from the start.
+
+- Ctrl+T opens a terminal, Ctrl+, opens Settings and Ctrl+Q quits. Ctrl+Shift+T, Ctrl+Shift+, and Ctrl+Shift+Q no
+  longer do.
+- Ctrl+C copies what is selected in a terminal and clears the selection. With nothing selected it reaches the program,
+  as before.
+- Ctrl+V pastes. In a terminal, Ctrl+Shift+C and Ctrl+Shift+V still copy and paste.
+- Ctrl+Shift+W closes the terminal, Ctrl+Shift+L goes to the folder and, on Linux, Ctrl+Shift+D shows the review, as
+  before: a shell and the agents use Ctrl+W, Ctrl+L and Ctrl+D.
+- On Linux, Ctrl+Z undoes in a text field, and Ctrl+Shift+Z does again. In a terminal Ctrl+Z reaches the program.
 
 ### Kyra on Windows 11
 
