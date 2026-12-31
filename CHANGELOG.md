@@ -3,6 +3,17 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.8.0
+
+### Test versions
+
+- Settings, Updates, can include test versions: what is still being tried, before it is finished. It is off unless you
+  turn it on, and they may fail.
+- With it on, Kyra tells you of the newest one. On a Kyra installed from its `.deb`, "Download" opens its page. On a Mac
+  Kyra only says there is one: it does not install them.
+- The final version is offered over the ones that tried it. If you turn the choice off, you keep the version you have
+  until a newer one is published.
+
 ## 0.7.1
 
 - Ctrl+C stops a program that prints without pause. While the terminal said "Restoring…", which such a program can keep
