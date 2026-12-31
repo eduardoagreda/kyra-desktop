@@ -39,3 +39,19 @@ restart it.
 `scripts/bump-version.sh <x.y.z>` writes the version in every file that carries it. The version
 needs its section in `CHANGELOG.md` and `CHANGELOG.es.md` first. The tag and the release are made
 by CI when the change of version reaches `main`; see [How a release is signed](updates.md).
+
+## Pre-releases
+
+Every build of a pull request that passes CI is published as a pre-release, for people to try it before it is merged:
+`x.y.z-rc.<n>`. `x.y.z` is the version the pull request sets, or the next patch when it sets none, and `<n>` is the
+number of the CI run, so it always grows and is not repeated. It does not start at 1, and builds of different pull
+requests take numbers of the same count: the name of the pre-release says which pull request it is of.
+
+- A pre-release is older than its final version, for Kyra and for `apt`: whoever tried `0.7.2-rc.30` is told of `0.7.2`
+  and installs it over. Inside the `.deb` it is written `0.7.2~rc.30`, since Debian orders `0.7.2-rc.30` after `0.7.2`.
+- GitHub never gives it as the latest release, so no Kyra offers it as an update.
+- It carries the two `.deb`, unsigned, and nothing for macOS.
+- Nobody commits its number. `ci.yml` writes it while it builds, with no permission to publish, and
+  `.github/workflows/prerelease.yml` publishes what was built without running any of the pull request's code. That
+  workflow runs as it is on `main`, so a change to it is not tried by its own pull request.
+- A pull request from a fork is built and not published.

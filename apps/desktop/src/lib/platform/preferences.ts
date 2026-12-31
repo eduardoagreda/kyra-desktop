@@ -15,6 +15,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   seenVersion: null,
   language: "system",
   checkUpdates: true,
+  prereleases: false,
   announcedVersion: null,
   saveRequest: null,
 };

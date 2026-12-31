@@ -39,6 +39,7 @@ describe("preferences", () => {
       seenVersion: null,
       language: "system",
       checkUpdates: true,
+      prereleases: false,
       announcedVersion: null,
       saveRequest: null,
     });

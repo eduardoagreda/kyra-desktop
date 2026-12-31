@@ -129,6 +129,12 @@ test("the check for new versions is on, and turning it off saves only that", () 
   expect(patches).toEqual([{ checkUpdates: false }]);
 });
 
+test("test versions are left out, and including them saves only that", () => {
+  expect(field("Include test versions, which may fail").checked).toBe(false);
+  field("Include test versions, which may fail").click();
+  expect(patches).toEqual([{ prereleases: true }]);
+});
+
 test("'Check for updates' asks, and says Kyra is up to date when there is nothing", async () => {
   expect(said()).toBe("");
   button("Check for updates").click();
@@ -259,7 +265,7 @@ test("it opens at Appearance, and each tab shows only what is its own", () => {
   expect(texts()).toEqual(["Ask before quitting", "Stop agents when quitting"]);
   tab("Updates").click();
   flushSync();
-  expect(texts()).toEqual(["Check for new versions"]);
+  expect(texts()).toEqual(["Check for new versions", "Include test versions, which may fail"]);
   expect(document.querySelectorAll("[role=tabpanel]:not([inert])")).toHaveLength(1);
   expect(tab("Appearance").getAttribute("aria-selected")).toBe("false");
 });

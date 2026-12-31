@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { announce, CHECK_RETRY_MS, checkStatus, LOOK_AGAIN_MS, mayOpenSettings, mayShowOffer, onOffer, type Offer } from "./offer";
+import { announce, CHECK_RETRY_MS, checkStatus, LOOK_AGAIN_MS, mayOpenSettings, mayShowOffer, onOffer, wanted, type Offer } from "./offer";
 
 const offer = (version: string): Offer => ({ version, current: "0.2.9", notes: [], canInstall: true, download: null });
 
@@ -23,6 +23,14 @@ test("a newer version than the one announced opens it", () => {
 
 test("closing the dialog records the version it announced", () => {
   expect(announce(offer("0.3.0"))).toEqual({ announcedVersion: "0.3.0" });
+});
+
+test("a pre-release is offered only to who wants them, and a version always", () => {
+  expect(wanted(offer("0.7.2-rc.30"), false)).toBeNull();
+  expect(wanted(offer("0.7.2-rc.30"), true)).toEqual(offer("0.7.2-rc.30"));
+  expect(wanted(offer("0.7.2"), false)).toEqual(offer("0.7.2"));
+  expect(wanted(offer("0.7.2+a-b"), false)).toEqual(offer("0.7.2+a-b"));
+  expect(wanted(null, true)).toBeNull();
 });
 
 test("Kyra does not look by itself again within an hour", () => {

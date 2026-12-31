@@ -22,6 +22,11 @@ export function announce(offer: Offer): { announcedVersion: string } {
   return { announcedVersion: offer.version };
 }
 
+/** `offer`, unless it is a pre-release and they are not wanted: the choice may change after it was asked for. */
+export function wanted(offer: Offer | null, prereleases: boolean): Offer | null {
+  return offer !== null && !prereleases && offer.version.split("+")[0].includes("-") ? null : offer;
+}
+
 /** The dialog is never over another one: it waits for them all, "What's new" first. */
 export function mayShowOffer(others: { news: boolean; settings: boolean; quit: boolean; close: boolean; restart: boolean }): boolean {
   return !Object.values(others).some(Boolean);

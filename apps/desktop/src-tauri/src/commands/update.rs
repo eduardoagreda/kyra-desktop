@@ -7,7 +7,7 @@ use crate::lifecycle::{self, Reopened};
 use crate::lost;
 use crate::update::{
     self, InstallReady, MakeReady, Offer, Opened, Package, Progress, Source, Undone, UpdateError,
-    Watcher, CAN_INSTALL, MANIFEST_URL, MAX_PACKAGE_BYTES, PROJECT_KEY, RELEASES,
+    Watcher, CAN_INSTALL, MANIFEST_URL, MAX_PACKAGE_BYTES, PRERELEASES_URL, PROJECT_KEY, RELEASES,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -30,8 +30,12 @@ pub async fn update_check<R: Runtime>(
         .map_err(|error| format!("no app config folder: {error}"))?;
     let current = app.package_info().version.to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        let enabled = preferences::load(&dir).check_updates;
-        update::check(MANIFEST_URL, enabled, force, &current)
+        let chosen = preferences::load(&dir);
+        let offer = update::check(MANIFEST_URL, chosen.check_updates, force, &current)?;
+        if chosen.prereleases && (chosen.check_updates || force) {
+            return update::or_prerelease(PRERELEASES_URL, offer, &current);
+        }
+        Ok(offer)
     })
     .await
     .map_err(|error| format!("a background task panicked: {error}"))?

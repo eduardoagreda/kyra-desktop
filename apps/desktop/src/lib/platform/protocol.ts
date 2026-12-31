@@ -91,6 +91,8 @@ export type Preferences = {
   language: LanguageChoice;
   /** Whether Kyra asks for its latest release; off, it never asks by itself. */
   checkUpdates: boolean;
+  /** Whether the pre-releases are offered too. */
+  prereleases: boolean;
   /** The last version whose dialog was shown and closed: it does not open by itself again. That version stays pending. */
   announcedVersion: string | null;
   /** What each agent is asked before an update; null is the default text. */
