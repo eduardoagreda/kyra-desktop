@@ -186,6 +186,12 @@ changes, as on a Mac.
   comes to the front, at most once an hour, unless the check is off in Settings, where it can also be asked for. The dialog shows both versions and the notes of every
   version in between; closing it decides nothing, and the version stays named in Settings and at
   the foot of the lane list.
+- **Test versions,** only with "Include test versions" on in Settings (`prereleases`, off by default). Kyra then also
+  asks GitHub for the list of releases and offers the newest pre-release, `x.y.z-rc.<n>`, when it is newer than the
+  one that runs and than the latest release. It installs none, since they carry no signed package: from a `.deb`, the
+  notice has "Download". On a Mac, a release Kyra can install is offered before any pre-release. The list is of every
+  pull request, so the newest may not hold what an earlier one tried. Whoever turns it off keeps the version they
+  have until a newer release.
 - **Update**, offered only on a computer Kyra can install on (macOS on Apple Silicon). Elsewhere the
   dialog says Kyra cannot install the version by itself, except on a Kyra installed from its `.deb`
   (see [How Kyra updates on Linux](#how-kyra-updates-on-linux)). What follows, from the progress on, is only where Kyra can

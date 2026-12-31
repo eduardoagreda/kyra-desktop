@@ -140,6 +140,10 @@
     <input type="checkbox" checked={preferences.checkUpdates} onchange={(e) => onChange({ checkUpdates: e.currentTarget.checked })} />
     {t("settings.checkUpdates")}
   </label>
+  <label>
+    <input type="checkbox" checked={preferences.prereleases} onchange={(e) => onChange({ prereleases: e.currentTarget.checked })} />
+    {t("settings.prereleases")}
+  </label>
   <div class="check">
     <button type="button" disabled={asked === "checking"} onclick={check}>{t("settings.checkNow")}</button>
     <!-- Always there: a screen reader only tells what changes in it. -->

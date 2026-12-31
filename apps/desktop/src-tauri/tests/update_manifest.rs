@@ -1,7 +1,8 @@
 //! What Kyra learns from its latest release, and when it asks. Every server here is a local one.
 
 use kyra_desktop_lib::update::{
-    check, check_within, offer, parse, Manifest, Note, MANIFEST_URL, TIMEOUT,
+    check, check_within, offer, or_prerelease, parse, Manifest, Note, Offer, MANIFEST_URL,
+    PRERELEASES_URL, TIMEOUT,
 };
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Read, Write};
@@ -298,4 +299,95 @@ fn a_server_that_never_answers_is_given_up_on_after_the_wait_which_is_ten_second
     assert!(check_within(wait, &url, true, true, "0.2.9").is_err());
     let waited = started.elapsed();
     assert!(waited >= wait && waited < wait * 10, "{waited:?}");
+}
+
+/// One release, as GitHub lists it.
+fn listed(tag: &str, prerelease: bool) -> Value {
+    json!({ "tag_name": tag, "prerelease": prerelease, "draft": false, "body": format!("about {tag}"), "id": 1 })
+}
+
+fn stable(version: &str, can_install: bool) -> Option<Offer> {
+    let mut offered = offer(&parsed(&release(version)), "0.7.1", false).expect("offer");
+    offered.can_install = can_install;
+    Some(offered)
+}
+
+fn version_of(offered: Result<Option<Offer>, String>) -> Option<String> {
+    offered.expect("an answer").map(|offer| offer.version)
+}
+
+#[test]
+fn the_newest_prerelease_is_offered_by_number_and_never_as_one_kyra_installs() {
+    let (url, _) = serve(vec![ok(&json!([
+        listed("v0.7.2-rc.9", true),
+        listed("v0.7.2-rc.30", true),
+        listed("v0.9.0", false),
+        listed("v0.7.3", true),
+        listed("nightly", true),
+    ]))]);
+    let offered = or_prerelease(&url, None, "0.7.1")
+        .expect("answer")
+        .expect("offer");
+    assert_eq!(offered.version, "0.7.2-rc.30");
+    assert_eq!(offered.current, "0.7.1");
+    assert!(!offered.can_install);
+    let about = || "about v0.7.2-rc.30".to_string();
+    assert_eq!(
+        offered.notes,
+        [Note {
+            version: "0.7.2-rc.30".into(),
+            en: about(),
+            es: about()
+        }]
+    );
+}
+
+#[test]
+fn a_prerelease_is_offered_only_over_what_there_is() {
+    let list = ok(&json!([listed("v0.7.2-rc.30", true)]));
+    for (current, stable, expected) in [
+        ("0.7.2-rc.29", None, Some("0.7.2-rc.30")),
+        ("0.7.2-rc.30", None, None),
+        ("0.7.2", None, None),
+        // The final version replaces the ones that tried it.
+        ("0.7.1", stable("0.7.2", false), Some("0.7.2")),
+    ] {
+        let (url, _) = serve(vec![list.clone()]);
+        assert_eq!(
+            version_of(or_prerelease(&url, stable, current)).as_deref(),
+            expected,
+            "{current}"
+        );
+    }
+    let (url, _) = serve(vec![ok(&json!([listed("v0.8.0-rc.31", true)]))]);
+    let offered = or_prerelease(&url, stable("0.7.2", false), "0.7.1")
+        .expect("answer")
+        .expect("offer");
+    let versions: Vec<_> = offered.notes.iter().map(|note| &note.version[..]).collect();
+    assert_eq!(versions, ["0.8.0-rc.31", "0.7.2"]);
+}
+
+#[test]
+fn a_version_kyra_can_install_is_not_hidden_by_a_prerelease_it_cannot() {
+    let (listener, address) = untouched();
+    let url = format!("http://{address}/releases");
+    let offered = or_prerelease(&url, stable("0.7.2", true), "0.7.1");
+    assert_eq!(version_of(offered).as_deref(), Some("0.7.2"));
+    assert!(nobody_connected(&listener));
+}
+
+#[test]
+fn prereleases_that_cannot_be_read_take_no_version_away_and_say_why_when_there_is_none() {
+    for failure in [
+        reply("403 Forbidden", "", b""),
+        reply("200 OK", "", b"<html>"),
+    ] {
+        let (url, _) = serve(vec![failure.clone(), failure]);
+        assert!(or_prerelease(&url, None, "0.7.1").is_err());
+        let offered = or_prerelease(&url, stable("0.7.2", false), "0.7.1");
+        assert_eq!(version_of(offered).as_deref(), Some("0.7.2"));
+    }
+    let (url, _) = serve(vec![ok(&json!([]))]);
+    assert_eq!(or_prerelease(&url, None, "0.7.1"), Ok(None));
+    assert!(PRERELEASES_URL.starts_with("https://api.github.com/"));
 }

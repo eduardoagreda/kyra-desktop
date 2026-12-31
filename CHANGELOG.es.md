@@ -3,6 +3,17 @@
 Cada versión tiene aquí su sección. Cuando cambia el número del medio o el primero de la versión, Kyra muestra una vez
 lo que cambió desde la última versión que abriste. Un cambio solo del último número no muestra nada.
 
+## 0.8.0
+
+### Versiones de prueba
+
+- En Configuración, Actualizaciones, puedes incluir las versiones de prueba: lo que todavía se está probando, antes de
+  estar terminado. Está apagado hasta que lo enciendas, y pueden fallar.
+- Encendido, Kyra te avisa de la más nueva. En una Kyra instalada con su `.deb`, "Descargar" abre su página. En una Mac,
+  Kyra solo dice que existe: no las instala.
+- La versión final se ofrece sobre las que la probaron. Si lo apagas, conservas la versión que tienes hasta que se
+  publique una más nueva.
+
 ## 0.7.1
 
 - Ctrl+C detiene un programa que imprime sin pausa. Mientras la terminal decía "Restaurando…", algo que un programa así

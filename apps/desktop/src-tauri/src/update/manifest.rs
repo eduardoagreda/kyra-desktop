@@ -147,6 +147,66 @@ pub fn offer(manifest: &Manifest, current: &str, from_deb: bool) -> Option<Offer
     })
 }
 
+/// A release, as GitHub lists it.
+#[derive(Deserialize)]
+struct Listed {
+    tag_name: String,
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+    body: Option<String>,
+}
+
+/// The newest pre-release of GitHub's list of releases, with its text, which has one language.
+pub(super) fn newest_prerelease(body: &[u8]) -> Result<Option<Note>> {
+    let list: Vec<Listed> = serde_json::from_slice(body).context("not a list of releases")?;
+    let newest = list
+        .into_iter()
+        .filter(|release| release.prerelease && !release.draft)
+        .filter_map(|release| {
+            let number = version(release.tag_name.strip_prefix('v')?).ok()?;
+            (!number.pre.is_empty()).then_some((number, release.body))
+        })
+        .max_by(|(a, _), (b, _)| a.cmp_precedence(b));
+    Ok(newest.map(|(number, text)| {
+        let text = text
+            .filter(|text| text.len() <= MAX_NOTE)
+            .unwrap_or_default();
+        Note {
+            version: number.to_string(),
+            en: text.clone(),
+            es: text,
+        }
+    }))
+}
+
+/// `prerelease` when it is newer than `current` and than what `stable` offers, else `stable`. Kyra installs no
+/// pre-release: they carry no signed package.
+pub(super) fn offer_prerelease(
+    prerelease: Note,
+    stable: Option<Offer>,
+    current: &str,
+    from_deb: bool,
+) -> Option<Offer> {
+    let over = stable.as_ref().map_or(current, |offer| &offer.version);
+    let (Ok(number), Ok(over)) = (version(&prerelease.version), version(over)) else {
+        return stable;
+    };
+    if number.cmp_precedence(&over) != Ordering::Greater {
+        return stable;
+    }
+    let version = prerelease.version.clone();
+    let mut notes = vec![prerelease];
+    notes.extend(stable.into_iter().flat_map(|offer| offer.notes));
+    Some(Offer {
+        download: download_page(&version, from_deb, false),
+        version,
+        current: current.to_owned(),
+        notes,
+        can_install: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
