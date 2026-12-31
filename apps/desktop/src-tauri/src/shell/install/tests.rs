@@ -86,6 +86,7 @@ impl Fake {
 enum Ends {
     With(u32),
     Untrusted,
+    Unchecked,
     Os(i32),
 }
 
@@ -128,6 +129,7 @@ impl System for Computer {
                 self.there.set(code == 0 && self.leaves_git);
                 Ok(code)
             }
+            Ends::Unchecked => Err(signed::Error::Unchecked("offline".into())),
             Ends::Untrusted => Err(signed::Error::Untrusted("another".into())),
             Ends::Os(number) => Err(io::Error::from_raw_os_error(number).into()),
         }
@@ -422,5 +424,134 @@ fn the_window_is_told_in_words_it_knows() {
             reason: Reason::Refused
         }),
         serde_json::json!({ "state": "failed", "reason": "refused" })
+    );
+}
+
+// The one part of these tests that each system does in its own way.
+#[cfg(test)]
+mod stuck {
+    use super::*;
+
+    /// Something in the installer's folder that cannot be deleted, as the installer an earlier Kyra is still running.
+    #[cfg(unix)]
+    pub struct Stuck(PathBuf);
+
+    #[cfg(unix)]
+    impl Stuck {
+        pub fn new(home: &Path) -> Stuck {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = home.join(FOLDER);
+            fs::create_dir(&folder).expect("folder");
+            fs::write(folder.join("Git-setup-old.exe"), "running").expect("installer");
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).expect("read only");
+            Stuck(folder)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[cfg(windows)]
+    pub struct Stuck(std::process::Child);
+
+    #[cfg(windows)]
+    impl Stuck {
+        pub fn new(home: &Path) -> Stuck {
+            let folder = home.join(FOLDER);
+            fs::create_dir(&folder).expect("folder");
+            let program = folder.join("Git-setup-old.exe");
+            let system = std::env::var_os("SystemRoot").expect("SystemRoot");
+            fs::copy(Path::new(&system).join(r"System32\ping.exe"), &program).expect("copy");
+            let child = std::process::Command::new(program)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("run");
+            Stuck(child)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+use stuck::Stuck;
+
+#[test]
+fn while_an_earlier_installer_still_runs_no_second_one_is_downloaded_or_run() {
+    let home = home();
+    let _stuck = Stuck::new(home.path());
+    let (web, computer) = (Fake::good(), Computer::ending(Ends::With(0)));
+    // Its Git may be half there, and is not taken for installed.
+    computer.there.set(true);
+    let told = installing(&web, &computer, home.path());
+    assert_eq!(failed(&told), Reason::Busy);
+    assert!(web.asked.borrow().is_empty());
+    assert!(computer.ran.borrow().is_empty());
+}
+
+#[test]
+fn an_install_is_under_way_while_its_file_cannot_be_deleted_or_another_has_it() {
+    let home = home();
+    assert!(!under_way(home.path()));
+    fs::create_dir(home.path().join(FOLDER)).expect("folder");
+    fs::write(home.path().join(FOLDER).join("old.exe"), "old").expect("stale");
+    assert!(!under_way(home.path()));
+    nothing_left(home.path());
+    let held = Lock::acquire(&home.path().join(LOCK))
+        .expect("lock")
+        .expect("free");
+    fs::create_dir(home.path().join(FOLDER)).expect("folder of the other");
+    assert!(under_way(home.path()));
+    drop(held);
+    fs::remove_dir(home.path().join(FOLDER)).expect("folder");
+    let _stuck = Stuck::new(home.path());
+    assert!(under_way(home.path()));
+}
+
+#[test]
+fn a_revocation_that_could_not_be_asked_is_told_as_the_network() {
+    let told = installing(
+        &Fake::good(),
+        &Computer::ending(Ends::Unchecked),
+        home().path(),
+    );
+    assert_eq!(failed(&told), Reason::Network);
+}
+
+#[test]
+fn github_that_will_not_answer_is_not_told_as_no_internet() {
+    for (status, reason) in [
+        (403, Reason::Unanswered),
+        (429, Reason::Unanswered),
+        (404, Reason::Network),
+        (500, Reason::Network),
+    ] {
+        assert_eq!(
+            unasked(&ureq::Error::StatusCode(status)),
+            reason,
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn a_log_holds_the_host_and_the_path_of_an_address_and_never_its_query() {
+    assert_eq!(
+        shown("https://someone:secret@example.com/a/b?sig=secret#more"),
+        "example.com/a/b"
+    );
+    assert_eq!(
+        shown("not an address ?sig=secret"),
+        "an address that cannot be read"
     );
 }

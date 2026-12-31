@@ -10,14 +10,18 @@ use tauri::ipc::Channel;
 #[serde(rename_all = "camelCase")]
 pub struct Found {
     git_bash: bool,
+    /// An installer of Git still runs: its Git is not taken for installed, and nothing is offered.
+    git_installing: bool,
 }
 
 #[tauri::command]
 pub async fn shell_found() -> Result<Found, CommandError> {
     // It reads the registry and the folders of `PATH`.
     blocking(|| {
+        let git_installing = install::under_way(&kyra_home()?);
         Ok(Found {
-            git_bash: shell::git_bash().is_some(),
+            git_bash: !git_installing && shell::git_bash().is_some(),
+            git_installing,
         })
     })
     .await

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use ureq::http::Uri;
 
@@ -75,6 +76,8 @@ pub enum Reason {
     Installer,
     /// Another install is under way.
     Busy,
+    /// GitHub answers that it will not answer now.
+    Unanswered,
 }
 
 /// The answer to one request, without following anything.
@@ -113,12 +116,13 @@ fn steps(
     // Held until the installer is gone. Another window, or another Kyra, finds it taken.
     let _alone = alone(home).map_err(unwritten)?.ok_or(Reason::Busy)?;
     on(State::Looking);
+    // Before anything: the installer an earlier Kyra began may still run, with its Git half there.
+    let folder = Folder::new(home.join(FOLDER))?;
     // Somebody may have installed it since the window asked.
     if system.found() {
         return Ok(());
     }
     let (url, size) = latest(web)?;
-    let folder = Folder::new(home.join(FOLDER)).map_err(unwritten)?;
     let installer = folder
         .0
         .join(format!("Git-setup-{}.exe", uuid::Uuid::new_v4().simple()));
@@ -138,12 +142,23 @@ fn steps(
 
 /// Deletes what an install that was cut short left in `home`, unless one is under way.
 pub fn clean(home: &Path) {
+    under_way(home);
+}
+
+/// Whether Git is being installed: somebody holds the lock, or the installer of a Kyra that was quit still runs, so
+/// that its file cannot be deleted. What is only left over is deleted.
+pub fn under_way(home: &Path) -> bool {
+    // Or two looks of this Kyra would take each other's lock for an install.
+    static LOOKING: Mutex<()> = Mutex::new(());
     let folder = home.join(FOLDER);
+    let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
     if !folder.is_dir() {
-        return;
+        return false;
     }
-    if let Ok(Some(_alone)) = alone(home) {
-        delete(&folder);
+    match alone(home) {
+        Ok(Some(_alone)) => !delete(&folder),
+        Ok(None) => true,
+        Err(_) => false,
     }
 }
 
@@ -153,14 +168,16 @@ fn alone(home: &Path) -> io::Result<Option<Lock>> {
     Lock::acquire(&home.join(LOCK))
 }
 
-/// The folder of the installer, made empty and for this account alone, and deleted with whatever is in it when this is
-/// dropped, however the install ends.
+/// The folder of the installer, made anew and for this account alone, and deleted with whatever is in it when this is
+/// dropped, however the install ends. One that cannot be deleted is never used with what it holds.
 struct Folder(PathBuf);
 
 impl Folder {
-    fn new(path: PathBuf) -> io::Result<Folder> {
-        delete(&path);
-        private::create_folder(&path)?;
+    fn new(path: PathBuf) -> Result<Folder, Reason> {
+        if !delete(&path) {
+            return Err(Reason::Busy);
+        }
+        private::create_folder(&path).map_err(unwritten)?;
         Ok(Folder(path))
     }
 }
@@ -171,17 +188,18 @@ impl Drop for Folder {
     }
 }
 
-/// What reads a file that was just written, such as an antivirus, may hold it for a moment.
-fn delete(folder: &Path) {
+/// Whether `folder` is gone. What reads a file that was just written, such as an antivirus, may hold it for a moment.
+fn delete(folder: &Path) -> bool {
     for _ in 0..50 {
         match fs::remove_dir_all(folder) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 std::thread::sleep(Duration::from_millis(100))
             }
-            _ => return,
+            _ => return true,
         }
     }
     eprintln!("kyra: {} could not be deleted yet", folder.display());
+    false
 }
 
 /// Why the installer could not be written: there is no room for it, or something else of this computer's.
@@ -197,6 +215,8 @@ fn not_run(error: signed::Error) -> Reason {
     eprintln!("kyra: the installer of Git was not run: {error}");
     match error {
         signed::Error::Untrusted(_) => Reason::File,
+        // Whether it was revoked could not be asked: that is the network's.
+        signed::Error::Unchecked(_) => Reason::Network,
         signed::Error::System(cause)
             if cause
                 .raw_os_error()
@@ -205,6 +225,24 @@ fn not_run(error: signed::Error) -> Reason {
             Reason::Refused
         }
         signed::Error::System(_) => Reason::Installer,
+    }
+}
+
+/// Why `GET` had no answer. GitHub refuses with 403 or 429 who asks too much, which is not for want of internet.
+fn unasked(error: &ureq::Error) -> Reason {
+    match error {
+        ureq::Error::StatusCode(403 | 429) => Reason::Unanswered,
+        _ => Reason::Network,
+    }
+}
+
+/// An address as a log holds it: its host and path. The query of a file's address is what lets it be read.
+fn shown(url: &str) -> String {
+    match url.parse::<Uri>() {
+        Ok(uri) if uri.host().is_some() => {
+            format!("{}{}", uri.host().unwrap_or_default(), uri.path())
+        }
+        _ => "an address that cannot be read".into(),
     }
 }
 
@@ -230,7 +268,7 @@ fn follow(
     let mut url = url.to_string();
     for _ in 0..=REDIRECTS {
         if !allowed(&url, hosts) {
-            eprintln!("kyra: Git is not asked of {url}");
+            eprintln!("kyra: Git is not asked of {}", shown(&url));
             return Err(Reason::File);
         }
         match web.get(&url, limit)? {
@@ -345,8 +383,8 @@ impl Web for Internet {
             .build()
             .into();
         let response = agent.get(url).call().map_err(|error| {
-            eprintln!("kyra: {url} could not be asked: {error}");
-            Reason::Network
+            eprintln!("kyra: {} could not be asked: {error}", shown(url));
+            unasked(&error)
         })?;
         if response.status().is_redirection() {
             let to = response.headers().get("location");

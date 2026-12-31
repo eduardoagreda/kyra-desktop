@@ -5,7 +5,7 @@ use crate::win;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
@@ -19,19 +19,68 @@ use windows_sys::Win32::Security::WinTrust::{
     WTD_STATEACTION_VERIFY, WTD_UI_NONE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, OPEN_EXISTING,
+    CreateFileW, GetFinalPathNameByHandleW, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
+    FILE_SHARE_READ, OPEN_EXISTING, VOLUME_NAME_DOS,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 pub(super) fn run(path: &Path, signer: &str, args: &[&str]) -> Result<u32, Error> {
-    let held = hold(path)?;
-    let found = signer_of(path, &held)?;
+    run_held(hold(path)?, signer, args)
+}
+
+/// Checks and runs the file `held` is open on, by the path that file has itself.
+fn run_held(held: File, signer: &str, args: &[&str]) -> Result<u32, Error> {
+    let path = path_of(&held)?;
+    let found = signer_of(&path, &held)?;
     if found != signer {
         return Err(Error::Untrusted(format!("it is signed by {found}")));
     }
-    let ended = Command::new(path).args(args).status()?;
+    // Not Kyra's own folder, where a program also looks for what it loads.
+    let ended = Command::new(&path)
+        .args(args)
+        .current_dir(system_folder()?)
+        .status()?;
     drop(held);
     // Windows always has one.
     Ok(ended.code().unwrap_or(-1) as u32)
+}
+
+/// Where the file of `held` is, with no link or junction in the way.
+fn path_of(held: &File) -> io::Result<PathBuf> {
+    let mut name = vec![0_u16; 32 * 1024];
+    // SAFETY: an open handle, and room for the units said.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            held.as_raw_handle(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+    } as usize;
+    if length == 0 || length >= name.len() {
+        return Err(io::Error::last_os_error());
+    }
+    let whole = String::from_utf16(&name[..length]).map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(plain(whole).into())
+}
+
+/// The path of a drive without `\\?\`, which programs that start themselves again do not all take.
+fn plain(whole: String) -> String {
+    match whole.strip_prefix(r"\\?\") {
+        // As long as Windows takes without it.
+        Some(rest) if rest.len() < 260 && rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => whole,
+    }
+}
+
+fn system_folder() -> io::Result<PathBuf> {
+    let mut name = [0_u16; 260];
+    // SAFETY: room for the units said.
+    let length = unsafe { GetSystemDirectoryW(name.as_mut_ptr(), name.len() as u32) } as usize;
+    if length == 0 || length >= name.len() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(String::from_utf16_lossy(&name[..length]).into())
 }
 
 pub(super) fn signer(path: &Path) -> Result<String, Error> {
@@ -89,10 +138,7 @@ fn signer_of(path: &Path, file: &File) -> Result<String, Error> {
         // SAFETY: the state of a verification that succeeded, not closed yet.
         unsafe { name_of_signer((*data).hWVTStateData) }
     } else {
-        Err(Error::Untrusted(format!(
-            "Windows answers 0x{:08x} to its signature",
-            verdict as u32
-        )))
+        Err(super::refused(verdict as u32))
     };
     // SAFETY: as above; this frees what the verification kept, whatever it answered.
     unsafe {
@@ -200,6 +246,48 @@ mod tests {
     fn a_program_with_no_signature_is_not_run() {
         let unsigned = std::env::current_exe().expect("this test");
         untrusted(run(&unsigned, "CN=Anyone", &[]));
+    }
+
+    #[test]
+    fn it_starts_in_the_systems_folder() {
+        let program = signed_program();
+        let signer = signer(&program).expect("signed");
+        let ask = "if ((Get-Location).ProviderPath -ieq [Environment]::SystemDirectory) { exit 7 } exit 1";
+        let args = ["-NoProfile", "-NonInteractive", "-Command", ask];
+        assert_eq!(run(&program, &signer, &args).expect("run"), 7);
+    }
+
+    #[test]
+    fn what_runs_is_the_file_held_though_a_junction_above_it_is_turned_elsewhere() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = std::env::var_os("PATH").expect("PATH");
+        // Node: a program that runs alone from anywhere, with its signature inside.
+        let node = std::env::split_paths(&path)
+            .map(|folder| folder.join("node.exe"))
+            .find(|node| node.is_file())
+            .expect("node");
+        let other = std::env::current_exe().expect("this test");
+        for (folder, program) in [("checked", &node), ("swapped", &other)] {
+            fs::create_dir(dir.path().join(folder)).expect("folder");
+            fs::copy(program, dir.path().join(folder).join("run.exe")).expect("copy");
+        }
+        let link = dir.path().join("link");
+        let junction = |to: &str| {
+            let made = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&link, &dir.path().join(to)])
+                .output()
+                .expect("mklink");
+            assert!(made.status.success(), "{made:?}");
+        };
+        junction("checked");
+        let signer = signer(&node).expect("signed");
+        let held = hold(&link.join("run.exe")).expect("held");
+        fs::remove_dir(&link).expect("junction");
+        junction("swapped");
+        let ended = run_held(held, &signer, &["-e", "process.exit(7)"]);
+        fs::remove_dir(&link).expect("junction");
+        assert_eq!(ended.expect("run"), 7);
     }
 
     #[test]
