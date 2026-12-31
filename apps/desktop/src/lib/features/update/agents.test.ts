@@ -50,6 +50,13 @@ test("a lane with its shell in front is not listed, even with a state left over"
   expect(list(session("a", { foreground: null }), session("b", { foreground: undefined, agent: status("done") }))).toEqual([]);
 });
 
+test("a shell that waits is not at work, however it was started, and one given a script is", () => {
+  const idle = [["/bin/zsh", "-l"], ["bash.exe", "--rcfile", "C:\\Users\\José Pérez\\git-bash.bashrc", "-i"]];
+  for (const command of idle) expect(list(session("a", { command, foreground: null }))).toEqual([]);
+  const given = list(session("a", { command: ["/bin/bash", "--rcfile", "rc", "script.sh"], foreground: null }));
+  expect(given.map((agent) => agent.name)).toEqual(["bash"]);
+});
+
 test("only a busy agent makes any busy", () => {
   expect(anyBusy(list(session("a", { agent: status("idle") }), session("b", { foreground: "vim" })))).toBe(false);
   expect(anyBusy(list(session("a", { agent: status("blocked") })))).toBe(true);

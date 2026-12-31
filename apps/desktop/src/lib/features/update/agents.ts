@@ -24,7 +24,9 @@ function kindOf(session: SessionInfo, name: string): LaneAgent["kind"] {
 /** What a lane opened to run a command runs, when nothing else is in front: a shell that was given work is not one
  * that waits for the person. */
 function ownCommand({ command }: SessionInfo): string | null {
-  const waits = command.slice(1).every((arg) => ["-l", "-i", "--login"].includes(arg));
+  // Git Bash on Windows starts with a file of Kyra's.
+  const args = command.slice(command[1] === "--rcfile" ? 3 : 1);
+  const waits = args.every((arg) => ["-l", "-i", "--login"].includes(arg));
   return waits ? null : command[0].split("/").at(-1)!;
 }
 

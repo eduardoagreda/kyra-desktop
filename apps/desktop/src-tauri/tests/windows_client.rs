@@ -433,13 +433,53 @@ fn a_service_of_another_version_is_restarted_as_this_one() {
 }
 
 /// This computer, but for what `var` says of a variable.
-fn command_here(choice: ShellChoice, var: &dyn Fn(&str) -> Option<OsString>) -> ShellCommand {
+fn command_here(
+    choice: ShellChoice,
+    var: &dyn Fn(&str) -> Option<OsString>,
+    start_file: &dyn Fn() -> Option<String>,
+) -> ShellCommand {
     let machine = Machine {
         git_installs: kyra_os::registry::texts(r"SOFTWARE\GitForWindows", "InstallPath"),
         var,
         exists: &|path| path.symlink_metadata().is_ok_and(|found| !found.is_dir()),
+        start_file,
     };
     shell::command_on(&machine, choice)
+}
+
+/// A test's own home for a person's shell and for Kyra's file, with a space and an accent: nothing is read from, or
+/// written in, those of who runs the test.
+struct ShellHome {
+    dir: TempDir,
+}
+
+impl ShellHome {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = ShellHome { dir };
+        std::fs::create_dir(home.person()).expect("home");
+        home
+    }
+
+    fn person(&self) -> PathBuf {
+        self.dir.path().join("home of José")
+    }
+
+    /// Git Bash as Kyra starts it, its file written here, for a lane of this person's.
+    fn git_bash(&self) -> ShellCommand {
+        let start_file = || {
+            let path = shell::start_file::write(&self.dir.path().join("Kyra de José"));
+            path.expect("start file")
+                .into_os_string()
+                .into_string()
+                .ok()
+        };
+        let var = |name: &str| std::env::var_os(name);
+        let mut command = command_here(ShellChoice::GitBash, &var, &start_file);
+        let person = self.person().to_str().expect("utf-8").to_string();
+        command.env.insert("HOME".into(), person);
+        command
+    }
 }
 
 /// A lane of `command`, in a folder that has `José Pérez` and `it's José` in it.
@@ -515,13 +555,13 @@ impl ShellLane {
 
 #[test]
 fn a_lane_of_git_bash_runs_says_its_folder_and_keeps_the_persons_prompt_command() {
-    let built = shell::command(ShellChoice::GitBash);
-    assert!(built.program.ends_with(r"\bin\bash.exe"), "{built:?}");
-    let theirs = command_here(ShellChoice::GitBash, &|name| match name {
-        "PROMPT_COMMAND" => Some(r#"printf 'MINE:%s;\n' "$?""#.into()),
-        _ => std::env::var_os(name),
-    });
-    let mut lane = ShellLane::open(theirs);
+    let found = shell::git_bash().expect("Git Bash");
+    assert!(found.ends_with(r"bin\bash.exe"), "{found:?}");
+    let home = ShellHome::new();
+    let mut command = home.git_bash();
+    let theirs = r#"printf 'MINE:%s;\n' "$?""#;
+    command.env.insert("PROMPT_COMMAND".into(), theirs.into());
+    let mut lane = ShellLane::open(command);
     lane.screen.until_shows("MINE:0;");
 
     lane.says("echo $((6*7))000", "42000");
@@ -532,13 +572,32 @@ fn a_lane_of_git_bash_runs_says_its_folder_and_keeps_the_persons_prompt_command(
 }
 
 #[test]
+fn a_lane_of_git_bash_says_its_folder_after_a_bashrc_assigns_the_prompt_command() {
+    let home = ShellHome::new();
+    // Git for Windows makes the `.bash_profile` that reads it.
+    std::fs::write(
+        home.person().join(".bashrc"),
+        "PROMPT_COMMAND='printf \"MINE:%s;\\n\" \"$?\"'\nalias kyra-ll='echo ali$((1+1))'\n",
+    )
+    .expect("bashrc");
+    let mut lane = ShellLane::open(home.git_bash());
+    lane.screen.until_shows("MINE:0;");
+
+    lane.says("kyra-ll", "ali2");
+    lane.says("(exit 7)", "MINE:7;");
+
+    lane.tells_where_it_goes();
+}
+
+#[test]
 fn a_lane_of_each_powershell_runs_says_its_folder_and_keeps_the_persons_prompt() {
     let seventh = shell::command(ShellChoice::PowerShell);
     assert!(seventh.program.ends_with(r"\pwsh.exe"), "{seventh:?}");
-    let of_windows = command_here(ShellChoice::PowerShell, &|name| match name {
+    let without = |name: &str| match name {
         "PATH" | "ProgramFiles" => None,
         _ => std::env::var_os(name),
-    });
+    };
+    let of_windows = command_here(ShellChoice::PowerShell, &without, &|| None);
     assert_eq!(of_windows.program, "powershell.exe");
     for mut command in [seventh, of_windows] {
         // As a profile would have it, before Kyra's prompt goes around it.

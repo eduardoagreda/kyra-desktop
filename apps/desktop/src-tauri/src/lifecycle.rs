@@ -70,12 +70,15 @@ pub fn restart_and_reopen(client: &DaemonClient) -> Result<Vec<Reopened>> {
         .collect())
 }
 
-/// The lane's own shell, or the person's for a lane opened to run a command: that one is never run twice.
+/// The lane's own shell, or the person's for a lane opened to run a command: that one is never run twice. A shell of
+/// Windows says the folder only with what is chosen now, so there the person's takes the place of every lane's.
 fn shell_of(command: &[String]) -> Vec<String> {
     let only_a_shell =
         |args: &[String]| args.iter().all(|a| ["-l", "-i", "--login"].contains(&&**a));
     match command {
-        [program, args @ ..] if is_shell(program) && only_a_shell(args) => command.to_vec(),
+        [program, args @ ..] if !cfg!(windows) && is_shell(program) && only_a_shell(args) => {
+            command.to_vec()
+        }
         _ => {
             let own = own_shell().and_then(|shell| shell.into_string().ok());
             login(own.unwrap_or_else(|| "/bin/sh".into()))
@@ -86,7 +89,7 @@ fn shell_of(command: &[String]) -> Vec<String> {
 /// The person's shell, where the system says one. On Windows it is the one chosen in Settings.
 pub fn own_shell() -> Option<OsString> {
     if cfg!(windows) {
-        return Some(shell::command(shell::chosen()).program.into());
+        return Some(shell::program(shell::chosen()).into());
     }
     std::env::var_os("SHELL").filter(|shell| !shell.is_empty())
 }
@@ -146,6 +149,7 @@ mod tests {
         for ran in [
             vec!["node.exe", "agent.js"],
             vec!["powershell.exe", "-NoLogo"],
+            vec!["bash.exe", "--login", "-i"],
         ] {
             let info = SessionInfo {
                 id: "a".into(),
@@ -164,7 +168,9 @@ mod tests {
             let spec = again(&info);
             assert_eq!(spec.command[0], chosen.program);
             assert_eq!(spec.command[1..], chosen.args);
-            assert_eq!(spec.env["PROMPT_COMMAND"], chosen.env["PROMPT_COMMAND"]);
+            for (name, value) in &chosen.env {
+                assert_eq!(&spec.env[name], value, "{name}");
+            }
             assert_eq!(spec.env["TERM"], "xterm-256color");
         }
     }

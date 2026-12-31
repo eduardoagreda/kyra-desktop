@@ -2,10 +2,12 @@
 //! Linux have the shell the system says, and never ask here.
 
 pub mod install;
+pub mod start_file;
 mod windows;
 
 pub use windows::{command_on, git_bash_on, Machine};
 
+use anyhow::anyhow;
 use kyra_protocol::SpawnSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,19 +58,38 @@ pub fn chosen() -> ShellChoice {
 
 /// Git Bash's `bash.exe`, if this computer has it.
 pub fn git_bash() -> Option<PathBuf> {
-    on_this_machine(git_bash_on)
+    on_this_machine(&|| None, git_bash_on)
 }
 
-/// What starts the shell of `choice`; without Git Bash, PowerShell.
+/// What starts the shell of `choice`; without Git Bash, PowerShell. Writes Kyra's start file for Git Bash.
 pub fn command(choice: ShellChoice) -> ShellCommand {
-    on_this_machine(|machine| command_on(machine, choice))
+    on_this_machine(&written_start_file, |machine| command_on(machine, choice))
 }
 
-fn on_this_machine<T>(ask: impl FnOnce(&Machine) -> T) -> T {
+/// The program of the shell of `choice`, for who only asks which it is: nothing is written.
+pub fn program(choice: ShellChoice) -> String {
+    on_this_machine(&|| None, |machine| command_on(machine, choice)).program
+}
+
+fn written_start_file() -> Option<String> {
+    crate::daemon::kyra_home()
+        .and_then(|home| {
+            let path = start_file::write(&home)?.into_os_string().into_string();
+            path.map_err(|path| anyhow!("its path is not text: {path:?}"))
+        })
+        .inspect_err(|error| eprintln!("kyra: Git Bash starts without Kyra's file: {error:#}"))
+        .ok()
+}
+
+fn on_this_machine<T>(
+    start_file: &dyn Fn() -> Option<String>,
+    ask: impl FnOnce(&Machine) -> T,
+) -> T {
     ask(&Machine {
         git_installs: kyra_os::registry::texts(r"SOFTWARE\GitForWindows", "InstallPath"),
         var: &|name| env::var_os(name),
         exists: &is_there,
+        start_file,
     })
 }
 

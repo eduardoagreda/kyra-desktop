@@ -12,12 +12,14 @@ pub struct Machine<'a> {
     pub var: &'a dyn Fn(&str) -> Option<OsString>,
     /// Whether there is a file at this path.
     pub exists: &'a dyn Fn(&Path) -> bool,
+    /// Kyra's start file for Git Bash, made ready and asked for only for it; `None` where it cannot be written.
+    pub start_file: &'a dyn Fn() -> Option<String>,
 }
 
 /// Says the folder in `OSC 9;9`, as Windows writes it, and leaves `$?` as it was for what runs next, but under
 /// `set -e`, where giving back a failure would end the shell. It does not end with `;`, so that what a `.bashrc`
 /// appends to it is still read.
-const BASH_SAYS_THE_FOLDER: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; case $- in *e*) ;; *) __kyra_r $__kyra_s ;; esac"#;
+pub(super) const BASH_SAYS_THE_FOLDER: &str = r#"__kyra_s=$?; printf '\e]9;9;%s\e\\' "$(pwd -W)"; __kyra_r() { return $1; }; case $- in *e*) ;; *) __kyra_r $__kyra_s ;; esac"#;
 
 /// Puts a prompt around the one there is once the person's profile ran, which says the folder in `OSC 9;9` and then
 /// calls it with `$?` as it was: an error nobody is told of is how it is set to false. It has no `"`, which would have
@@ -71,21 +73,33 @@ pub fn command_on(machine: &Machine, choice: ShellChoice) -> ShellCommand {
     }
 }
 
+/// With Kyra's start file, which the person's files cannot undo. Without it, a login shell whose `PROMPT_COMMAND`
+/// says the folder, unless a file of theirs assigns it outright.
 fn bash(machine: &Machine, program: String) -> ShellCommand {
+    // Without it, a login shell of MSYS2 may go to the home folder.
+    let mut env = BTreeMap::from([("CHERE_INVOKING".into(), "1".into())]);
+    let args = match (machine.start_file)() {
+        Some(file) => {
+            // bash reads `/etc/bash.bashrc` before the file it is given; this has it return at once, and the file
+            // unsets it, so that it is read once, from `/etc/profile`.
+            env.insert("CYG_SYS_BASHRC".into(), "1".into());
+            vec!["--rcfile".into(), file, "-i".into()]
+        }
+        None => {
+            env.insert("PROMPT_COMMAND".into(), prompt_command(machine));
+            vec!["--login".into(), "-i".into()]
+        }
+    };
+    ShellCommand { program, args, env }
+}
+
+/// Kyra's part, and after it the `PROMPT_COMMAND` of the environment.
+fn prompt_command(machine: &Machine) -> String {
     let theirs = (machine.var)("PROMPT_COMMAND").and_then(|theirs| theirs.into_string().ok());
-    let prompt = match theirs.filter(|theirs| !theirs.is_empty()) {
+    match theirs.filter(|theirs| !theirs.is_empty()) {
         // On a line of its own, however theirs ends.
         Some(theirs) => format!("{BASH_SAYS_THE_FOLDER}\n{theirs}"),
         None => BASH_SAYS_THE_FOLDER.into(),
-    };
-    ShellCommand {
-        program,
-        args: vec!["--login".into(), "-i".into()],
-        env: BTreeMap::from([
-            // Without it, a login shell of MSYS2 may go to the home folder.
-            ("CHERE_INVOKING".into(), "1".into()),
-            ("PROMPT_COMMAND".into(), prompt),
-        ]),
     }
 }
 
@@ -162,6 +176,7 @@ mod tests {
         dir: TempDir,
         installs: Vec<String>,
         vars: HashMap<&'static str, OsString>,
+        start_file: Option<String>,
     }
 
     impl Computer {
@@ -171,6 +186,7 @@ mod tests {
                 dir,
                 installs: Vec::new(),
                 vars: HashMap::new(),
+                start_file: Some("Kyra/git-bash.bashrc".into()),
             };
             for (name, folder) in [
                 ("ProgramFiles", "Program Files"),
@@ -204,6 +220,7 @@ mod tests {
 
         fn ask<T>(&self, ask: impl FnOnce(&Machine) -> T) -> T {
             ask(&Machine {
+                start_file: &|| self.start_file.clone(),
                 git_installs: self.installs.clone(),
                 var: &|name| self.vars.get(name).cloned(),
                 exists: &|path| path.is_file(),
@@ -342,8 +359,25 @@ mod tests {
     }
 
     #[test]
-    fn git_bash_is_a_login_shell_whose_prompt_command_says_the_folder() {
+    fn git_bash_starts_with_kyras_file() {
         let computer = Computer::new();
+        let bash = computer.file("Program Files/Git/bin/bash.exe");
+        let command = computer.ask(|m| command_on(m, ShellChoice::GitBash));
+        assert_eq!(command.program, bash.to_str().expect("utf-8"));
+        assert_eq!(command.args, ["--rcfile", "Kyra/git-bash.bashrc", "-i"]);
+        assert_eq!(
+            command.env,
+            BTreeMap::from([
+                ("CHERE_INVOKING".into(), "1".into()),
+                ("CYG_SYS_BASHRC".into(), "1".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn without_its_file_git_bash_is_a_login_shell_whose_prompt_command_says_the_folder() {
+        let mut computer = Computer::new();
+        computer.start_file = None;
         let bash = computer.file("Program Files/Git/bin/bash.exe");
         let command = computer.ask(|m| command_on(m, ShellChoice::GitBash));
         assert_eq!(command.program, bash.to_str().expect("utf-8"));
@@ -361,6 +395,8 @@ mod tests {
     fn a_prompt_command_of_the_persons_runs_after_kyras() {
         let mut computer = Computer::new();
         computer.file("Program Files/Git/bin/bash.exe");
+        // With its file, theirs reaches the shell as every variable of the environment does.
+        computer.start_file = None;
         computer.vars.insert("PROMPT_COMMAND", "history -a;".into());
         let command = computer.ask(|m| command_on(m, ShellChoice::GitBash));
         assert_eq!(command.env["PROMPT_COMMAND"], format!("{SAY}\nhistory -a;"));

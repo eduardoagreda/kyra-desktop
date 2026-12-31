@@ -106,7 +106,9 @@ recognized by its command line, not by `node.exe`, and `sh.exe` running an agent
 **The folder of a lane.** PowerShell does not move its process when the person changes folder, so
 reading the process does not tell it. Kyra starts PowerShell, `cmd` and Git Bash with a prompt that also says the
 folder, in the sequence Windows Terminal uses (`OSC 9;9`), and keeps the person's own prompt. Git Bash says it as
-Windows writes it (`pwd -W`). A shell that says nothing keeps the folder it began in. With an agent in
+Windows writes it (`pwd -W`). Git Bash starts with a file of Kyra's (`--rcfile`) that reads what a login
+shell reads and only then adds Kyra's part to `PROMPT_COMMAND`, so that a `.bashrc` that assigns it does not take the
+folder away. A shell that says nothing keeps the folder it began in. With an agent in
 front, the folder is the agent's own.
 
 **Shells.** Git Bash, whose commands are those of macOS and Linux; without it, PowerShell 7 if it is installed,
