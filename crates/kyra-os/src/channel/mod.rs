@@ -29,7 +29,8 @@ use windows::peer_pid;
 pub struct Stream(system::Socket);
 
 impl Stream {
-    /// Connects to whoever listens on `address`.
+    /// Connects to whoever listens on `address`. On Windows the address is only what the pipe's name comes from, and
+    /// one served by another account is refused with `PermissionDenied`.
     pub fn connect(address: &Path) -> io::Result<Stream> {
         system::connect(address).map(Stream)
     }
@@ -82,7 +83,7 @@ pub struct Listener(system::Accepting);
 
 impl Listener {
     /// Listens on `address`, for its owner alone. What a dead listener left there is taken away first: the caller
-    /// makes sure that none is alive.
+    /// makes sure that none is alive. On Windows a dead listener leaves nothing, and a name that is taken fails.
     pub fn bind(address: &Path) -> Result<Listener, BindError> {
         system::bind(address).map(Listener)
     }

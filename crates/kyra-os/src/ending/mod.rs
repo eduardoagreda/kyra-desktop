@@ -11,7 +11,8 @@ mod windows;
 #[cfg(windows)]
 use windows as system;
 
-/// Asks the process `pid` to end. One that is gone already is not an error.
+/// Asks the process `pid` to end. One that is gone already is not an error. On Windows only a process that called
+/// [`on_request`] can be asked: for another that is alive this fails.
 pub fn ask(pid: u32) -> io::Result<()> {
     system::ask(pid)
 }
@@ -23,7 +24,7 @@ pub fn is_running(pid: u32) -> bool {
 }
 
 /// Runs `last` on a thread of its own when this process is asked to end, then lets it end. It ends too when `last`
-/// panics, and a second request ends it while `last` is stuck.
+/// panics, and a second request ends it while `last` is stuck. On Windows the close of the session asks too.
 pub fn on_request(last: impl FnOnce() + Send + 'static) -> io::Result<()> {
     system::on_request(last)
 }
