@@ -73,6 +73,9 @@ export type LaneShows = "icons" | "line";
 /** The language of the interface: the system's, or one chosen in Settings. */
 export type LanguageChoice = "system" | "en" | "es";
 
+/** The shell of new terminals on Windows. */
+export type ShellChoice = "git-bash" | "powershell";
+
 /** What Cmd+Q does and how the review is laid out, from the app's own preferences file. */
 export type Preferences = {
   confirmQuit: boolean;
@@ -97,6 +100,8 @@ export type Preferences = {
   announcedVersion: string | null;
   /** What each agent is asked before an update; null is the default text. */
   saveRequest: string | null;
+  /** Read on Windows alone: elsewhere the system says the person's shell. */
+  shell: ShellChoice;
 };
 
 /** A newer version than the running one, as `update_check` answers it. */

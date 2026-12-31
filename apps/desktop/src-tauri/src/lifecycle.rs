@@ -1,6 +1,7 @@
 //! App exit and restore decisions: quitting never kills a session, reopening lists every lane.
 
 use crate::daemon::{Attachments, DaemonClient};
+use crate::shell;
 use anyhow::{anyhow, bail, Result};
 use kyra_protocol::{is_shell, Message, Request, SessionInfo, SessionStatus, SpawnSpec};
 use serde::Serialize;
@@ -82,10 +83,10 @@ fn shell_of(command: &[String]) -> Vec<String> {
     }
 }
 
-/// The person's shell, where the system says one. On Windows it is PowerShell until Kyra looks for Git Bash.
+/// The person's shell, where the system says one. On Windows it is the one chosen in Settings.
 pub fn own_shell() -> Option<OsString> {
     if cfg!(windows) {
-        return Some("powershell.exe".into());
+        return Some(shell::command(shell::chosen()).program.into());
     }
     std::env::var_os("SHELL").filter(|shell| !shell.is_empty())
 }
@@ -100,8 +101,25 @@ fn login(shell: String) -> Vec<String> {
     }
 }
 
+/// A shell of Windows says the folder only when Kyra starts it: a lane that asks for a shell by its name alone, as
+/// the window does, gets the chosen one. Elsewhere `spec` stays as it is.
+pub fn in_chosen_shell(spec: &mut SpawnSpec) {
+    if cfg!(windows) && matches!(&spec.command[..], [program] if is_shell(program)) {
+        shell::command(shell::chosen()).start(spec);
+    }
+}
+
 fn reopen(client: &DaemonClient, info: &SessionInfo) -> Result<SessionInfo> {
-    let spec = SpawnSpec {
+    match client.request(Request::Create(again(info)))? {
+        Message::Created(info) => Ok(info),
+        Message::Error { code, message } => bail!("daemon error {code}: {message}"),
+        other => Err(anyhow!("unexpected daemon reply: {other:?}")),
+    }
+}
+
+/// The lane that takes the place of `info`'s. On Windows the old command says nothing of the choice of today.
+fn again(info: &SessionInfo) -> SpawnSpec {
+    let mut spec = SpawnSpec {
         command: shell_of(&info.command),
         cwd: info.live_cwd.clone().unwrap_or_else(|| info.cwd.clone()),
         // What a new terminal gets: the service does not tell what the lane was started with.
@@ -113,11 +131,8 @@ fn reopen(client: &DaemonClient, info: &SessionInfo) -> Result<SessionInfo> {
         rows: 24,
         title: info.title.clone(),
     };
-    match client.request(Request::Create(spec))? {
-        Message::Created(info) => Ok(info),
-        Message::Error { code, message } => bail!("daemon error {code}: {message}"),
-        other => Err(anyhow!("unexpected daemon reply: {other:?}")),
-    }
+    in_chosen_shell(&mut spec);
+    spec
 }
 
 #[cfg(test)]
@@ -126,11 +141,32 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_lane_that_ran_a_command_opens_again_in_powershell_with_no_argument() {
-        let ran = ["node.exe".to_string(), "agent.js".to_string()];
-        assert_eq!(shell_of(&ran), ["powershell.exe"]);
-        let shell = ["powershell.exe".to_string()];
-        assert_eq!(shell_of(&shell), shell);
+    fn a_lane_opens_again_in_the_shell_chosen_now_whatever_it_ran() {
+        use crate::shell::ShellChoice;
+        for ran in [
+            vec!["node.exe", "agent.js"],
+            vec!["powershell.exe", "-NoLogo"],
+        ] {
+            let info = SessionInfo {
+                id: "a".into(),
+                command: ran.into_iter().map(String::from).collect(),
+                cwd: std::env::temp_dir(),
+                created_at: "2026-12-30T00:00:00Z".into(),
+                status: SessionStatus::Running,
+                live_cwd: None,
+                foreground: None,
+                git: None,
+                agent: None,
+                title: None,
+            };
+            // The one choice is read, never set: other tests run beside this one.
+            let chosen = shell::command(ShellChoice::GitBash);
+            let spec = again(&info);
+            assert_eq!(spec.command[0], chosen.program);
+            assert_eq!(spec.command[1..], chosen.args);
+            assert_eq!(spec.env["PROMPT_COMMAND"], chosen.env["PROMPT_COMMAND"]);
+            assert_eq!(spec.env["TERM"], "xterm-256color");
+        }
     }
 
     #[test]

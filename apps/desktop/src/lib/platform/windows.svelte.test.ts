@@ -147,7 +147,7 @@ describe("the review on Windows", () => {
     const choices = () => [...document.querySelectorAll("fieldset input")].map((input) => input.getAttribute("name"));
     on("windows");
     app = open();
-    expect(new Set(choices())).toEqual(new Set(["language", "laneShows"]));
+    expect(new Set(choices())).toEqual(new Set(["language", "shell", "laneShows"]));
     unmount(app);
     on("macos");
     app = open();
@@ -159,6 +159,54 @@ describe("the review on Windows", () => {
     expect(commandError("review_changes", refusal).message).toBe(refusal.message);
     setLanguage("es");
     expect(commandError("review_changes", refusal).message).toBe("La revisión de cambios todavía no está disponible en Windows.");
+  });
+});
+
+describe("the shell in Settings", () => {
+  const radios = () => [...document.querySelectorAll<HTMLInputElement>('input[name="shell"]')];
+  function open(shell: "git-bash" | "powershell", onChange: (patch: unknown) => void = () => {}) {
+    app = mount(SettingsDialog, {
+      target: document.body,
+      props: {
+        preferences: { ...DEFAULT_PREFERENCES, shell },
+        onChange,
+        onClose: () => {},
+        pending: null,
+        onCheck: async () => false,
+        onSee: () => {},
+      },
+    });
+    flushSync();
+  }
+
+  it.each([
+    ["en", "Shell", "For new terminals. Those already open keep theirs."],
+    ["es", "Shell", "Para las terminales nuevas. Las que ya están abiertas siguen con la suya."],
+  ] as const)("is Git Bash or PowerShell, for new terminals (%s)", (lang, title, note) => {
+    on("windows");
+    setLanguage(lang);
+    const patches: unknown[] = [];
+    open("git-bash", (patch) => patches.push(patch));
+    const fieldset = radios()[0].closest("fieldset")!;
+    expect(fieldset.querySelector("legend")!.textContent).toBe(title);
+    expect([...fieldset.querySelectorAll("label")].map((label) => label.textContent!.trim())).toEqual(["Git Bash", "PowerShell"]);
+    expect(fieldset.textContent).toContain(note);
+    expect(radios().map((radio) => radio.checked)).toEqual([true, false]);
+    radios()[1].click();
+    expect(patches).toEqual([{ shell: "powershell" }]);
+  });
+
+  it("shows PowerShell as chosen when it was", () => {
+    on("windows");
+    open("powershell");
+    expect(radios().map((radio) => radio.checked)).toEqual([false, true]);
+  });
+
+  it.each(["macos", "linux"] as const)("is not there on %s", (name) => {
+    on(name);
+    open("git-bash");
+    expect(radios()).toEqual([]);
+    expect(document.body.textContent).not.toContain("PowerShell");
   });
 });
 

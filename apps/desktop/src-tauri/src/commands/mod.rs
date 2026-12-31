@@ -9,6 +9,7 @@ pub mod quit;
 pub mod review;
 pub mod service;
 pub mod session;
+pub mod shell;
 pub mod suggest;
 pub mod update;
 pub mod worktree_memory;

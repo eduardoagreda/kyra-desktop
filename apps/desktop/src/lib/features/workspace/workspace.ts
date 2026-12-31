@@ -134,7 +134,8 @@ export function createWorkspace(
   async function newTerminal(shell: string, cwd: string) {
     try {
       const info = await backend.create({
-        // The shells of Windows are not asked to be login ones: `powershell.exe -l` would run `-l` and end.
+        // The shells of Windows are not asked to be login ones: `powershell.exe -l` would run `-l` and end. There the
+        // app starts the shell chosen in Settings for a shell asked for by its name alone.
         command: system() === "windows" ? [shell] : [shell, "-l"],
         cwd,
         env: { TERM: "xterm-256color", COLORTERM: "truecolor" },

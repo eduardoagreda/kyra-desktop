@@ -9,13 +9,15 @@ pub mod lost;
 pub mod menu;
 mod network;
 pub mod review;
+pub mod shell;
 pub mod update;
 pub mod worktree_memory;
 
 use commands::session::{self, AppState};
 use commands::{
-    agents, defaults, preferences, quit, review as review_commands, service, suggest,
-    update as update_commands, worktree_memory as worktree_memory_commands,
+    agents, defaults, preferences, quit, review as review_commands, service,
+    shell as shell_commands, suggest, update as update_commands,
+    worktree_memory as worktree_memory_commands,
 };
 use daemon::{kyra_home, sessiond_bin, Attachments, DaemonClient};
 use std::sync::Arc;
@@ -43,6 +45,10 @@ pub fn run() {
             // Before anything reads what an update that was taken out left in the state.
             if let Err(error) = recover_update(app.handle()) {
                 eprintln!("kyra: an update left unfinished was not settled: {error:#}");
+            }
+            // Before the window asks for anything, so that its first terminal is in the chosen shell.
+            if let Ok(config) = app.path().app_config_dir() {
+                shell::choose(preferences::load(&config).shell);
             }
             #[cfg(target_os = "linux")]
             linux::prepare_windows(app.handle())?;
@@ -85,6 +91,7 @@ pub fn run() {
             session::lost_sessions,
             session::lost_dismiss,
             defaults::app_defaults,
+            shell_commands::shell_found,
             suggest::folder_suggestions,
             agents::agent_summary,
             agents::agent_stop,

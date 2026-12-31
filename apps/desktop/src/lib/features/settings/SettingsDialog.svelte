@@ -10,7 +10,7 @@
   import { dialogKeydown } from "../dialog/keys";
   import { checkStatus, type Check } from "../update/offer";
   import { t } from "../../i18n/language.svelte";
-  import { hasReview } from "../../platform/theme";
+  import { hasReview, system } from "../../platform/theme";
   import { CommandFailed } from "../../platform/errors";
 
   let {
@@ -78,7 +78,7 @@
   </div>
 {/snippet}
 
-{#snippet choice<K extends "language" | "reviewLayout" | "docTree" | "laneShows">(key: K, title: string, options: [Preferences[K], string][])}
+{#snippet choice<K extends "language" | "shell" | "reviewLayout" | "docTree" | "laneShows">(key: K, title: string, options: [Preferences[K], string][], note?: string)}
   <fieldset>
     <legend>{title}</legend>
     <div class="options">
@@ -88,6 +88,7 @@
           {text}
         </label>
       {/each}
+      {#if note}<p class="note">{note}</p>{/if}
     </div>
   </fieldset>
 {/snippet}
@@ -98,6 +99,17 @@
     ["en", t("settings.language.en")],
     ["es", t("settings.language.es")],
   ])}
+  {#if system() === "windows"}
+    {@render choice(
+      "shell",
+      t("settings.shell"),
+      [
+        ["git-bash", "Git Bash"],
+        ["powershell", "PowerShell"],
+      ],
+      t("settings.shell.newTerminals"),
+    )}
+  {/if}
   {#if hasReview()}
     {@render choice("reviewLayout", t("settings.reviewLayout"), [
       ["side-by-side", t("settings.reviewLayout.sideBySide")],
@@ -308,6 +320,10 @@
   }
   .options label {
     margin-bottom: 6px;
+  }
+  .note {
+    margin: 0;
+    color: var(--k-muted);
   }
   label input:not([type="range"]) {
     flex: none;

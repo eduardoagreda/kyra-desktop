@@ -90,11 +90,15 @@ pub fn create_session(
 #[tauri::command]
 pub async fn session_create(
     state: State<'_, AppState>,
-    spec: SpawnSpec,
+    mut spec: SpawnSpec,
 ) -> Result<SessionInfo, CommandError> {
     let client = Arc::clone(&state.client);
     let home = user_home();
-    blocking(move || create_session(&client, spec, home.as_deref())).await
+    blocking(move || {
+        lifecycle::in_chosen_shell(&mut spec);
+        create_session(&client, spec, home.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]

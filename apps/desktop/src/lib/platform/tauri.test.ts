@@ -85,6 +85,7 @@ describe("quit wiring", () => {
       prereleases: true,
       announcedVersion: "0.3.0",
       saveRequest: null,
+      shell: "powershell" as const,
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([

@@ -2,6 +2,7 @@
 
 use super::private_file::write_atomic;
 use super::session::CommandError;
+use crate::shell::{self, ShellChoice};
 use crate::update::is_release_version;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,8 @@ pub struct Preferences {
     pub announced_version: Option<String>,
     /// What each agent is asked to do before an update; none is the default text.
     pub save_request: Option<String>,
+    /// The shell new terminals open in. Only Windows has the choice.
+    pub shell: ShellChoice,
 }
 
 impl Default for Preferences {
@@ -105,6 +108,7 @@ impl Default for Preferences {
             prereleases: false,
             announced_version: None,
             save_request: None,
+            shell: ShellChoice::default(),
         }
     }
 }
@@ -145,6 +149,7 @@ impl<'de> Deserialize<'de> for Preferences {
                 .filter(|v| is_release_version(v)),
             save_request: field::<String>(&map, "saveRequest")
                 .filter(|text| text.len() <= MAX_REQUEST_BYTES),
+            shell: field(&map, "shell").unwrap_or(default.shell),
         })
     }
 }
@@ -198,6 +203,8 @@ pub fn preferences_save<R: Runtime>(
         .path()
         .app_config_dir()
         .context("no app config folder")?;
+    // Before the write: a choice that cannot be saved still holds for this session, as in the window.
+    shell::choose(preferences.shell);
     Ok(save(&dir, &preferences)?)
 }
 
@@ -245,6 +252,7 @@ mod tests {
             prereleases: true,
             announced_version: Some("0.4.0".into()),
             save_request: Some("Write it down.".into()),
+            shell: ShellChoice::PowerShell,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -307,6 +315,7 @@ mod tests {
                 prereleases: false,
                 announced_version: None,
                 save_request: None,
+                shell: ShellChoice::GitBash,
             }
         );
     }
@@ -336,6 +345,32 @@ mod tests {
                 "{damaged}"
             );
         }
+    }
+
+    #[test]
+    fn the_shell_is_git_bash_unless_powershell_was_chosen() {
+        assert_eq!(load_from("{}").shell, ShellChoice::GitBash);
+        assert_eq!(
+            load_from(r#"{"shell":"powershell"}"#).shell,
+            ShellChoice::PowerShell
+        );
+        let loaded = load_from(r#"{"shell":"zsh","windowOpacity":45}"#);
+        assert_eq!(
+            (loaded.shell, loaded.window_opacity),
+            (ShellChoice::GitBash, 45)
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            shell: ShellChoice::PowerShell,
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""shell": "powershell""#), "{text}");
+        assert_eq!(load(dir.path()), chosen);
+        save(dir.path(), &Preferences::default()).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""shell": "git-bash""#), "{text}");
     }
 
     #[test]

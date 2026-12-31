@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 use kyra_desktop_lib::daemon::{AttachEvent, Attachments, DaemonClient};
+use kyra_desktop_lib::shell::{self, Machine, ShellChoice, ShellCommand};
 use kyra_os::channel::{Listener, Stream};
 use kyra_os::{ending, private};
 use kyra_protocol::{
@@ -10,6 +11,7 @@ use kyra_protocol::{
     SERVICE_VERSION,
 };
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -428,4 +430,129 @@ fn a_service_of_another_version_is_restarted_as_this_one() {
     assert_eq!(client.service_version().expect("version"), SERVICE_VERSION);
     assert_eq!(client.serving_pid(), client.spawned_pid());
     assert_eq!(reported.load(Ordering::SeqCst), 1);
+}
+
+/// This computer, but for what `var` says of a variable.
+fn command_here(choice: ShellChoice, var: &dyn Fn(&str) -> Option<OsString>) -> ShellCommand {
+    let machine = Machine {
+        git_installs: kyra_os::registry::texts(r"SOFTWARE\GitForWindows", "InstallPath"),
+        var,
+        exists: &|path| path.symlink_metadata().is_ok_and(|found| !found.is_dir()),
+    };
+    shell::command_on(&machine, choice)
+}
+
+/// A lane of `command`, in a folder that has `José Pérez` and `it's José` in it.
+struct ShellLane {
+    client: DaemonClient,
+    attachments: Attachments,
+    screen: Screen,
+    id: String,
+    work: TempDir,
+    _home: Home,
+}
+
+impl ShellLane {
+    fn open(command: ShellCommand) -> Self {
+        let home = Home::new();
+        let client = home.client();
+        let work = tempfile::tempdir().expect("tempdir");
+        for name in ["José Pérez", "it's José"] {
+            std::fs::create_dir(work.path().join(name)).expect("folder");
+        }
+        let mut spec = spec(&[]);
+        spec.cwd = work.path().to_path_buf();
+        spec.env.insert("TERM".into(), "xterm-256color".into());
+        command.start(&mut spec);
+        let id = create(&client, spec);
+        let attachments = Attachments::default();
+        let screen = Screen::attach(&client, &attachments, &id);
+        ShellLane {
+            client,
+            attachments,
+            screen,
+            id,
+            work,
+            _home: home,
+        }
+    }
+
+    /// Types `line` and waits until the lane shows `text`.
+    fn says(&mut self, line: &str, text: &str) {
+        self.enter(line);
+        self.screen.until_shows(text);
+    }
+
+    fn enter(&mut self, line: &str) {
+        let typed = format!("{line}\r").into_bytes();
+        self.attachments
+            .write(&self.client, &self.id, typed)
+            .expect("input");
+    }
+
+    /// Goes to each folder by `cd` and waits for the lane to be said to be there, with no program in front.
+    fn tells_where_it_goes(&mut self) {
+        for (line, name) in [
+            ("cd 'José Pérez'", "José Pérez"),
+            (r#"cd "../it's José""#, "it's José"),
+        ] {
+            self.enter(line);
+            let there = std::fs::canonicalize(self.work.path().join(name)).expect("folder");
+            let start = Instant::now();
+            loop {
+                let info = list(&self.client).remove(0);
+                let said = info.live_cwd.as_ref();
+                let said = said.and_then(|folder| std::fs::canonicalize(folder).ok());
+                if said.as_ref() == Some(&there) && info.foreground.is_none() {
+                    break;
+                }
+                assert!(start.elapsed() < PATIENCE, "not in {name}: {info:?}");
+                sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lane_of_git_bash_runs_says_its_folder_and_keeps_the_persons_prompt_command() {
+    let built = shell::command(ShellChoice::GitBash);
+    assert!(built.program.ends_with(r"\bin\bash.exe"), "{built:?}");
+    let theirs = command_here(ShellChoice::GitBash, &|name| match name {
+        "PROMPT_COMMAND" => Some(r#"printf 'MINE:%s;\n' "$?""#.into()),
+        _ => std::env::var_os(name),
+    });
+    let mut lane = ShellLane::open(theirs);
+    lane.screen.until_shows("MINE:0;");
+
+    lane.says("echo $((6*7))000", "42000");
+    lane.says("(exit 7)", "MINE:7;");
+    lane.says("echo S=$?", "S=7");
+
+    lane.tells_where_it_goes();
+}
+
+#[test]
+fn a_lane_of_each_powershell_runs_says_its_folder_and_keeps_the_persons_prompt() {
+    let seventh = shell::command(ShellChoice::PowerShell);
+    assert!(seventh.program.ends_with(r"\pwsh.exe"), "{seventh:?}");
+    let of_windows = command_here(ShellChoice::PowerShell, &|name| match name {
+        "PATH" | "ProgramFiles" => None,
+        _ => std::env::var_os(name),
+    });
+    assert_eq!(of_windows.program, "powershell.exe");
+    for mut command in [seventh, of_windows] {
+        // As a profile would have it, before Kyra's prompt goes around it.
+        let script = command.args.last_mut().expect("script");
+        *script = format!(
+            "function global:prompt {{ 'MINE:' + $global:? + ':' + $LASTEXITCODE + ';> ' }}; {script}"
+        );
+        let mut lane = ShellLane::open(command);
+        lane.screen.until_shows("MINE:True:;");
+
+        lane.says("6*7*1000+1", "42001");
+        lane.says("cmd /c exit 7", "MINE:False:7;");
+        lane.says("'S=' + $? + ';L=' + $LASTEXITCODE", "S=False;L=7");
+
+        lane.tells_where_it_goes();
+    }
 }
