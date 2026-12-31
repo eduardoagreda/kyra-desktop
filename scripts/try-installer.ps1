@@ -411,11 +411,20 @@ Scenario 'a program that cannot be written over' {
     }
     Check ($code -ne 0) "the install fails, not with $code"
     foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
-    # One that opens to be written and still is not: a hidden file cannot be made again over itself. The app's, as
-    # NSIS clears the attributes of the service's before it writes it.
-    (Get-Item "$program\kyra-desktop.exe").Attributes = 'Hidden'
-    $code = Run-Installer '/S'
-    Check ($code -ne 0) "a file that cannot be written fails the install, not with $code"
+    # One that opens to be written and still cannot be written over: a file that something has mapped in memory is not
+    # made empty. The service's, since Tauri's installer ends whatever it finds using the app's. The check above lets it
+    # by, so what stops is NSIS itself, which ends a script it gives up on with 2; the hooks' own refusals say 1.
+    $stream = [IO.File]::Open("$program\kyra-sessiond.exe", 'Open', 'Read', 'ReadWrite')
+    $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($stream, $null, 0, 'Read', 'None', $false)
+    $view = $map.CreateViewAccessor(0, 0, 'Read')
+    try {
+        $code = Run-Installer '/S'
+    } finally {
+        $view.Dispose()
+        $map.Dispose()
+        $stream.Dispose()
+    }
+    Check ($code -eq 2) "a file that cannot be written over fails the install: 2, not $code"
 }
 
 $next = [regex]::Match((Split-Path $Higher -Leaf), '^Kyra_(.+)_x64-setup\.exe$').Groups[1].Value
