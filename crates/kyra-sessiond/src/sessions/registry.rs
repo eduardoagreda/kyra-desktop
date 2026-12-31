@@ -1,7 +1,6 @@
 //! Live sessions by id, plus change notifications.
 
 use super::session::{Attachment, Session};
-use crate::place;
 use kyra_protocol::{AgentInfo, SessionId, SessionInfo, SessionStatus, SpawnSpec};
 use std::collections::HashMap;
 use std::fmt;
@@ -96,9 +95,10 @@ impl Registry {
         sorted(self.snapshot().iter().map(|s| s.located_info()).collect())
     }
 
-    /// Every running session with an agent in front, oldest first; the process table is read once.
+    /// Every running session with an agent in front, oldest first; the process table is read once, or, on Windows, only
+    /// what each lane needs of it.
     pub fn agents(&self) -> Vec<AgentInfo> {
-        let table = place::process_table();
+        let table = crate::pty::shared_table();
         let mut found: Vec<(String, AgentInfo)> = self
             .snapshot()
             .iter()

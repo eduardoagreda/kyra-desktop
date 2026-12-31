@@ -214,7 +214,6 @@ mod tests {
         assert_eq!(read_snapshot(home.path()), vec![]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_non_empty_snapshot_becomes_the_previous_one() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -224,6 +223,7 @@ mod tests {
         let kept = fs::read(prev(home.path())).expect("prev");
         let parsed: Snapshot = serde_json::from_slice(&kept).expect("valid");
         assert_eq!(parsed.sessions, two());
+        #[cfg(unix)]
         assert_eq!(mode_of(&prev(home.path())), 0o600);
     }
 
@@ -241,12 +241,12 @@ mod tests {
         assert!(home.path().join("sessions.json").exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_corrupt_snapshot_is_preserved_as_previous() {
         let home = tempfile::tempdir().expect("tempdir");
         let path = home.path().join("sessions.json");
         fs::write(&path, "{not json").expect("seed");
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("loosen");
         preserve_previous(home.path()).expect("preserve");
         assert_eq!(
@@ -254,6 +254,7 @@ mod tests {
             "{not json"
         );
         assert!(!path.exists());
+        #[cfg(unix)]
         assert_eq!(mode_of(&prev(home.path())), 0o600);
     }
 }

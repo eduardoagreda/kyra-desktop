@@ -1,5 +1,7 @@
 //! The processes of the machine: who runs, below whom, and what each one is.
 
+#[cfg(any(windows, test))]
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", test))]
@@ -35,6 +37,29 @@ pub struct ProcessEntry {
 /// Every process the kernel lists, read once; a process that vanishes mid-read is left out.
 pub fn process_table() -> Vec<ProcessEntry> {
     system::process_table()
+}
+
+/// [`process_table`] of `pids` and of what is above each one, and of no other: asking a process of Windows when it
+/// began opens it, and a computer runs hundreds.
+#[cfg(windows)]
+pub fn table_of(pids: &[u32]) -> Vec<ProcessEntry> {
+    system::table_of(pids)
+}
+
+/// Those of `rows`, each a number and its parent's, that are of `pids` or above one of them.
+#[cfg(any(windows, test))]
+fn with_parents(rows: &[(u32, u32)], pids: &[u32]) -> Vec<(u32, u32)> {
+    let parents: HashMap<u32, u32> = rows.iter().copied().collect();
+    let mut wanted = HashSet::new();
+    for &pid in pids {
+        let mut at = pid;
+        // One already wanted has its parents wanted too, and ends a ring.
+        while let Some(&parent) = parents.get(&at).filter(|_| wanted.insert(at)) {
+            at = parent;
+        }
+    }
+    let wanted = rows.iter().filter(|(pid, _)| wanted.contains(pid));
+    wanted.copied().collect()
 }
 
 /// The plain program name of `pid`: argv[0]'s basename. On Windows, its file's name without `.exe`.
@@ -133,6 +158,27 @@ mod tests {
         ];
         let pids: Vec<_> = descendants(&table, 20).iter().map(|e| e.pid).collect();
         assert_eq!(pids, vec![31]);
+    }
+
+    #[test]
+    fn only_the_processes_asked_for_and_those_above_them_are_read() {
+        // 10 -> 20 -> 30; 40 is apart; 50 and 60 say each other to be the parent; 70's parent is gone.
+        let rows = [
+            (10, 0),
+            (20, 10),
+            (30, 20),
+            (40, 10),
+            (50, 60),
+            (60, 50),
+            (70, 99),
+        ];
+        let asked = |pids: &[u32]| {
+            let mut found: Vec<u32> = with_parents(&rows, pids).iter().map(|r| r.0).collect();
+            found.sort_unstable();
+            found
+        };
+        assert_eq!(asked(&[30, 20]), vec![10, 20, 30]);
+        assert_eq!(asked(&[50, 70, 8]), vec![50, 60, 70]);
     }
 
     #[test]

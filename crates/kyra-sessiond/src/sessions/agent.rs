@@ -37,13 +37,77 @@ pub(crate) fn agent_of(name: &str, line: &str) -> Option<&'static str> {
     if !name.eq_ignore_ascii_case("node") {
         return None;
     }
-    let line = line.replace('\\', "/");
+    let script = script_of(line)?.replace('\\', "/");
     [
         ("/@anthropic-ai/claude-code/cli.js", "claude"),
         ("/@openai/codex/bin/codex.js", "codex"),
     ]
     .into_iter()
-    .find_map(|(script, agent)| line.contains(script).then_some(agent))
+    .find_map(|(path, agent)| script.ends_with(path).then_some(agent))
+}
+
+/// The script that the command line of a Node runs: its first argument that is no flag nor a flag's value. None when
+/// the line only checks a script, or runs what is written in it.
+fn script_of(line: &str) -> Option<String> {
+    let mut arguments = arguments(line).into_iter().skip(1);
+    while let Some(argument) = arguments.next() {
+        let flag = argument.split('=').next().unwrap_or_default();
+        match flag {
+            "-c" | "--check" | "-e" | "--eval" | "-p" | "--print" => return None,
+            "-r"
+            | "--require"
+            | "--import"
+            | "--loader"
+            | "--experimental-loader"
+            | "-C"
+            | "--conditions"
+                if flag == argument =>
+            {
+                arguments.next();
+            }
+            _ if argument.starts_with('-') => {}
+            _ => return Some(argument),
+        }
+    }
+    None
+}
+
+/// A command line cut as Windows programs cut theirs: at blanks outside quotes. Backslashes are themselves, except
+/// before a quote, where two are one and an odd one makes the quote itself.
+fn arguments(line: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut word: Option<String> = None;
+    let (mut quoted, mut slashes) = (false, 0);
+    for c in line.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        let before = std::mem::take(&mut slashes);
+        let kept = if c == '"' { before / 2 } else { before };
+        if before > 0 {
+            word.get_or_insert_default()
+                .extend(std::iter::repeat_n('\\', kept));
+        }
+        match c {
+            '"' => {
+                let word = word.get_or_insert_default();
+                if before % 2 == 1 {
+                    word.push('"');
+                } else {
+                    quoted = !quoted;
+                }
+            }
+            ' ' | '\t' if !quoted => found.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    if slashes > 0 {
+        word.get_or_insert_default()
+            .extend(std::iter::repeat_n('\\', slashes));
+    }
+    found.extend(word);
+    found
 }
 
 /// The parents of `of` as far as `members` has them, nearest first. One younger than its child is not its parent: the
@@ -175,6 +239,30 @@ mod tests {
         let installed = r"node C:\n\node_modules\@anthropic-ai\claude-code\cli.js";
         assert_eq!(agent_of("node", installed), Some("claude"));
         assert_eq!(agent_of("Claude", ""), Some("claude"));
+    }
+
+    #[test]
+    fn a_node_is_the_agent_only_when_it_runs_the_agents_script() {
+        const CODEX: &str = r"C:\Users\José Pérez\npm\node_modules\@openai\codex\bin\codex.js";
+        for (line, agent) in [
+            (format!(r#"node "{CODEX}""#), Some("codex")),
+            (
+                format!(r#""C:\Program Files\nodejs\node.exe"  --no-warnings "{CODEX}" -c"#),
+                Some("codex"),
+            ),
+            (
+                format!(r#"node -r "C:\x y\hook.js" "{CODEX}""#),
+                Some("codex"),
+            ),
+            (format!(r#"node --check "{CODEX}""#), None),
+            (format!(r#"node -c "{CODEX}""#), None),
+            (format!(r#"node -e "0" "{CODEX}""#), None),
+            (format!(r#"node C:\lint\eslint.js "{CODEX}""#), None),
+            (format!(r#"node "C:\lint dir\eslint.js" "{CODEX}""#), None),
+            (format!(r#"node "{CODEX}.map""#), None),
+        ] {
+            assert_eq!(agent_of("node", &line), agent, "{line}");
+        }
     }
 
     #[test]

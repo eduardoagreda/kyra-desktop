@@ -3,7 +3,7 @@
 use super::{of_the_agent, StopPlan};
 use crate::pid::signalable;
 use crate::processes::windows::{began_of, ended_of, open, running};
-use crate::processes::{process_table, ProcessEntry};
+use crate::processes::{process_table, table_of, ProcessEntry};
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::thread;
@@ -20,17 +20,7 @@ const LAST: Duration = Duration::from_millis(200);
 const POLL: Duration = Duration::from_millis(20);
 
 pub(super) fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
-    signalable(leader)?;
-    if !members.contains(&leader) {
-        return None;
-    }
-    let table = process_table();
-    let first = table.iter().find(|e| e.pid == leader)?.began;
-    // Not one that cannot be read.
-    if first == 0 {
-        return None;
-    }
-    let born = chosen(&table, &members, (leader, first), None);
+    let born = born_of(&table_of(&members), &members, leader)?;
     let members: Vec<u32> = born.iter().map(|&(pid, _)| pid).collect();
     Some(StopPlan {
         group: leader,
@@ -38,6 +28,21 @@ pub(super) fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
         members,
         born,
     })
+}
+
+/// Those of `members` that are of the agent `leader`, as `table` has them; `None` when it cannot be told.
+pub(super) fn born_of(
+    table: &[ProcessEntry],
+    members: &[u32],
+    leader: u32,
+) -> Option<Vec<(u32, u64)>> {
+    signalable(leader)?;
+    if !members.contains(&leader) {
+        return None;
+    }
+    let first = table.iter().find(|e| e.pid == leader)?.began;
+    // Not one that cannot be read.
+    (first != 0).then(|| chosen(table, members, (leader, first), None))
 }
 
 /// [`of_the_agent`], without this process or a number that cannot be signalled.
@@ -415,12 +420,10 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         let agent = ping();
         let (shell, agent) = (shell.0.id(), agent.0.id());
-        assert_eq!(
-            super::super::members_of(vec![shell, agent], agent),
-            vec![agent]
-        );
-        let gone: Vec<u32> = Vec::new();
-        assert_eq!(super::super::members_of(vec![shell], agent), gone);
+        let table = process_table();
+        let of = |members: &[u32]| super::super::members_of(&table, members, agent);
+        assert_eq!(of(&[shell, agent]), vec![agent]);
+        assert_eq!(of(&[shell]), Vec::<u32>::new());
     }
 
     #[test]

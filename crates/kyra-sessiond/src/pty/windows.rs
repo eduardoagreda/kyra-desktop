@@ -7,10 +7,11 @@ use crate::sessions::{front_among, Member};
 use anyhow::{bail, Context, Result};
 use kyra_os::console::{as_keys, Command, Console};
 use kyra_os::processes::{
-    command_line, own_folder, phys_footprint, process_name, process_table, ProcessEntry,
+    command_line, own_folder, phys_footprint, process_name, table_of, ProcessEntry,
 };
 use kyra_os::stop;
 use kyra_protocol::SpawnSpec;
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,22 +99,33 @@ impl PtyProcess {
     }
 
     /// Windows has no program in front of a terminal: it is told from what the lane's job lists, and is the shell's
-    /// own number when only the shell is there.
-    pub fn foreground_pid(&self) -> Option<u32> {
+    /// own number when only the shell is there. With it, when it began.
+    pub fn front(&self) -> Option<(u32, u64)> {
+        self.front_in(&self.rows(&[]))
+    }
+
+    /// [`Self::front`], told from `rows`, of [`Self::rows`].
+    pub fn front_in(&self, rows: &[ProcessEntry]) -> Option<(u32, u64)> {
         if self.has_exited() {
             return None;
         }
-        Some(front_among(self.console.pid(), &self.listed()))
+        let pid = front_among(self.console.pid(), &self.listed(rows));
+        let began = rows.iter().find(|e| e.pid == pid).map_or(0, |e| e.began);
+        Some((pid, began))
+    }
+
+    /// The rows of the table for this lane alone: opening every process of the computer to ask when it began costs.
+    pub fn rows<'a>(&self, _shared: &'a [ProcessEntry]) -> Cow<'a, [ProcessEntry]> {
+        Cow::Owned(table_of(&self.console.members()))
     }
 
     /// The processes of the lane, as the table and each of them say.
-    fn listed(&self) -> Vec<Member> {
-        let members = self.console.members();
-        let table = process_table();
-        members
+    fn listed(&self, rows: &[ProcessEntry]) -> Vec<Member> {
+        self.console
+            .members()
             .into_iter()
             .filter_map(|pid| {
-                let row = table.iter().find(|e| e.pid == pid)?;
+                let row = rows.iter().find(|e| e.pid == pid)?;
                 let (name, line) = named(pid)?;
                 Some(Member {
                     pid,
@@ -146,8 +158,8 @@ impl PtyProcess {
     }
 
     /// The memory of the agent `leader` and of what is its own, in KiB, chosen as its stop chooses.
-    pub fn footprint_kib(&self, _table: &[ProcessEntry], leader: u32) -> u64 {
-        stop::members_of(self.console.members(), leader)
+    pub fn footprint_kib(&self, table: &[ProcessEntry], leader: u32) -> u64 {
+        stop::members_of(table, &self.console.members(), leader)
             .into_iter()
             .filter_map(phys_footprint)
             .sum::<u64>()
@@ -186,6 +198,11 @@ impl PtyProcess {
         // Windows writes its own endings, such as that of a closed console, with the highest bit set.
         Ok(Some(code as i32))
     }
+}
+
+/// Nothing is read for all the lanes together: each reads its own, with [`PtyProcess::rows`].
+pub fn shared_table() -> Vec<ProcessEntry> {
+    Vec::new()
 }
 
 /// The program's name and, where it is needed to tell an agent, its command line.
@@ -237,4 +254,50 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// True for the error a reader sees when the console's end of the pipe is gone.
 pub fn is_pty_closed(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::BrokenPipe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyra_os::processes::process_table;
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+
+    /// Prints how long it takes, and asserts nothing of the time: the log of CI is where it is read.
+    #[test]
+    fn one_look_at_a_lane_is_timed() {
+        let spec = SpawnSpec {
+            command: ["cmd", "/d", "/k"].map(String::from).to_vec(),
+            cwd: std::env::temp_dir(),
+            env: BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            title: None,
+        };
+        let env = ChildEnv {
+            unset: &[],
+            defaults: &[],
+            forced: &[],
+        };
+        let process = PtyProcess::spawn(&spec, &env).expect("spawn");
+        let timed = |look: &dyn Fn() -> Option<(u32, u64)>| {
+            let start = Instant::now();
+            for _ in 0..20 {
+                assert!(look().is_some());
+            }
+            start.elapsed() / 20
+        };
+
+        let before = timed(&|| process.front_in(&process_table()));
+        let after = timed(&|| process.front());
+
+        // Past the capture of the test runner, so that a run that passes shows it.
+        let _ = writeln!(
+            io::stderr(),
+            "one look at a lane: {before:?} reading the whole table, {after:?} reading the lane's own ({} processes)",
+            process_table().len()
+        );
+        process.kill_hard().expect("kill");
+        process.wait().expect("wait");
+    }
 }

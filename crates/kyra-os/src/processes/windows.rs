@@ -79,6 +79,15 @@ pub(super) fn exists(pid: u32) -> bool {
 
 /// Every process the system lists, read once. `began` is 0 for one that is not ours to ask.
 pub(super) fn process_table() -> Vec<ProcessEntry> {
+    entries(rows())
+}
+
+pub(super) fn table_of(pids: &[u32]) -> Vec<ProcessEntry> {
+    entries(super::with_parents(&rows(), pids))
+}
+
+/// The number of every process the system lists and that of its parent, read once: none is opened.
+fn rows() -> Vec<(u32, u32)> {
     // SAFETY: a plain call; the handle it gives is new.
     let Ok(snapshot) = (unsafe { win::owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) })
     else {
@@ -87,21 +96,26 @@ pub(super) fn process_table() -> Vec<ProcessEntry> {
     // SAFETY: all zeroes is a `PROCESSENTRY32W`.
     let mut row: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     row.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut table = Vec::new();
+    let mut rows = Vec::new();
     // SAFETY: an open snapshot, and a row that says its size and outlives the calls.
     let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut row) };
     while more != 0 {
-        let pid = row.th32ProcessID;
-        table.push(ProcessEntry {
-            pid,
-            ppid: row.th32ParentProcessID,
-            pgid: pid,
-            began: began(pid).unwrap_or(0),
-        });
+        rows.push((row.th32ProcessID, row.th32ParentProcessID));
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut row) };
     }
-    table
+    rows
+}
+
+fn entries(rows: Vec<(u32, u32)>) -> Vec<ProcessEntry> {
+    rows.into_iter()
+        .map(|(pid, ppid)| ProcessEntry {
+            pid,
+            ppid,
+            pgid: pid,
+            began: began(pid).unwrap_or(0),
+        })
+        .collect()
 }
 
 /// The name of the program's file, without `.exe`.

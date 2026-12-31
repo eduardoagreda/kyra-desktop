@@ -14,9 +14,9 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub use unix::{is_pty_closed, PtyProcess};
+pub use unix::{is_pty_closed, shared_table, PtyProcess};
 #[cfg(windows)]
-pub use windows::{is_pty_closed, PtyProcess};
+pub use windows::{is_pty_closed, shared_table, PtyProcess};
 
 /// How a child's environment differs from the daemon's, applied in field order around `spec.env`.
 pub struct ChildEnv<'a> {

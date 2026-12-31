@@ -2,12 +2,15 @@
 
 use super::{ChildEnv, PtyWriter};
 use anyhow::{bail, Context, Result};
-use kyra_os::processes::{descendants, phys_footprint, process_cwd, process_name, ProcessEntry};
+use kyra_os::processes::{
+    descendants, phys_footprint, process_cwd, process_name, process_table, ProcessEntry,
+};
 use kyra_os::stop;
 use kyra_protocol::SpawnSpec;
 use portable_pty::{
     native_pty_system, Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize,
 };
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,9 +98,20 @@ impl PtyProcess {
         self.pid
     }
 
-    /// Leader of the terminal's foreground process group (the shell itself while it waits at a prompt).
-    pub fn foreground_pid(&self) -> Option<u32> {
-        foreground_pid(lock(&self.master).as_ref())
+    /// Leader of the terminal's foreground process group (the shell itself while it waits at a prompt). The terminal
+    /// says it, so when it began is not asked.
+    pub fn front(&self) -> Option<(u32, u64)> {
+        foreground_pid(lock(&self.master).as_ref()).map(|pid| (pid, 0))
+    }
+
+    /// [`Self::front`], with the table at hand, which this system does not need.
+    pub fn front_in(&self, _rows: &[ProcessEntry]) -> Option<(u32, u64)> {
+        self.front()
+    }
+
+    /// The part of `shared`, from [`shared_table`], that this lane is looked up in: all of it.
+    pub fn rows<'a>(&self, shared: &'a [ProcessEntry]) -> Cow<'a, [ProcessEntry]> {
+        Cow::Borrowed(shared)
     }
 
     /// The name of the program `pid`, as an agent is recognized and a lane names what is in front.
@@ -156,6 +170,11 @@ impl PtyProcess {
             Err(_) => bail!("exit code out of range"),
         }
     }
+}
+
+/// What is read once for all the lanes looked at together.
+pub fn shared_table() -> Vec<ProcessEntry> {
+    process_table()
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {

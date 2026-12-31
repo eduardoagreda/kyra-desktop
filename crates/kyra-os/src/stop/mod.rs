@@ -58,7 +58,8 @@ pub fn plan(table: &[ProcessEntry], leader: ProcessEntry, shell: ProcessEntry) -
 /// Such an orphan counts only when it began no later than `orphans_until`, if one is said.
 ///
 /// One limit is known: Git Bash leaves what is put in the background without a parent in the table, so what the person
-/// puts there after the agent began counts as the agent's.
+/// puts there after the agent began counts as the agent's. So does a second agent put there: of two in one lane the
+/// oldest is taken to be in front, and stopping it ends the newer one too.
 #[cfg(any(windows, test))]
 fn of_the_agent(
     table: &[ProcessEntry],
@@ -105,11 +106,13 @@ pub fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
     windows::plan_of(members, leader)
 }
 
-/// Those of `members`, the list of a lane's job, that are of the agent `leader`, chosen as [`plan_of`] does; none when
-/// the agent is not in the list or cannot be read.
+/// Those of `members`, the list of a lane's job, that are of the agent `leader`, chosen as [`plan_of`] does, from a
+/// `table` already read that holds them and what is above them; none when the agent is not in the list or cannot be
+/// read.
 #[cfg(windows)]
-pub fn members_of(members: Vec<u32>, leader: u32) -> Vec<u32> {
-    plan_of(members, leader).map_or_else(Vec::new, |plan| plan.members)
+pub fn members_of(table: &[ProcessEntry], members: &[u32], leader: u32) -> Vec<u32> {
+    let born = windows::born_of(table, members, leader).unwrap_or_default();
+    born.into_iter().map(|(pid, _)| pid).collect()
 }
 
 /// Asks everything in `plan` to end, waits up to `grace` for all of it to be gone, then ends what is left. Blocks for
