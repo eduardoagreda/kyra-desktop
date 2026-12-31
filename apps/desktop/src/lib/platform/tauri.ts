@@ -72,10 +72,10 @@ export const folderSuggestions = (input: string) => call<string[]>("folder_sugge
 export const sessionResize = (id: string, cols: number, rows: number) =>
   call<void>("session_resize", { id, cols, rows });
 
-/** `Vec<u8>` crosses as a JSON number array: a Uint8Array inside an argument object would not. */
-export const sessionInput = (id: string, data: Uint8Array) =>
-  call<void>("session_input", { id, data: Array.from(data) });
-/** Writes to a session whose terminal may not be on screen: only the one on screen is attached. */
+/**
+ * Writes to a session, whether its stream is attached or not. `Vec<u8>` crosses as a JSON number array: a Uint8Array
+ * inside an argument object would not.
+ */
 export const sessionWrite = (id: string, data: Uint8Array) =>
   call<void>("session_write", { id, data: Array.from(data) });
 

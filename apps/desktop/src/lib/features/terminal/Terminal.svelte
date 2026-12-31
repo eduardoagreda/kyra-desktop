@@ -11,9 +11,9 @@
     openUrl,
     sessionAttach,
     sessionDetach,
-    sessionInput,
     sessionList,
     sessionResize,
+    sessionWrite,
   } from "../../platform/tauri";
   import { composeAtEnd, typeCommitted } from "./composition";
   import { docLinkProvider } from "./doclinks";
@@ -25,6 +25,7 @@
   import { t } from "../../i18n/language.svelte";
   import { createTerminalSession } from "./session";
   import { useShellWidths, WIDTH_OPTIONS } from "./widths";
+  import { wheelSideways } from "./wheel";
 
   let {
     sessionId,
@@ -84,6 +85,7 @@
     measureLettersExactly(term);
     if (term.textarea) composeAtEnd(term.textarea);
     typeCommitted(term);
+    wheelSideways(term);
     const fitToHost = () => {
       if (fitWhenVisible({ width: host.clientWidth, height: host.clientHeight })) fit.fit();
     };
@@ -97,7 +99,7 @@
       backend: {
         attach: (onEvent) => sessionAttach(sessionId, onEvent),
         detach: () => sessionDetach(sessionId),
-        input: (bytes) => sessionInput(sessionId, bytes),
+        input: (bytes) => sessionWrite(sessionId, bytes),
         resize: (cols, rows) => sessionResize(sessionId, cols, rows),
         exists: async () => (await sessionList()).some((s) => s.id === sessionId),
       },

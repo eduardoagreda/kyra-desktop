@@ -17,6 +17,16 @@ describe("character widths", () => {
     expect(await cellsOf("😂😂😂")).toBe(6);
   });
 
+  it("an emoji newer than Unicode 11 takes two cells too", async () => {
+    expect(await cellsOf("🫡🥲🪿")).toBe(6);
+  });
+
+  it("a flag, a sign made an emoji and a joined one stay as the shell counts them", async () => {
+    expect(await cellsOf("🇲🇽")).toBe(2);
+    expect(await cellsOf("⚠️")).toBe(1);
+    expect(await cellsOf("👩‍💻")).toBe(4);
+  });
+
   it("plain and accented letters still take one cell each", async () => {
     expect(await cellsOf("cómo estás")).toBe(10);
   });

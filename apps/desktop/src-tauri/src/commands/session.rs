@@ -176,17 +176,7 @@ pub async fn session_detach(state: State<'_, AppState>, id: String) -> Result<()
     Ok(())
 }
 
-#[tauri::command]
-pub async fn session_input(
-    state: State<'_, AppState>,
-    id: String,
-    data: Vec<u8>,
-) -> Result<(), CommandError> {
-    let (client, attachments) = (Arc::clone(&state.client), Arc::clone(&state.attachments));
-    blocking(move || attachments.input(&client, &id, data)).await
-}
-
-/// Writes to a session whose terminal may not be on screen.
+/// Writes to a session, whether its terminal is on screen or not, and also while its stream is being attached again.
 #[tauri::command]
 pub async fn session_write(
     state: State<'_, AppState>,

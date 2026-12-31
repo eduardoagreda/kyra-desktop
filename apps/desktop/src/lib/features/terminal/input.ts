@@ -15,9 +15,10 @@ export function encodeBinary(data: string): Uint8Array {
  * (cursor position, device attributes) that xterm answers through `onData`; those answers are stale
  * and must not reach the PTY. xterm cannot tell them from keystrokes, so keystrokes typed while the
  * gate is closed are dropped too; the view shows "Restoring…" for that whole window.
+ * What `always` says yes to goes through a closed gate.
  * `seal` closes it for good once the session has exited: nothing typed reaches the daemon again.
  */
-export function createInputGate<T>(send: (data: T) => void) {
+export function createInputGate<T>(send: (data: T) => void, always: (data: T) => boolean = () => false) {
   let open = false;
   let sealed = false;
   return {
@@ -26,10 +27,16 @@ export function createInputGate<T>(send: (data: T) => void) {
     seal: () => void (sealed = true, open = false),
     sealed: () => sealed,
     forward: (data: T) => {
-      if (open) send(data);
+      if (open || (!sealed && always(data))) send(data);
     },
   };
 }
+
+/**
+ * Ctrl+C alone, which no answer of xterm is. A program that prints without pause keeps the gate closed: each replay is
+ * late before it is drawn, and this key is what stops the program.
+ */
+export const isInterrupt = (bytes: Uint8Array) => bytes.length === 1 && bytes[0] === 0x03;
 
 /** Sends inputs strictly one after another, in call order; a failure is reported and the queue goes on. */
 export function createInputQueue<T>(send: (data: T) => Promise<void>, onError: (error: unknown) => void) {

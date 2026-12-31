@@ -3,6 +3,13 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.7.1
+
+- Ctrl+C stops a program that prints without pause. While the terminal said "Restoring…", which such a program can keep
+  up for as long as it runs, the key was lost.
+- Moving the trackpad or the wheel sideways, or the wheel with Shift, reaches a program that follows the mouse.
+- The newest emojis, as 🫡, take the two cells the shell counts for them, and no longer overlap what comes next.
+
 ## 0.7.0
 
 This version is about Linux. On macOS nothing changes in how Kyra works.

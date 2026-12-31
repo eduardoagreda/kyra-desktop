@@ -105,6 +105,27 @@ test("a reattach holds input from the drop until its own replay is parsed", asyn
   expect(h.restoring).toEqual([true, false, true, false]);
 });
 
+test("Ctrl+C reaches the program while input is held, and nothing else does", async () => {
+  const h = harness();
+  h.session.start();
+  await tick();
+  h.type("\x03"); // the first replay has not come
+  h.replay();
+  h.parse();
+  h.streams[0]({ event: "Ended", data: { reason: "the terminal fell behind" } });
+  h.type("\x03");
+  h.type("a\x03"); // a paste is not the key
+  await tick();
+  h.timers[0]();
+  await tick();
+  h.replay();
+  h.type("\x03"); // the replay is not parsed yet
+  h.type("\r");
+  await tick();
+  expect(h.inputs).toEqual(["\x03", "\x03", "\x03"]);
+  expect(h.restoring).toEqual([true, false, true]);
+});
+
 test("after Exited, keys, a multi-char paste and a resize send nothing to the daemon", async () => {
   const h = harness();
   h.session.start();
@@ -116,6 +137,7 @@ test("after Exited, keys, a multi-char paste and a resize send nothing to the da
   h.parse();
   h.type("\r");
   h.type("pasted text with several chars");
+  h.type("\x03");
   h.session.resize(100, 30);
   await tick();
   expect(h.inputs).toHaveLength(0);
