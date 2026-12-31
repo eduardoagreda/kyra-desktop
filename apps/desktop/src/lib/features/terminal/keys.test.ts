@@ -94,9 +94,11 @@ describe("Ctrl and a letter of a layout that is not Latin, on Linux", () => {
 
   it("changes nothing of a Latin layout, wherever its letters are", () => {
     on("linux");
-    // QWERTY, Dvorak, AZERTY, and the dotless i of Turkish, which is not ASCII but has a code of its own.
-    const latin = [placed("c", "KeyC", 67), placed("c", "KeyI", 67), placed("a", "KeyQ", 65), placed("ı", "KeyI", 73)];
-    expect(latin).toEqual([null, null, null, null]);
+    // QWERTY, Dvorak and AZERTY, whose letters have a code of their own.
+    const latin = [placed("c", "KeyC", 67), placed("c", "KeyI", 67), placed("a", "KeyQ", 65)];
+    // Latin letters outside ASCII, of which WebKitGTK gives no code either: Turkish's dotless i, bepo's e acute.
+    latin.push(placed("ı", "KeyI", 0), placed("é", "KeyW", 0), placed("É", "KeyW", 0));
+    expect(latin).toEqual([null, null, null, null, null, null]);
     // A letter of none of the places of a letter, and a Latin key with no code at all.
     expect([placed("ü", "BracketLeft", 0), placed("c", "KeyC", 0)]).toEqual([null, null]);
   });

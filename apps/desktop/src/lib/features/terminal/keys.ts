@@ -40,6 +40,7 @@ export const pasteKey = (ev: KeyboardEvent) => ctrlLetter(ev, "v");
  */
 export function placeControl(ev: KeyboardEvent): string | null {
   if (system() !== "linux" || ev.type !== "keydown" || !ev.ctrlKey || ev.altKey || ev.shiftKey || ev.metaKey) return null;
-  if (ev.keyCode !== 0 || ev.key.charCodeAt(0) <= 127 || !ev.code.startsWith("Key")) return null;
+  // A letter of the Latin script is one of a Latin layout, with or without a code.
+  if (ev.keyCode !== 0 || ev.key.charCodeAt(0) <= 127 || /\p{Script=Latin}/u.test(ev.key) || !ev.code.startsWith("Key")) return null;
   return String.fromCharCode(ev.code.charCodeAt(3) - "A".charCodeAt(0) + 1);
 }
