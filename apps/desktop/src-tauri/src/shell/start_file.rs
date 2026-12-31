@@ -253,12 +253,13 @@ mod tests {
         let person = Person::new();
         let said = person.typed(&person.command(true), child);
         assert!(said.folder("child"), "{:?}\n{}", said.out, said.err);
-        assert!(!said.err.contains("command not found"), "{}", said.err);
+        // Git for Windows exports a prompt that names a function of its own: only Kyra's names are looked for.
+        assert!(!said.err.contains("__kyra"), "{}", said.err);
 
         person.has_bashrc("theirs() { :; }\nPROMPT_COMMAND=theirs\n");
         let said = person.typed(&person.command(true), child);
         assert_eq!(said.asked(), ["none"], "{}", said.err);
-        assert!(!said.err.contains("command not found"), "{}", said.err);
+        assert!(!said.err.contains("theirs: command"), "{}", said.err);
     }
 
     #[test]
