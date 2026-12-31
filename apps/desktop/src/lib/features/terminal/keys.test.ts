@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyKey, lineJump, pasteKey, wordJump } from "./keys";
+import { copyKey, lineJump, pasteKey, placeControl, wordJump } from "./keys";
 
 const key = (code: string, mods: Partial<KeyboardEvent> = {}, type = "keydown") =>
   ({ type, key: code, altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, ...mods }) as KeyboardEvent;
@@ -79,5 +79,35 @@ describe("Ctrl+C and Ctrl+V of Windows and Linux", () => {
     on("macos");
     for (const ev of [ctrl("c"), ctrl("v"), key("c", { metaKey: true }), key("v", { metaKey: true })])
       expect([copyKey(ev, true), pasteKey(ev)]).toEqual([null, false]);
+  });
+});
+
+describe("Ctrl and a letter of a layout that is not Latin, on Linux", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const placed = (value: string, code: string, keyCode: number, mods: Partial<KeyboardEvent> = {}) =>
+    placeControl(ctrl(value, { code, keyCode, ...mods }));
+
+  it("is the control byte of the key's place", () => {
+    on("linux");
+    expect([placed("ф", "KeyA", 0), placed("с", "KeyC", 0), placed("я", "KeyZ", 0)]).toEqual(["\x01", "\x03", "\x1a"]);
+  });
+
+  it("changes nothing of a Latin layout, wherever its letters are", () => {
+    on("linux");
+    // QWERTY, Dvorak, AZERTY, and the dotless i of Turkish, which is not ASCII but has a code of its own.
+    const latin = [placed("c", "KeyC", 67), placed("c", "KeyI", 67), placed("a", "KeyQ", 65), placed("ı", "KeyI", 73)];
+    expect(latin).toEqual([null, null, null, null]);
+    // A letter of none of the places of a letter, and a Latin key with no code at all.
+    expect([placed("ü", "BracketLeft", 0), placed("c", "KeyC", 0)]).toEqual([null, null]);
+  });
+
+  it("is left to xterm with Shift, AltGr, Cmd, on release, and on the other systems", () => {
+    on("linux");
+    for (const mods of [{ shiftKey: true }, { altKey: true }, { metaKey: true }, { ctrlKey: false }, { type: "keyup" }])
+      expect(placed("с", "KeyC", 0, mods)).toBe(null);
+    for (const system of ["windows", "macos"] as const) {
+      on(system);
+      expect(placed("с", "KeyC", 0)).toBe(null);
+    }
   });
 });

@@ -73,9 +73,9 @@ async function opened(system: keyof typeof AGENTS) {
     return true;
   });
   await written("ls -la");
-  const press = (key: string, shiftKey = false) => {
+  const press = (key: string, shiftKey = false, more: KeyboardEventInit = {}) => {
     const keyCode = key.toUpperCase().charCodeAt(0);
-    const event = new KeyboardEvent("keydown", { key, keyCode, shiftKey, ctrlKey: true, bubbles: true, cancelable: true });
+    const event = new KeyboardEvent("keydown", { key, keyCode, shiftKey, ctrlKey: true, bubbles: true, cancelable: true, ...more });
     term.textarea!.dispatchEvent(event);
     return event;
   };
@@ -117,6 +117,45 @@ describe.each(["windows", "linux"] as const)("Ctrl+C in a terminal of %s", (syst
     });
   }
 
+  it("swallows the repeats of a press that copied, until the key is released", async () => {
+    const terminal = await opened(system);
+    await terminal.attached();
+    terminal.term.select(0, 0, 6);
+    terminal.press("c");
+    const repeats = [terminal.press("c", false, { repeat: true }), terminal.press("c", false, { repeat: true })];
+    // Ctrl let go first: the C still held writes nothing either.
+    repeats.push(terminal.press("c", false, { repeat: true, ctrlKey: false }));
+    await settled();
+    expect(sent()).toEqual([]);
+    expect(repeats.map((event) => event.defaultPrevented)).toEqual([true, true, true]);
+    expect(terminal.clipboard).toEqual(["ls -la"]);
+    terminal.press("c");
+    terminal.press("c", false, { repeat: true });
+    await settled();
+    expect(sent()).toEqual(["\x03", "\x03"]);
+  });
+
+  it("repeats Ctrl+C held with nothing selected from the start", async () => {
+    const terminal = await opened(system);
+    await terminal.attached();
+    terminal.press("c");
+    terminal.press("c", false, { repeat: true });
+    terminal.press("c", false, { repeat: true });
+    await settled();
+    expect(sent()).toEqual(["\x03", "\x03", "\x03"]);
+  });
+
+  it("keeps the selection when the copy did not work", async () => {
+    const terminal = await opened(system);
+    await terminal.attached();
+    document.execCommand = vi.fn(() => false);
+    terminal.term.select(0, 0, 6);
+    terminal.press("c");
+    await settled();
+    expect(terminal.term.getSelection()).toBe("ls -la");
+    expect(sent()).toEqual([]);
+  });
+
   it("copies with Shift too", async () => {
     const terminal = await opened(system);
     terminal.term.select(0, 0, 2);
@@ -152,6 +191,33 @@ describe("a terminal of macOS", () => {
     await settled();
     expect(sent()).toEqual(["\x03", "\x16"]);
     expect(terminal.clipboard).toEqual([]);
+  });
+});
+
+describe("a layout that is not Latin", () => {
+  /** A letter of a Russian layout, of which WebKitGTK gives no key code. */
+  const russian = { key: "с", code: "KeyC", keyCode: 0 };
+
+  it("reaches the program as the control byte of the key's place, on Linux", async () => {
+    const terminal = await opened("linux");
+    terminal.press("с", false, russian);
+    await settled();
+    // While restoring too, as any Ctrl+C.
+    expect(sent()).toEqual(["\x03"]);
+    await terminal.attached();
+    for (const [key, code] of [["ц", "KeyW"], ["д", "KeyL"], ["в", "KeyD"]]) terminal.press(key, false, { code, keyCode: 0 });
+    await settled();
+    expect(sent()).toEqual(["\x03", "\x17", "\x0c", "\x04"]);
+  });
+
+  it("copies with Ctrl+C all the same", async () => {
+    const terminal = await opened("linux");
+    await terminal.attached();
+    terminal.term.select(0, 0, 6);
+    terminal.press("с", false, russian);
+    await settled();
+    expect(terminal.clipboard).toEqual(["ls -la"]);
+    expect(sent()).toEqual([]);
   });
 });
 

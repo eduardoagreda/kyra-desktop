@@ -20,6 +20,7 @@ On Linux some keys moved. On Windows they are these from the start.
 - Ctrl+Shift+W closes the terminal, Ctrl+Shift+L goes to the folder and, on Linux, Ctrl+Shift+D shows the review, as
   before: a shell and the agents use Ctrl+W, Ctrl+L and Ctrl+D.
 - On Linux, Ctrl+Z undoes in a text field, and Ctrl+Shift+Z does again. In a terminal Ctrl+Z reaches the program.
+- On Linux, with a layout that is not Latin, Ctrl and a letter reach the program, by the place of the key.
 
 ### Kyra on Windows 11
 

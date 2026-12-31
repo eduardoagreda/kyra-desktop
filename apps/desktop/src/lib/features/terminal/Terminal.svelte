@@ -19,11 +19,12 @@
   import { docLinkProvider } from "./doclinks";
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
-  import { copyKey, lineJump, pasteKey, wordJump } from "./keys";
+  import { copyKey, lineJump, pasteKey, placeControl, wordJump } from "./keys";
   import { hyperlinkHandler, linkHandler } from "./links";
   import { measureLettersExactly } from "./letters";
   import { t } from "../../i18n/language.svelte";
   import { createTerminalSession } from "./session";
+  import { keyOf } from "../../platform/shortcuts";
   import { useShellWidths, WIDTH_OPTIONS } from "./widths";
   import { wheelSideways } from "./wheel";
 
@@ -117,16 +118,25 @@
       alreadyExited: exited,
     });
 
+    // Whether the C that is down copied: held, it would go on to interrupt, with its selection gone.
+    let copied = false;
     term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type === "keydown" && keyOf(ev) === "c") {
+        if (ev.repeat && copied) {
+          ev.preventDefault();
+          return false;
+        }
+        copied = false;
+      }
       if (copyKey(ev, term.getSelection() !== "")) {
         ev.preventDefault();
+        copied = true;
         // As the Copy of the menu does: xterm puts its selection on the clipboard when asked to copy.
-        document.execCommand("copy");
-        term.clearSelection();
+        if (document.execCommand("copy")) term.clearSelection();
         return false;
       }
       if (pasteKey(ev)) return false;
-      const sequence = wordJump(ev) ?? lineJump(ev);
+      const sequence = wordJump(ev) ?? lineJump(ev) ?? placeControl(ev);
       if (sequence === null) return true;
       ev.preventDefault();
       session.type(encodeInput(sequence));

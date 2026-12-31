@@ -33,3 +33,13 @@ export function copyKey(ev: KeyboardEvent, hasSelection: boolean): "copy" | null
 
 /** Ctrl+V, which xterm would send as ^V: left to the webview, it pastes, and xterm hears the paste. */
 export const pasteKey = (ev: KeyboardEvent) => ctrlLetter(ev, "v");
+
+/**
+ * WebKitGTK gives no key code to a letter of a layout that is not Latin, and xterm then sends nothing for its Ctrl:
+ * the control byte of the key's place, as other terminals of Linux send. Null: let xterm handle the key.
+ */
+export function placeControl(ev: KeyboardEvent): string | null {
+  if (system() !== "linux" || ev.type !== "keydown" || !ev.ctrlKey || ev.altKey || ev.shiftKey || ev.metaKey) return null;
+  if (ev.keyCode !== 0 || ev.key.charCodeAt(0) <= 127 || !ev.code.startsWith("Key")) return null;
+  return String.fromCharCode(ev.code.charCodeAt(3) - "A".charCodeAt(0) + 1);
+}

@@ -18,6 +18,7 @@ En Linux algunas teclas cambiaron. En Windows son estas desde el principio.
 - Ctrl+Shift+W cierra la terminal, Ctrl+Shift+L va a la carpeta y, en Linux, Ctrl+Shift+D muestra la revisión, como
   antes: una shell y los agentes usan Ctrl+W, Ctrl+L y Ctrl+D.
 - En Linux, Ctrl+Z deshace en un campo de texto, y Ctrl+Shift+Z rehace. En una terminal Ctrl+Z llega al programa.
+- En Linux, con una distribución que no es latina, Ctrl y una letra llegan al programa, según el lugar de la tecla.
 
 ### Kyra en Windows 11
 
