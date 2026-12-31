@@ -3,7 +3,7 @@
 use super::{Captured, Limits};
 use crate::win;
 use anyhow::{bail, Context, Result};
-use std::io::{self, Read, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -29,6 +29,8 @@ use windows_sys::Win32::System::IO::CancelSynchronousIo;
 
 /// How long a pipe is waited for once everything of the job is ended: only one outside it can still hold it.
 const LAST: Duration = Duration::from_millis(200);
+/// How long a thread is waited for before it is left behind, so that no run is held for ever.
+const GIVE_UP: Duration = Duration::from_secs(2);
 
 /// The end of what the program printed on stderr, all read by the time the run is given back.
 pub(super) struct Tail(Vec<u8>);
@@ -51,14 +53,8 @@ pub(super) fn capture(
         time,
     } = limits;
     let job = job_that_ends_with_us().with_context(|| format!("could not start {what}"))?;
-    // Suspended: it can start nothing before it is in the job.
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
-        .spawn()
-        .with_context(|| format!("could not start {what}"))?;
+    let (mut child, input, output, errors) =
+        spawn(command).with_context(|| format!("could not start {what}"))?;
     let deadline = Instant::now() + time;
     if let Err(error) = enter_and_go(&job, &child) {
         let _ = child.kill();
@@ -66,28 +62,22 @@ pub(super) fn capture(
         return Err(error).with_context(|| format!("could not start {what}"));
     }
 
-    let input = child.stdin.take();
-    let output = child.stdout.take();
-    let errors = child.stderr.take();
     let head = Arc::new(Mutex::new(Vec::new()));
     let tail = Arc::new(Mutex::new(Vec::new()));
     let (done, said) = mpsc::channel();
     let unsent = stdin.to_vec();
     let writer = thread::spawn(move || {
-        if let Some(mut pipe) = input {
-            // The child may exit without reading everything; that is its answer, not an error.
-            let _ = pipe.write_all(&unsent);
-        }
+        let mut pipe = input;
+        // The child may exit without reading everything; that is its answer, not an error.
+        let _ = pipe.write_all(&unsent);
     });
     let reader = thread::spawn({
         let head = Arc::clone(&head);
         move || {
-            let read = output.map_or(Ok(()), |pipe| {
-                read_to(pipe, |chunk| {
-                    let mut head = lock(&head);
-                    head.extend_from_slice(chunk);
-                    head.len() <= limit
-                })
+            let read = read_to(output, |chunk| {
+                let mut head = lock(&head);
+                head.extend_from_slice(chunk);
+                head.len() <= limit
             });
             let _ = done.send(read);
         }
@@ -95,26 +85,25 @@ pub(super) fn capture(
     let error_reader = thread::spawn({
         let tail = Arc::clone(&tail);
         move || {
-            let _ = errors.map(|pipe| {
-                read_to(pipe, |chunk| {
-                    let mut tail = lock(&tail);
-                    tail.extend_from_slice(chunk);
-                    let extra = tail.len().saturating_sub(keep);
-                    tail.drain(..extra);
-                    true
-                })
+            let _ = read_to(errors, |chunk| {
+                let mut tail = lock(&tail);
+                tail.extend_from_slice(chunk);
+                let extra = tail.len().saturating_sub(keep);
+                tail.drain(..extra);
+                true
             });
         }
     });
 
     // Its output ends, or passes the limit; then, unless it was cut, it has to exit.
-    let ended: io::Result<bool> = match said.recv_timeout(time) {
-        Ok(Ok(())) => Ok(lock(&head).len() > limit
-            || exits_within(&child, deadline.saturating_duration_since(Instant::now()))),
-        Ok(Err(error)) => Err(error),
-        // It still runs, or it exited and a helper holds its output.
-        Err(_) => Ok(false),
-    };
+    let ended: io::Result<bool> =
+        match said.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(())) => Ok(lock(&head).len() > limit
+                || exits_within(&child, deadline.saturating_duration_since(Instant::now()))),
+            Ok(Err(error)) => Err(error),
+            // It still runs, or it exited and a helper holds its output.
+            Err(_) => Ok(false),
+        };
     // SAFETY: a job this function owns; ending an empty one is harmless.
     unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
     let status = child.wait();
@@ -137,6 +126,27 @@ pub(super) fn capture(
     })
 }
 
+/// Starts `command` suspended, so that it can start nothing before it is in the job, and gives back this end of each
+/// of its pipes. They are those of `io::pipe`, whose read or write can be cancelled: a thread in one of the standard
+/// library's `Stdio::piped` cannot be taken out of it.
+fn spawn(command: &mut Command) -> io::Result<(Child, PipeWriter, PipeReader, PipeReader)> {
+    let (their_input, input) = io::pipe()?;
+    let (output, their_output) = io::pipe()?;
+    let (errors, their_errors) = io::pipe()?;
+    let child = command
+        .stdin(their_input)
+        .stdout(their_output)
+        .stderr(their_errors)
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+        .spawn();
+    // The command keeps the child's ends: with one open here, the output would never end.
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok((child?, input, output, errors))
+}
+
 fn lock(bytes: &Mutex<Vec<u8>>) -> std::sync::MutexGuard<'_, Vec<u8>> {
     bytes.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -155,11 +165,15 @@ fn read_to(mut pipe: impl Read, mut take: impl FnMut(&[u8]) -> bool) -> io::Resu
     }
 }
 
-/// Waits for a thread of a pipe, and takes it out of its read or write if the pipe does not end.
+/// Waits for a thread of a pipe, and takes it out of its read or write if the pipe does not end. One that cannot be
+/// taken out is left behind.
 fn finish(thread: JoinHandle<()>) {
-    let deadline = Instant::now() + LAST;
+    let started = Instant::now();
     while !thread.is_finished() {
-        if Instant::now() >= deadline {
+        if started.elapsed() >= GIVE_UP {
+            return;
+        }
+        if started.elapsed() >= LAST {
             // SAFETY: the handle of a thread not joined yet. Between two calls of the thread it does nothing, and
             // the loop asks again.
             unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
@@ -455,6 +469,14 @@ mod tests {
             .expect("the run returned");
         assert_eq!(said.as_deref(), Some("cmd timed out after 5000 ms"));
         drop(held);
+    }
+
+    #[test]
+    fn a_thread_that_cannot_be_taken_out_is_left_behind() {
+        let thread = thread::spawn(|| thread::sleep(Duration::from_secs(30)));
+        let started = Instant::now();
+        finish(thread);
+        assert!(started.elapsed() < PLENTY);
     }
 
     #[test]
