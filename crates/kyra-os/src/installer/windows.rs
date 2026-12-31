@@ -23,13 +23,16 @@ pub(super) fn ask(pid: u32, program: Program) -> io::Result<()> {
     }
 }
 
-/// Ends `pid` without asking, if its program is still one of `folder`: its number may have been given again.
+/// Ends `pid` without asking, if its program is still one of Kyra's in `folder`: its number may have been given again.
 pub(super) fn kill(pid: u32, folder: &Path) -> io::Result<()> {
     let process = open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)?;
     let process = process.as_raw_handle();
     let folder = folder.canonicalize()?;
     let image = image_of(process).and_then(|image| image.canonicalize().ok());
-    if image.as_deref().and_then(Path::parent) != Some(folder.as_path()) {
+    let own = image.as_deref().is_some_and(|image| {
+        image.parent() == Some(folder.as_path()) && Program::of(image).is_some()
+    });
+    if !own {
         return Ok(());
     }
     // SAFETY: an open handle that allows it.
