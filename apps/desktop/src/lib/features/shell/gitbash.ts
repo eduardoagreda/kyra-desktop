@@ -57,7 +57,7 @@ export function createGitBash(deps: GitBashDeps) {
       set({ asking: false, step: { state: "looking" } });
       const tell = (step: GitBashStep) => {
         set(step.state === "ready" ? { step, missing: false } : { step });
-        if (step.state === "ready") deps.choose({ shell: "git-bash" });
+        if (step.state === "ready") deps.choose({ shell: "git-bash", gitBashSkipped: false });
       };
       deps.install(tell).catch((cause) => {
         console.error("git_bash_install failed", cause);

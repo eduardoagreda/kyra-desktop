@@ -536,7 +536,14 @@ fn a_folder_that_cannot_be_deleted_and_runs_nothing_is_no_install_under_way() {
         asked.borrow_mut().push(asked_of.to_path_buf());
         false
     };
+    let start = std::time::Instant::now();
     assert!(!under_way_with(home.path(), &runs));
+    // A look does not wait for what it cannot delete.
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
     assert_eq!(*asked.borrow(), [folder]);
 }
 
@@ -576,4 +583,35 @@ fn a_log_holds_the_host_and_the_path_of_an_address_and_never_its_query() {
         shown("not an address ?sig=secret"),
         "an address that cannot be read"
     );
+}
+
+#[test]
+fn a_look_does_not_make_an_install_busy() {
+    use std::sync::mpsc;
+    let home = home();
+    fs::create_dir(home.path().join(FOLDER)).expect("folder");
+    let (looking, looked) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (ended, end) = mpsc::channel();
+    let at = home.path();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            under_way_with(at, &move |_| {
+                looking.send(()).expect("test");
+                released.recv().expect("release");
+                false
+            })
+        });
+        looked.recv().expect("a look");
+        scope.spawn(|| {
+            let computer = Computer::ending(Ends::With(0));
+            let told = installing(&Fake::good(), &computer, at);
+            ended.send(told).expect("test");
+        });
+        // The look still holds the lock: the install waits for it rather than give up.
+        let early = end.recv_timeout(Duration::from_millis(500));
+        release.send(()).expect("look");
+        let told = early.unwrap_or_else(|_| end.recv().expect("install"));
+        assert_eq!(told.last(), Some(&State::Ready));
+    });
 }

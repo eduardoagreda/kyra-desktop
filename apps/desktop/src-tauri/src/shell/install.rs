@@ -36,6 +36,9 @@ const MAX_INSTALLER: u64 = 300 * MIB;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// How long a download may say nothing: a network that changed under it would otherwise be waited for the whole of
+/// [`DOWNLOAD_TIMEOUT`].
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// In Kyra's folder: where the installer is while it is needed, and what keeps two from installing at once.
 const FOLDER: &str = "git-installer";
 const LOCK: &str = "git-installer.lock";
@@ -44,6 +47,9 @@ const LOCK: &str = "git-installer.lock";
 const CANCELLED_BEFORE_INSTALL: u32 = 2;
 /// The system's own numbers for a prompt the person refused, and for a program that may not start without one.
 const REFUSED_BY_THE_SYSTEM: [i32; 2] = [1223, 740];
+/// Held while a look holds the install's lock, so that two looks of this Kyra do not take each other's for an install,
+/// and an install waits for a look instead of finding the lock taken.
+static LOOKING: Mutex<()> = Mutex::new(());
 
 /// What the window is told while Git is installed.
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -114,7 +120,12 @@ fn steps(
     on: &mut dyn FnMut(State),
 ) -> Result<(), Reason> {
     // Held until the installer is gone. Another window, or another Kyra, finds it taken.
-    let _alone = alone(home).map_err(unwritten)?.ok_or(Reason::Busy)?;
+    let _alone = {
+        let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
+        alone(home)
+    }
+    .map_err(unwritten)?
+    .ok_or(Reason::Busy)?;
     on(State::Looking);
     // Before anything: the installer an earlier Kyra began may still run, with its Git half there.
     let folder = Folder::new(home.join(FOLDER))?;
@@ -154,8 +165,6 @@ pub fn under_way(home: &Path) -> bool {
 
 /// [`under_way`], with `runs` saying whether a program runs from a folder.
 fn under_way_with(home: &Path, runs: &dyn Fn(&Path) -> bool) -> bool {
-    // Or two looks of this Kyra would take each other's lock for an install.
-    static LOOKING: Mutex<()> = Mutex::new(());
     let folder = home.join(FOLDER);
     let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
     if !folder.is_dir() {
@@ -165,7 +174,8 @@ fn under_way_with(home: &Path, runs: &dyn Fn(&Path) -> bool) -> bool {
         Ok(Some(_alone)) => {
             let running = runs(&folder);
             if !running {
-                delete(&folder);
+                // Tried once, as somebody waits for the answer: what stays goes at the next look.
+                let _ = remove(&folder);
             }
             running
         }
@@ -203,15 +213,20 @@ impl Drop for Folder {
 /// Whether `folder` is gone. What reads a file that was just written, such as an antivirus, may hold it for a moment.
 fn delete(folder: &Path) -> bool {
     for _ in 0..50 {
-        match fs::remove_dir_all(folder) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                std::thread::sleep(Duration::from_millis(100))
-            }
-            _ => return true,
+        if remove(folder).is_ok() {
+            return true;
         }
+        std::thread::sleep(Duration::from_millis(100));
     }
     eprintln!("kyra: {} could not be deleted yet", folder.display());
     false
+}
+
+fn remove(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Why the installer could not be written: there is no room for it, or something else of this computer's.
@@ -305,23 +320,40 @@ struct Asset {
 
 /// Where the installer of the latest release is, and its size.
 fn latest(web: &dyn Web) -> Result<(String, u64), Reason> {
+    // Each refusal is said, so that a log tells which: the person is told one thing for all of them.
+    let refused = |why: &str| {
+        eprintln!("kyra: the latest release of Git {why}");
+        Reason::File
+    };
     let mut body = Vec::new();
     follow(web, LATEST, &API_HOSTS, RELEASE_TIMEOUT)?
         .take(MAX_RELEASE + 1)
         .read_to_end(&mut body)
-        .map_err(|_| Reason::Network)?;
+        .map_err(|error| {
+            eprintln!("kyra: the latest release of Git was not read: {error}");
+            Reason::Network
+        })?;
     if body.len() as u64 > MAX_RELEASE {
-        return Err(Reason::File);
+        return Err(refused("is said in too many bytes"));
     }
-    let release: Release = serde_json::from_slice(&body).map_err(|_| Reason::File)?;
-    release
+    let release: Release = serde_json::from_slice(&body)
+        .map_err(|error| refused(&format!("cannot be understood: {error}")))?;
+    let asset = release
         .assets
         .into_iter()
         .find(|asset| is_installer(&asset.name))
-        .filter(|asset| (1..=MAX_INSTALLER).contains(&asset.size))
-        .filter(|asset| asset.browser_download_url.starts_with(RELEASES))
-        .map(|asset| (asset.browser_download_url, asset.size))
-        .ok_or(Reason::File)
+        .ok_or_else(|| refused("has no installer of the usual name"))?;
+    if !(1..=MAX_INSTALLER).contains(&asset.size) {
+        return Err(refused(&format!(
+            "has an installer of {} bytes",
+            asset.size
+        )));
+    }
+    if !asset.browser_download_url.starts_with(RELEASES) {
+        let at = shown(&asset.browser_download_url);
+        return Err(refused(&format!("has its installer elsewhere: {at}")));
+    }
+    Ok((asset.browser_download_url, asset.size))
 }
 
 /// `Git-<version>-64-bit.exe`, the version being numbers with points between them.
@@ -391,6 +423,7 @@ impl Web for Internet {
             .max_redirects_will_error(false)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(limit))
+            .timeout_per_read(Some(STALL_TIMEOUT))
             .user_agent("Kyra")
             .build()
             .into();

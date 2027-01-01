@@ -538,6 +538,7 @@
     if (!holdsClose) return;
     const stop = onCloseRequested(askToQuit).catch((cause) => {
       console.error("close requests are not listened to", cause);
+      toasts.push(t("workspace.error.closeWindow", { error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     return () => void stop.then((unlisten) => unlisten());

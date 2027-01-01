@@ -263,7 +263,7 @@ describe("Settings without Git Bash", () => {
     expect(tauri.gitBashInstall).not.toHaveBeenCalled();
     await click(install);
     await step({ state: "ready" });
-    expect(saved.at(-1)).toMatchObject({ shell: "git-bash" });
+    expect(saved.at(-1)).toMatchObject({ shell: "git-bash", gitBashSkipped: false });
   });
 
   it("offers nothing with Git Bash there, however it got there", async () => {
@@ -369,6 +369,17 @@ describe("quitting while Git is installed", () => {
     await step({ state: "ready" });
     expect(closeAsked).toBeNull();
     expect(quitting()!.textContent).not.toContain("Git");
+  });
+
+  it.each([
+    ["en", "Install", "listening for the window's close: no events"],
+    ["es", "Instalar", "al escuchar el cierre de la ventana: no events"],
+  ] as const)("says that a close is not held back where it cannot be listened for (%s)", async (language, install, said) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(tauri.onCloseRequested).mockRejectedValue(new Error("no events"));
+    await opened({ preferences: { language } });
+    await click(install);
+    expect(document.body.textContent).toContain(said);
   });
 
   it("leaves the quit dialog as it was with no install", async () => {
