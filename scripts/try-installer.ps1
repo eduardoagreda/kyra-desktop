@@ -231,15 +231,19 @@ function Show-Screen {
 # Presses "next" through the windows of $file until none is left, as a person does. On the page about the version that
 # is there it notes what was chosen beforehand, and chooses to uninstall first when $uninstallFirst; so it does on
 # the page over the same version, where the choice is "Uninstall Kyra". Answers what it met: how often it was said
-# that Kyra was removed, what was said of a removal that left something, any other box, whether the uninstaller showed its window and the exit code. Each box is
-# closed as by its cross, which is Cancel where there is one; the page that stays after that is cancelled too.
+# that Kyra was removed, what was said of a removal that left something, any other box, whether the uninstaller showed
+# its window and the exit code. Each box is closed as by its cross, which is Cancel where there is one; the page that
+# stays after that is cancelled too.
+# An uninstaller whose own copy something else has open cannot start, says so in a box of NSIS and changes nothing; a
+# person opens it again. So it does here, once, only for that box, and says it in $met.Again.
 function Drive([string]$file, [bool]$uninstallFirst) {
-    $met = @{ Removed = 0; Left = @(); Boxes = @(); Uninstaller = $false; Chosen = $null; Same = $false }
+    $met = @{ Removed = 0; Left = @(); Again = $false; Boxes = @(); Uninstaller = $false; Chosen = $null; Same = $false }
     $run = Start-Process $file -PassThru
     $null = $run.Handle
     $until = (Get-Date).AddMinutes(3)
     $quiet = $null
     $was = ''
+    $seen = $false
 
     while ($true) {
         Start-Sleep -Milliseconds 1500
@@ -268,13 +272,14 @@ function Drive([string]$file, [bool]$uninstallFirst) {
             }
             if (-not $quiet) { $quiet = Get-Date }
             if ((Get-Date) -gt $quiet.AddSeconds(6)) {
-                Show-Screen
+                if (-not $seen) { Show-Screen }
                 $met.Code = $run.ExitCode
                 return $met
             }
             continue
         }
         $quiet = $null
+        $seen = $true
         # The uninstaller of a Kyra that was installed with no window has no language noted and asks for one.
         $asks = @($ours | Where-Object { [Ui]::Text($_) -eq 'Installer Language' })
         if ($asks.Count -gt 0) {
@@ -292,6 +297,18 @@ function Drive([string]$file, [bool]$uninstallFirst) {
             foreach ($box in $boxes) {
                 $said = (@([Ui]::Inside($box) | ForEach-Object { [Ui]::Text($_) }) -join ' ')
                 Write-Host "box: $said"
+                if ([Ui]::Text($box) -eq 'NSIS Error' -and $said -match 'Error launching installer' -and
+                    (Split-Path $file -Leaf) -eq 'uninstall.exe' -and -not $met.Again) {
+                    $met.Again = $true
+                    Write-Host 'again: the uninstaller could not open its own copy, so it is opened once more'
+                    Show-Screen
+                    $null = [Ui]::PostMessage($box, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                    Check (Wait-Until 10 { -not (Get-Process Un, uninstall -ErrorAction SilentlyContinue) }) 'it ends'
+                    $run = Start-Process $file -PassThru
+                    $null = $run.Handle
+                    $seen = $false
+                    continue
+                }
                 if ($said -match 'Kyra (was removed, but|se quitó, pero)') {
                     $met.Left += $said
                 } elseif ($said -match 'Kyra was removed') {
@@ -460,6 +477,52 @@ Scenario 'a helper that cannot run' {
     $met = Drive "$program\uninstall.exe" $false
     Check ($met.Boxes.Count -eq 0) "no box but that Kyra was removed: $($met.Boxes)"
     Check ($met.Removed -eq 1) "which is said once, not $($met.Removed) times"
+    Check (Wait-Until 60 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is gone'
+}
+
+# Opens the copy the uninstaller makes of itself as soon as it is there, as an antivirus may, and keeps it open for a
+# while, as what may delete it does: it lets others do anything, but NSIS opens it letting others only read it.
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public static class Held {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string file, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
+
+    public static Thread Copy(string temp, int ms) {
+        var thread = new Thread(() => {
+            var until = DateTime.UtcNow.AddSeconds(30);
+            while (DateTime.UtcNow < until) {
+                foreach (var folder in Directory.GetDirectories(temp, "~nsu*.tmp")) {
+                    using (var held = CreateFileW(Path.Combine(folder, "Un.exe"), 0x00010000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+                        if (held.IsInvalid) continue;
+                        Console.WriteLine("held: " + folder + "\\Un.exe");
+                        Thread.Sleep(ms);
+                        return;
+                    }
+                }
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+        return thread;
+    }
+}
+'@
+
+Scenario 'the copy the uninstaller makes of itself held by something else' {
+    Install '/S'
+    Remove-Item "$env:TEMP\~nsu*.tmp" -Recurse -Force -ErrorAction SilentlyContinue
+    # NSIS tries to open it for 1.5 s.
+    $null = [Held]::Copy($env:TEMP, 5000)
+    $met = Drive "$program\uninstall.exe" $false
+    Check $met.Again 'the uninstaller said it could not start'
+    Check ($met.Boxes.Count -eq 0) "and nothing else: $($met.Boxes)"
+    Check ($met.Removed -eq 1) "opened again it removes Kyra and says so once, not $($met.Removed) times"
     Check (Wait-Until 60 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is gone'
 }
 
