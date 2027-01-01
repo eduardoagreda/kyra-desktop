@@ -16,13 +16,16 @@ export function lastBar(path: string, end = path.length): number {
   return system() === "windows" ? Math.max(before.lastIndexOf("/"), before.lastIndexOf("\\")) : before.lastIndexOf("/");
 }
 
+/** `path` as two writings of one folder compare: Windows takes either bar and any capitals, and Git Bash writes `/`. */
+const same = (path: string) => (system() === "windows" ? path.replace(/\//g, "\\").toLowerCase() : path);
+
 /** The folder the terminal is in now, else the one it was created in. */
 const folderOf = (lane: Lane) => trimSlash(lane.liveCwd ?? lane.cwd);
 
 /** The folder's name: `~` for home, `/` for the root. */
 export function laneFolderName(lane: Lane, home: string): string {
   const folder = folderOf(lane);
-  if (home && folder === trimSlash(home)) return "~";
+  if (home && same(folder) === same(trimSlash(home))) return "~";
   if (folder === "/") return "/";
   return folder.slice(lastBar(folder) + 1) || folder;
 }
@@ -42,8 +45,8 @@ export function laneHeading(lane: Lane, home: string): string {
 export function shortenHome(path: string, home: string): string {
   const root = home ? trimSlash(home) : "";
   if (!root || root === "/") return path;
-  if (path === root) return "~";
-  const under = path.startsWith(root) && lastBar(path, root.length + 1) === root.length;
+  if (same(path) === same(root)) return "~";
+  const under = same(path.slice(0, root.length)) === same(root) && lastBar(path, root.length + 1) === root.length;
   return under ? `~${path.slice(root.length)}` : path;
 }
 

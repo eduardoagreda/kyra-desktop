@@ -81,6 +81,21 @@ describe("a folder of Windows", () => {
     expect(folderLabel("~\\code\\", home)).toEqual({ name: "code\\", parent: "~\\" });
   });
 
+  it("is the home folder however Git Bash writes it, with other bars and capitals", () => {
+    on("windows");
+    expect(laneFolderName(lane("C:/Users/Ana"), home)).toBe("~");
+    expect(laneFolderName(lane("c:/users/ana/"), home)).toBe("~");
+    expect(shortenHome("C:/Users/Ana", home)).toBe("~");
+    expect(shortenHome("C:/Users/Ana/code", home)).toBe("~/code");
+    expect(shortenHome("C:/Users/Anabel/code", home)).toBe("C:/Users/Anabel/code");
+  });
+
+  it("keeps the capitals apart on macOS", () => {
+    on("macos");
+    expect(shortenHome("/users/x/code", "/Users/x")).toBe("/users/x/code");
+    expect(laneFolderName(lane("/users/x"), "/Users/x")).toBe("x");
+  });
+
   it("keeps a backslash as part of a name on macOS", () => {
     on("macos");
     expect(laneFolderName(lane("/Users/ana/a\\b"), "/Users/ana")).toBe("a\\b");
