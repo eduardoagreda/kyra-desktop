@@ -1,6 +1,8 @@
 //! What "new terminal" needs from the host: the user's login shell and home folder.
 
-use super::session::CommandError;
+use super::folder::{HOME_VARIABLE, NO_HOME};
+use super::session::{blocking, CommandError};
+use crate::lifecycle::own_shell;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::env;
@@ -15,7 +17,7 @@ pub struct Defaults {
 fn defaults_from(shell: Option<OsString>, home: Option<OsString>) -> Result<Defaults> {
     let home = home
         .filter(|h| !h.is_empty())
-        .context("HOME is not set")?
+        .context(NO_HOME)?
         .into_string()
         .map_err(|_| anyhow::anyhow!("HOME is not valid UTF-8"))?;
     let shell = shell
@@ -27,8 +29,9 @@ fn defaults_from(shell: Option<OsString>, home: Option<OsString>) -> Result<Defa
 }
 
 #[tauri::command]
-pub fn app_defaults() -> Result<Defaults, CommandError> {
-    defaults_from(env::var_os("SHELL"), env::var_os("HOME")).map_err(CommandError::from)
+pub async fn app_defaults() -> Result<Defaults, CommandError> {
+    // On Windows the shell is looked for in the registry and the folders of `PATH`: not on the window's thread.
+    blocking(|| defaults_from(own_shell(), env::var_os(HOME_VARIABLE))).await
 }
 
 #[cfg(test)]
@@ -45,6 +48,13 @@ mod tests {
                 home: "/Users/x".into(),
             }
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_home_is_said_as_before_on_macos_and_linux() {
+        let error = defaults_from(Some("/bin/zsh".into()), None).unwrap_err();
+        assert_eq!(format!("{error:#}"), "HOME is not set");
     }
 
     #[test]

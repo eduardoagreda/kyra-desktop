@@ -10,6 +10,7 @@
   import { dialogKeydown } from "../dialog/keys";
   import { checkStatus, type Check } from "../update/offer";
   import { t } from "../../i18n/language.svelte";
+  import { hasReview, system } from "../../platform/theme";
   import { CommandFailed } from "../../platform/errors";
 
   let {
@@ -21,6 +22,8 @@
     onSee,
     installs = false,
     start = "appearance",
+    gitBashMissing = false,
+    onInstallGitBash = () => {},
   }: {
     preferences: Preferences;
     onChange: (patch: Partial<Preferences>) => void;
@@ -35,6 +38,9 @@
     installs?: boolean;
     /** The tab it opens at. */
     start?: SettingsTab;
+    /** Windows alone: this computer has no Git Bash. */
+    gitBashMissing?: boolean;
+    onInstallGitBash?: () => void;
   } = $props();
 
   let asked = $state.raw<Check>("none");
@@ -77,7 +83,7 @@
   </div>
 {/snippet}
 
-{#snippet choice<K extends "language" | "reviewLayout" | "docTree" | "laneShows">(key: K, title: string, options: [Preferences[K], string][])}
+{#snippet choice<K extends "language" | "shell" | "reviewLayout" | "docTree" | "laneShows">(key: K, title: string, options: [Preferences[K], string][], note?: string)}
   <fieldset>
     <legend>{title}</legend>
     <div class="options">
@@ -87,6 +93,7 @@
           {text}
         </label>
       {/each}
+      {#if note}<p class="note">{note}</p>{/if}
     </div>
   </fieldset>
 {/snippet}
@@ -97,15 +104,34 @@
     ["en", t("settings.language.en")],
     ["es", t("settings.language.es")],
   ])}
-  {@render choice("reviewLayout", t("settings.reviewLayout"), [
-    ["side-by-side", t("settings.reviewLayout.sideBySide")],
-    ["one-at-a-time", t("settings.reviewLayout.oneAtATime")],
-  ])}
-  {@render choice("docTree", t("settings.docTree"), [
-    ["popover", t("settings.docTree.popover")],
-    ["beside", t("settings.docTree.beside")],
-    ["sidebar", t("settings.docTree.sidebar")],
-  ])}
+  {#if system() === "windows"}
+    {@render choice(
+      "shell",
+      t("settings.shell"),
+      [
+        ["git-bash", "Git Bash"],
+        ["powershell", "PowerShell"],
+      ],
+      t("settings.shell.newTerminals"),
+    )}
+    {#if gitBashMissing}
+      <div class="missing">
+        <p class="note">{t("settings.shell.noGitBash")}</p>
+        <button type="button" onclick={onInstallGitBash}>{t("settings.shell.installGitBash")}</button>
+      </div>
+    {/if}
+  {/if}
+  {#if hasReview()}
+    {@render choice("reviewLayout", t("settings.reviewLayout"), [
+      ["side-by-side", t("settings.reviewLayout.sideBySide")],
+      ["one-at-a-time", t("settings.reviewLayout.oneAtATime")],
+    ])}
+    {@render choice("docTree", t("settings.docTree"), [
+      ["popover", t("settings.docTree.popover")],
+      ["beside", t("settings.docTree.beside")],
+      ["sidebar", t("settings.docTree.sidebar")],
+    ])}
+  {/if}
   {@render choice("laneShows", t("settings.laneShows"), [
     ["icons", t("settings.laneShows.icons")],
     ["line", t("settings.laneShows.line")],
@@ -305,6 +331,17 @@
   }
   .options label {
     margin-bottom: 6px;
+  }
+  /* Under the choice of shell, in its column. */
+  .missing {
+    margin: -6px 0 14px 180px;
+  }
+  .missing button {
+    margin-top: 6px;
+  }
+  .note {
+    margin: 0;
+    color: var(--k-muted);
   }
   label input:not([type="range"]) {
     flex: none;

@@ -18,6 +18,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   prereleases: false,
   announcedVersion: null,
   saveRequest: null,
+  shell: "git-bash",
+  gitBashSkipped: false,
 };
 
 export type PreferencesDeps = { load(): Promise<Preferences>; save(preferences: Preferences): Promise<void> };
@@ -36,21 +38,37 @@ export function createPreferences(deps: PreferencesDeps) {
     return known;
   }
 
-  return {
-    /** Rejects when the file cannot be read, so a caller never takes the defaults for what the user chose. */
-    get: (): Promise<Preferences> => read().then((preferences) => ({ ...preferences })),
+  /** What was chosen and could not be saved: it stays for the session, so every save carries it. */
+  let unsaved: Partial<Preferences> = {};
 
-    /** Rejects, with nothing saved, when the file cannot be read or written. */
-    update(patch: Partial<Preferences>): Promise<Preferences> {
-      const run = queue.then(async () => {
-        const next = { ...(await read()), ...patch };
+  /** Rejects, with nothing saved, when the file cannot be read or written. */
+  function save(patch: Partial<Preferences>, stays: boolean): Promise<Preferences> {
+    const run = queue.then(async () => {
+      try {
+        const next = { ...(await read()), ...unsaved, ...patch };
         await deps.save(next);
         known = Promise.resolve(next);
+        unsaved = {};
         return { ...next };
-      });
-      queue = run.catch(() => {});
-      return run;
-    },
+      } catch (cause) {
+        if (stays) unsaved = { ...unsaved, ...patch };
+        throw cause;
+      }
+    });
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  return {
+    /** What the window shows. Rejects when the file cannot be read, so a caller never takes the defaults for what the
+     * user chose. */
+    get: (): Promise<Preferences> => read().then((preferences) => ({ ...preferences, ...unsaved })),
+
+    /** A change that is dropped if its save fails. */
+    update: (patch: Partial<Preferences>) => save(patch, false),
+
+    /** A change the window shows already: if its save fails, the next one carries it. */
+    choose: (patch: Partial<Preferences>) => save(patch, true),
   };
 }
 

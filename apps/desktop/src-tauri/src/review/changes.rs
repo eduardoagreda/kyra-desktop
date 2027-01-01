@@ -7,7 +7,9 @@
 use super::file::{is_binary, WHOLE_FILE_LIMIT};
 use super::git::{Failed, Git, EXACT_NAMES};
 use anyhow::{Context, Result};
-use kyra_os::files::{changed_at, modified_nanos, open_regular, path_in, path_to_git};
+use kyra_os::files::{
+    changed_at, file_clock_now, modified_nanos, open_regular, path_in, path_to_git,
+};
 use kyra_os::private;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -191,7 +193,7 @@ pub fn changes(git: &Git, root: &Path) -> Result<Changes> {
 /// What changed since `base`, up to what is on disk.
 pub(super) fn list(git: &Git, root: &Path, base: Base, head: Option<String>) -> Result<Changes> {
     let untracked = untracked_paths(git, root)?;
-    let started = SystemTime::now();
+    let started = file_clock_now();
     let loose = uncommitted_paths(git, root, &untracked)?;
     let whole = Comparison::with(git, root, &base.commit);
     let entries = whole.entries()?;

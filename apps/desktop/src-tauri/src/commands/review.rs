@@ -286,15 +286,29 @@ impl ReviewState {
     }
 }
 
+/// Runs what a command of the review asks, off the async runtime. The review is not made for Windows yet: there
+/// nothing of it runs, and every one of its commands says so.
+async fn review_command<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T, CommandError> {
+    if cfg!(windows) {
+        return Err(CommandError::Refused {
+            code: "review_not_on_windows".into(),
+            message: "The review of changes is not available on Windows yet.".into(),
+        });
+    }
+    blocking(work).await
+}
+
 #[tauri::command]
 pub async fn review_repos(folders: Vec<String>) -> Result<Vec<Option<Repo>>, CommandError> {
-    blocking(move || Ok(repos(&folders))).await
+    review_command(move || Ok(repos(&folders))).await
 }
 
 /// The repos beside the one `roots` are checkouts of.
 #[tauri::command]
 pub async fn review_neighbours(roots: Vec<String>) -> Result<Vec<Neighbour>, CommandError> {
-    blocking(move || {
+    review_command(move || {
         let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
         Ok(neighbours(&roots, home.as_deref()))
     })
@@ -309,7 +323,7 @@ pub async fn review_sol(
     path: Option<String>,
 ) -> Result<Sol, CommandError> {
     let state = state.inner().clone();
-    blocking(move || {
+    review_command(move || {
         let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
         Ok(state.sol(&roots, path.as_deref(), home.as_deref()))
     })
@@ -322,7 +336,7 @@ pub async fn review_work(
     roots: Vec<String>,
 ) -> Result<Vec<Option<Work>>, CommandError> {
     let state = state.inner().clone();
-    blocking(move || Ok(state.work(&roots))).await
+    review_command(move || Ok(state.work(&roots))).await
 }
 
 #[tauri::command]
@@ -332,7 +346,7 @@ pub async fn review_changes(
     whole: bool,
 ) -> Result<Changes, CommandError> {
     let state = state.inner().clone();
-    blocking(move || {
+    review_command(move || {
         if whole {
             state.whole_changes(&root)
         } else {
@@ -348,7 +362,7 @@ pub async fn review_in_main(
     root: String,
 ) -> Result<Option<InMain>, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.in_main(&root)).await
+    review_command(move || state.in_main(&root)).await
 }
 
 #[tauri::command]
@@ -359,7 +373,7 @@ pub async fn review_mark(
     files: Vec<Shown>,
 ) -> Result<(), CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.mark(&root, head.as_deref(), &files)).await
+    review_command(move || state.mark(&root, head.as_deref(), &files)).await
 }
 
 #[tauri::command]
@@ -371,7 +385,7 @@ pub async fn review_file(
     old_path: Option<String>,
 ) -> Result<FileView, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.file(&root, &base, &path, old_path.as_deref())).await
+    review_command(move || state.file(&root, &base, &path, old_path.as_deref())).await
 }
 
 #[tauri::command]
@@ -380,7 +394,7 @@ pub async fn review_docs(
     root: String,
 ) -> Result<Vec<DocEntry>, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.docs(&root)).await
+    review_command(move || state.docs(&root)).await
 }
 
 #[tauri::command]
@@ -391,7 +405,7 @@ pub async fn review_doc(
     source: DocSource,
 ) -> Result<DocView, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.doc(&root, &path, source)).await
+    review_command(move || state.doc(&root, &path, source)).await
 }
 
 /// An image a document refers to, as a data URL for an `<img>`; `None` when there is nothing to show.
@@ -404,7 +418,7 @@ pub async fn review_image(
     href: String,
 ) -> Result<Option<String>, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.image(&root, source, &doc_path, &href)).await
+    review_command(move || state.image(&root, source, &doc_path, &href)).await
 }
 
 /// The documents `written` names for someone in `folder`, in the same order; `None` where there is none. Opens no file.
@@ -413,7 +427,7 @@ pub async fn review_find_docs(
     folder: String,
     written: Vec<String>,
 ) -> Result<Vec<Option<String>>, CommandError> {
-    blocking(move || {
+    review_command(move || {
         let home = std::env::home_dir();
         let find = |written: &String| {
             let found = loose::find(Path::new(&folder), home.as_deref(), written)?;
@@ -430,7 +444,7 @@ pub async fn review_read_doc(
     path: String,
     seen: Option<String>,
 ) -> Result<Option<LooseDoc>, CommandError> {
-    blocking(move || loose::read(Path::new(&path), seen.as_deref())).await
+    review_command(move || loose::read(Path::new(&path), seen.as_deref())).await
 }
 
 /// An image the document at `path` refers to, as `review_image` gives it.
@@ -439,7 +453,7 @@ pub async fn review_loose_image(
     path: String,
     href: String,
 ) -> Result<Option<String>, CommandError> {
-    blocking(move || loose::image(Path::new(&path), &href)).await
+    review_command(move || loose::image(Path::new(&path), &href)).await
 }
 
 /// What the end-to-end tests of the SOL of `root` left on disk, the latest run first.
@@ -449,7 +463,7 @@ pub async fn review_evidence(
     root: String,
 ) -> Result<Evidence, CommandError> {
     let state = state.inner().clone();
-    blocking(move || {
+    review_command(move || {
         let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
         state.evidence(&root, home.as_deref())
     })
@@ -464,7 +478,7 @@ pub async fn review_evidence_image(
     path: String,
 ) -> Result<Option<String>, CommandError> {
     let state = state.inner().clone();
-    blocking(move || state.evidence_image(&root, &path)).await
+    review_command(move || state.evidence_image(&root, &path)).await
 }
 
 /// Opens a video `review_evidence` listed in the user's player.
@@ -475,7 +489,7 @@ pub async fn review_evidence_play(
     path: String,
 ) -> Result<(), CommandError> {
     let state = state.inner().clone();
-    blocking(move || {
+    review_command(move || {
         let video = state.evidence_video(&root, &path)?;
         hand_over(OPENER, video.as_os_str(), OPENING)
     })
@@ -504,6 +518,12 @@ pub fn web_url(url: &str) -> Result<&str> {
     Ok(url)
 }
 
+/// `url` with no `"`: the program that Windows hands it to reads its command line, where one would end the address.
+#[cfg(any(windows, test))]
+fn quoted_for_windows(url: &str) -> String {
+    url.replace('"', "%22")
+}
+
 /// Hands an address to the user's browser, or a file to the program that opens it.
 const OPENER: &str = if cfg!(target_os = "macos") {
     "/usr/bin/open"
@@ -514,11 +534,15 @@ const OPENER: &str = if cfg!(target_os = "macos") {
 /// Opens a web address in the browser.
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), CommandError> {
-    blocking(move || {
-        let url = web_url(&url)?;
-        hand_over(OPENER, url.as_ref(), OPENING)
-    })
-    .await
+    blocking(move || open_web(web_url(&url)?)).await
+}
+
+fn open_web(url: &str) -> Result<()> {
+    #[cfg(windows)]
+    return kyra_os::open::open_address(&quoted_for_windows(url))
+        .context("could not open the address");
+    #[cfg(not(windows))]
+    hand_over(OPENER, url.as_ref(), OPENING)
 }
 
 /// A failure to open an address comes sooner than this. After it, what runs is the browser itself: without a desktop
@@ -551,7 +575,7 @@ pub async fn review_watch(
     channel: Channel<()>,
 ) -> Result<(), CommandError> {
     let state = state.inner().clone();
-    blocking(move || {
+    review_command(move || {
         state.watch(&root, move || {
             if let Err(error) = channel.send(()) {
                 eprintln!("kyra: the review channel is gone: {error}");
@@ -565,7 +589,7 @@ pub async fn review_watch(
 pub async fn review_unwatch(state: State<'_, ReviewState>) -> Result<(), CommandError> {
     let state = state.inner().clone();
     // Stopping waits for the watcher's threads.
-    blocking(move || {
+    review_command(move || {
         state.unwatch();
         Ok(())
     })
@@ -575,8 +599,49 @@ pub async fn review_unwatch(state: State<'_, ReviewState>) -> Result<(), Command
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::Instant;
 
+    #[test]
+    fn only_addresses_of_the_web_are_opened() {
+        for web in ["https://example.com/a?b=c#d", "HTTP://localhost:1420"] {
+            assert_eq!(web_url(web).expect(web), web);
+        }
+        for other in [
+            "file:///C:/Windows/System32/calc.exe",
+            r"C:\Windows\System32\calc.exe",
+            "ms-settings:",
+            "javascript:alert(1)",
+            "http://",
+            "https://exa mple.com",
+        ] {
+            assert!(web_url(other).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_quote_in_an_address_is_encoded_for_windows() {
+        assert_eq!(
+            quoted_for_windows(r#"https://example.com/?q="a b""#),
+            "https://example.com/?q=%22a b%22"
+        );
+        let plain = "https://example.com/a%22?b=c#d";
+        assert_eq!(quoted_for_windows(plain), plain);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_command_of_the_review_says_it_is_not_there_and_runs_nothing() {
+        let refused: Result<(), _> =
+            tauri::async_runtime::block_on(review_command(|| panic!("ran")));
+        let Err(CommandError::Refused { code, message }) = refused else {
+            panic!("not refused");
+        };
+        assert_eq!(code, "review_not_on_windows");
+        assert!(message.contains("Windows"), "{message}");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn an_opener_that_stays_is_not_waited_for_and_one_that_fails_is_told() {
         let patience = Duration::from_millis(300);

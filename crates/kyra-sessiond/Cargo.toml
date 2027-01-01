@@ -1,19 +1,21 @@
 [package]
 name = "kyra-sessiond"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 
 [dependencies]
 kyra-protocol = { path = "../kyra-protocol" }
 kyra-gitdir = { path = "../kyra-gitdir" }
 kyra-os = { path = "../kyra-os" }
-portable-pty.workspace = true
 anyhow.workspace = true
-libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+portable-pty.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

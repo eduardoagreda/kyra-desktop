@@ -42,6 +42,8 @@ describe("preferences", () => {
       prereleases: false,
       announcedVersion: null,
       saveRequest: null,
+      shell: "git-bash",
+      gitBashSkipped: false,
     });
   });
 
@@ -108,6 +110,40 @@ describe("preferences", () => {
     expect(await h.preferences.get()).toEqual(DEFAULT_PREFERENCES);
     const next = await h.preferences.update({ stopAgents: false });
     expect(next).toEqual({ ...DEFAULT_PREFERENCES, stopAgents: false });
+  });
+
+  it.each([
+    ["the shell", { shell: "powershell" }],
+    ["the opacity", { windowOpacity: 70 }],
+  ] as const)("the next save carries %s, chosen when its own save failed", async (_, choice) => {
+    const h = harness();
+    h.failNextSaves(2);
+    // Asked before the first one failed, and failing too.
+    const first = h.preferences.choose(choice);
+    const second = h.preferences.choose({ docsShare: 0.6 });
+    await expect(first).rejects.toThrow("disk");
+    await expect(second).rejects.toThrow("disk");
+    await h.preferences.update({ stopAgents: false });
+    await h.preferences.update({ confirmQuit: false });
+    const kept = { ...DEFAULT_PREFERENCES, ...choice, docsShare: 0.6, stopAgents: false };
+    expect(h.saves).toEqual([kept, { ...kept, confirmQuit: false }]);
+  });
+
+  it("reads what the window shows after a save that failed: a choice stays, an update does not", async () => {
+    const h = harness();
+    h.failNextSaves(2);
+    await expect(h.preferences.choose({ stopAgents: false })).rejects.toThrow("disk");
+    await expect(h.preferences.update({ confirmQuit: false })).rejects.toThrow("disk");
+    expect(await h.preferences.get()).toEqual({ ...DEFAULT_PREFERENCES, stopAgents: false });
+    expect(h.saves).toHaveLength(0);
+  });
+
+  it("a choice made again replaces the one that could not be saved", async () => {
+    const h = harness();
+    h.failNextSaves(1);
+    await expect(h.preferences.choose({ shell: "powershell" })).rejects.toThrow("disk");
+    const next = await h.preferences.choose({ shell: "git-bash" });
+    expect(next).toEqual(DEFAULT_PREFERENCES);
   });
 
   it("when the file cannot be read, nothing is saved over it", async () => {

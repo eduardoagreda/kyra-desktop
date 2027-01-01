@@ -7,6 +7,9 @@ import { DEFAULT_PREFERENCES } from "../../platform/preferences";
 import type { Preferences } from "../../platform/protocol";
 import SettingsDialog from "./SettingsDialog.svelte";
 
+// As on a Mac: on Windows there is no review, and its choices are not shown.
+vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+
 let preferences = $state.raw<Preferences>(DEFAULT_PREFERENCES);
 let patches: Partial<Preferences>[];
 let closed: number;

@@ -2,6 +2,7 @@
 <script lang="ts">
   import NotesDialog from "../dialog/NotesDialog.svelte";
   import { t } from "../../i18n/language.svelte";
+  import { system } from "../../platform/theme";
   import type { Lang } from "../../i18n/i18n";
   import type { UpdateIdentity } from "../../platform/protocol";
   import type { Offer } from "./offer";
@@ -51,7 +52,7 @@
     <p>{t("update.current", { current: offer.current })}</p>
   {/snippet}
   {#snippet outro()}
-    {#if downloads}<p>{t("update.downloadDeb")}</p>{:else if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
+    {#if downloads}<p>{t(system() === "windows" ? "update.downloadWindows" : "update.downloadDeb")}</p>{:else if !offer.canInstall}<p>{t("update.cannotInstall")}</p>{/if}
     {#if notOpened}
       <p role="alert">{t("update.download.failed")} <span class="address">{offer.download}</span></p>
     {/if}

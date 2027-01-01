@@ -53,7 +53,7 @@ previous="$(awk -v heading="## $version" 'on && /^## / { print $2; exit } $0 == 
 
 notes() {
   if [ -n "$assets" ]; then
-    echo "To install on Ubuntu, take the .deb for your computer. The macOS package is for Kyra to update itself: to install Kyra the first time on a Mac, build it from source as the README says."
+    echo "To install on Ubuntu, take the .deb for your computer. The macOS package is for Kyra to update itself: to install Kyra the first time on a Mac, build it from source as the README says. On Windows 11, take the x64-setup.exe: it is a trial, and the README says what Windows warns when you open it and how to check the download."
   else
     echo "Nothing to download yet: build it from source as the README says."
   fi
@@ -78,7 +78,8 @@ fi
 if [ -n "$assets" ]; then
   missing=
   for file in "Kyra-$version-macos-aarch64.app.tar.gz" "Kyra-$version-macos-aarch64.app.tar.gz.sig" update.json \
-    "Kyra-$version-linux-x86_64.deb" "Kyra-$version-linux-aarch64.deb"; do
+    "Kyra-$version-linux-x86_64.deb" "Kyra-$version-linux-aarch64.deb" \
+    "Kyra_${version}_x64-setup.exe" "Kyra_${version}_x64-setup.exe.sha256"; do
     [ -f "$assets/$file" ] || { echo "release: there is no file $file in $assets" >&2; missing=yes; }
   done
   [ -z "$missing" ] || exit 1

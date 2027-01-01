@@ -1,0 +1,10 @@
+# Read by bash as it is embedded in the app: a checkout on Windows must not give it CRLF.
+*.bashrc text eol=lf
+# Read by CI's scripts, which CI also runs on Windows and which take a line to end where the last of their text does.
+*.sh text eol=lf
+package.json text eol=lf
+tauri.conf.json text eol=lf
+Cargo.toml text eol=lf
+/packaging/arch/PKGBUILD text eol=lf
+/README.md text eol=lf
+/CHANGELOG.md text eol=lf

@@ -39,11 +39,16 @@ mod tests {
         let (short, long) = failure(dir.path(), "a");
         let tmp = dir.path().join("a.tmp");
         assert_eq!(short, format!("cannot write {}", tmp.display()));
+        assert!(long.starts_with(&format!("{short}: ")), "{long}");
+        // The number of the system's error for "it is a folder".
+        #[cfg(unix)]
         assert!(long.ends_with("(os error 21)"), "{long}");
 
         fs::create_dir(dir.path().join("b")).expect("in the way");
         let (short, long) = failure(dir.path(), "b");
         assert_eq!(short, "cannot replace b");
+        assert!(long.starts_with("cannot replace b: "), "{long}");
+        #[cfg(unix)]
         assert!(long.ends_with("(os error 21)"), "{long}");
 
         fs::write(dir.path().join("file"), "").expect("file");

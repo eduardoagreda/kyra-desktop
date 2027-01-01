@@ -3,6 +3,58 @@
 Each version has a section here. When the middle or the first number of the version changes, Kyra shows what changed
 since the version you last opened, once. A change of the last number alone shows nothing.
 
+## 0.9.0
+
+This version brings Kyra to Windows, as a trial, and changes shortcuts on Linux. On macOS nothing changes in how Kyra
+works, but for the fix below.
+
+### A fix on every system
+
+- After a change in Settings that could not be saved, as with a full disk, quitting does what the window shows, not what
+  was chosen before.
+
+### Shortcuts on Windows and Linux
+
+On Linux some keys moved. On Windows they are these from the start.
+
+- Ctrl+T opens a terminal, Ctrl+, opens Settings and Ctrl+Q quits. Ctrl+Shift+T, Ctrl+Shift+, and Ctrl+Shift+Q no
+  longer do.
+- In a terminal, Ctrl+Shift+Q sends what Ctrl+Q sent before, so an output paused with Ctrl+S goes on.
+- Ctrl+C copies what is selected in a terminal and clears the selection. With nothing selected it reaches the program,
+  as before.
+- Ctrl+V pastes. In a terminal, Ctrl+Shift+C and Ctrl+Shift+V still copy and paste.
+- Ctrl+Shift+W closes the terminal, Ctrl+Shift+L goes to the folder and, on Linux, Ctrl+Shift+D shows the review, as
+  before: a shell and the agents use Ctrl+W, Ctrl+L and Ctrl+D.
+- On Linux, Ctrl+Z undoes in a text field, and Ctrl+Shift+Z does again. In a terminal Ctrl+Z reaches the program.
+- On Linux, with a layout that is not Latin, Ctrl and a letter reach the program, by the place of the key.
+- The menu of the right click, with its Reload and Print, opens only in a terminal, in a text field and, on Linux, on
+  selected text.
+
+### Updating on Linux
+
+- The service that keeps your terminals goes on running through an update, and this version changes it: with terminals
+  open, Kyra tells you that the running service is of another version, and restarting it closes them.
+
+### Fixes on Linux
+
+- A key of the menu held down, such as Ctrl+T, acts once: it no longer opens one terminal after another. Ctrl+V held
+  goes on pasting.
+- The review of changes no longer leaves out for a moment a binary file that changed while the list was being made.
+
+### Kyra on Windows 11
+
+- Each release carries an installer for Windows 11 on Intel and AMD, for your account alone: it asks for no
+  administrator. It is not signed, so Windows warns you when you open it: the README says what the warning is and how to
+  check the download.
+- Your terminals keep running when the app closes, with Git Bash or PowerShell, as you choose in Settings. Each lane
+  shows the agent in its terminal and follows the folder you are in.
+- If Git Bash is missing, Kyra offers to install it.
+- A web address a terminal shows opens in the browser with Ctrl+click.
+- Not on Windows yet: the review of changes, the documents beside it, and updating from inside the app. Kyra tells you
+  of a new version and opens its page: you download the installer and run it. It says first that it closes Kyra and
+  every open terminal.
+- Removing Kyra leaves what it kept, in `%LOCALAPPDATA%\Kyra`, and says so.
+
 ## 0.8.0
 
 ### Test versions

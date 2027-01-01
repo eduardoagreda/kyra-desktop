@@ -94,6 +94,7 @@ mod tests {
     use super::*;
     use kyra_protocol::SessionStatus;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
@@ -166,6 +167,7 @@ mod tests {
         assert_eq!(read_snapshot(home.path()), two());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_snapshot_is_owner_only() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -181,10 +183,12 @@ mod tests {
         home.join("sessions.prev.json")
     }
 
+    #[cfg(unix)]
     fn mode_of(path: &Path) -> u32 {
         fs::metadata(path).expect("metadata").permissions().mode() & 0o777
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stale_loose_tmp_still_ends_owner_only() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -219,6 +223,7 @@ mod tests {
         let kept = fs::read(prev(home.path())).expect("prev");
         let parsed: Snapshot = serde_json::from_slice(&kept).expect("valid");
         assert_eq!(parsed.sessions, two());
+        #[cfg(unix)]
         assert_eq!(mode_of(&prev(home.path())), 0o600);
     }
 
@@ -241,6 +246,7 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let path = home.path().join("sessions.json");
         fs::write(&path, "{not json").expect("seed");
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("loosen");
         preserve_previous(home.path()).expect("preserve");
         assert_eq!(
@@ -248,6 +254,7 @@ mod tests {
             "{not json"
         );
         assert!(!path.exists());
+        #[cfg(unix)]
         assert_eq!(mode_of(&prev(home.path())), 0o600);
     }
 }

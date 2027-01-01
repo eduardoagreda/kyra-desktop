@@ -3,10 +3,12 @@
 
 import { CommandRefused } from "../../platform/errors";
 import { t } from "../../i18n/language.svelte";
+import { shortcutName } from "../../platform/shortcuts";
 import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
 import type { Reopened } from "../../platform/tauri";
 import { initialLanes, lanesReducer, type LaneEvent, type LanesState } from "../lanes/lanes";
 import { initialView, viewReducer, type ViewEvent, type ViewState } from "./view";
+import { system } from "../../platform/theme";
 
 export type WorkspaceBackend = {
   restore: () => Promise<SessionInfo[]>;
@@ -84,7 +86,8 @@ export function createWorkspace(
   const view = (ev: ViewEvent) => set({ ...state, view: viewReducer(state.view, ev) });
   // A refusal is already worded for the user; anything else says what was being done.
   const fail = (key: ErrorKey) => (cause: unknown) =>
-    notify(cause instanceof CommandRefused ? cause.message : t(key, { error: describe(cause) }));
+    // `key` is for the one that names a shortcut.
+    notify(cause instanceof CommandRefused ? cause.message : t(key, { key: shortcutName("W"), error: describe(cause) }));
 
   /** The lost ones the app keeps come back as lanes that only show what was; said once if they cannot be read. */
   async function bringBackLost() {
@@ -133,7 +136,9 @@ export function createWorkspace(
   async function newTerminal(shell: string, cwd: string) {
     try {
       const info = await backend.create({
-        command: [shell, "-l"],
+        // The shells of Windows are not asked to be login ones: `powershell.exe -l` would run `-l` and end. There the
+        // app starts the shell chosen in Settings for a shell asked for by its name alone.
+        command: system() === "windows" ? [shell] : [shell, "-l"],
         cwd,
         env: { TERM: "xterm-256color", COLORTERM: "truecolor" },
         cols: 80,

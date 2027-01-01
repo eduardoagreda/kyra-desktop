@@ -4,21 +4,32 @@
 use std::fmt;
 use std::io;
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 compile_error!("kyra-os has no code for this system yet: each piece needs a file for it");
 
 pub mod channel;
+#[cfg(windows)]
+pub mod console;
 pub mod detached;
 #[cfg(test)]
 mod ended;
 pub mod ending;
 pub mod files;
+pub mod installer;
+#[cfg(windows)]
+pub mod job;
 pub mod lock;
+#[cfg(windows)]
+pub mod open;
 mod pid;
 pub mod private;
 pub mod processes;
+pub mod registry;
 pub mod run;
+pub mod signed;
 pub mod stop;
+#[cfg(windows)]
+mod win;
 
 /// The step that failed, in front of the system's own error.
 #[derive(Debug)]

@@ -80,41 +80,54 @@ checks that the process at the other end belongs to the same person before sendi
 **Files.** Under `%LOCALAPPDATA%\Kyra`. `KYRA_HOME` still wins. A rename over a file another program has
 open can be refused: it is tried again for up to one second, and then the error is told.
 
+**What a lane started.** Each lane has a job object of its own that ends nothing by itself: it only keeps the list of
+what the lane started. The process table is not enough, since Git Bash starts a program through a process that ends at
+once, and what it leaves has no parent in the table. The shell is put in the job before it runs its first instruction.
+
 **Stopping an agent.** Windows has no request to end that every program hears. The agent and its
-descendants are ended, taking the table again until nothing of it is left. A parent's number may have
+descendants are ended, taking the list again until nothing of it is left. A parent's number may have
 been given to a newer process, so a child counts only when it is younger than its parent.
 
 **Closing a lane.** As today: its terminal is closed, which its programs hear, and the shell is ended if it
 is still there after the 500 ms of today. What a person started apart from the terminal, such as an
-editor or a server, goes on, as on macOS. So a lane is not put in a job object.
+editor or a server, goes on, as on macOS: the job of the lane is let go, not ended.
 
 **The terminal itself.** Windows puts a console of its own (ConPTY) between a program and Kyra, and it
-reads what passes. Two things depend on that and are tried before stage 3: that the sequence agents tell
-their status with (`OSC 7501`) passes both ways, and who answers when that console asks where the cursor
-is and no window is attached. If the first does not pass, Kyra carries a newer ConPTY of Microsoft's; if
-that is not enough either, a lane on Windows says that an agent is there and not its status, and
-whether to publish it so is settled then. For the second, the service answers.
+reads what passes. Tried on build 26100: what programs say passes whole, the status (`OSC 7501`), the folder, the title
+and links; keys, accents, the mouse and a paste reach them whole. Two things need the service. That console asks where
+the cursor is before it shows anything, and waits for as long as nobody answers: the service answers, with a window or
+without. And it swallows the answer to a program that asks whether its status is understood, unless the answer goes as
+keys of Windows' own input mode (`ESC [ ... _`), which that console asks for when it starts: the service sends it so.
 
-**What runs in a lane.** There is no "program in front". It is the agent closest to the shell among its
-descendants; with no agent, the newest child of the shell. An agent installed through Node is
-recognized by its command line, not by `node.exe`.
+**What runs in a lane.** There is no "program in front". It is the agent closest to the shell among what
+the lane started; with no agent, the newest of its programs. An agent installed through Node is
+recognized by its command line, not by `node.exe`, and `sh.exe` running an agent's script is not the agent.
 
 **The folder of a lane.** PowerShell does not move its process when the person changes folder, so
-reading the process does not tell it. Kyra starts PowerShell and `cmd` with a prompt that also says the
-folder, in the sequence Windows Terminal uses (`OSC 9;9`), and keeps the person's own prompt. Git Bash
-is asked in the same way. A shell that says nothing keeps the folder it began in. With an agent in
+reading the process does not tell it. Kyra starts PowerShell, `cmd` and Git Bash with a prompt that also says the
+folder, in the sequence Windows Terminal uses (`OSC 9;9`), and keeps the person's own prompt. Git Bash says it as
+Windows writes it (`pwd -W`). Git Bash starts with a file of Kyra's (`--rcfile`) that reads what a login
+shell reads and only then adds Kyra's part to `PROMPT_COMMAND`, so that a `.bashrc` that assigns it does not take the
+folder away. A shell that says nothing keeps the folder it began in. With an agent in
 front, the folder is the agent's own.
 
-**Shells.** PowerShell 7 if it is installed, otherwise Windows PowerShell; the person can choose `cmd`,
-Git Bash or any program.
+**Shells.** Git Bash, whose commands are those of macOS and Linux; without it, PowerShell 7 if it is installed,
+otherwise Windows PowerShell. Settings has the choice. The first time Kyra opens and does not find Git Bash, it says
+that it is needed and offers two ways on: install it, or skip it and use PowerShell. Installing takes the latest
+version of Git for Windows from its own project, only after the person accepts, checks who signed it before running it,
+and Windows may ask for an administrator. If it fails, or there is no internet, Kyra says so and offers to try again
+or to use PowerShell. Whoever skipped it is not asked again; Settings still offers it.
 
 **Review.** `git` is looked for in `PATH` and in where Git for Windows installs. Git's paths are UTF-8
 with `/`; they become Windows paths in one function, which refuses names Windows gives another meaning
 (`CON`, a colon, a final dot). A link is never followed where today it is not.
 
-**Shortcuts and look.** Those of Linux (`Ctrl+Shift`), since `Ctrl` alone belongs to the terminal. The
-window has the buttons of Windows. Whether the transparent background holds is seen on a screen; if
-not, that setting is hidden there.
+**Shortcuts and look.** On Windows and Linux, `Ctrl` and the letter: `Ctrl+T` a new terminal, `Ctrl+V` paste,
+`Ctrl+,` Settings, `Ctrl+Q` quit. `Ctrl+C` copies what is selected; with nothing selected it reaches the program, which
+is how a command is stopped. Three keep `Ctrl+Shift`, since a shell and the agents use the plain ones: `W` closes the
+terminal (`Ctrl+W` deletes a word), `L` goes to the folder (`Ctrl+L` clears the screen) and `D` shows the review
+(`Ctrl+D` ends the session). The window has the buttons of Windows. Whether the transparent background holds is seen on
+a screen; if not, that setting is hidden there.
 
 ## Installing and updating
 
@@ -151,12 +164,12 @@ merged.
    has used it on a real computer.
 5. **Windows updates itself.** Its own design.
 
-Before stage 3 is planned, a throwaway trial on a Windows computer of CI answers what this design
-supposes: the two points of the terminal above; that a pipe has the limits of time and the close from
-another thread the service needs; that `claude` and `codex` are recognized, which needs them installed
-and no account; and that the prompt says the folder. What does not hold comes back here first. That an
-agent ended this way can be continued afterwards needs an account, so it is not tried in CI: it is the
-first thing looked at on the real computer in stage 4.
+Before stage 3 was planned, a throwaway trial on Windows Server 2025 (build 26100, that of Windows 11 24H2) answered
+what this design supposed, and what did not hold is corrected above. A pipe has the limits of time and the close from
+another thread the service needs, says who is at the other end, and refuses a second owner of its name. `claude` and
+`codex` are recognized. The prompt of each shell says the folder. Not seen: an agent telling its status, which without
+an account it does not do on macOS either, and that an agent ended this way can be continued afterwards. Both are the
+first things looked at on a real computer.
 
 ## How it is checked
 

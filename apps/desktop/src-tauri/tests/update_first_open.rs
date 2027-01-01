@@ -1,4 +1,5 @@
 //! The install steps after the new app is signed, and what settles them: the watcher and the first opening.
+#![cfg(unix)]
 
 use kyra_desktop_lib::update::{
     install, opened, recover, Install, Opened, Undone, UpdateError, Watcher,

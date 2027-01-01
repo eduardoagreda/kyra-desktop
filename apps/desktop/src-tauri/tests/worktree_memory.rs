@@ -2,6 +2,7 @@
 
 use kyra_desktop_lib::worktree_memory::{load, save, By, Choice, WorktreeMemory, FILE};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn sample() -> WorktreeMemory {
@@ -33,7 +34,7 @@ fn a_missing_or_damaged_memory_file_gives_an_empty_memory() {
 }
 
 #[test]
-fn the_memory_is_saved_in_the_agreed_json_and_owner_only() {
+fn the_memory_is_saved_in_the_agreed_json() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("cfg");
     save(&config, &sample()).expect("save");
@@ -46,9 +47,6 @@ fn the_memory_is_saved_in_the_agreed_json_and_owner_only() {
             "choices": { "lane-1": { "/r/kyra": { "root": "/w/t12", "by": "kyra" } } }
         })
     );
-    let mode = |p: &std::path::Path| fs::metadata(p).expect("meta").permissions().mode() & 0o777;
-    assert_eq!(mode(&config.join(FILE)), 0o600);
-    assert_eq!(mode(&config), 0o700);
     assert_eq!(load(&config).expect("load"), sample());
     let author = r#"{"choices":{"l":{"/r":{"root":"/r","by":"author"}}}}"#;
     fs::write(config.join(FILE), author).expect("seed");
@@ -56,6 +54,17 @@ fn the_memory_is_saved_in_the_agreed_json_and_owner_only() {
         load(&config).expect("load").choices["l"]["/r"].by,
         By::Author
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_memory_and_its_folder_are_owner_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("cfg");
+    save(&config, &sample()).expect("save");
+    let mode = |p: &std::path::Path| fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&config.join(FILE)), 0o600);
+    assert_eq!(mode(&config), 0o700);
 }
 
 #[test]

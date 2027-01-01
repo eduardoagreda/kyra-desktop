@@ -1,0 +1,60 @@
+# Installing Git on a Windows that has none: ci.yml calls it. Apart from windows-build.yml because it downloads Git from
+# the internet: a pull request has to pass it, and the release of macOS and Linux does not wait for it.
+name: Windows Git
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # The one ci.yml pins.
+  RUST_VERSION: 1.100.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  git-install:
+    name: Git is installed (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - name: Build the session service
+        shell: bash
+        run: sh apps/desktop/scripts/prepare-sidecar.sh
+      # Built while the runner has its Git, and run by its path once it has none.
+      - name: Build the test of the install
+        shell: pwsh
+        run: |
+          $built = cargo test -p kyra-desktop --locked --test windows_git --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_git' }
+          if ($LASTEXITCODE -ne 0 -or -not $built.executable) { throw "the test was not built" }
+          Copy-Item $built.executable "$env:RUNNER_TEMP\windows_git.exe"
+      # From here on no step may need Git or its bash.
+      - name: Remove the runner's Git
+        shell: pwsh
+        run: |
+          $git = "$env:ProgramFiles\Git"
+          Start-Process "$git\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          # The uninstaller works from a copy of itself, which may still be at it.
+          $until = (Get-Date).AddMinutes(3)
+          while ((Test-Path "$git\bin\bash.exe") -and (Get-Date) -lt $until) { Start-Sleep -Seconds 2 }
+          if (Test-Path "$git\bin\bash.exe") { throw "Git was not removed" }
+      - name: Refuse what must not run, then install Git as the app does
+        shell: pwsh
+        run: |
+          $env:KYRA_TEST_OTHER_SIGNED = (Get-Command node.exe).Source
+          Get-AuthenticodeSignature $env:KYRA_TEST_OTHER_SIGNED | ForEach-Object { Write-Host "other signer: $($_.SignerCertificate.Subject)" }
+          $test = 'git_is_installed_where_there_was_none'
+          & "$env:RUNNER_TEMP\windows_git.exe" $test --exact --ignored --nocapture | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw "Git was not installed" }
+          # A name that matches nothing also ends well.
+          if (-not ($said -match 'test result: ok\. 1 passed; 0 failed')) { throw "$test did not run" }

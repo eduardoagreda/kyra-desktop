@@ -1,5 +1,6 @@
 //! The repos beside the one of a lane: which of their checkouts are about the same work, and whether there is any in
 //! them.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::review::elsewhere::{neighbours, sol_code, Work};

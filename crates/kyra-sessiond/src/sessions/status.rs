@@ -18,11 +18,17 @@ const BEL: u8 = 0x07;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
 
-/// Finds the bodies of OSC 7501 in output that arrives in pieces cut anywhere.
-#[derive(Default)]
-struct Scanner {
+/// Finds the bodies of the OSC sequences that begin with `prefix` in output that arrives in pieces cut anywhere.
+pub(crate) struct Scanner {
+    prefix: &'static [u8],
     at: At,
     body: Vec<u8>,
+}
+
+impl Default for Scanner {
+    fn default() -> Self {
+        Self::new(PREFIX)
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -40,7 +46,15 @@ enum At {
 }
 
 impl Scanner {
-    fn feed(&mut self, mut data: &[u8], mut found: impl FnMut(&[u8])) {
+    pub(crate) fn new(prefix: &'static [u8]) -> Self {
+        Self {
+            prefix,
+            at: At::default(),
+            body: Vec::new(),
+        }
+    }
+
+    pub(crate) fn feed(&mut self, mut data: &[u8], mut found: impl FnMut(&[u8])) {
         while let Some((&byte, rest)) = data.split_first() {
             data = rest;
             self.at = match self.at {
@@ -79,7 +93,12 @@ impl Scanner {
     /// False when the sequence is not ours or is too long.
     fn push(&mut self, byte: u8) -> bool {
         let at = self.body.len();
-        if at >= MAX_SEQUENCE || PREFIX.get(at).is_some_and(|&expected| expected != byte) {
+        if at >= MAX_SEQUENCE
+            || self
+                .prefix
+                .get(at)
+                .is_some_and(|&expected| expected != byte)
+        {
             return false;
         }
         self.body.push(byte);
@@ -87,7 +106,7 @@ impl Scanner {
     }
 
     fn end(&mut self, keep: bool, found: &mut impl FnMut(&[u8])) -> At {
-        if let Some(body) = self.body.strip_prefix(PREFIX).filter(|_| keep) {
+        if let Some(body) = self.body.strip_prefix(self.prefix).filter(|_| keep) {
             found(body);
         }
         At::Text
@@ -148,46 +167,79 @@ fn need_of(kind: &str) -> Option<AgentNeed> {
 
 type Record = (AgentState, Option<AgentNeed>);
 
-/// The status of the program in front of one session.
+/// What a piece of output held for the tracker.
+pub struct Heard {
+    asked: bool,
+    reports: Vec<Parsed>,
+}
+
+impl Heard {
+    /// Whether it held a report, which needs to be told who sent it.
+    pub fn has_reports(&self) -> bool {
+        !self.reports.is_empty()
+    }
+}
+
+/// The status of the program in front of one session. `Owner` is what tells one program from another.
 #[derive(Default)]
-pub struct StatusTracker {
+pub struct StatusTracker<Owner = u32> {
     scanner: Scanner,
     /// By task id; the program as a whole is the empty one.
     records: HashMap<String, Record>,
     /// Leader of the foreground group that sent them: a program that died without a word says nothing of the next.
-    owner: Option<u32>,
+    owner: Option<Owner>,
     last: Option<Record>,
     change: u64,
     seen: u64,
 }
 
-impl StatusTracker {
-    /// Reads `data`, sent while `front` led the foreground. True when a program asked whether it is being read.
-    pub fn feed(&mut self, data: &[u8], front: impl Fn() -> Option<u32>) -> bool {
-        let mut parsed = Vec::new();
-        self.scanner.feed(data, |body| parsed.extend(parse(body)));
-        let mut asked = false;
-        for message in parsed {
+impl<Owner: Copy + PartialEq> StatusTracker<Owner> {
+    /// Reads `data` without asking anything of the system, for [`Self::take`].
+    pub fn hear(&mut self, data: &[u8]) -> Heard {
+        let mut heard = Heard {
+            asked: false,
+            reports: Vec::new(),
+        };
+        self.scanner.feed(data, |body| match parse(body) {
+            Some(Parsed::Query) => heard.asked = true,
+            Some(report) => heard.reports.push(report),
+            None => {}
+        });
+        heard
+    }
+
+    /// Takes in what was heard, sent while `front` led the foreground. True when a program asked whether it is being
+    /// read.
+    pub fn take(&mut self, heard: Heard, front: Option<Owner>) -> bool {
+        for message in heard.reports {
             match message {
-                Parsed::Query => asked = true,
+                Parsed::Query => {}
                 Parsed::Report { id, state, need } => {
-                    self.own(front());
+                    self.own(front);
                     if self.records.len() < MAX_RECORDS || self.records.contains_key(&id) {
                         self.records.insert(id, (state, need));
                     }
                 }
                 Parsed::Clear { id } => {
-                    self.own(front());
+                    self.own(front);
                     self.records.retain(|known, _| !is_under(known, &id));
                 }
             }
             self.settle();
         }
-        asked
+        heard.asked
+    }
+
+    /// [`Self::hear`] and [`Self::take`] at once; `front` is asked only when there is a report, and once.
+    #[cfg(test)]
+    pub fn feed(&mut self, data: &[u8], front: impl FnOnce() -> Option<Owner>) -> bool {
+        let heard = self.hear(data);
+        let front = heard.has_reports().then(front).flatten();
+        self.take(heard, front)
     }
 
     /// What the program led by `front` last said; `None` when it said nothing.
-    pub fn status(&self, front: Option<u32>) -> Option<AgentStatus> {
+    pub fn status(&self, front: Option<Owner>) -> Option<AgentStatus> {
         let (state, need) = self
             .last
             .filter(|_| front.is_some() && front == self.owner)?;
@@ -204,7 +256,7 @@ impl StatusTracker {
         self.seen = self.seen.max(change.min(self.change));
     }
 
-    fn own(&mut self, front: Option<u32>) {
+    fn own(&mut self, front: Option<Owner>) {
         if front != self.owner {
             self.owner = front;
             self.records.clear();
@@ -353,6 +405,35 @@ mod tests {
             tracker.status(Some(8)).map(|s| s.state),
             Some(AgentState::Idle)
         );
+    }
+
+    #[test]
+    fn a_chunk_with_many_reports_asks_once_and_one_with_none_does_not() {
+        let asks = std::cell::Cell::new(0);
+        let front = || {
+            asks.set(asks.get() + 1);
+            CLAUDE
+        };
+        let mut tracker = StatusTracker::default();
+        let quiet = [b"text \x1b]0;title\x07".as_slice(), ANSWER].concat();
+        tracker.feed(&quiet, front);
+        assert_eq!(asks.get(), 0);
+        let many = [
+            report("state=working"),
+            report("state=done:id=a"),
+            report("state=clear:id=a"),
+        ];
+        tracker.feed(&many.concat(), front);
+        assert_eq!(asks.get(), 1);
+        assert_eq!(state(&tracker), Some((AgentState::Working, None)));
+    }
+
+    #[test]
+    fn a_number_given_again_is_not_who_sent_the_status() {
+        let mut tracker = StatusTracker::default();
+        tracker.feed(&report("state=working"), || Some((7, 100_u64)));
+        assert!(tracker.status(Some((7, 100))).is_some());
+        assert_eq!(tracker.status(Some((7, 200))), None);
     }
 
     #[test]

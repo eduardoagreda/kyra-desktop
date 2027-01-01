@@ -50,7 +50,7 @@ pub struct Offer {
     pub notes: Vec<Note>,
     /// Whether this build can install it, or only say that it exists.
     pub can_install: bool,
-    /// The page to download it from, for a Kyra of a `.deb`, which installs nothing itself.
+    /// The page to download it from, for a Kyra of a `.deb` or on Windows, which install nothing themselves.
     pub download: Option<String>,
 }
 
@@ -220,6 +220,7 @@ mod tests {
         assert!(release_page("0.7.0+2").ends_with("/v0.7.0%2B2"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_kyra_came_from_a_deb_when_dpkg_lists_the_program_that_runs() {
         const FILES: &str = "/.\n/usr\n/usr/bin\n/usr/bin/kyra-desktop\n/usr/bin/kyra-sessiond\n";

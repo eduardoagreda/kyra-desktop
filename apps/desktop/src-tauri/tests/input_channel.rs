@@ -1,4 +1,5 @@
 //! Keystrokes travel on one long-lived, ordered connection per attached session.
+#![cfg(unix)]
 
 use kyra_desktop_lib::daemon::{Attachments, DaemonClient, Unconfirmed};
 use kyra_desktop_lib::lifecycle;

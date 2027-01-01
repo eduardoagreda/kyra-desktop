@@ -1,4 +1,5 @@
 //! Kyra's own signing identity, made in a scratch folder: no keychain of the person's is changed.
+#![cfg(unix)]
 #![cfg(target_os = "macos")]
 
 use kyra_desktop_lib::update::{own_identity, UpdateError};

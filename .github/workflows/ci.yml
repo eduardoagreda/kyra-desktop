@@ -96,6 +96,16 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
 
+  # The tests of Windows, and its installer, built and tried.
+  windows:
+    name: Windows
+    uses: ./.github/workflows/windows-build.yml
+
+  # On a job of its own, which the release does not wait for: it downloads Git from the internet.
+  windows-git:
+    name: Windows Git
+    uses: ./.github/workflows/windows-git.yml
+
   # The macOS app the release carries, built once, with no identity, and packed. This job runs the code of every dependency,
   # so it is given no secret. It runs on every push to main, so that the jobs after it do; it builds only when the
   # version changed.
@@ -286,10 +296,11 @@ jobs:
 
   # Signs the macOS package and describes it, apart from the build: no code of the project's dependencies runs here,
   # neither installed nor restored from a cache. All it takes from outside to sign is the signer, at the bytes the
-  # lockfile names. It also takes the two .deb as they are, unsigned, into what the release carries.
+  # lockfile names. It also takes the two .deb and the installer of Windows as they are, unsigned, into what the release
+  # carries.
   sign:
     name: Sign
-    needs: [package, deb]
+    needs: [package, deb, windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -345,6 +356,11 @@ jobs:
         env:
           ARTIFACT: ${{ needs.package.outputs.artifact }}
         run: '[ -n "$ARTIFACT" ] || { echo "::error::the package job gave no artifact ID"; exit 1; }'
+      - name: Check that the Windows job numbered its installer
+        if: needs.package.outputs.changed == 'true'
+        env:
+          ARTIFACT: ${{ needs.windows.outputs.installer }}
+        run: '[ -n "$ARTIFACT" ] || { echo "::error::the Windows job gave no artifact ID"; exit 1; }'
       # By its number, not by its name: a name belongs to the whole run, and code in a deb job still running could put
       # another package under it.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -362,6 +378,11 @@ jobs:
         with:
           name: deb-aarch64
           path: ${{ runner.temp }}/deb-aarch64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.package.outputs.changed == 'true'
+        with:
+          artifact-ids: ${{ needs.windows.outputs.installer }}
+          path: ${{ runner.temp }}/windows
       - name: Take the packages
         id: package
         if: needs.package.outputs.changed == 'true'
@@ -376,6 +397,8 @@ jobs:
             deb="Kyra-$version-linux-$arch.deb"
             cp "$RUNNER_TEMP/deb-$arch/$deb" "$RUNNER_TEMP/assets/$deb"
           done
+          setup="Kyra_${version}_x64-setup.exe"
+          cp "$RUNNER_TEMP/windows/$setup" "$RUNNER_TEMP/windows/$setup.sha256" "$RUNNER_TEMP/assets/"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "path=$RUNNER_TEMP/assets/$file" >> "$GITHUB_OUTPUT"
       # The only step that is given the key.

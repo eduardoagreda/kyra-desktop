@@ -1,5 +1,6 @@
 //! How much of a branch is in the main branch already, against real repositories. A pull request arrives as one new
 //! commit, so what counts is the content, not the commits.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::review::ReviewState;
 use kyra_desktop_lib::review::in_main::InMain;

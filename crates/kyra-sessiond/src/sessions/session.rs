@@ -4,9 +4,8 @@ use super::agent;
 use super::scrollback::Scrollback;
 use super::status::{StatusTracker, ANSWER};
 use crate::place::{self, ProcessEntry};
-use crate::pty::{is_pty_closed, ChildEnv, PtyProcess};
+use crate::pty::{is_pty_closed, ChildEnv, PtyProcess, PtyWriter};
 use anyhow::{Context, Result};
-use kyra_os::stop;
 use kyra_protocol::{
     is_shell, AgentInfo, Bytes, Message, SessionId, SessionInfo, SessionStatus, SpawnSpec,
 };
@@ -42,6 +41,9 @@ const FOREIGN_TERMINAL_VARS: [&str; 5] = [
 pub type OnOutput = Box<dyn Fn(&[u8]) + Send>;
 pub type OnExit = Box<dyn Fn(Option<i32>) + Send>;
 
+/// Who sent a status: a number and when its process began, since Windows soon gives a number again.
+type Owner = (u32, u64);
+
 pub struct Session {
     id: SessionId,
     spec: SpawnSpec,
@@ -49,10 +51,8 @@ pub struct Session {
     process: Arc<PtyProcess>,
     writer: PtyWriter,
     shared: Arc<Mutex<Shared>>,
-    status: Arc<Mutex<StatusTracker>>,
+    status: Arc<Mutex<StatusTracker<Owner>>>,
 }
-
-type PtyWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
 /// State touched by the reader, the waiter and `attach`; one lock keeps replay and live stream gap-free.
 struct Shared {
@@ -172,25 +172,30 @@ impl Session {
     /// Read fresh on every call; an exited session, or anything unreadable, leaves those fields `None`.
     pub fn located_info(&self) -> SessionInfo {
         let mut info = self.info();
-        let Some((shell, front)) = self.live_front() else {
+        let rows = self.process.rows(&[]);
+        let Some((shell, foreground)) = self.live_front(&rows) else {
             return info;
         };
-        info.live_cwd = front
-            .and_then(place::process_cwd)
-            .or_else(|| place::process_cwd(shell));
+        let front = foreground.map(|(pid, _)| pid).filter(|&pid| pid != shell);
+        info.live_cwd = self.process.folder(front, shell);
         // A lane opened for a program has it where the shell would be.
         let front = front.or(Some(shell));
-        info.foreground = front.and_then(place::process_name).and_then(|name| {
-            if front != Some(shell) || !is_shell(&name) {
-                return Some(name);
-            }
-            // The shell that reads a script the lane was opened for is not one that waits for the person.
-            let command = self.spec.command.first()?;
-            let script = command.rsplit('/').next().filter(|_| !is_shell(command))?;
-            Some(script.to_owned())
-        });
+        info.foreground = front
+            .and_then(|pid| self.process.program_name(pid))
+            .and_then(|name| {
+                if front != Some(shell) || !is_shell(&name) {
+                    return Some(name);
+                }
+                // The shell that reads a script the lane was opened for is not one that waits for the person.
+                let command = self.spec.command.first()?;
+                let script = command.rsplit('/').next().filter(|_| !is_shell(command))?;
+                Some(script.to_owned())
+            });
         // A program caught while it dies has no name any more, and its last words no longer hold.
-        let named = front.filter(|_| info.foreground.is_some());
+        let began = foreground.map_or(0, |(_, began)| began);
+        let named = front
+            .filter(|_| info.foreground.is_some())
+            .map(|pid| (pid, began));
         info.agent = relock(&self.status).status(named);
         info.git = info
             .live_cwd
@@ -204,57 +209,58 @@ impl Session {
         relock(&self.status).see(change);
     }
 
-    /// The shell's pid and the foreground leader when it is not the shell; `None` once the session ended.
-    fn live_front(&self) -> Option<(u32, Option<u32>)> {
+    /// The shell's pid and what leads the foreground, which is the shell itself at its prompt; `None` once the session
+    /// ended. `rows` is from [`PtyProcess::rows`].
+    fn live_front(&self, rows: &[ProcessEntry]) -> Option<(u32, Option<Owner>)> {
         // `has_exited` is set at reap, before `status` changes: the pid may already be someone else's.
         if relock(&self.shared).status != SessionStatus::Running || self.process.has_exited() {
             return None;
         }
         let shell = self.process.pid()?;
-        Some((
-            shell,
-            self.process.foreground_pid().filter(|&pid| pid != shell),
-        ))
+        Some((shell, self.process.front_in(rows)))
     }
 
     /// The agent in front of the shell, as its name and table entry.
-    fn front_agent(&self, table: &[ProcessEntry]) -> Option<(String, ProcessEntry, ProcessEntry)> {
-        let (shell, front) = self.live_front()?;
-        let front = front?;
-        let name = place::process_name(front).filter(|name| agent::is_agent(name))?;
-        let find = |pid| table.iter().copied().find(|e| e.pid == pid);
+    fn front_agent(&self, rows: &[ProcessEntry]) -> Option<(String, ProcessEntry, ProcessEntry)> {
+        let (shell, foreground) = self.live_front(rows)?;
+        let (front, _) = foreground.filter(|&(pid, _)| pid != shell)?;
+        let name = self
+            .process
+            .program_name(front)
+            .filter(|name| agent::is_agent(name))?;
+        let find = |pid| rows.iter().copied().find(|e| e.pid == pid);
         let shell = find(shell).unwrap_or(ProcessEntry {
             pid: shell,
             ppid: 0,
             pgid: shell,
+            began: 0,
         });
         Some((name, find(front)?, shell))
     }
 
-    /// The agent in front with the memory its whole process tree uses, read from `table`.
+    /// The agent in front with the memory it and its processes use, read from `table`.
     pub fn agent_info(&self, table: &[ProcessEntry]) -> Option<AgentInfo> {
-        let (name, leader, _) = self.front_agent(table)?;
+        let rows = self.process.rows(table);
+        let (name, leader, _) = self.front_agent(&rows)?;
         Some(AgentInfo {
             session_id: self.id.clone(),
             name,
-            footprint_kib: agent::footprint_kib(table, leader.pid),
+            footprint_kib: self.process.footprint_kib(&rows, leader.pid),
         })
     }
 
     /// Stops the agent in front and every process it started, never the shell; blocks up to
     /// `agent::STOP_GRACE` plus a settle time. False when no agent is in front.
     pub fn stop_agent(&self) -> bool {
-        let table = place::process_table();
+        let shared = crate::pty::shared_table();
+        let table = self.process.rows(&shared);
         let Some((_, leader, shell)) = self.front_agent(&table) else {
             return false;
         };
-        let Some(plan) = stop::plan(&table, leader, shell) else {
-            return false;
-        };
-        stop::end(&plan, agent::STOP_GRACE, &|line| {
-            crate::daemon_log!("{line}")
-        });
-        true
+        self.process
+            .stop(&table, leader, shell, agent::STOP_GRACE, &|line| {
+                crate::daemon_log!("{line}")
+            })
     }
 
     pub fn scrollback(&self) -> Vec<u8> {
@@ -308,18 +314,30 @@ fn listen(
     id: &SessionId,
     process: &Arc<PtyProcess>,
     writer: &PtyWriter,
-    status: &Arc<Mutex<StatusTracker>>,
+    status: &Arc<Mutex<StatusTracker<Owner>>>,
     on_output: OnOutput,
 ) -> OnOutput {
     let (id, process) = (id.clone(), Arc::clone(process));
-    let (writer, status) = (Arc::clone(writer), Arc::clone(status));
+    let (writer, status) = (process.answers(writer), Arc::clone(status));
     let asked = Arc::new(AtomicUsize::new(0));
     Box::new(move |data| {
-        if relock(&status).feed(data, || process.foreground_pid()) {
+        if take_in(&status, data, || process.front()) {
             answer(&id, &writer, &asked);
         }
         on_output(data);
     })
+}
+
+/// Reads `data` into `status`. True when a program asked whether it is being read.
+/// The system is asked who is in front only for a report, and without the lock, which whoever looks at the lane takes.
+fn take_in(
+    status: &Mutex<StatusTracker<Owner>>,
+    data: &[u8],
+    front: impl FnOnce() -> Option<Owner>,
+) -> bool {
+    let heard = relock(status).hear(data);
+    let front = heard.has_reports().then(front).flatten();
+    relock(status).take(heard, front)
 }
 
 /// Answers from its own thread: a program that is not reading its input would otherwise stop the reader,
@@ -458,6 +476,17 @@ mod tests {
 
     fn answers(written: &Mutex<Vec<u8>>) -> usize {
         relock(written).len() / ANSWER.len()
+    }
+
+    #[test]
+    fn the_status_can_be_read_while_the_system_is_asked_who_is_in_front() {
+        let status = Mutex::new(StatusTracker::default());
+        let free = std::cell::Cell::new(false);
+        take_in(&status, b"\x1b]7501;state=working\x07", || {
+            free.set(status.try_lock().is_ok());
+            Some((7, 0))
+        });
+        assert!(free.get());
     }
 
     #[test]

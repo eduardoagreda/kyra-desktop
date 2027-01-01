@@ -600,8 +600,10 @@ fn composes_names(git: &Git, root: &Path) -> Result<bool> {
 mod tests {
     use super::*;
     use notify::event::Flag;
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
 
+    #[cfg(unix)]
     #[test]
     fn a_hidden_name_is_told_apart_when_it_is_not_text() {
         let is = |name: &[u8]| is_document(Path::new(OsStr::from_bytes(name)));
@@ -776,11 +778,13 @@ mod tests {
     }
 
     /// Runs git in `dir` and returns what it printed.
+    #[cfg(unix)]
     fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
         let git = Git::locate().expect("git is installed");
         git.run(dir, args).expect("git runs")
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_is_gone_is_silent_only_if_it_was_removed_and_ignored() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -805,6 +809,7 @@ mod tests {
         assert!(counts("src", false));
     }
 
+    #[cfg(unix)]
     #[test]
     fn it_counts_what_git_status_lists_whatever_the_ignore_rules() {
         const RULES: [&str; 31] = [

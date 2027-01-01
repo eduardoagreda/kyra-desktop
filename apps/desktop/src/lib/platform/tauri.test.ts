@@ -10,7 +10,23 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
+/** The handler the window was given for its close. */
+let closing: (event: { preventDefault(): void }) => void;
+vi.mock("@tauri-apps/api/window", () => ({
+  Effect: {},
+  EffectState: {},
+  getCurrentWindow: () => ({
+    onCloseRequested: async (handler: typeof closing) => {
+      closing = handler;
+      return () => {};
+    },
+  }),
+}));
+
 const {
+  gitBashInstall,
+  onCloseRequested,
+  shellFound,
   CLOSE_VIEW_EVENT,
   NEW_TERMINAL_EVENT,
   FOCUS_FOLDER_EVENT,
@@ -85,6 +101,8 @@ describe("quit wiring", () => {
       prereleases: true,
       announcedVersion: "0.3.0",
       saveRequest: null,
+      shell: "powershell" as const,
+      gitBashSkipped: true,
     };
     await preferencesSave(preferences);
     expect(invoke.mock.calls).toEqual([
@@ -347,5 +365,30 @@ describe("the network", () => {
     invoke.mockClear();
     await networkGone();
     expect(invoke.mock.calls[0][0]).toBe("network_gone");
+  });
+});
+
+describe("Git Bash and the window's close", () => {
+  beforeEach(() => invoke.mockClear());
+
+  it("asks whether Git Bash is there", async () => {
+    await shellFound();
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["shell_found"]);
+  });
+
+  it("installs it, and hands on each step the backend tells", async () => {
+    const steps: unknown[] = [];
+    await gitBashInstall((step) => steps.push(step));
+    const [command, args] = invoke.mock.calls[0] as [string, { channel: { onmessage(step: unknown): void } }];
+    expect(command).toBe("git_bash_install");
+    args.channel.onmessage({ state: "looking" });
+    expect(steps).toEqual([{ state: "looking" }]);
+  });
+
+  it("holds the window's close back, then tells", async () => {
+    const done: string[] = [];
+    await onCloseRequested(() => done.push("told"));
+    closing({ preventDefault: () => done.push("held") });
+    expect(done).toEqual(["held", "told"]);
   });
 });

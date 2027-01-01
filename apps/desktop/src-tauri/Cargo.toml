@@ -1,6 +1,6 @@
 [package]
 name = "kyra-desktop"
-version = "0.8.0"
+version = "0.9.0"
 description = "A Tauri App"
 authors = ["eduardoagreda <29966195+eduardoagreda@users.noreply.github.com>"]
 edition = "2021"
@@ -35,15 +35,25 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 # The one request the app makes: its latest release, over TLS and nothing more.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 semver = "1"
-minisign-verify = "0.3.2"
+# The name of the installer of Git that is downloaded: one nobody can guess.
+uuid.workspace = true
 # The config folder before there is an app to ask, as Tauri finds it.
 dirs = "7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The version Tauri uses: Copy and Paste go to its webview.
 webkit2gtk = "3.1"
-# The version Tauri uses: its menu bar and its keys.
+# The version Tauri uses: its menu bar.
 gtk = "0.19"
+
+[target.'cfg(unix)'.dependencies]
+# What checks a package: only Unix installs one.
+minisign-verify = "0.3.2"
+
+[target.'cfg(windows)'.dependencies]
+# The versions Tauri uses: Copy and Paste go to its webview.
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The system's network monitor calls back a block. The version Tauri uses.

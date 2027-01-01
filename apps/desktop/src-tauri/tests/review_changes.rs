@@ -1,4 +1,5 @@
 //! The git runner and the list of a branch's changes, against real repositories and fake `git` binaries.
+#![cfg(unix)]
 
 use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
 use kyra_desktop_lib::review::file::file_view;

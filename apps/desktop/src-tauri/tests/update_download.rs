@@ -1,5 +1,6 @@
 //! A release's package, downloaded and checked. Every server here is a local one, and every key is made by the
 //! test that uses it and lives only in memory.
+#![cfg(unix)]
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use kyra_desktop_lib::update::{

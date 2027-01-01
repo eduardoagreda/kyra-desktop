@@ -4,6 +4,10 @@ use kyra_protocol::{read_frame, write_frame, FrameError, Message, Request, Spawn
 use kyra_sessiond::ipc::{serve, Instance};
 use kyra_sessiond::sessions::Registry;
 use std::collections::BTreeMap;
+// The harness's socket: a named pipe on Windows.
+#[cfg(windows)]
+use kyra_os::channel::Stream as UnixStream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::thread::{self, sleep};
@@ -19,10 +23,14 @@ struct Server {
 }
 
 fn start_server() -> Server {
-    let tmp = tempfile::Builder::new()
-        .prefix("k")
-        .tempdir_in("/tmp")
-        .expect("tempdir");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("k");
+    let tmp = if cfg!(unix) {
+        builder.tempdir_in("/tmp")
+    } else {
+        builder.tempdir()
+    }
+    .expect("tempdir");
     let home = tmp.path().join("h");
     let instance = Instance::acquire(&home).expect("acquire");
     let socket = instance.socket_path();
@@ -42,10 +50,19 @@ fn start_server() -> Server {
     }
 }
 
+/// The folder the lanes of these tests begin in.
+fn lane_folder() -> std::path::PathBuf {
+    if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 fn spec(command: &[&str]) -> SpawnSpec {
     SpawnSpec {
         command: command.iter().map(|s| s.to_string()).collect(),
-        cwd: "/tmp".into(),
+        cwd: lane_folder(),
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,

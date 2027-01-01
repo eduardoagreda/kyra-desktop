@@ -1,4 +1,5 @@
 //! The watcher of a reviewed checkout, against real repositories and the real file events of the system.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::review::{repos, ReviewState};
 use kyra_desktop_lib::review::{file_view, Git, ReviewWatcher};

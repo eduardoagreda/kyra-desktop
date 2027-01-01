@@ -13,9 +13,10 @@ Kyra shows the code they change next to the document where it was decided.
 Kyra never touches what you type, has no accept or reject buttons, and does not talk to any model provider. The agent
 works, and you decide.
 
-> **Status:** early, version 0.8.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
+> **Status:** early, version 0.9.0. It is built for macOS on Apple Silicon and used there every day. It also builds and
 > runs on Linux. On a Mac, you build it from source to install it the first time, and an installed Kyra on Apple Silicon
-> then takes each new version from its release. On Ubuntu, each release carries a [`.deb` to install](#ubuntu).
+> then takes each new version from its release. On Ubuntu, each release carries a [`.deb` to install](#ubuntu), and for
+> Windows 11 an [installer on trial](#windows), without the review of changes.
 
 ## What it does
 
@@ -50,7 +51,8 @@ works, and you decide.
 - Settings can include test versions, the pre-releases of what is still being tried: off unless you turn it on. Kyra says there is one and, when it was installed from its `.deb`, opens its page; it does not install them by itself. The final version is offered over them.
 - That notice opens by itself once per version and closing it decides nothing: while the version is not installed, a line under the lanes says it is available, and Settings shows it and its changes.
 - Settings can turn the check off, or check now.
-- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. Elsewhere Kyra says it cannot install the version by itself, except on a Kyra installed from its `.deb`.
+- On a Mac with Apple Silicon, "Update" downloads the version, checks it against the project's key, signs it for this Mac and installs it, showing each step. On an Intel Mac, and on Linux unless Kyra was installed from its `.deb`, Kyra says it cannot install the version by itself.
+- On Windows, "Download" opens the page of the release: you download the new installer and run it.
 - On a Kyra installed from its `.deb`, "Download" opens the page of the release: you download the new `.deb`, install it, then close Kyra and open it again.
 - Before installing, the agents in your lanes are asked to save what they learned; while some are working, you choose to wait for them or to stop them. A card in the corner says how it goes, and Kyra stays free to use meanwhile.
 - An update that was not completed keeps its package: the next one to that version checks it again instead of downloading it.
@@ -61,15 +63,21 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 
 ## Shortcuts
 
-| Action | macOS | Linux |
+| Action | macOS | Windows and Linux |
 |---|---|---|
-| New terminal | Cmd+T | Ctrl+Shift+T |
+| New terminal | Cmd+T | Ctrl+T |
 | Go to folder | Cmd+L | Ctrl+Shift+L |
-| Show or hide the review | Cmd+D | Ctrl+Shift+D |
+| Show or hide the review (not on Windows yet) | Cmd+D | Ctrl+Shift+D |
 | Close the terminal | Cmd+W | Ctrl+Shift+W |
+| Copy what is selected in a terminal | Cmd+C | Ctrl+C |
+| Paste | Cmd+V | Ctrl+V |
 | Open a web address or a document in a terminal | Cmd+click | Ctrl+click |
-| Settings | Cmd+, | Ctrl+Shift+, |
-| Quit | Cmd+Q | Ctrl+Shift+Q |
+| Settings | Cmd+, | Ctrl+, |
+| Quit | Cmd+Q | Ctrl+Q |
+
+On Windows and Linux, Ctrl+C with nothing selected reaches the program, which is how a command is stopped, and in a
+terminal Ctrl+Shift+C and Ctrl+Shift+V copy and paste too. As Ctrl+Q quits, Ctrl+Shift+Q in a terminal lets an output
+paused with Ctrl+S go on.
 
 ## Install it
 
@@ -93,6 +101,37 @@ sudo apt remove kyra
 Your data stays: the list of your terminals and your reviews in `~/.local/share/kyra`, and your preferences, with the
 worktrees you picked, in `~/.config/dev.kyra.desktop` (under `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` if you set them).
 The web view leaves a small cache in `~/.local/share/dev.kyra.desktop`.
+
+### Windows
+
+A trial, for Windows 11 on Intel or AMD. It has the terminals, not the review of changes nor the documents, and it does
+not update itself. From the [latest release](https://github.com/eduardoagreda/kyra-desktop/releases/latest), download
+`Kyra_<version>_x64-setup.exe` and run it. It installs Kyra for your account alone, in `%LOCALAPPDATA%\Programs\Kyra`,
+and asks for no administrator. If the computer lacks Microsoft's WebView2, which Windows 11 brings, the installer
+downloads it.
+
+The installer is not signed, so Windows may stop it with "Windows protected your PC": that says Windows does not know who
+made the file, not that it found something in it. Choose "More info" and then "Run anyway". Before that, you can check
+that the file is the one the release published: in PowerShell, in the folder where it is,
+
+```powershell
+(Get-FileHash .\Kyra_<version>_x64-setup.exe).Hash
+```
+
+prints a number that has to be the one in `Kyra_<version>_x64-setup.exe.sha256`, published beside it (capital letters do
+not matter).
+
+Stopping an agent ends it and what it started. Git Bash does not tell Windows what started the programs it puts in the
+background, so in a terminal of Git Bash those you put there after the agent began count as the agent's too, and end with
+it: with two agents in one such terminal, stopping the older one ends the newer one. In PowerShell what you put in the
+background does not count as the agent's.
+
+To install a new version, run its installer. It says first that Kyra has to close, and every open terminal with it, with
+whatever runs in them.
+
+To remove it, use Windows' list of installed apps. What Kyra kept stays in `%LOCALAPPDATA%\Kyra` (the list of your
+terminals and what it needs to open them again). Your preferences stay in `%APPDATA%\dev.kyra.desktop`, unless you tick
+the box that deletes the application data as you remove it. Git for Windows stays, also when Kyra installed it.
 
 On a Mac, install Kyra the first time by [building it](#macos).
 

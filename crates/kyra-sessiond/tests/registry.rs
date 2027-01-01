@@ -7,10 +7,19 @@ use std::time::Duration;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
+/// The folder the lanes of these tests begin in.
+fn lane_folder() -> std::path::PathBuf {
+    if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 fn spec(command: &[&str]) -> SpawnSpec {
     SpawnSpec {
         command: command.iter().map(|s| s.to_string()).collect(),
-        cwd: "/tmp".into(),
+        cwd: lane_folder(),
         env: BTreeMap::new(),
         cols: 80,
         rows: 24,
@@ -247,6 +256,7 @@ fn a_regular_file_as_folder_is_refused_the_same_way() {
     assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_existing_folder_is_where_the_shell_starts() {
     let registry = Registry::new();
@@ -287,6 +297,7 @@ fn a_relative_folder_is_refused_even_when_it_exists_from_the_daemons_cwd() {
     assert_eq!(notifications_within(&rx, Duration::from_millis(200)), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_created_session_lists_its_title() {
     let registry = Registry::new();

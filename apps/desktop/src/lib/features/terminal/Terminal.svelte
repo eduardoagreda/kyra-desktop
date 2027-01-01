@@ -5,7 +5,7 @@
   import "@xterm/xterm/css/xterm.css";
   import { onMount } from "svelte";
   import { terminalThemeAt } from "../../platform/glass";
-  import { terminalFont, terminalScrollbar } from "../../platform/theme";
+  import { hasReview, terminalFont, terminalScrollbar } from "../../platform/theme";
   import {
     docFind,
     openUrl,
@@ -19,11 +19,12 @@
   import { docLinkProvider } from "./doclinks";
   import { fitWhenVisible } from "./fit";
   import { encodeBinary, encodeInput } from "./input";
-  import { lineJump, wordJump } from "./keys";
+  import { copyKey, lineJump, pasteKey, placeControl, resumeKey, wordJump } from "./keys";
   import { hyperlinkHandler, linkHandler } from "./links";
   import { measureLettersExactly } from "./letters";
   import { t } from "../../i18n/language.svelte";
   import { createTerminalSession } from "./session";
+  import { keyOf } from "../../platform/shortcuts";
   import { useShellWidths, WIDTH_OPTIONS } from "./widths";
   import { wheelSideways } from "./wheel";
 
@@ -64,7 +65,9 @@
     const openFailed = (error: unknown) => console.error("open_url failed", error);
     const findDocs = (written: string[]) => docFind(folder, written);
     // The path of a link may not exist, or name a file by another path than its own.
-    const openPrinted = (written: string) => onOpenDoc(findDocs([written]).then(([path]) => path));
+    const openPrinted = (written: string) => {
+      if (hasReview()) onOpenDoc(findDocs([written]).then(([path]) => path));
+    };
     const term = new Terminal({
       scrollback: 10000,
       linkHandler: hyperlinkHandler(openUrl, openFailed, openPrinted),
@@ -80,7 +83,8 @@
     term.loadAddon(fit);
     // The backend opens only `http` and `https`, whatever the terminal printed.
     term.loadAddon(new WebLinksAddon(linkHandler(openUrl, openFailed)));
-    const docLinks = term.registerLinkProvider(docLinkProvider(term, findDocs, (path) => onOpenDoc(path)));
+    // A document opens in the review: where there is none, its path is only text.
+    const docLinks = hasReview() ? term.registerLinkProvider(docLinkProvider(term, findDocs, (path) => onOpenDoc(path))) : null;
     term.open(host);
     measureLettersExactly(term);
     if (term.textarea) composeAtEnd(term.textarea);
@@ -114,8 +118,26 @@
       alreadyExited: exited,
     });
 
+    // Whether the C that is down copied: held, it would go on to interrupt, with its selection gone.
+    let copied = false;
     term.attachCustomKeyEventHandler((ev) => {
-      const sequence = wordJump(ev) ?? lineJump(ev);
+      if (ev.type === "keydown" && keyOf(ev) === "c") {
+        if (ev.repeat && copied) {
+          ev.preventDefault();
+          return false;
+        }
+        copied = false;
+      }
+      if (copyKey(ev, term.getSelection() !== "")) {
+        ev.preventDefault();
+        copied = true;
+        // As the Copy of the menu does: xterm puts its selection on the clipboard when asked to copy.
+        if (document.execCommand("copy")) term.clearSelection();
+        else console.error("the selection was not copied");
+        return false;
+      }
+      if (pasteKey(ev)) return false;
+      const sequence = wordJump(ev) ?? lineJump(ev) ?? resumeKey(ev) ?? placeControl(ev);
       if (sequence === null) return true;
       ev.preventDefault();
       session.type(encodeInput(sequence));
@@ -134,7 +156,7 @@
     return () => {
       session.dispose();
       observer.disconnect();
-      docLinks.dispose();
+      docLinks?.dispose();
       input.dispose();
       binary.dispose();
       resize.dispose();

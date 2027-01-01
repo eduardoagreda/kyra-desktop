@@ -63,7 +63,10 @@ export const terminalScrollbar = { overviewRuler: { width: 8 } };
 
 export const terminalFont = {
   fontSize: 13,
-  fontFamily: '"SF Mono", Menlo, Monaco, monospace',
+  get fontFamily() {
+    const windows = system() === "windows" ? '"Cascadia Mono", Consolas, ' : "";
+    return `"SF Mono", Menlo, Monaco, ${windows}monospace`;
+  },
 };
 
 /** The colors that paint a background; below 100% opacity they let the desktop through (see `glass.ts`). */
@@ -72,6 +75,15 @@ export const SURFACES = ["canvas", "surface", "raised"] as const;
 const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
 export const onLinux = () => navigator.userAgent.includes("Linux");
+
+/** The system Kyra runs on, as its webview says it. */
+export function system(): "windows" | "linux" | "macos" {
+  if (navigator.userAgent.includes("Windows")) return "windows";
+  return onLinux() ? "linux" : "macos";
+}
+
+/** The review of changes is not made for Windows yet: there every way into it is hidden. */
+export const hasReview = () => system() !== "windows";
 
 /**
  * `:root` block exposing each palette color as `--k-<name>` for component styles, plus `--k-solid-<surface>`: a copy

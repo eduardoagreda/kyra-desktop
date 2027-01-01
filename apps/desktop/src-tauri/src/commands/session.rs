@@ -1,13 +1,13 @@
 //! Session commands: one request to the daemon each (input on its session's channel); errors cross to the UI
 //! as text, or as `{ code, message }` when the message is meant for the user as is.
 
-use super::folder::resolve_folder;
+use super::folder::{resolve_folder, user_home};
 use crate::daemon::{kyra_home, AttachEvent, Attachments, DaemonClient, DaemonUnreachable};
 use crate::{lifecycle, lost};
 use anyhow::{anyhow, Context, Result};
 use kyra_protocol::{Message, Request, SessionInfo, SpawnSpec};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -90,13 +90,15 @@ pub fn create_session(
 #[tauri::command]
 pub async fn session_create(
     state: State<'_, AppState>,
-    spec: SpawnSpec,
+    mut spec: SpawnSpec,
 ) -> Result<SessionInfo, CommandError> {
     let client = Arc::clone(&state.client);
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    blocking(move || create_session(&client, spec, home.as_deref())).await
+    let home = user_home();
+    blocking(move || {
+        lifecycle::in_chosen_shell(&mut spec);
+        create_session(&client, spec, home.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]

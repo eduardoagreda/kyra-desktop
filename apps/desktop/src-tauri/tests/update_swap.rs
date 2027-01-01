@@ -1,5 +1,6 @@
 //! Unpacking a package beside the installed app, swapping it in and swapping it out. Only temporary folders;
 //! nothing is opened.
+#![cfg(unix)]
 #![cfg(target_os = "macos")]
 
 use kyra_desktop_lib::update::{

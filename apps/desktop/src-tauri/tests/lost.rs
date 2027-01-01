@@ -149,6 +149,7 @@ fn the_daemons_file_is_never_modified() {
     assert_eq!(names, ["sessions.prev.json"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_list_is_private_to_the_owner() {
     use std::os::unix::fs::PermissionsExt;

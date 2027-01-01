@@ -1,4 +1,5 @@
 //! One changed file as whole-file diff lines, against real repositories.
+#![cfg(unix)]
 
 use kyra_desktop_lib::review::changes::{base, changes, UNTRACKED_BUDGET};
 use kyra_desktop_lib::review::file::{

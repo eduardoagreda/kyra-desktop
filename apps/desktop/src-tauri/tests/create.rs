@@ -1,4 +1,5 @@
 //! "New terminal" against the real daemon: the typed folder is resolved before the daemon sees it.
+#![cfg(unix)]
 
 use kyra_desktop_lib::commands::session::{create_session, CommandError};
 use kyra_desktop_lib::daemon::DaemonClient;

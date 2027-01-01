@@ -73,6 +73,9 @@ export type LaneShows = "icons" | "line";
 /** The language of the interface: the system's, or one chosen in Settings. */
 export type LanguageChoice = "system" | "en" | "es";
 
+/** The shell of new terminals on Windows. */
+export type ShellChoice = "git-bash" | "powershell";
+
 /** What Cmd+Q does and how the review is laid out, from the app's own preferences file. */
 export type Preferences = {
   confirmQuit: boolean;
@@ -97,7 +100,22 @@ export type Preferences = {
   announcedVersion: string | null;
   /** What each agent is asked before an update; null is the default text. */
   saveRequest: string | null;
+  /** Read on Windows alone: elsewhere the system says the person's shell. */
+  shell: ShellChoice;
+  /** Windows alone: Git Bash was said to be missing and the person went without it. It is not said again. */
+  gitBashSkipped: boolean;
 };
+
+/** Why an install of Git ended with no Git Bash. */
+export type GitBashFailure = "network" | "refused" | "file" | "space" | "installer" | "busy" | "unanswered";
+
+/** How far an install of Git is; `done` and `total` are bytes of its installer. */
+export type GitBashStep =
+  | { state: "looking" }
+  | { state: "downloading"; done: number; total: number }
+  | { state: "installing" }
+  | { state: "ready" }
+  | { state: "failed"; reason: GitBashFailure };
 
 /** A newer version than the running one, as `update_check` answers it. */
 export type Offer = {

@@ -49,6 +49,9 @@
     sessionRestore,
     sessionSeen,
     sessionWrite,
+    shellFound,
+    gitBashInstall,
+    onCloseRequested,
     updateCheck,
     updateDownload,
     updateIdentity,
@@ -90,12 +93,15 @@
   import SolCode from "../review/SolCode.svelte";
   import { createSolPath } from "../review/solpath";
   import type { SolRepo } from "../../platform/review";
-  import { repoColor } from "../../platform/theme";
+  import { hasReview, repoColor, system } from "../../platform/theme";
+  import GitBashDialog from "../shell/GitBashDialog.svelte";
+  import { createGitBash, NO_GIT_BASH_NEWS } from "../shell/gitbash";
   import { laneShow } from "../lanes/shows";
   import DocTree from "../review/DocTree.svelte";
   import { createSpace, type Space } from "../review/space";
   import Terminal from "../terminal/Terminal.svelte";
   import Toasts from "../toasts/Toasts.svelte";
+  import { fieldEdit, shortcutName, windowsShortcut, type Shortcut } from "../../platform/shortcuts";
   import RestartDialog from "../service/RestartDialog.svelte";
   import PrepareDialog from "../update/PrepareDialog.svelte";
   import type { Preparation } from "../update/preparing";
@@ -136,13 +142,15 @@
     dismiss: toasts.dismiss,
     busy: toasts.busy,
     asking: (open) => (restartDialog = open),
-    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || offerShown || prepareShown || progressShown,
+    blocked: () => closeDialog !== null || quitDialog !== null || settingsOpen || news !== null || gitBashShown || offerShown || prepareShown || progressShown,
   });
   function answerRestart(yes: boolean) {
     if (yes) void serviceMismatch.confirm();
     else serviceMismatch.cancel();
     void recoverTerminalFocus();
   }
+  /** Whether this system has the review of changes. */
+  const reviewHere = hasReview();
   const review = createReview(
     {
       changes: reviewChanges,
@@ -250,9 +258,10 @@
       const isOther = next.view.shown !== current?.view.shown;
       current = next;
       if (isOther) lookElsewhere();
-      onScreen.update(reviewablePlaces(next.lanes.lanes), next.view.shown);
+      // What the review knows of each lane starts here: fed nothing, it shows nothing.
+      if (reviewHere) onScreen.update(reviewablePlaces(next.lanes.lanes), next.view.shown);
       arrange();
-      if (!listing) return;
+      if (!listing || !reviewHere) return;
       following.update({
         lanes: next.lanes.lanes.map((lane) => ({
           id: lane.id,
@@ -308,7 +317,7 @@
     if (patch.checkUpdates === false) updates.stopRetries();
     // One already found goes with the choice.
     if (patch.prereleases === false) offer = wanted(offer, false);
-    const saved = preferences.update(patch);
+    const saved = preferences.choose(patch);
     // The check reads the choice from the file.
     if (patch.prereleases) saved.then(updates.auto, () => {});
     saved.catch((cause) => toasts.push(t("workspace.error.saveSettings", { error: cause instanceof Error ? cause.message : String(cause) })));
@@ -329,6 +338,7 @@
   /** Opens the document at `at`, of any folder, above the terminal of `laneId`. One still being looked for may not be
    * there: then nothing happens. */
   async function openByPath(laneId: string, at: string | Promise<string | null>) {
+    if (!reviewHere) return;
     try {
       if (!(await review.openLoose(laneId, at))) return;
     } catch (cause) {
@@ -376,11 +386,19 @@
     if (settingsOpen || !mayOpenSettings({ quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog })) return;
     settingsTab = tab;
     settingsOpen = true;
+    // It may have been installed by hand since it was last asked.
+    if (system() === "windows") void gitBashFlow.look();
   }
   function closeSettings() {
     settingsOpen = false;
     void recoverTerminalFocus();
   }
+  /** What quitting now would touch of an install of Git. */
+  const gitAtWork = $derived.by(() => {
+    const at = gitBash.step?.state;
+    if (at === "installing") return "installing";
+    return at === "looking" || at === "downloading" ? "downloading" : null;
+  });
   let quitDialog = $state<QuitDialogState | null>(null);
   /** The newer version found: pending until the app closes. */
   let offer = $state.raw<Offer | null>(null);
@@ -390,6 +408,19 @@
   let offerAsked = $state(false);
   /** What would be under or over a dialog about an update. */
   const inTheWay = $derived({ news: news !== null, settings: settingsOpen, quit: quitDialog !== null, close: closeDialog !== null, restart: restartDialog });
+  /** Git Bash missing on Windows, and its install. */
+  let gitBash = $state.raw(NO_GIT_BASH_NEWS);
+  const gitBashFlow = createGitBash({ found: shellFound, install: gitBashInstall, choose: changePreferences, changed: (next) => (gitBash = next) });
+  /** Its question is on screen; like the dialog of an update, it waits for the others. */
+  const gitBashShown = $derived(gitBash.asking && mayShowOffer(inTheWay));
+  function installFromSettings() {
+    settingsOpen = false;
+    gitBashFlow.ask();
+  }
+  function answerGitBash(answer: () => void) {
+    answer();
+    void recoverTerminalFocus();
+  }
   /** What will sign the new version, for what its dialog says; null while it is not known. */
   let identity = $state.raw<UpdateIdentity | null>(null);
   let preparation = $state.raw<Preparation | null>(null);
@@ -406,7 +437,7 @@
   const pauseShown = $derived(pause !== null && mayShowOffer(inTheWay));
   /** An update asks or tells something in a dialog; its cards, with how it goes, leave Kyra free. */
   const updateDialog = $derived((prepareShown && preparation?.step.at === "choose") || (progressShown && progress?.failure !== null) || pauseShown);
-  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !updateUnderWay) && !updateDialog && mayShowOffer(inTheWay));
+  const offerShown = $derived(offerOpen && offer !== null && (offerAsked || !updateUnderWay) && !updateDialog && !gitBashShown && mayShowOffer(inTheWay));
   // Those dialogs and cards also go by themselves, and take the focus with them.
   let drawn = "";
   $effect(() => {
@@ -493,6 +524,24 @@
     preferences,
     show: (dialog) => (quitDialog = dialog),
     notify: toasts.push,
+    installingGit: () => gitAtWork !== null,
+  });
+  function askToQuit() {
+    settingsOpen = false;
+    // Both dialogs would take the same Enter.
+    serviceMismatch.cancel();
+    void quit.requested();
+  }
+  // Only while there is something to lose, which is only on Windows: listening holds the window's close back.
+  const holdsClose = $derived(gitAtWork !== null);
+  $effect(() => {
+    if (!holdsClose) return;
+    const stop = onCloseRequested(askToQuit).catch((cause) => {
+      console.error("close requests are not listened to", cause);
+      toasts.push(t("workspace.error.closeWindow", { error: cause instanceof Error ? cause.message : String(cause) }));
+      return () => {};
+    });
+    return () => void stop.then((unlisten) => unlisten());
   });
   const titleOf = (sessionId: string) => {
     const lane = lanes.find((l) => l.id === sessionId);
@@ -576,7 +625,7 @@
   /** The offer or the picker went and took the focus with it. */
   async function recoverTerminalFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || updateDialog;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || gitBashShown || offerShown || updateDialog;
     if (returnsToTerminal({ open: false, held: isHeld(document), dialog })) terminal?.focus();
   }
   /** A click on the lane on screen brings its review back to what its terminal has; on another, it shows that one. */
@@ -606,8 +655,66 @@
   /** The terminal keeps the focus; if nothing has it when the review is gone, it goes back there. */
   async function recoverFocus() {
     await tick();
-    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || offerShown || updateDialog;
+    const dialog = closeDialog !== null || quitDialog !== null || restartDialog || settingsOpen || gitBashShown || offerShown || updateDialog;
     if (returnsToTerminal({ open: space.area !== null, held: isHeld(document), dialog })) terminal?.focus();
+  }
+
+  // What the menu asks for, which on Windows the page asks too.
+  function closeShown(id: string) {
+    // Not behind the dialog the user is in.
+    if (!settingsOpen && !restartDialog && !gitBashShown && !offerShown && !updateDialog) void closeLane(id);
+  }
+  function newTerminal() {
+    if (shell) void workspace.newTerminalHere(shell, folder);
+  }
+  const goToFolder = () => folderInput.focusField();
+  const SHORTCUTS: Record<Shortcut, () => void> = {
+    newTerminal,
+    settings: () => openSettings(),
+    quit: askToQuit,
+    close: () => {
+      if (current.view.shown !== null) closeShown(current.view.shown);
+    },
+    folder: goToFolder,
+  };
+  const inTerminal = (at: EventTarget | null) => at instanceof Element && at.closest(".xterm") !== null;
+  const TEXT_INPUTS = ["text", "search", "url", "tel", "email", "password", "number"];
+  /** A text field, which the terminal's input is not. */
+  const isField = (at: EventTarget | null) =>
+    !inTerminal(at) && (at instanceof HTMLTextAreaElement || (at instanceof HTMLInputElement && TEXT_INPUTS.includes(at.type)));
+  /** The webview's menu of the right click offers to reload and to print: it opens only for its Copy and Paste. */
+  function onContextMenu(event: MouseEvent) {
+    if (system() === "macos" || inTerminal(event.target) || isField(event.target)) return;
+    // On selected text WebKitGTK's menu is its Copy alone.
+    if (system() === "linux" && onSelection(event)) return;
+    event.preventDefault();
+  }
+  /** Selected text scrolled out of view keeps its rectangles, over whatever is drawn there: the text under the point has
+   * to be selected too. */
+  function onSelection({ clientX: x, clientY: y }: MouseEvent) {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    const range = selection.getRangeAt(0);
+    if (!Array.from(range.getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
+    // A webview that cannot tell what is at a point is left with the rectangles.
+    if (!document.caretRangeFromPoint) return true;
+    const at = document.caretRangeFromPoint(x, y);
+    return at !== null && range.isPointInRange(at.startContainer, at.startOffset);
+  }
+  function onShortcut(event: KeyboardEvent) {
+    const edit = fieldEdit(event);
+    if (edit && isField(event.target)) {
+      event.preventDefault();
+      document.execCommand(edit);
+      return;
+    }
+    const shortcut = windowsShortcut(event);
+    if (!shortcut) return;
+    // Neither the terminal nor the webview has it too.
+    event.preventDefault();
+    event.stopPropagation();
+    // Held, it acts once: Ctrl+Shift+W would close one terminal after another.
+    if (!event.repeat) SHORTCUTS[shortcut]();
   }
 
   onMount(() => {
@@ -635,6 +742,8 @@
         ),
       // Before the steps below, so that the first check for a new version comes after "What's new" is up.
       () => seen && showNews(seen.version),
+      // What was chosen says whether to tell that Git Bash is missing; unread, nothing is told.
+      () => (seen && system() === "windows" ? gitBashFlow.start(prefs) : undefined),
     ]);
     /** Whether this opening is being told, and the service restarted in the meantime. */
     let opening = false;
@@ -708,35 +817,25 @@
     };
     followVisibility();
     const stopFollowingVisibility = pageVisibility.onChange(followVisibility);
-    const stopListening = workspace.listenForClose(onCloseView, (id) => {
-      // Not behind the dialog the user is in.
-      if (!settingsOpen && !restartDialog && !offerShown && !updateDialog) void closeLane(id);
-    });
-    const stopQuitListening = onQuitRequested(() => {
-      settingsOpen = false;
-      // Both dialogs would take the same Enter.
-      serviceMismatch.cancel();
-      void quit.requested();
-    }).catch((cause) => {
-      toasts.push(t("workspace.error.cmdQ", { error: cause instanceof Error ? cause.message : String(cause) }));
+    const stopListening = workspace.listenForClose(onCloseView, closeShown);
+    const stopQuitListening = onQuitRequested(askToQuit).catch((cause) => {
+      toasts.push(t("workspace.error.cmdQ", { key: shortcutName("Q"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
-    const stopNewTerminalListening = onNewTerminal(() => {
-      if (shell) void workspace.newTerminalHere(shell, folder);
-    }).catch((cause) => {
-      toasts.push(t("workspace.error.cmdT", { error: cause instanceof Error ? cause.message : String(cause) }));
+    const stopNewTerminalListening = onNewTerminal(newTerminal).catch((cause) => {
+      toasts.push(t("workspace.error.cmdT", { key: shortcutName("T"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
-    const stopFocusFolderListening = onFocusFolder(() => folderInput.focusField()).catch((cause) => {
-      toasts.push(t("workspace.error.cmdL", { error: cause instanceof Error ? cause.message : String(cause) }));
+    const stopFocusFolderListening = onFocusFolder(goToFolder).catch((cause) => {
+      toasts.push(t("workspace.error.cmdL", { key: shortcutName("L"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopReviewListening = onToggleReview(toggleReview).catch((cause) => {
-      toasts.push(t("workspace.error.cmdD", { error: cause instanceof Error ? cause.message : String(cause) }));
+      toasts.push(t("workspace.error.cmdD", { key: shortcutName("D"), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopSettingsListening = onOpenSettings(() => openSettings()).catch((cause) => {
-      toasts.push(t("workspace.error.cmdComma", { error: cause instanceof Error ? cause.message : String(cause) }));
+      toasts.push(t("workspace.error.cmdComma", { key: shortcutName(","), error: cause instanceof Error ? cause.message : String(cause) }));
       return () => {};
     });
     const stopRestartListening = onDaemonRestarted(() => {
@@ -779,6 +878,8 @@
     };
   });
 </script>
+
+<svelte:window onkeydowncapture={onShortcut} oncontextmenu={onContextMenu} />
 
 <div class="workspace">
   <aside>
@@ -909,6 +1010,8 @@
 {#if quitDialog}
   <QuitDialog
     agents={quitDialog.agents}
+    stopAtFirst={quitDialog.stopAgents}
+    git={gitAtWork}
     {titleOf}
     onConfirm={(choice) => void quit.confirm(choice)}
     onCancel={quit.cancel}
@@ -921,6 +1024,15 @@
 
 {#if news && !settingsOpen && quitDialog === null && closeDialog === null && !restartDialog}
   <WhatsNewDialog version={news.version} notes={newsNotes} onClose={closeNews} />
+{/if}
+
+{#if gitBash.step !== null || gitBashShown}
+  <GitBashDialog
+    step={gitBash.step}
+    onInstall={() => answerGitBash(gitBashFlow.install)}
+    onUsePowerShell={() => answerGitBash(gitBashFlow.usePowerShell)}
+    onClose={() => answerGitBash(gitBashFlow.close)}
+  />
 {/if}
 
 {#if offer && offerShown}
@@ -962,6 +1074,8 @@
     onSee={seeUpdate}
     installs={canInstall}
     start={settingsTab}
+    gitBashMissing={gitBash.missing}
+    onInstallGitBash={installFromSettings}
   />
 {/if}
 

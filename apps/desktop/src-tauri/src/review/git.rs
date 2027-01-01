@@ -413,9 +413,12 @@ fn cause(stderr: &[u8]) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     #[test]
     fn git_is_found_in_the_absolute_folders_of_path_after_the_usual_places() {
         let tmp = tempfile::tempdir().expect("tempdir");

@@ -69,6 +69,7 @@ fn entry_from_stat(pid: u32, stat: &[u8]) -> Option<ProcessEntry> {
         pid,
         ppid: number()?,
         pgid: number()?,
+        began: 0,
     })
 }
 

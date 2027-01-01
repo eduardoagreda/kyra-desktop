@@ -32,7 +32,13 @@ jobs:
           github-token: ${{ github.token }}
           pattern: deb-*
           merge-multiple: true
-          path: ${{ runner.temp }}/deb
+          path: ${{ runner.temp }}/packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          name: windows-installer
+          path: ${{ runner.temp }}/packages
       # The tag goes on main's commit: GitHub refuses this token a tag on one that changes a workflow. The notes name
       # the commit that was built.
       - name: Publish the pre-release
@@ -42,4 +48,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Named, so that a failure is not hidden by the pipe.
         shell: bash
-        run: bash scripts/prerelease.sh --publish "$RUNNER_TEMP/deb" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/prerelease.sh --publish "$RUNNER_TEMP/packages" | tee -a "$GITHUB_STEP_SUMMARY"

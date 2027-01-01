@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { AgentInfo } from "../../platform/protocol";
   import { dialogKeydown } from "../dialog/keys";
   import { t } from "../../i18n/language.svelte";
@@ -10,15 +10,20 @@
     titleOf,
     onConfirm,
     onCancel,
+    stopAtFirst = true,
+    git = null,
   }: {
     agents: AgentInfo[];
     /** The lane title of a session, for the per-agent lines. */
     titleOf: (sessionId: string) => string;
     onConfirm: (choice: QuitChoice) => void;
     onCancel: () => void;
+    stopAtFirst?: boolean;
+    /** What Kyra is doing with Git, which quitting touches. */
+    git?: "downloading" | "installing" | null;
   } = $props();
 
-  let stopAgents = $state(true);
+  let stopAgents = $state(untrack(() => stopAtFirst));
   let dontAsk = $state(false);
   let dialog: HTMLDivElement;
 
@@ -37,7 +42,7 @@
     role="alertdialog"
     aria-modal="true"
     aria-labelledby="quit-title"
-    aria-describedby="quit-text"
+    aria-describedby={git === null ? "quit-text" : "quit-text quit-git"}
     tabindex="-1"
     bind:this={dialog}
   >
@@ -45,6 +50,9 @@
     <p id="quit-text">
       {t("quit.text")}
     </p>
+    {#if git !== null}
+      <p id="quit-git">{t(`quit.git.${git}`)}</p>
+    {/if}
     {#if agents.length > 0}
       <label><input type="checkbox" bind:checked={stopAgents} /> {stopLabel(agents)}</label>
       <ul>

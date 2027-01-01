@@ -4,7 +4,14 @@ use anyhow::Result;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
+#[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 /// What a run may take.
 #[derive(Debug, Clone, Copy)]
@@ -23,7 +30,7 @@ pub struct Captured {
     /// There was more, and it was stopped there.
     pub cut: bool,
     pub status: ExitStatus,
-    errors: unix::Tail,
+    errors: system::Tail,
 }
 
 impl Captured {
@@ -35,17 +42,19 @@ impl Captured {
 }
 
 /// Runs `command` in a process group of its own, giving it `stdin`, within `limits`; `what` names it in the errors.
-/// Whatever happens, nothing of the group is left, nor a thread or a pipe of this process.
+/// Whatever happens, nothing of the group is left, nor a thread or a pipe of this process. On Windows the group is a
+/// job, no console window shows, and the flags `command` is created with are replaced. There a thread that reads a pipe
+/// which a program outside the job keeps open may be left behind, when it cannot be taken out of its read.
 pub fn capture(
     command: &mut Command,
     what: &str,
     stdin: &[u8],
     limits: Limits,
 ) -> Result<Captured> {
-    unix::capture(command, what, stdin, limits)
+    system::capture(command, what, stdin, limits)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::processes::exists;

@@ -2,6 +2,7 @@
 
 use super::private_file::write_atomic;
 use super::session::CommandError;
+use crate::shell::{self, ShellChoice};
 use crate::update::is_release_version;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,10 @@ pub struct Preferences {
     pub announced_version: Option<String>,
     /// What each agent is asked to do before an update; none is the default text.
     pub save_request: Option<String>,
+    /// The shell new terminals open in. Only Windows has the choice.
+    pub shell: ShellChoice,
+    /// The person was told Git Bash is missing and chose to go without it: it is not told again. Only Windows.
+    pub git_bash_skipped: bool,
 }
 
 impl Default for Preferences {
@@ -105,6 +110,8 @@ impl Default for Preferences {
             prereleases: false,
             announced_version: None,
             save_request: None,
+            shell: ShellChoice::default(),
+            git_bash_skipped: false,
         }
     }
 }
@@ -145,6 +152,8 @@ impl<'de> Deserialize<'de> for Preferences {
                 .filter(|v| is_release_version(v)),
             save_request: field::<String>(&map, "saveRequest")
                 .filter(|text| text.len() <= MAX_REQUEST_BYTES),
+            shell: field(&map, "shell").unwrap_or(default.shell),
+            git_bash_skipped: field(&map, "gitBashSkipped").unwrap_or(default.git_bash_skipped),
         })
     }
 }
@@ -198,17 +207,21 @@ pub fn preferences_save<R: Runtime>(
         .path()
         .app_config_dir()
         .context("no app config folder")?;
+    // Before the write: a choice that cannot be saved still holds for this session, as in the window.
+    shell::choose(preferences.shell);
     Ok(save(&dir, &preferences)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     /// `write_atomic`'s temp file for `FILE`.
     const TMP: &str = "preferences.json.tmp";
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).expect("metadata").permissions().mode() & 0o777
     }
@@ -243,6 +256,8 @@ mod tests {
             prereleases: true,
             announced_version: Some("0.4.0".into()),
             save_request: Some("Write it down.".into()),
+            shell: ShellChoice::PowerShell,
+            git_bash_skipped: true,
         };
         save(dir.path(), &chosen).expect("save");
         assert_eq!(load(dir.path()), chosen);
@@ -305,6 +320,8 @@ mod tests {
                 prereleases: false,
                 announced_version: None,
                 save_request: None,
+                shell: ShellChoice::GitBash,
+                git_bash_skipped: false,
             }
         );
     }
@@ -334,6 +351,51 @@ mod tests {
                 "{damaged}"
             );
         }
+    }
+
+    #[test]
+    fn the_shell_is_git_bash_unless_powershell_was_chosen() {
+        assert_eq!(load_from("{}").shell, ShellChoice::GitBash);
+        assert_eq!(
+            load_from(r#"{"shell":"powershell"}"#).shell,
+            ShellChoice::PowerShell
+        );
+        let loaded = load_from(r#"{"shell":"zsh","windowOpacity":45}"#);
+        assert_eq!(
+            (loaded.shell, loaded.window_opacity),
+            (ShellChoice::GitBash, 45)
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            shell: ShellChoice::PowerShell,
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""shell": "powershell""#), "{text}");
+        assert_eq!(load(dir.path()), chosen);
+        save(dir.path(), &Preferences::default()).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""shell": "git-bash""#), "{text}");
+    }
+
+    #[test]
+    fn git_bash_is_told_as_missing_until_it_was_skipped() {
+        assert!(!load_from("{}").git_bash_skipped);
+        assert!(load_from(r#"{"gitBashSkipped":true}"#).git_bash_skipped);
+        let loaded = load_from(r#"{"gitBashSkipped":"yes","windowOpacity":45}"#);
+        assert_eq!(
+            (loaded.git_bash_skipped, loaded.window_opacity),
+            (false, 45)
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chosen = Preferences {
+            git_bash_skipped: true,
+            ..Preferences::default()
+        };
+        save(dir.path(), &chosen).expect("save");
+        let text = fs::read_to_string(dir.path().join(FILE)).expect("read");
+        assert!(text.contains(r#""gitBashSkipped": true"#), "{text}");
     }
 
     #[test]
@@ -522,8 +584,10 @@ mod tests {
         let config = dir.path().join("dev.kyra.desktop");
         fs::create_dir(&config).expect("config");
         fs::write(config.join(TMP), "x".repeat(10_000)).expect("stale tmp");
+        #[cfg(unix)]
         fs::set_permissions(config.join(TMP), fs::Permissions::from_mode(0o644)).expect("loosen");
         save(&config, &Preferences::default()).expect("save");
+        #[cfg(unix)]
         assert_eq!(mode(&config.join(FILE)), 0o600);
         assert!(
             !config.join(TMP).exists(),
@@ -542,7 +606,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = dir.path().join("a/b");
         save(&config, &Preferences::default()).expect("save");
+        assert_eq!(load(&config), Preferences::default());
+        #[cfg(unix)]
         assert_eq!(mode(&config), 0o700);
+        #[cfg(unix)]
         assert_eq!(mode(&config.join(FILE)), 0o600);
     }
 }
