@@ -890,14 +890,22 @@ mod tests {
 
     #[test]
     fn a_variable_taken_away_does_not_reach_the_program_whatever_its_capitals() {
+        // Cargo gives it to its tests, and nothing gives it back to a program, as the number of processors is.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         let temp = std::env::temp_dir();
-        let args = ["/d", "/c", "echo", "[%NUMBER_OF_PROCESSORS%]"].map(String::from);
-        let console =
-            Console::spawn(&command(&args, &["number_of_processors"], &temp)).expect("spawn");
-        let (shown, ended) = collect(console.reader().expect("reader"));
-        ended.recv_timeout(PLENTY).expect("the output ends");
-        let all = String::from_utf8_lossy(&lock(&shown)).into_owned();
-        assert!(all.contains("[%NUMBER_OF_PROCESSORS%]"), "{all:?}");
+        let args = ["/d", "/c", "echo", "[%CARGO_MANIFEST_DIR%]"].map(String::from);
+        let said = |unset: &[&str]| {
+            let console = Console::spawn(&command(&args, unset, &temp)).expect("spawn");
+            let (shown, ended) = collect(console.reader().expect("reader"));
+            ended.recv_timeout(PLENTY).expect("the output ends");
+            let all = String::from_utf8_lossy(&lock(&shown)).into_owned();
+            all
+        };
+        let left = "[%CARGO_MANIFEST_DIR%]";
+        let there = said(&[]);
+        assert!(!there.contains(left), "{there:?}");
+        let gone = said(&["cargo_manifest_dir"]);
+        assert!(gone.contains(left), "{gone:?}");
     }
 
     #[test]
