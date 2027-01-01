@@ -26,6 +26,11 @@ En Linux algunas teclas cambiaron. En Windows son estas desde el principio.
 
 - El servicio que mantiene tus terminales sigue corriendo durante una actualización, y esta versión lo cambia: con
   terminales abiertas, Kyra te avisa de que el servicio que corre es de otra versión, y reiniciarlo las cierra.
+
+### Correcciones en Linux
+
+- Una tecla del menú que se mantiene pulsada, como Ctrl+T, actúa una sola vez: ya no abre una terminal tras otra. Ctrl+V
+  mantenido sigue pegando.
 - La revisión de cambios ya no deja fuera por un momento un archivo binario que cambió mientras se hacía la lista.
 
 ### Kyra en Windows 11

@@ -28,6 +28,11 @@ On Linux some keys moved. On Windows they are these from the start.
 
 - The service that keeps your terminals goes on running through an update, and this version changes it: with terminals
   open, Kyra tells you that the running service is of another version, and restarting it closes them.
+
+### Fixes on Linux
+
+- A key of the menu held down, such as Ctrl+T, acts once: it no longer opens one terminal after another. Ctrl+V held
+  goes on pasting.
 - The review of changes no longer leaves out for a moment a binary file that changed while the list was being made.
 
 ### Kyra on Windows 11
