@@ -14,6 +14,7 @@ On Linux some keys moved. On Windows they are these from the start.
 
 - Ctrl+T opens a terminal, Ctrl+, opens Settings and Ctrl+Q quits. Ctrl+Shift+T, Ctrl+Shift+, and Ctrl+Shift+Q no
   longer do.
+- In a terminal, Ctrl+Shift+Q sends what Ctrl+Q sent before, so an output paused with Ctrl+S goes on.
 - Ctrl+C copies what is selected in a terminal and clears the selection. With nothing selected it reaches the program,
   as before.
 - Ctrl+V pastes. In a terminal, Ctrl+Shift+C and Ctrl+Shift+V still copy and paste.

@@ -76,7 +76,8 @@ Kyra only reads your repositories. It never commits, fetches or writes in them.
 | Quit | Cmd+Q | Ctrl+Q |
 
 On Windows and Linux, Ctrl+C with nothing selected reaches the program, which is how a command is stopped, and in a
-terminal Ctrl+Shift+C and Ctrl+Shift+V copy and paste too.
+terminal Ctrl+Shift+C and Ctrl+Shift+V copy and paste too. As Ctrl+Q quits, Ctrl+Shift+Q in a terminal lets an output
+paused with Ctrl+S go on.
 
 ## Install it
 

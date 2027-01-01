@@ -39,7 +39,7 @@ pub fn act_once_on_held_keys<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()
             let on_it = on_it.into_iter().flatten().map(|(_, key)| Key::from(key));
             let may = may_act_once(event.state(), event.keyval(), on_it);
             // What GTK itself would do next, done here so that what the menu took is known.
-            let stops = pressed.borrow_mut().press(event.hardware_keycode(), || {
+            let stops = act_once(&pressed, event.hardware_keycode(), || {
                 may && window.activate_key(event)
             });
             match stops {
@@ -74,17 +74,24 @@ fn may_act_once(held: ModifierType, key: Key, on_it: impl IntoIterator<Item = Ke
 #[derive(Default)]
 struct Held(HashSet<u16>);
 
+/// Whether nothing is left to do with a press of `key`: it repeats one the menu took, or `take` takes it now. Nothing
+/// is borrowed while `take` runs, as an item may run a loop of its own; the key is noted before it, so that a focus lost
+/// meanwhile lets it go.
+fn act_once(held: &RefCell<Held>, key: u16, take: impl FnOnce() -> bool) -> bool {
+    if !held.borrow_mut().hold(key) {
+        return true;
+    }
+    let taken = take();
+    if !taken {
+        held.borrow_mut().release(key);
+    }
+    taken
+}
+
 impl Held {
-    /// Whether nothing is left to do with a press of `key`: it repeats one the menu took, or `take` takes it now.
-    fn press(&mut self, key: u16, take: impl FnOnce() -> bool) -> bool {
-        if self.0.contains(&key) {
-            return true;
-        }
-        let taken = take();
-        if taken {
-            self.0.insert(key);
-        }
-        taken
+    /// Notes `key` as down; false when it was already.
+    fn hold(&mut self, key: u16) -> bool {
+        self.0.insert(key)
     }
 
     fn release(&mut self, key: u16) {
@@ -101,9 +108,9 @@ mod tests {
     use super::*;
 
     /// Presses `key`, and says whether the menu was asked and whether the press stops there.
-    fn press(held: &mut Held, key: u16, taken: bool) -> (bool, bool) {
+    fn press(held: &RefCell<Held>, key: u16, taken: bool) -> (bool, bool) {
         let mut asked = false;
-        let stops = held.press(key, || {
+        let stops = act_once(held, key, || {
             asked = true;
             taken
         });
@@ -112,24 +119,35 @@ mod tests {
 
     #[test]
     fn a_held_key_of_the_menu_acts_once_until_it_is_let_go() {
-        let mut held = Held::default();
-        assert_eq!(press(&mut held, 28, true), (true, true));
-        assert_eq!(press(&mut held, 28, true), (false, true));
-        assert_eq!(press(&mut held, 28, true), (false, true));
+        let held = RefCell::new(Held::default());
+        assert_eq!(press(&held, 28, true), (true, true));
+        assert_eq!(press(&held, 28, true), (false, true));
+        assert_eq!(press(&held, 28, true), (false, true));
         // Another key is not held by it.
-        assert_eq!(press(&mut held, 24, true), (true, true));
-        held.release(28);
-        assert_eq!(press(&mut held, 28, true), (true, true));
+        assert_eq!(press(&held, 24, true), (true, true));
+        held.borrow_mut().release(28);
+        assert_eq!(press(&held, 28, true), (true, true));
         // What is let go out of the window's sight is not held either.
-        held.release_all();
-        assert_eq!(press(&mut held, 28, true), (true, true));
+        held.borrow_mut().release_all();
+        assert_eq!(press(&held, 28, true), (true, true));
     }
 
     #[test]
     fn a_held_key_the_menu_does_not_take_goes_on_each_time() {
-        let mut held = Held::default();
-        assert_eq!(press(&mut held, 25, false), (true, false));
-        assert_eq!(press(&mut held, 25, false), (true, false));
+        let held = RefCell::new(Held::default());
+        assert_eq!(press(&held, 25, false), (true, false));
+        assert_eq!(press(&held, 25, false), (true, false));
+    }
+
+    #[test]
+    fn a_key_let_go_while_its_item_acts_is_not_held_after() {
+        let held = RefCell::new(Held::default());
+        // As when the item opens a window of its own: the focus leaves, and with it every key.
+        assert!(act_once(&held, 28, || {
+            held.borrow_mut().release_all();
+            true
+        }));
+        assert_eq!(press(&held, 28, true), (true, true));
     }
 
     #[test]

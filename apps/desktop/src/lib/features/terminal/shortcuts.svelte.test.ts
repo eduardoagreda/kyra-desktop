@@ -4,6 +4,7 @@ import type { Terminal as Xterm } from "@xterm/xterm";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachEvent } from "../../platform/protocol";
+import { windowsShortcut } from "../../platform/shortcuts";
 import * as tauri from "../../platform/tauri";
 import Terminal from "./Terminal.svelte";
 
@@ -148,12 +149,14 @@ describe.each(["windows", "linux"] as const)("Ctrl+C in a terminal of %s", (syst
   it("keeps the selection when the copy did not work", async () => {
     const terminal = await opened(system);
     await terminal.attached();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     document.execCommand = vi.fn(() => false);
     terminal.term.select(0, 0, 6);
     terminal.press("c");
     await settled();
     expect(terminal.term.getSelection()).toBe("ls -la");
     expect(sent()).toEqual([]);
+    expect(logged).toHaveBeenCalledWith("the selection was not copied");
   });
 
   it("copies with Shift too", async () => {
@@ -228,5 +231,35 @@ describe("the other keys of the app in a terminal", () => {
     terminal.press(letter);
     await settled();
     expect(sent()).toEqual([String.fromCharCode(letter.charCodeAt(0) - 96)]);
+  });
+});
+
+describe.each(["windows", "linux"] as const)("Ctrl+Shift+Q in a terminal of %s", (system) => {
+  it.each([
+    ["a Latin layout", "Q", {}],
+    ["a layout that is not Latin", "Й", { code: "KeyQ", keyCode: 0 }],
+  ])("sends what Ctrl+Q sent, once, and nothing else (%s)", async (_, key, more) => {
+    const terminal = await opened(system);
+    await terminal.attached();
+    terminal.term.select(0, 0, 6);
+    const event = terminal.press(key, true, more);
+    await settled();
+    expect(sent()).toEqual(["\x11"]);
+    expect(event.defaultPrevented).toBe(true);
+    expect(terminal.clipboard).toEqual([]);
+    expect(terminal.term.getSelection()).toBe("ls -la");
+    // Nor is it a shortcut of the app, which on Windows the page itself takes.
+    expect(windowsShortcut(event)).toBeNull();
+  });
+});
+
+describe("Ctrl+Shift+Q in a terminal of macOS", () => {
+  it("is left as it was", async () => {
+    const terminal = await opened("macos");
+    await terminal.attached();
+    const event = terminal.press("Q", true);
+    await settled();
+    expect(sent()).toEqual([]);
+    expect(event.defaultPrevented).toBe(false);
   });
 });
