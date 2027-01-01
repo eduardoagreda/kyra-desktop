@@ -428,3 +428,27 @@ fn a_service_open_starts_keeps_none_of_the_callers_descriptors() {
         "the pipe ends once open has exited: no service holds it"
     );
 }
+
+/// The service would open the lane with another text, and no system says which bytes were meant.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_unicode_is_a_usage_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let home = Home::with_daemon();
+    let (_dir, cwd) = folder();
+    let out = Command::new(env!("CARGO_BIN_EXE_kyra-sessiond"))
+        .args(["open", "--cwd", &cwd, "--", "echo"])
+        .arg(OsStr::from_bytes(b"f\xff"))
+        .env("KYRA_HOME", &home.path)
+        .output()
+        .expect("run kyra-sessiond");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("kyra-sessiond: an argument is not valid Unicode"),
+        "{said}"
+    );
+    assert!(home.list().is_empty());
+}

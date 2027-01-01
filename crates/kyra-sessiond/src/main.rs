@@ -8,21 +8,30 @@ use kyra_sessiond::persistence::{preserve_previous, snapshot_path, write_snapsho
 use kyra_sessiond::sessions::Registry;
 use kyra_sessiond::shutdown::on_sigterm;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args_os()
-        .skip(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    if let Some(word @ ("open" | "entry")) = args.first().map(String::as_str) {
-        return kyra_sessiond::entry::run(word, &args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("installer") {
+    let mut args = env::args_os().skip(1);
+    let first = args.next();
+    match first.as_deref().and_then(OsStr::to_str) {
+        Some(word @ ("open" | "entry")) => {
+            // Rewritten, an argument would open a lane with another text than the one meant.
+            let Ok(rest) = args
+                .map(OsString::into_string)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                eprintln!("kyra-sessiond: an argument is not valid Unicode");
+                return ExitCode::from(2);
+            };
+            return kyra_sessiond::entry::run(word, &rest);
+        }
         // Its folder as the system wrote it.
-        let rest: Vec<_> = env::args_os().skip(2).collect();
-        return kyra_sessiond::installer::run(&rest);
+        Some("installer") => {
+            return kyra_sessiond::installer::run(&args.collect::<Vec<_>>());
+        }
+        _ => {}
     }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
