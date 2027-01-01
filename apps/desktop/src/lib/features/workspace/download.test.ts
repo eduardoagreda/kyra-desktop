@@ -12,6 +12,9 @@ vi.mock("../../platform/tauri", async (original) => {
   return Object.fromEntries(Object.entries(real).map(([name, value]) => [name, typeof value === "function" ? vi.fn(unanswered) : value]));
 });
 
+// As on Linux: on Windows the window may ask for Git Bash first.
+vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+
 const PAGE = "https://example.test/releases/tag/v9.9.9";
 
 /** The window with the notice of a new version, and its Download pressed: the browser is still opening. */

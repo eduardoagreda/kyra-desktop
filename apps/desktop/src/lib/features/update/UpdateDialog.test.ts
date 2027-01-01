@@ -7,6 +7,9 @@ import type { UpdateIdentity } from "../../platform/protocol";
 import type { Offer } from "./offer";
 import UpdateDialog from "./UpdateDialog.svelte";
 
+// As on Linux, which has the .deb: on Windows, Download speaks of the installer.
+vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+
 const OFFER: Offer = {
   version: "0.3.1",
   current: "0.2.9",

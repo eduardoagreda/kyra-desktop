@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CommandFailed, CommandRefused } from "../../platform/errors";
 import * as tauri from "../../platform/tauri";
 import type { AgentInfo, Defaults, SessionInfo, SpawnSpec } from "../../platform/protocol";
@@ -144,12 +144,19 @@ describe("workspace", () => {
     expect(notices).toEqual(["creating the terminal: session_create: reading the reply: socket closed"]);
   });
 
-  it("a failed Cmd+W registration is reported, so Cmd+W never dies in silence", async () => {
+  // The key is named as the system the window runs on names it.
+  it.each([
+    ["macos", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "Cmd+W"],
+    ["linux", "Mozilla/5.0 (X11; Linux x86_64)", "Ctrl+Shift+W"],
+    ["windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Ctrl+Shift+W"],
+  ])("on %s, a failed registration of the key that closes is reported, so it never dies in silence", async (_, agent, key) => {
+    onTestFinished(() => void vi.restoreAllMocks());
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
     const { workspace, notices } = await restored(nine);
     const stop = await workspace.listenForClose(async () => {
       throw new Error("event.listen not allowed");
     }, () => {});
-    expect(notices).toEqual(["listening for Cmd+W: event.listen not allowed"]);
+    expect(notices).toEqual([`listening for ${key}: event.listen not allowed`]);
     expect(() => stop()).not.toThrow();
   });
 
