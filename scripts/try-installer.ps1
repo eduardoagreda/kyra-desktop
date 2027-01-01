@@ -439,7 +439,48 @@ Scenario 'a helper that cannot run' {
     foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
     $kyra.App, $kyra.Service | Stop-Process -Force
     Check ($kyra.App.WaitForExit(10000) -and $kyra.Service.WaitForExit(10000)) 'Kyra is ended'
-    Remove-Installed $program
+    # Removed through its windows: a person whose Kyra is closed is not told that it runs.
+    $met = Drive "$program\uninstall.exe" $false
+    Check ($met.Boxes.Count -eq 0) "no box but that Kyra was removed: $($met.Boxes)"
+    Check ($met.Removed -eq 1) "which is said once, not $($met.Removed) times"
+    Check (Wait-Until 60 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is gone'
+}
+
+# Something else may have a file of Kyra's or its folder open as it is removed, as Explorer was seen to have the app's:
+# a file held so can be read and written, and not deleted. Not the app's own here, since Tauri's uninstaller ends
+# whatever it finds using it, which would be this script.
+foreach ($what in 'kyra-sessiond.exe', 'uninstall.exe', 'the folder') {
+    Scenario "$what held for a moment as Kyra is removed" {
+        Install '/S'
+        if ($what -eq 'the folder') {
+            $holder = Start-Process cmd.exe -ArgumentList '/c ping -n 60 127.0.0.1' -WorkingDirectory $program -PassThru
+            Start-Sleep -Seconds 1
+        } else {
+            $holder = [IO.File]::Open("$program\$what", 'Open', 'Read', 'ReadWrite')
+        }
+        try {
+            $null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
+            # Tauri's uninstaller takes the entry out after it tried, once, to delete each file and the folder.
+            Check (Wait-Until 60 { -not (Test-Path $entry) }) 'the uninstaller went past the files'
+            Start-Sleep -Seconds 2
+            Check (Test-Path $program) 'the folder is still there'
+        } finally {
+            if ($what -eq 'the folder') { taskkill /T /F /PID $holder.Id | Out-Null } else { $holder.Dispose() }
+        }
+        Check (Wait-Until 20 { -not (Test-Path $program) }) 'and it goes once it is let go'
+    }
+}
+
+Scenario 'a file of the person in the folder of the program' {
+    Install '/S'
+    Set-Content "$program\mine.txt" 'mine'
+    $null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
+    Check (Wait-Until 60 { -not (Test-Path $entry) }) 'Kyra is removed'
+    # It waits only for what is Kyra's: for this one it would be 10 s.
+    Check (Wait-Until 5 { -not (Get-Process Un*, uninstall -ErrorAction SilentlyContinue) }) 'and the uninstaller ends'
+    $left = @(Get-ChildItem $program -Force | ForEach-Object Name)
+    Check ($left.Count -eq 1 -and $left[0] -eq 'mine.txt') "with that file left alone: $left"
+    Remove-Item $program -Recurse -Force
 }
 
 Scenario 'cancelling over a Kyra that runs' {

@@ -182,7 +182,11 @@ release. The person downloads the installer and runs it. Before it changes a fil
 terminals will close, asks Kyra and then its session service to end, so that they save, waits, and ends what is left
 (`apps/desktop/src-tauri/windows/hooks.nsh`, `crates/kyra-os/src/installer`). It ends only Kyra's programs that run
 from the folder it changes. When one cannot be ended, or a program cannot be written over, it changes nothing and
-says so.
+says so. When its own helper does not run, it cannot tell whether Kyra does and does not ask: whether the programs can
+be written over decides.
+
+Removing Kyra tries for 10 s more to delete what of its files, or its folder, something else has open at that moment,
+as Windows' Explorer does. A file that is not Kyra's stays, and so does the folder with it.
 
 Over an older version, the installer chooses beforehand not to uninstall it first, so that its shortcuts and its pin
 to the taskbar stay. A person who chooses to uninstall first is not told that Kyra was removed: that text, which says

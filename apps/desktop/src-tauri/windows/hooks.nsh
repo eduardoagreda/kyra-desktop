@@ -145,8 +145,8 @@ SectionEnd
 ; A program that runs cannot be written over or deleted. The session service of this version, run from a folder of
 ; the installer's own, asks Kyra's programs of the folder to end and ends what is left after a wait
 ; (crates/kyra-os/src/installer). Its exit codes are in crates/kyra-sessiond/src/installer.rs. With neither program in
-; the folder there is nothing to end. A helper that cannot run, which nsExec answers as `error`, stops nothing by
-; itself: the programs that cannot be written over still do.
+; the folder there is nothing to end. A helper that cannot run, which nsExec answers as `error`, says nothing and stops
+; nothing by itself: the programs that cannot be written over, as those that run, still do.
 !macro KyraEnd
   ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
   ${OrIf} ${FileExists} "$INSTDIR\kyra-sessiond.exe"
@@ -157,8 +157,10 @@ SectionEnd
     ; With the point, a folder that is the root of a disk does not end in a backslash before the quote.
     nsExec::Exec /TIMEOUT=60000 '"$PLUGINSDIR\kyra-installer.exe" installer running "$INSTDIR\."'
     Pop $0
-    ; 0 is nothing running. Anything else asks first, also when it could not be told.
+    ; 0 is nothing running. Anything else asks first, also when it could not be told, but for a helper that did not run:
+    ; Kyra may well be closed then. `!=` compares texts, so `error` is not taken for 0.
     ${If} $0 != 0
+    ${AndIf} $0 != "error"
       !insertmacro KyraText \
         "Kyra is running. To go on, it has to close, and every open terminal closes with it, along with whatever is running in it." \
         "Kyra está en ejecución. Para continuar tiene que cerrarse, y con ella se cierran todas las terminales abiertas y lo que esté corriendo en ellas."
@@ -168,7 +170,7 @@ SectionEnd
       kyra_go:
       nsExec::Exec /TIMEOUT=60000 '"$PLUGINSDIR\kyra-installer.exe" installer end "$INSTDIR\."'
       Pop $0
-      ; `!=` compares texts: `error` is not taken for 0, nor is it refused here, where no restart would change it.
+      ; `error` is not refused here, where no restart would change it.
       ${If} $0 != 0
       ${AndIf} $0 != "error"
         DetailPrint "installer end: $0"
@@ -192,7 +194,49 @@ SectionEnd
   !insertmacro KyraEnd
 !macroend
 
+; Tauri's uninstaller tries once to delete each file and the folder, and passes over what it cannot: what something else
+; has open at that moment would stay for ever, with Kyra out of the list of programs. Windows' own Explorer was seen to
+; have the app's file open just then. So what is left of Kyra's is tried again for 10 s. Any other file in the folder is
+; the person's, and is neither deleted nor waited for. Run where it is, by an installer, the uninstaller cannot delete
+; itself: that installer does.
+!macro KyraDeleteLeft
+  Push $0
+  Push $1
+  StrCpy $1 20
+  ${Do}
+    Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+    Delete "$INSTDIR\kyra-sessiond.exe"
+    ${If} $EXEDIR != $INSTDIR
+      Delete "$INSTDIR\uninstall.exe"
+    ${EndIf}
+    RMDir "$INSTDIR"
+    ${IfNot} ${FileExists} "$INSTDIR"
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $0 $INSTDIR
+    System::Call 'shlwapi::PathIsDirectoryEmptyW(w r0) i .r0'
+    ${If} $0 = 0
+    ${AndIfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${AndIfNot} ${FileExists} "$INSTDIR\kyra-sessiond.exe"
+      ${If} $EXEDIR == $INSTDIR
+      ${OrIfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+    IntOp $1 $1 - 1
+    ${If} $1 = 0
+      ; As in KyraWritable, only the list of details says it.
+      DetailPrint "$INSTDIR"
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+  Pop $1
+  Pop $0
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro KyraDeleteLeft
   ; Only a person who removes Kyra is told what stays: one that reads it on the way to a new version could delete what
   ; is theirs. An installer runs this uninstaller where it is, from the program's folder; Windows' list of programs, as
   ; a double click, runs it from a copy it makes elsewhere. The one removal a person chooses inside an installer is
