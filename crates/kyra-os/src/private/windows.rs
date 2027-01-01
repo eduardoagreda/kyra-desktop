@@ -110,7 +110,8 @@ pub(super) fn tighten(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A rename over a file somebody has open can be refused: it is tried again for a while.
+/// A rename over a file somebody has open can be refused: it is tried again for a while. Over a folder, or a file that
+/// is read only, it is told at once.
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let deadline = Instant::now() + RENAME_LIMIT;
     loop {
@@ -124,7 +125,10 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
             }
             done => return done,
         };
-        if Instant::now() >= deadline {
+        // No wait changes what a folder and a file that is read only answer.
+        let for_good = fs::symlink_metadata(to)
+            .is_ok_and(|there| there.is_dir() || there.permissions().readonly());
+        if for_good || Instant::now() >= deadline {
             return Err(refused);
         }
         sleep(Duration::from_millis(20));

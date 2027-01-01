@@ -269,6 +269,17 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_replacement_over_a_folder_is_told_without_a_wait() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(dir.path().join("taken")).expect("folder");
+        let start = Instant::now();
+        replace(dir.path(), "taken", b"x").expect_err("a folder");
+        // Half of the time a rename is tried again for.
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_new_file_never_goes_over_what_is_there() {
         let dir = tempfile::tempdir().expect("tempdir");
         let fresh = dir.path().join("fresh");
