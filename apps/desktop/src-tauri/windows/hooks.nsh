@@ -67,9 +67,38 @@ Function KyraProgramFolder
   Pop $0
 FunctionEnd
 
-; The first section, so that it runs before anything is written, and also with /S.
+; A removal has this mutex from before it deletes anything until it no longer tries to.
+!define KYRA_REMOVAL "KyraRemoval"
+Var KyraRemoval
+
+; A removal still tries to delete files once Kyra is out of the list of programs: what is installed meanwhile would be
+; deleted too. It tries for 10 s; a removal that takes longer than 30 s is not waited for.
+Function KyraWaitRemoval
+  Push $0
+  Push $1
+  StrCpy $1 60
+  ${Do}
+    ; 0x100000 is SYNCHRONIZE, the least that can be asked for.
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "${KYRA_REMOVAL}") p .r0'
+    ${If} $0 = 0
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+    IntOp $1 $1 - 1
+    ${If} $1 = 0
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; The first section, so that it runs before anything is written, and also with /S. It is also before the installer
+; works from the program's folder, which then could not be removed.
 Section "-KyraProgramFolder"
   Call KyraProgramFolder
+  Call KyraWaitRemoval
 SectionEnd
 
 ; Tauri expands this among the declarations of its pages, after the variable of the page about the version that is
@@ -192,17 +221,27 @@ SectionEnd
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro KyraEnd
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "${KYRA_REMOVAL}") p .s'
+  Pop $KyraRemoval
+!macroend
+
+; Notes in $1, and in the list of details, that FILE stays.
+!macro KyraStays FILE
+  ${If} ${FileExists} "${FILE}"
+    DetailPrint "${FILE}"
+    StrCpy $1 "$1$\r$\n${FILE}"
+  ${EndIf}
 !macroend
 
 ; Tauri's uninstaller tries once to delete each file and the folder, and passes over what it cannot: what something else
 ; has open at that moment would stay for ever, with Kyra out of the list of programs. Windows' own Explorer was seen to
 ; have the app's file open just then. So what is left of Kyra's is tried again for 10 s. Any other file in the folder is
 ; the person's, and is neither deleted nor waited for. Run where it is, by an installer, the uninstaller cannot delete
-; itself: that installer does.
+; itself: that installer does. Puts in $1 what stays after all, each in a line of its own.
 !macro KyraDeleteLeft
-  Push $0
-  Push $1
-  StrCpy $1 20
+  StrCpy $1 ""
+  Push $2
+  StrCpy $2 20
   ${Do}
     Delete "$INSTDIR\${MAINBINARYNAME}.exe"
     Delete "$INSTDIR\kyra-sessiond.exe"
@@ -223,25 +262,34 @@ SectionEnd
         ${ExitDo}
       ${EndIf}
     ${EndIf}
-    IntOp $1 $1 - 1
-    ${If} $1 = 0
-      ; As in KyraWritable, only the list of details says it.
-      DetailPrint "$INSTDIR"
+    IntOp $2 $2 - 1
+    ${If} $2 = 0
+      !insertmacro KyraStays "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro KyraStays "$INSTDIR\kyra-sessiond.exe"
+      ${If} $EXEDIR != $INSTDIR
+        !insertmacro KyraStays "$INSTDIR\uninstall.exe"
+      ${EndIf}
+      ; With none of its files there, it is the folder itself that stays, empty.
+      ${If} $1 == ""
+        !insertmacro KyraStays "$INSTDIR"
+      ${EndIf}
       ${ExitDo}
     ${EndIf}
     Sleep 500
   ${Loop}
-  Pop $1
-  Pop $0
+  Pop $2
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  Push $0
+  Push $1
   !insertmacro KyraDeleteLeft
+  ; Before any box, which may be left open.
+  System::Call 'kernel32::CloseHandle(p $KyraRemoval)'
   ; Only a person who removes Kyra is told what stays: one that reads it on the way to a new version could delete what
   ; is theirs. An installer runs this uninstaller where it is, from the program's folder; Windows' list of programs, as
   ; a double click, runs it from a copy it makes elsewhere. The one removal a person chooses inside an installer is
   ; "Uninstall Kyra" over the same version (see KyraGuiInit); with /P nobody chose it.
-  Push $0
   ReadEnvStr $0 KYRA_SAME_VERSION
   ${If} $PassiveMode = 1
     StrCpy $0 ""
@@ -251,11 +299,19 @@ SectionEnd
   ${EndIf}
   ${If} $UpdateMode <> 1
   ${AndIf} $0 == 1
+  ${AndIf} $1 != ""
+    !insertmacro KyraText \
+      "Kyra was removed, but this could not be deleted and is still there:$1$\r$\n$\r$\nAnother program may be using it. Close that program, or restart the computer, and delete it yourself. What Kyra kept, such as the list of your terminals, stays in $LOCALAPPDATA\Kyra. Delete that folder too if you do not want it." \
+      "Kyra se quitó, pero esto no se pudo borrar y sigue ahí:$1$\r$\n$\r$\nPuede que otro programa lo esté usando. Cierra ese programa, o reinicia la computadora, y bórralo tú. Lo que Kyra guardó, como la lista de tus terminales, sigue en $LOCALAPPDATA\Kyra. Borra también esa carpeta si no la quieres."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$0" /SD IDOK
+  ${ElseIf} $UpdateMode <> 1
+  ${AndIf} $0 == 1
     !insertmacro KyraText \
       "Kyra was removed. What it kept, such as the list of your terminals, stays in $LOCALAPPDATA\Kyra. Delete that folder if you do not want it." \
       "Kyra se quitó. Lo que guardó, como la lista de tus terminales, sigue en $LOCALAPPDATA\Kyra. Borra esa carpeta si no la quieres."
     DetailPrint "$0"
     MessageBox MB_OK|MB_ICONINFORMATION "$0" /SD IDOK
   ${EndIf}
+  Pop $1
   Pop $0
 !macroend

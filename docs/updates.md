@@ -186,7 +186,15 @@ says so. When its own helper does not run, it cannot tell whether Kyra does and 
 be written over decides.
 
 Removing Kyra tries for 10 s more to delete what of its files, or its folder, something else has open at that moment,
-as Windows' Explorer does. A file that is not Kyra's stays, and so does the folder with it.
+as Windows' Explorer does. A file that is not Kyra's stays, and so does the folder with it. What is still held after
+the 10 s stays, with Kyra already out of Windows' list of programs: the text at the end names it, for the person to
+delete once nothing uses it. Silent, with `/S`, no text is shown and the exit code does not tell, as the uninstaller works
+from a copy of itself, `Un.exe`, and its first process ends at once. To know, wait until no `Un.exe` runs and look for
+`kyra-desktop.exe`, `kyra-sessiond.exe` and `uninstall.exe` in the program's folder, and for the folder itself. An
+installer started while a removal still tries waits for it, so that the new Kyra is not deleted.
+
+When something else has that copy of the uninstaller open as it starts, as an antivirus may, the uninstaller shows "NSIS
+Error: Error launching installer" and changes nothing. That is NSIS's own limit: opening it again removes Kyra.
 
 Over an older version, the installer chooses beforehand not to uninstall it first, so that its shortcuts and its pin
 to the taskbar stay. A person who chooses to uninstall first is not told that Kyra was removed: that text, which says
