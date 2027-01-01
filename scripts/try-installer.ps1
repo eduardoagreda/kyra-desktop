@@ -366,124 +366,53 @@ Check (@(Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue).
 $mark = [IO.File]::ReadAllBytes("$PSScriptRoot\..\apps\desktop\src-tauri\windows\hooks.nsh")[0..2] -join ' '
 Check ($mark -eq '239 187 191') 'the hooks of the installer begin with the mark of UTF-8'
 
-# TEMPORARY: what holds the files of Kyra as it is removed.
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Threading;
-public class Watch {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-    [DllImport("ntdll.dll")] static extern int NtQueryInformationFile(IntPtr h, IntPtr[] io, IntPtr buf, int len, int cls);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint GetFileAttributesW(string n);
-    readonly string[] paths; readonly bool ask; readonly Stopwatch clock = Stopwatch.StartNew();
-    readonly Thread thread; volatile bool stop;
-    readonly Dictionary<string, long[]> seen = new Dictionary<string, long[]>();
-    readonly Dictionary<int, string> names = new Dictionary<int, string>();
-    readonly long[] gone;
-    public Watch(string folder, bool ask) {
-        this.ask = ask;
-        paths = new[] { folder + "\\kyra-desktop.exe", folder + "\\kyra-sessiond.exe", folder + "\\uninstall.exe", folder };
-        gone = new long[paths.Length];
-        thread = new Thread(Run); thread.Priority = ThreadPriority.AboveNormal; thread.Start();
+try {
+    Try-Cycle $program '/S' ''
+    # A computer may not have the runtime of C: neither program asks for it.
+    Install '/S'
+    foreach ($file in 'kyra-desktop.exe', 'kyra-sessiond.exe') {
+        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$program\$file"))
+        Check ($text -match 'KERNEL32' -and $text -notmatch 'VCRUNTIME140') "$file carries the runtime of C"
     }
-    string Name(int pid) {
-        string name;
-        if (names.TryGetValue(pid, out name)) return name;
-        try { name = Process.GetProcessById(pid).ProcessName; } catch { return "?" + pid; }
-        names[pid] = name; return name;
-    }
-    void Run() {
-        IntPtr buf = Marshal.AllocHGlobal(8192);
-        int own = Process.GetCurrentProcess().Id;
-        while (!stop) {
-            for (int i = 0; i < paths.Length; i++) {
-                if (gone[i] != 0) continue;
-                if (GetFileAttributesW(paths[i]) == 0xFFFFFFFF) { gone[i] = clock.ElapsedMilliseconds + 1; continue; }
-                if (!ask) continue;
-                IntPtr h = CreateFileW(paths[i], 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
-                if (h == new IntPtr(-1)) continue;
-                int status = NtQueryInformationFile(h, new IntPtr[2], buf, 8192, 47);
-                CloseHandle(h);
-                if (status != 0) continue;
-                int count = Marshal.ReadInt32(buf);
-                for (int k = 0; k < count && k < 1000; k++) {
-                    int pid = (int)Marshal.ReadIntPtr(buf, 8 + 8 * k);
-                    if (pid == own) continue;
-                    string key = Path.GetFileName(paths[i]) + " < " + Name(pid);
-                    long now = clock.ElapsedMilliseconds; long[] span;
-                    if (!seen.TryGetValue(key, out span)) seen[key] = new long[] { now, now, 1 };
-                    else { span[1] = now; span[2]++; }
-                }
-            }
-            Thread.Sleep(ask ? 1 : 10);
-        }
-        Marshal.FreeHGlobal(buf);
-    }
-    public bool AllGone { get { return gone[3] != 0; } }
-    public long Ms { get { return clock.ElapsedMilliseconds; } }
-    public string[] End() {
-        stop = true; thread.Join();
-        var said = new List<string>();
-        for (int i = 0; i < paths.Length; i++) said.Add(Path.GetFileName(paths[i]) + " gone at " + gone[i]);
-        foreach (var one in seen) said.Add(one.Key + " " + one.Value[0] + ".." + one.Value[1] + " x" + one.Value[2]);
-        return said.ToArray();
-    }
-}
-'@
-foreach ($name in 'explorer', 'MsMpEng', 'SearchIndexer', 'SearchProtocolHost', 'StartMenuExperienceHost') {
-    Write-Host "runs: $name $(@(Get-Process $name -ErrorAction SilentlyContinue).Count)"
-}
-try { Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled, OnAccessProtectionEnabled | Format-List | Out-String | Write-Host } catch { Write-Host "defender: $_" }
-$all = @{}
-$bad = 0
-$times = 0
-$until = (Get-Date).AddMinutes(9)
-while ((Get-Date) -lt $until) {
-    $times++
-    # Every third is not asked about, so that asking is not itself the cause; odd ones come after a pause, as the trial's.
-    $ask = $times % 3 -ne 0
-    $run = Start-Process $Installer -ArgumentList '/S' -PassThru
-    $null = $run.Handle
-    if (-not $run.WaitForExit(180000) -or $run.ExitCode -ne 0) { throw "install $times" }
-    $watch = [Watch]::new($program, $ask)
     $null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
-    while (-not $watch.AllGone -and $watch.Ms -lt 15000) { Start-Sleep -Milliseconds 20 }
-    $went = $watch.AllGone
-    $said = $watch.End()
-    if ($times -le 3) { Write-Host "-- $times ask=$ask"; $said | ForEach-Object { Write-Host "   $_" } }
-    foreach ($one in $said) {
-        if ($one -match '^(.+ < .+) (\d+)\.\.(\d+) x') {
-            $key = $Matches[1]
-            $span = [int]$Matches[3] - [int]$Matches[2]
-            if (-not $all[$key]) { $all[$key] = @(0, 0, 0) }
-            $all[$key][0]++
-            $all[$key][1] = [Math]::Max($all[$key][1], $span)
-            $all[$key][2] = [Math]::Max($all[$key][2], [int]$Matches[3])
-        }
+    Check (Wait-Until 120 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is removed again'
+    Start-Sleep -Seconds 3
+
+    # A folder with a space and accents, for the program and for what it keeps.
+    $root = "$env:RUNNER_TEMP\Prueba de Kyra ñ"
+    Try-Cycle "$root\Kyra á" "/S /D=$root\Kyra á" "$root\casa á"
+
+} catch {
+    foreach ($log in @(Get-ChildItem "$keeps\sessiond.log", "$env:RUNNER_TEMP\*\casa*\sessiond.log" -ErrorAction SilentlyContinue)) {
+        Write-Host "===== $log"
+        Get-Content $log
     }
-    if (-not $went) {
-        $bad++
-        Write-Host "STAYED at $times ask=$ask entry=$(Test-Path $entry) $(Get-Date -Format o)"
-        $said | ForEach-Object { Write-Host "   $_" }
-        Get-ChildItem $program -Force -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "   left: $($_.Name) $($_.Attributes)" }
-        Get-Process Kyra*, uninstall, Un*, Au_, Bu_ -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "   process: $($_.Id) $($_.Name)" }
-        # Whether it goes now with nothing more done: what held it has let go.
-        try { Remove-Item $program -Recurse -Force; Write-Host '   and now it can be deleted' } catch { Write-Host "   still not: $_" }
-        if ($bad -ge 6) { break }
-    }
-    # The entry and the shortcuts go after the folder.
-    $null = Wait-Until 20 { -not (Test-Path $entry) -and -not (Get-Process Un*, uninstall -ErrorAction SilentlyContinue) }
-    if ($times % 2) { Start-Sleep -Seconds 2 }
+    throw
+} finally {
+    Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
 }
-Write-Host "REMOVED $times times, stayed $bad"
-foreach ($key in $all.Keys | Sort-Object) { Write-Host "holder: $key in $($all[$key][0]) removals, longest $($all[$key][1]) ms, last at $($all[$key][2]) ms" }
-# TEMPORARY end
-$null = New-Item $keeps -ItemType Directory -Force
+
+# Given a folder of what Kyra keeps, or that folder written another way, the program goes to its own.
+$short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($keeps).ShortPath
+$given = @{
+    'the folder itself'     = $keeps
+    'with a backslash'      = "$keeps\"
+    'a folder inside it'    = "$keeps\inside"
+    'through another folder' = "$env:LOCALAPPDATA\Programs\..\Kyra"
+    'by its short name'     = $short
+}
+foreach ($way in @($given.Keys)) {
+    Scenario "given $way" {
+        if ($way -eq 'by its short name') { Check ($short -ne $keeps) "there is a short name: $short" }
+        Set-Content "$keeps\marker.txt" 'kept'
+        Install "/S /D=$($given[$way])"
+        Check-Installed $program
+        Check (@(Get-ChildItem $keeps -Recurse -Filter 'kyra-*.exe').Count -eq 0) "no program is inside $keeps"
+        Remove-Installed $program
+        Check ((Get-Content "$keeps\marker.txt") -eq 'kept') "leaving $keeps whole"
+    }
+}
+
 Scenario 'a helper that cannot run' {
     $null = New-Item $blocked -Force
     Set-ItemProperty $blocked -Name Debugger -Value "$env:RUNNER_TEMP\there-is-no-such-program.exe"
@@ -510,49 +439,156 @@ Scenario 'a helper that cannot run' {
     foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
     $kyra.App, $kyra.Service | Stop-Process -Force
     Check ($kyra.App.WaitForExit(10000) -and $kyra.Service.WaitForExit(10000)) 'Kyra is ended'
-    # Removed through its windows: a person whose Kyra is closed is not told that it runs.
-    $met = Drive "$program\uninstall.exe" $false
-    Check ($met.Boxes.Count -eq 0) "no box but that Kyra was removed: $($met.Boxes)"
-    Check ($met.Removed -eq 1) "which is said once, not $($met.Removed) times"
-    Check (Wait-Until 60 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is gone'
+    Remove-Installed $program
 }
 
-# Something else may have a file of Kyra's or its folder open as it is removed, such as an antivirus or a terminal that
-# is in the folder: a file held so can be read and written, and not deleted. Not the app's file, since Tauri's
-# uninstaller ends whatever it finds using it.
-foreach ($what in 'kyra-sessiond.exe', 'uninstall.exe', 'the folder') {
-    Scenario "$what held for a moment as Kyra is removed" {
-        Install '/S'
-        if ($what -eq 'the folder') {
-            $holder = Start-Process cmd.exe -ArgumentList '/c ping -n 60 127.0.0.1' -WorkingDirectory $program -PassThru
-            Start-Sleep -Seconds 1
-        } else {
-            $holder = [IO.File]::Open("$program\$what", 'Open', 'Read', 'ReadWrite')
+Scenario 'cancelling over a Kyra that runs' {
+    Install '/S'
+    $kyra = Start-Kyra $program ''
+    $lane = Open-Lane $kyra $program
+    $programs = "$program\kyra-desktop.exe", "$program\kyra-sessiond.exe"
+    $old = Get-Date '2000-01-01'
+    foreach ($file in $programs) { (Get-Item $file).LastWriteTime = $old }
+    $met = Drive $Higher $false
+    Check ($met.Boxes.Count -eq 1 -and $met.Boxes[0] -match 'Kyra is running') "it asks once: $($met.Boxes)"
+    Check ($met.Code -eq 1) "the installer ends with 1, not $($met.Code)"
+    Check (-not $kyra.App.HasExited -and -not $kyra.Service.HasExited) 'Kyra still runs'
+    Check ($null -ne (Get-Process -Id $lane.Shell -ErrorAction SilentlyContinue)) 'and so does its terminal'
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
+}
+
+Scenario 'a program that cannot be written over' {
+    Install '/S'
+    $programs = "$program\kyra-desktop.exe", "$program\kyra-sessiond.exe"
+    $old = Get-Date '2000-01-01'
+    foreach ($file in $programs) { (Get-Item $file).LastWriteTime = $old }
+    $held = [IO.File]::Open("$program\kyra-sessiond.exe", 'Open', 'Read', 'Read')
+    try {
+        $code = Run-Installer '/S'
+    } finally {
+        $held.Close()
+    }
+    Check ($code -ne 0) "the install fails, not with $code"
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
+    # One that opens to be written and still cannot be written over: a file that something has mapped in memory is not
+    # made empty. The service's, since Tauri's installer ends whatever it finds using the app's. The check above lets it
+    # by, so what stops is NSIS itself, which ends a script it gives up on with 2; the hooks' own refusals say 1.
+    $stream = [IO.File]::Open("$program\kyra-sessiond.exe", 'Open', 'Read', 'ReadWrite')
+    $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($stream, [NullString]::Value, 0, 'Read', 'None', $false)
+    $view = $map.CreateViewAccessor(0, 0, 'Read')
+    try {
+        $code = Run-Installer '/S'
+    } finally {
+        $view.Dispose()
+        $map.Dispose()
+        $stream.Dispose()
+    }
+    Check ($code -eq 2) "a file that cannot be written over fails the install: 2, not $code"
+}
+
+Scenario 'programs marked read only' {
+    Install '/S'
+    $programs = "$program\kyra-desktop.exe", "$program\kyra-sessiond.exe"
+    $old = Get-Date '2000-01-01'
+    foreach ($file in $programs) {
+        (Get-Item $file).LastWriteTime = $old
+        (Get-Item $file).IsReadOnly = $true
+        Check ((Get-Item $file).IsReadOnly) "$file is marked read only"
+    }
+    Install '/S'
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -ne $old) "$file is the new one" }
+}
+
+Scenario 'an uninstaller marked read only' {
+    Install '/S'
+    $file = "$program\uninstall.exe"
+    $old = Get-Date '2000-01-01'
+    (Get-Item $file).LastWriteTime = $old
+    (Get-Item $file).IsReadOnly = $true
+    Install '/S'
+    Check ((Get-Item $file).LastWriteTime -ne $old) "$file is the new one"
+}
+
+# Not with /D: NSIS passes over one of a folder it cannot reach. The folder it remembers reaches the installer's own code.
+Scenario 'a network folder that does not answer' {
+    $folder = '\\kyra-no-such-server.invalid\share\Kyra'
+    $null = New-Item $remembered, $entry -Force
+    Set-Item $remembered $folder
+    Set-ItemProperty $entry UninstallString "`"$folder\uninstall.exe`""
+    try {
+        $code = Run-Installer '/S'
+        Check ($code -ne 0) "the install fails, not with $code"
+        # With one backslash less it would be a folder of the disk the installer runs on.
+        foreach ($drive in (Get-PSDrive -PSProvider FileSystem).Root) {
+            Check (-not (Test-Path "${drive}kyra-no-such-server.invalid")) "and nothing was made in $drive"
         }
-        try {
-            $null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
-            # Tauri's uninstaller takes the entry out after it tried, once, to delete each file and the folder.
-            Check (Wait-Until 60 { -not (Test-Path $entry) }) 'the uninstaller went past the files'
-            Start-Sleep -Seconds 2
-            Check (Test-Path $program) 'the folder is still there'
-        } finally {
-            if ($what -eq 'the folder') { taskkill /T /F /PID $holder.Id | Out-Null } else { $holder.Dispose() }
-        }
-        Check (Wait-Until 20 { -not (Test-Path $program) }) 'and it goes once it is let go'
+    } finally {
+        # Written here, so there is nothing to uninstall.
+        Remove-Item $entry -Recurse -Force
     }
 }
 
-Scenario 'a file of the person in the folder of the program' {
+$next = [regex]::Match((Split-Path $Higher -Leaf), '^Kyra_(.+)_x64-setup\.exe$').Groups[1].Value
+
+Scenario 'an upgrade that uninstalls first, then a removal' {
+    Check ($next -ne '' -and $next -ne $version) "there is a higher installer: $next"
     Install '/S'
-    Set-Content "$program\mine.txt" 'mine'
-    $null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
-    Check (Wait-Until 60 { -not (Test-Path $entry) }) 'Kyra is removed'
-    # It waits only for what is Kyra's: for this one it would be 10 s.
-    Check (Wait-Until 5 { -not (Get-Process Un_*, uninstall -ErrorAction SilentlyContinue) }) 'and the uninstaller ends'
-    $left = @(Get-ChildItem $program -Force | ForEach-Object Name)
-    Check ($left.Count -eq 1 -and $left[0] -eq 'mine.txt') "with that file left alone: $left"
-    Remove-Item $program -Recurse -Force
+    Set-Content "$keeps\marker.txt" 'kept'
+    $met = Drive $Higher $true
+    Check ($met.Uninstaller) 'the uninstaller of the one there showed its window'
+    Check ($met.Removed -eq 0) 'and did not say that Kyra was removed'
+    Check ($met.Chosen -eq 'keep') "not to uninstall is chosen beforehand, not '$($met.Chosen)'"
+    Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
+    Check ((Get-ItemProperty $entry).DisplayVersion -eq $next) "the higher version is installed"
+    Check (Test-Path "$program\kyra-desktop.exe") 'with its program'
+
+    # As the list of programs of Windows removes it.
+    $met = Drive "$program\uninstall.exe" $false
+    Check ($met.Uninstaller) 'the uninstaller showed its window'
+    Check ($met.Removed -eq 1) "removing it says so once, not $($met.Removed) times"
+    Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
+    Check (Wait-Until 60 { -not (Test-Path $program) -and -not (Test-Path $entry) }) 'and it is gone'
+    Check ((Get-Content "$keeps\marker.txt") -eq 'kept') "what Kyra kept is in $keeps"
 }
 
-$failed | ForEach-Object { Write-Host "::error::$_" }
-throw 'only the diagnosis ran'
+Scenario 'an upgrade of a folder written oddly' {
+    $folder = "$env:RUNNER_TEMP\odd\Kyra here"
+    # With `.`, `..`, a doubled backslash and a forward one.
+    Install "/S /D=$env:RUNNER_TEMP\odd\.\gone\..\\/Kyra here"
+    # It says the folder written one way.
+    Check-Installed $folder
+    $met = Drive $Higher $true
+    Check ($met.Uninstaller) 'the uninstaller of the one there showed its window'
+    Check ($met.Removed -eq 0) 'and did not say that Kyra was removed'
+    Check ((Get-ItemProperty $entry).DisplayVersion -eq $next) "the higher version is installed"
+    Check (Test-Path "$folder\kyra-desktop.exe") "in $folder"
+}
+
+Scenario 'uninstalling from the page over the same version' {
+    Install '/S'
+    $met = Drive $Installer $true
+    Check ($met.Same) 'the page over the same version was met'
+    Check ($met.Uninstaller) 'the uninstaller showed its window'
+    Check ($met.Removed -eq 1) "which the person chose, so it says so once, not $($met.Removed) times"
+    Check ($met.Boxes.Count -eq 0) "no other box: $($met.Boxes)"
+    # Tauri's installer then goes on to install it.
+    Check-Installed $program
+}
+
+Scenario 'an upgrade as chosen beforehand' {
+    Install '/S'
+    $link = $shortcuts[1]
+    $made = Get-Date '2000-01-01'
+    (Get-Item $link).CreationTime = $made
+    $met = Drive $Higher $false
+    Check ($met.Chosen -eq 'keep') "not to uninstall is chosen beforehand, not '$($met.Chosen)'"
+    Check (-not $met.Uninstaller) 'no uninstaller ran'
+    Check ($met.Removed -eq 0 -and $met.Boxes.Count -eq 0) "no box: $($met.Boxes)"
+    Check ((Get-ItemProperty $entry).DisplayVersion -eq $next) "the higher version is installed"
+    Check ((Get-Item $link).CreationTime -eq $made) "$link is the one that was there"
+}
+
+if ($failed.Count -gt 0) {
+    $failed | ForEach-Object { Write-Host "::error::$_" }
+    throw "$($failed.Count) scenarios failed"
+}

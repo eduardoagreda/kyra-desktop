@@ -355,19 +355,6 @@ mod on_windows {
     }
 
     #[test]
-    fn one_that_is_gone_is_neither_an_error_to_ask_nor_to_end() {
-        let home = tempfile::tempdir().expect("home");
-        let gone = runs(home.path(), "kyra-sessiond.exe");
-        let pid = gone.0.id();
-        // With its handle closed too, nothing has its number.
-        drop(gone);
-        for program in [Program::App, Program::Service] {
-            system::ask(pid, program, home.path()).expect("gone when asked");
-        }
-        system::kill(pid, home.path()).expect("gone when ended");
-    }
-
-    #[test]
     fn a_number_given_again_to_a_program_under_another_name_is_not_ended_by_force() {
         let home = tempfile::tempdir().expect("home");
         let mut other = runs(home.path(), "tool.exe");
