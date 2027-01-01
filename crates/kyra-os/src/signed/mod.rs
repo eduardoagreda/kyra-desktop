@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn a_revocation_nobody_could_answer_is_told_apart_from_a_bad_signature() {
-        for offline in [0x800b_010e, 0x8009_2013] {
+        for offline in [0x800b_010e, 0x8009_2012, 0x8009_2013] {
             assert!(
                 matches!(refused(offline), Error::Unchecked(_)),
                 "{offline:x}"

@@ -329,6 +329,33 @@ mod tests {
     }
 
     #[test]
+    fn a_program_not_named_exe_is_refused_though_a_neighbour_is_there() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let signer = signer(&signed_program()).expect("signed");
+        let named = dir.path().join("x.tmp");
+        fs::copy(signed_program(), &named).expect("copy");
+        // What would be started in its place.
+        let other = std::env::current_exe().expect("this test");
+        fs::copy(other, dir.path().join("x.tmp.exe")).expect("copy");
+        // The name is looked at before the signature: that of the second holds for nobody.
+        for asked in [signer.as_str(), "CN=Nobody"] {
+            match run(&named, asked, &END_WITH_7) {
+                Err(Error::System(why)) => assert_eq!(why.kind(), io::ErrorKind::InvalidInput),
+                other => panic!("not refused by its name: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_capitals_of_exe_do_not_matter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = dir.path().join("UNSIGNED.EXE");
+        fs::copy(std::env::current_exe().expect("this test"), &program).expect("copy");
+        // Refused for its signature, not for its name.
+        untrusted(run(&program, "CN=Anyone", &[]));
+    }
+
+    #[test]
     fn a_held_file_cannot_be_written_renamed_or_deleted() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("held.exe");
