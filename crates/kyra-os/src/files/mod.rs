@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[cfg(unix)]
 mod unix;
@@ -32,6 +33,12 @@ pub fn changed_at(path: &Path) -> io::Result<(i64, i64)> {
     system::changed_at(path)
 }
 
+/// The time now, by the clock that stamps what [`changed_at`] reads: a file changed after this call is not dated before
+/// it. Linux stamps files from a coarse clock, up to a tick behind the one `SystemTime::now` reads.
+pub fn file_clock_now() -> SystemTime {
+    system::file_clock_now()
+}
+
 /// Whether the file at `path`, of which `meta` was read, can be run: it has any of the three execute bits. A system
 /// without them tells by the name.
 pub fn is_program(path: &Path, meta: &Metadata) -> bool {
@@ -54,6 +61,26 @@ pub fn path_from_git(bytes: &[u8]) -> PathBuf {
 /// The bytes `git` writes for `path`.
 pub fn path_to_git(path: &Path) -> Cow<'_, [u8]> {
     system::path_to_git(path)
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn a_file_written_after_the_clock_was_read_is_not_dated_before_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("file");
+        for turn in 0..200 {
+            let before = file_clock_now().duration_since(UNIX_EPOCH).expect("now");
+            std::fs::write(&file, [turn]).expect("written");
+            let (seconds, nanos) = changed_at(&file).expect("changed");
+            let changed = (seconds as u64, nanos as u32);
+            let before = (before.as_secs(), before.subsec_nanos());
+            assert!(changed >= before, "turn {turn}: {changed:?} < {before:?}");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

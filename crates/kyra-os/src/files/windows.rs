@@ -6,12 +6,15 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
     FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_READ_ATTRIBUTES,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 
 /// From 1601, where Windows counts from, to 1970, in its units of 100 ns.
 const EPOCH: i128 = 116_444_736_000_000_000;
@@ -85,6 +88,16 @@ fn nanos(time: i128) -> i128 {
 
 pub(super) fn modified_nanos(meta: &Metadata) -> i128 {
     nanos(i128::from(meta.last_write_time()))
+}
+
+pub(super) fn file_clock_now() -> SystemTime {
+    // SAFETY: all zeroes is a `FILETIME`.
+    let mut now: FILETIME = unsafe { std::mem::zeroed() };
+    // SAFETY: the place outlives the call, which only writes it.
+    unsafe { GetSystemTimeAsFileTime(&mut now) };
+    let time = i128::from(now.dwHighDateTime) << 32 | i128::from(now.dwLowDateTime);
+    // Never before 1970 by the computer's clock, which `changed_since` would take for then anyway.
+    UNIX_EPOCH + Duration::from_nanos(nanos(time).try_into().unwrap_or(0))
 }
 
 pub(super) fn changed_at(path: &Path) -> io::Result<(i64, i64)> {
