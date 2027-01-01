@@ -97,12 +97,13 @@ fn of_the_agent(
         .collect()
 }
 
-/// Plans the stop of the agent `leader` and of what it started among `members`, the list of its lane's job, which
+/// Plans the stop of the agent `leader`, its number and when it began, and of what it started among `members`, the list of its lane's job, which
 /// also holds what the table no longer links to the agent. It chooses the agent's own: itself, its descendants, and
 /// what was begun after it and left without a parent. The lane's shell, what was started apart before the agent and
-/// what those began since are left out. `None` when the agent is not in the list or cannot be read.
+/// what those began since are left out. `None` when the agent is not in the list or cannot be read, or its number is
+/// another process's by now.
 #[cfg(windows)]
-pub fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
+pub fn plan_of(members: Vec<u32>, leader: (u32, u64)) -> Option<StopPlan> {
     windows::plan_of(members, leader)
 }
 
@@ -111,7 +112,11 @@ pub fn plan_of(members: Vec<u32>, leader: u32) -> Option<StopPlan> {
 /// read.
 #[cfg(windows)]
 pub fn members_of(table: &[ProcessEntry], members: &[u32], leader: u32) -> Vec<u32> {
-    let born = windows::born_of(table, members, leader).unwrap_or_default();
+    let first = table
+        .iter()
+        .find(|e| e.pid == leader)
+        .map_or(0, |e| e.began);
+    let born = windows::born_of(table, members, (leader, first)).unwrap_or_default();
     born.into_iter().map(|(pid, _)| pid).collect()
 }
 

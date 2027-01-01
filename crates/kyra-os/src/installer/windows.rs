@@ -2,15 +2,13 @@
 
 use super::Program;
 use crate::ending;
-use crate::processes::windows::{image_of, open, running};
+use crate::processes::windows::{end_process, image_of, open};
 use crate::win;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::System::Threading::{
-    TerminateProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-};
+use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible,
     PostMessageW, GWL_EXSTYLE, GW_OWNER, WM_CLOSE, WS_EX_TOOLWINDOW,
@@ -35,14 +33,7 @@ pub(super) fn kill(pid: u32, folder: &Path) -> io::Result<()> {
     if !own {
         return Ok(());
     }
-    // SAFETY: an open handle that allows it.
-    if unsafe { TerminateProcess(process, 1) } == 0 {
-        let error = io::Error::last_os_error();
-        if running(process) {
-            return Err(error);
-        }
-    }
-    Ok(())
+    end_process(process)
 }
 
 /// What [`close_one`] looks for, and how many it has asked.

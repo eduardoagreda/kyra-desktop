@@ -180,7 +180,8 @@ impl PtyProcess {
         grace: Duration,
         tell: &dyn Fn(String),
     ) -> bool {
-        let Some(plan) = stop::plan_of(self.console.members(), leader.pid) else {
+        let agent = (leader.pid, leader.began);
+        let Some(plan) = stop::plan_of(self.console.members(), agent) else {
             return false;
         };
         stop::end_listed(&plan, &|| self.console.members(), grace, tell);

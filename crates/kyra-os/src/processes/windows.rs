@@ -8,11 +8,12 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::time::Duration;
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, FILETIME, HANDLE, UNICODE_STRING, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, FILETIME, HANDLE, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -22,10 +23,13 @@ use windows_sys::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessId, GetProcessTimes, IsWow64Process, QueryFullProcessImageNameW, WaitForSingleObject,
-    PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_VM_READ,
+    GetProcessId, GetProcessTimes, IsWow64Process, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForSingleObject, PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_VM_READ,
 };
+
+/// How long one that refuses to be ended gets to be gone, as one that is ending does.
+const ENDING: Duration = Duration::from_millis(200);
 
 /// The process `pid`, opened for `access` and to be asked about itself. The system rounds a number down to one it
 /// gave, so a number it did not give is refused: there is no process of that number.
@@ -67,6 +71,21 @@ pub(crate) fn began(pid: u32) -> Option<u64> {
 pub(crate) fn running(process: HANDLE) -> bool {
     // SAFETY: an open handle; nothing is waited for.
     unsafe { WaitForSingleObject(process, 0) == WAIT_TIMEOUT }
+}
+
+/// Ends `process`, opened to be ended and to be waited for. The system refuses one that has ended or is ending: that
+/// one is not an error once it is gone.
+pub(crate) fn end_process(process: HANDLE) -> io::Result<()> {
+    // SAFETY: an open handle that allows it.
+    if unsafe { TerminateProcess(process, 1) } != 0 {
+        return Ok(());
+    }
+    let refused = io::Error::last_os_error();
+    // SAFETY: an open handle that allows it.
+    match unsafe { WaitForSingleObject(process, ENDING.as_millis() as u32) } {
+        WAIT_OBJECT_0 => Ok(()),
+        _ => Err(refused),
+    }
 }
 
 pub(super) fn exists(pid: u32) -> bool {

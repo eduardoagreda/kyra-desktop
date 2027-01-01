@@ -1,6 +1,7 @@
 //! A terminal of Windows (ConPTY): a console of the system between a program and whoever reads and types.
 
 use crate::job::Job;
+use crate::processes::windows::end_process;
 use crate::win::{self, command_line, environment};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
@@ -17,10 +18,9 @@ use windows_sys::Win32::System::Console::{
     HPCON,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW,
+    CreateProcessW, GetExitCodeProcess, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 /// Where is the cursor, and the answer that it is at the start.
@@ -128,14 +128,7 @@ impl Console {
 
     /// Ends the program, and nothing else; nothing to do if it is gone.
     pub fn end(&self) -> io::Result<()> {
-        // SAFETY: a handle this value owns.
-        let ended = win::check(unsafe { TerminateProcess(self.process.as_raw_handle(), 1) });
-        // The system refuses for one that has ended.
-        // SAFETY: as above.
-        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
-            WAIT_OBJECT_0 => Ok(()),
-            _ => ended,
-        }
+        end_process(self.process.as_raw_handle())
     }
 
     /// Blocks until the program ends; its exit code.
