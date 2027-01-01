@@ -8,7 +8,8 @@ AllowSkipFiles off
 ; Tauri installs for one person in %LOCALAPPDATA%\Kyra, which is where Kyra keeps what is the person's. The program
 ; goes elsewhere, also when that folder, or one inside it, is chosen or given with /D, however it is written: with `.`
 ; or `..`, a backslash at the end or a short name. Any other folder is stored written that one way too, as the
-; uninstaller compares it with the folder it runs from.
+; uninstaller compares it with the folder it runs from; what comes out as neither a folder of a disk nor one of the
+; network is not, and $INSTDIR stays as it was.
 Function KyraProgramFolder
   Push $0
   Push $1
@@ -28,7 +29,9 @@ Function KyraProgramFolder
     System::Call 'kernel32::GetLongPathNameW(w r1, w .r3, i ${NSIS_MAX_STRLEN}) i .r4'
     ${If} $4 = 0
       ${GetParent} "$1" $3
+      ; The parent of `\\server` is one backslash: going there would lose the other.
       ${If} $3 != ""
+      ${AndIf} $3 != "\"
         StrLen $4 $3
         StrCpy $4 $1 "" $4
         StrCpy $2 "$4$2"
@@ -38,6 +41,12 @@ Function KyraProgramFolder
       StrCpy $3 $1
     ${EndIf}
   StrCpy $0 "$3$2\"
+  StrCpy $1 $0 1 1
+  StrCpy $2 $0 2
+  ${If} $1 != ":"
+  ${AndIf} $2 != "\\"
+    Goto kyra_done
+  ${EndIf}
   StrLen $1 "$LOCALAPPDATA\Kyra\"
   StrCpy $2 $0 $1
   ${If} $2 == "$LOCALAPPDATA\Kyra\"
@@ -50,6 +59,7 @@ Function KyraProgramFolder
       StrCpy $INSTDIR "$INSTDIR\"
     ${EndIf}
   ${EndIf}
+  kyra_done:
   Pop $4
   Pop $3
   Pop $2
@@ -161,6 +171,8 @@ SectionEnd
     ${EndIf}
     !insertmacro KyraWritable "$INSTDIR\${MAINBINARYNAME}.exe"
     !insertmacro KyraWritable "$INSTDIR\kyra-sessiond.exe"
+    ; One marked read only is not written over either. It is not tried open, as it may be the one that runs.
+    SetFileAttributes "$INSTDIR\uninstall.exe" NORMAL
     Pop $1
     Pop $0
   ${EndIf}
