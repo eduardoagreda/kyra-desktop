@@ -5,13 +5,20 @@ lo que cambió desde la última versión que abriste. Un cambio solo del último
 
 ## 0.9.0
 
-Esta versión lleva Kyra a Windows, como prueba, y cambia atajos en Linux. En macOS nada cambia en cómo funciona Kyra.
+Esta versión lleva Kyra a Windows, como prueba, y cambia atajos en Linux. En macOS nada cambia en cómo funciona Kyra,
+salvo la corrección de abajo.
+
+### Una corrección en todos los sistemas
+
+- Después de un cambio en Configuración que no se pudo guardar, como con el disco lleno, al salir se hace lo que muestra
+  la ventana, no lo que estaba elegido antes.
 
 ### Atajos en Windows y Linux
 
 En Linux algunas teclas cambiaron. En Windows son estas desde el principio.
 
 - Ctrl+T abre una terminal, Ctrl+, abre Configuración y Ctrl+Q sale. Ctrl+Shift+T, Ctrl+Shift+, y Ctrl+Shift+Q ya no.
+- En una terminal, Ctrl+Shift+Q envía lo que antes enviaba Ctrl+Q, así que una salida pausada con Ctrl+S continúa.
 - Ctrl+C copia lo seleccionado en una terminal y quita la selección. Sin nada seleccionado llega al programa, como
   antes.
 - Ctrl+V pega. En una terminal, Ctrl+Shift+C y Ctrl+Shift+V siguen copiando y pegando.
