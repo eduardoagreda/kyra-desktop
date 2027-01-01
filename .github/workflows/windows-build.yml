@@ -121,8 +121,11 @@ jobs:
             Write-Host "window: $($app.MainWindowTitle)"
             $env:KYRA_TEST_LEFT_MS = [Math]::Max(0, [int]($until - (Get-Date)).TotalMilliseconds)
             Write-Host "left for the service: $env:KYRA_TEST_LEFT_MS ms"
-            & "$env:RUNNER_TEMP\app\windows_app.exe" --ignored
+            $test = 'the_service_of_the_kyra_that_runs_answers_list'
+            & "$env:RUNNER_TEMP\app\windows_app.exe" $test --exact --ignored | Tee-Object -Variable said
             if ($LASTEXITCODE -ne 0) { throw "the service did not answer" }
+            # A name that matches nothing also ends well.
+            if (-not ($said -match 'test result: ok\. 1 passed; 0 failed')) { throw "$test did not run" }
             $app.Refresh()
             if ($app.HasExited) { throw "Kyra ended with $($app.ExitCode)" }
           } finally {

@@ -80,7 +80,7 @@ sudo apt install ./Kyra-*-linux-*.deb
 
 On Windows 11, download the `x64-setup.exe`. It is a trial and it is not signed: when Windows says it protected your PC,
 choose "More info" and "Run anyway". To check the download first, in PowerShell where it is, this prints a number that has
-to be the one in the `.sha256` beside it:
+to be the one in the `.sha256` beside it (capital letters do not matter):
 
 ```powershell
 (Get-FileHash .\Kyra_*_x64-setup.exe).Hash

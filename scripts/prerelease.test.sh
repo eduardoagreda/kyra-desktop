@@ -63,6 +63,7 @@ check "never as the latest version" says created --latest=false
 check "named after its pull request" says created "Kyra 1.2.10-rc.30 (#14)"
 for file in $files; do check "with $file" says created "$dir/debs/$file"; done
 check "and says how to check the installer of Windows" mentions notes "Get-FileHash"
+check "and that capitals do not matter there" mentions notes "capital letters do not matter"
 check "and which commit it was built from" mentions notes "https://github.com/me/kyra/commit/c0de"
 check "and which pull request it tries" mentions notes "https://github.com/me/kyra/pull/14"
 
