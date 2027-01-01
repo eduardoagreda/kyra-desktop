@@ -15,8 +15,14 @@ pub(super) fn edit<R: Runtime>(app: &AppHandle<R>, command: &'static str) {
     for window in app.webview_windows().values() {
         let (method, parameters) = (method.clone(), parameters.clone());
         let done = window.with_webview(move |webview| {
+            // What WebView2 answers later, such as that it refused the command.
             let handler =
-                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |answered, _| {
+                    if let Err(error) = answered {
+                        eprintln!("kyra: cannot {command}: {error}");
+                    }
+                    Ok(())
+                }));
             // SAFETY: a call on the webview's own thread, where `with_webview` runs this, with two strings that live
             // through it.
             let asked = unsafe {
