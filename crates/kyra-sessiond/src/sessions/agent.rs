@@ -61,6 +61,16 @@ fn script_of(line: &str) -> Option<String> {
             | "--experimental-loader"
             | "-C"
             | "--conditions"
+            | "--env-file"
+            | "--env-file-if-exists"
+            | "--input-type"
+            | "--title"
+            | "--openssl-config"
+            | "--icu-data-dir"
+            | "--redirect-warnings"
+            | "--diagnostic-dir"
+            | "--disable-warning"
+            | "--trace-event-categories"
                 if flag == argument =>
             {
                 arguments.next();
@@ -264,6 +274,30 @@ mod tests {
             (format!(r#"node "{CODEX}.map""#), None),
         ] {
             assert_eq!(agent_of("node", &line), agent, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_flag_of_node_is_not_taken_for_its_script() {
+        const CLI: &str = r"C:\n\node_modules\@anthropic-ai\claude-code\cli.js";
+        for flag in [
+            "--env-file",
+            "--env-file-if-exists",
+            "--input-type",
+            "--title",
+            "--openssl-config",
+            "--icu-data-dir",
+            "--redirect-warnings",
+            "--diagnostic-dir",
+            "--disable-warning",
+            "--trace-event-categories",
+        ] {
+            for line in [
+                format!("node {flag} value {CLI}"),
+                format!("node {flag}=value {CLI}"),
+            ] {
+                assert_eq!(agent_of("node", &line), Some("claude"), "{line}");
+            }
         }
     }
 
