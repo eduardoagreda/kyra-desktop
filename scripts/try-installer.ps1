@@ -60,7 +60,15 @@ function Run-Installer([string]$arguments) {
 
 function Remove-Installed([string]$folder) {
     $null = Start-Process "$folder\uninstall.exe" -ArgumentList '/S' -PassThru
-    Check (Wait-Until 120 { -not (Test-Path $folder) -and -not (Test-Path $entry) }) "$folder is removed"
+    $removed = Wait-Until 120 { -not (Test-Path $folder) -and -not (Test-Path $entry) }
+    if (-not $removed) {
+        # What stayed, which the failure alone does not tell.
+        Write-Host "entry: $(Test-Path $entry)"
+        Get-ChildItem $folder -Force -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "left: $($_.Name)" }
+        Get-Process Kyra*, uninstall, Un*, Au_, Bu_ -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "process: $($_.Id) $($_.Name) '$($_.MainWindowTitle)' $($_.Path)" }
+    }
+    Check $removed "$folder is removed"
     Start-Sleep -Seconds 3
 }
 
