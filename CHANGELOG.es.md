@@ -19,7 +19,14 @@ En Linux algunas teclas cambiaron. En Windows son estas desde el principio.
   antes: una shell y los agentes usan Ctrl+W, Ctrl+L y Ctrl+D.
 - En Linux, Ctrl+Z deshace en un campo de texto, y Ctrl+Shift+Z rehace. En una terminal Ctrl+Z llega al programa.
 - En Linux, con una distribución que no es latina, Ctrl y una letra llegan al programa, según el lugar de la tecla.
-- El menú del clic derecho, con su Recargar e Imprimir, solo se abre en una terminal, en un campo de texto y, en Linux, sobre texto seleccionado.
+- El menú del clic derecho, con su Recargar e Imprimir, solo se abre en una terminal, en un campo de texto y, en Linux,
+  sobre texto seleccionado.
+
+### Actualizar en Linux
+
+- El servicio que mantiene tus terminales sigue corriendo durante una actualización, y esta versión lo cambia: con
+  terminales abiertas, Kyra te avisa de que el servicio que corre es de otra versión, y reiniciarlo las cierra.
+- La revisión de cambios ya no deja fuera por un momento un archivo binario que cambió mientras se hacía la lista.
 
 ### Kyra en Windows 11
 

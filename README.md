@@ -120,6 +120,10 @@ that the file is the one the release published: in PowerShell, in the folder whe
 prints a number that has to be the one in `Kyra_<version>_x64-setup.exe.sha256`, published beside it (capital letters do
 not matter).
 
+Windows does not always say what an agent started, so Kyra goes by when each program began: what you put in the
+background of a terminal after an agent began there counts as the agent's, and stopping the agent ends it too. With two
+agents in one terminal of Git Bash, stopping the older one ends the newer one.
+
 To install a new version, run its installer. It says first that Kyra has to close, and every open terminal with it, with
 whatever runs in them.
 
