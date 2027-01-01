@@ -6,7 +6,12 @@ since the version you last opened, once. A change of the last number alone shows
 ## 0.9.0
 
 This version brings Kyra to Windows, as a trial, and changes shortcuts on Linux. On macOS nothing changes in how Kyra
-works.
+works, but for the fix below.
+
+### A fix on every system
+
+- After a change in Settings that could not be saved, as with a full disk, quitting does what the window shows, not what
+  was chosen before.
 
 ### Shortcuts on Windows and Linux
 

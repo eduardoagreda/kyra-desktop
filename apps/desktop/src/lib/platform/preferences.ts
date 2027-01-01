@@ -60,8 +60,9 @@ export function createPreferences(deps: PreferencesDeps) {
   }
 
   return {
-    /** Rejects when the file cannot be read, so a caller never takes the defaults for what the user chose. */
-    get: (): Promise<Preferences> => read().then((preferences) => ({ ...preferences })),
+    /** What the window shows. Rejects when the file cannot be read, so a caller never takes the defaults for what the
+     * user chose. */
+    get: (): Promise<Preferences> => read().then((preferences) => ({ ...preferences, ...unsaved })),
 
     /** A change that is dropped if its save fails. */
     update: (patch: Partial<Preferences>) => save(patch, false),

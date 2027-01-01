@@ -129,6 +129,15 @@ describe("preferences", () => {
     expect(h.saves).toEqual([kept, { ...kept, confirmQuit: false }]);
   });
 
+  it("reads what the window shows after a save that failed: a choice stays, an update does not", async () => {
+    const h = harness();
+    h.failNextSaves(2);
+    await expect(h.preferences.choose({ stopAgents: false })).rejects.toThrow("disk");
+    await expect(h.preferences.update({ confirmQuit: false })).rejects.toThrow("disk");
+    expect(await h.preferences.get()).toEqual({ ...DEFAULT_PREFERENCES, stopAgents: false });
+    expect(h.saves).toHaveLength(0);
+  });
+
   it("a choice made again replaces the one that could not be saved", async () => {
     const h = harness();
     h.failNextSaves(1);
