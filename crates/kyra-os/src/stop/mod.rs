@@ -97,11 +97,11 @@ fn of_the_agent(
         .collect()
 }
 
-/// Plans the stop of the agent `leader`, its number and when it began, and of what it started among `members`, the list of its lane's job, which
-/// also holds what the table no longer links to the agent. It chooses the agent's own: itself, its descendants, and
-/// what was begun after it and left without a parent. The lane's shell, what was started apart before the agent and
-/// what those began since are left out. `None` when the agent is not in the list or cannot be read, or its number is
-/// another process's by now.
+/// Plans the stop of the agent `leader`, its number and when it began, and of what it started among `members`, the list
+/// of its lane's job, which also holds what the table no longer links to the agent. It chooses the agent's own: itself,
+/// its descendants, and what was begun after it and left without a parent. The lane's shell, what was started apart
+/// before the agent and what those began since are left out. `None` when the agent is not in the list or cannot be
+/// read, or its number is another process's by now.
 #[cfg(windows)]
 pub fn plan_of(members: Vec<u32>, leader: (u32, u64)) -> Option<StopPlan> {
     windows::plan_of(members, leader)
@@ -121,8 +121,8 @@ pub fn members_of(table: &[ProcessEntry], members: &[u32], leader: u32) -> Vec<u
 }
 
 /// Asks everything in `plan` to end, waits up to `grace` for all of it to be gone, then ends what is left. Blocks for
-/// `grace` plus a settle time, and a moment more, at most. A signal that cannot be sent is told to `tell`. Windows has no request that
-/// every program hears: it ends them at once, and whatever they begin meanwhile, until nothing is left.
+/// `grace` plus a settle time, and a moment more, at most. A signal that cannot be sent is told to `tell`. Windows has
+/// no request that every program hears: it ends them at once, and whatever they begin meanwhile, until nothing is left.
 pub fn end(plan: &StopPlan, grace: Duration, tell: &dyn Fn(String)) {
     system::end(plan, grace, tell)
 }

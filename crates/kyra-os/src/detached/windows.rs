@@ -125,8 +125,7 @@ fn spawn(
 mod tests {
     use super::*;
     use crate::ended::Ended;
-    use crate::processes::exists;
-    use crate::stop::kill_hard;
+    use crate::processes::windows::{end_process, open, running};
     use std::fs;
     use std::path::PathBuf;
     use std::process::Command;
@@ -138,6 +137,7 @@ mod tests {
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
+    use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
     /// The arguments a program reads out of `line`.
@@ -182,9 +182,9 @@ mod tests {
         }
     }
 
-    /// The number of what a program in a job that ends with it, and of these other limits, started apart, once the
-    /// job has ended.
-    fn started_from_a_job(limits: u32) -> u32 {
+    /// What a program in a job that ends with it, and of these other limits, started apart, once the job has ended. It
+    /// is held since before that, so that its number is given to no other.
+    fn started_from_a_job(limits: u32) -> OwnedHandle {
         let folder = tempfile::tempdir().expect("folder");
         // SAFETY: no attributes and no name; the handle is new.
         let job = unsafe { win::owned(CreateJobObjectW(null(), null())) }.expect("job");
@@ -217,24 +217,26 @@ mod tests {
         fs::write(folder.path().join("go"), "").expect("go");
         appears(&folder.path().join("pid"));
         let said = fs::read_to_string(folder.path().join("pid")).expect("pid");
+        let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+        let started = open(said.parse().expect("a number"), access).expect("it runs");
         drop(job);
         helper.0.wait().expect("it ended with its job");
-        said.parse().expect("a number")
+        started
     }
 
     #[test]
     fn one_started_apart_leaves_a_job_that_lets_it() {
-        let pid = started_from_a_job(JOB_OBJECT_LIMIT_BREAKAWAY_OK);
+        let started = started_from_a_job(JOB_OBJECT_LIMIT_BREAKAWAY_OK);
         thread::sleep(Duration::from_millis(500));
-        let goes_on = exists(pid);
-        let _ = kill_hard(pid);
+        let goes_on = running(started.as_raw_handle());
+        let _ = end_process(started.as_raw_handle());
         assert!(goes_on, "it ended with the job");
     }
 
     #[test]
     fn one_started_apart_starts_in_a_job_that_lets_nothing_leave() {
-        // The helper says its number only once it has started.
-        let _ = kill_hard(started_from_a_job(0));
+        // The helper says its number only once it has started. It ends with the job, which it could not leave.
+        started_from_a_job(0);
     }
 
     #[test]

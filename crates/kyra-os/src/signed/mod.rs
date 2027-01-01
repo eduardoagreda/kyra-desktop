@@ -40,10 +40,11 @@ impl From<io::Error> for Error {
     }
 }
 
-/// Runs the program at `path`, a whole path, with `args`, in the system's folder, and gives the code it ended with. Its signature must hold and
-/// name `signer`, the whole subject of the certificate as [`signer`] writes it. From before that is looked at until the
-/// program has ended, nobody can write, rename or replace the file, and what is started is that very file, whatever the
-/// folders of `path` lead to by then.
+/// Runs the program at `path`, a whole path, with `args`, in the system's folder, and gives the code it ended with. Its
+/// signature must hold and name `signer`, the whole subject of the certificate as [`signer`] writes it. From before
+/// that is looked at until the program has ended, nobody can write, rename or replace the file, and what is started is
+/// that very file, whatever the folders of `path` lead to by then. A file whose own name does not end in `.exe`, in any
+/// capitals, is refused with `InvalidInput` before its signature is looked at.
 pub fn run(path: &Path, signer: &str, args: &[&str]) -> Result<u32, Error> {
     #[cfg(windows)]
     return windows::run(path, signer, args);
@@ -63,8 +64,8 @@ pub fn signer(path: &Path) -> Result<String, Error> {
 /// What a signature Windows did not find good is told as, by the number it answered.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn refused(verdict: u32) -> Error {
-    // `CERT_E_REVOCATION_FAILURE` and `CRYPT_E_REVOCATION_OFFLINE`.
-    const UNASKED: [u32; 2] = [0x800b_010e, 0x8009_2013];
+    // `CERT_E_REVOCATION_FAILURE`, `CRYPT_E_NO_REVOCATION_CHECK` and `CRYPT_E_REVOCATION_OFFLINE`.
+    const UNASKED: [u32; 3] = [0x800b_010e, 0x8009_2012, 0x8009_2013];
     let why = format!("Windows answers 0x{verdict:08x} to its signature");
     if UNASKED.contains(&verdict) {
         Error::Unchecked(why)
@@ -79,7 +80,7 @@ mod tests {
 
     #[test]
     fn a_revocation_nobody_could_answer_is_told_apart_from_a_bad_signature() {
-        for offline in [0x800b_010e, 0x8009_2013] {
+        for offline in [0x800b_010e, 0x8009_2012, 0x8009_2013] {
             assert!(
                 matches!(refused(offline), Error::Unchecked(_)),
                 "{offline:x}"

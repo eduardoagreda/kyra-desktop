@@ -25,8 +25,8 @@ pub fn is_running(pid: u32) -> bool {
 }
 
 /// Runs `last` on a thread of its own when this process is asked to end, then lets it end. It ends too when `last`
-/// panics, and a second request ends it while `last` is stuck. On Windows the close of the session asks too, and so does a
-/// request to close its window.
+/// panics, and a second request ends it while `last` is stuck. On Windows the close of the session asks too, and so
+/// does a request to close its window.
 pub fn on_request(last: impl FnOnce() + Send + 'static) -> io::Result<()> {
     system::on_request(last)
 }

@@ -2,13 +2,12 @@
 
 use super::{of_the_agent, StopPlan};
 use crate::pid::signalable;
-use crate::processes::windows::{began_of, end_process, ended_of, open, running};
+use crate::processes::windows::{began_of, end_process, ended_of, is_gone, open, running};
 use crate::processes::{process_table, table_of, ProcessEntry};
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 use windows_sys::Win32::System::Threading::{
     TerminateProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
@@ -86,11 +85,6 @@ fn hold(pid: u32, born: u64, tell: &dyn Fn(String)) -> Option<Held> {
         process,
         refused: None,
     })
-}
-
-fn is_gone(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound
-        || error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32)
 }
 
 /// Those of `table` that a held process began and that are not held yet.

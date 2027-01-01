@@ -13,7 +13,8 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, FILETIME, HANDLE, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, UNICODE_STRING, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -40,6 +41,12 @@ pub(crate) fn open(pid: u32, access: u32) -> io::Result<OwnedHandle> {
         return Err(io::ErrorKind::NotFound.into());
     }
     Ok(process)
+}
+
+/// Whether `error`, which [`open`] gave, says that no process has the number.
+pub(crate) fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32)
 }
 
 /// When `process` began, in units of 100 ns since 1601.

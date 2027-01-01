@@ -2,10 +2,10 @@
 
 use super::Program;
 use crate::ending;
-use crate::processes::windows::{end_process, image_of, open, running};
+use crate::processes::windows::{end_process, image_of, is_gone, open, running};
 use crate::win;
 use std::io;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM};
 use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
@@ -14,10 +14,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, GWL_EXSTYLE, GW_OWNER, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
-/// Asks `pid` to end, if its program is still one of Kyra's in `folder`.
+/// Asks `pid` to end, if its program is still one of Kyra's in `folder`. One that is gone already is not an error.
 pub(super) fn ask(pid: u32, program: Program, folder: &Path) -> io::Result<()> {
     // Held through the request, so that its number is given to no other meanwhile.
-    let process = open(pid, PROCESS_SYNCHRONIZE)?;
+    let Some(process) = held(pid, PROCESS_SYNCHRONIZE)? else {
+        return Ok(());
+    };
     if !is_own(process.as_raw_handle(), folder)? {
         return Ok(());
     }
@@ -28,13 +30,25 @@ pub(super) fn ask(pid: u32, program: Program, folder: &Path) -> io::Result<()> {
 }
 
 /// Ends `pid` without asking, if its program is still one of Kyra's in `folder`: its number may have been given again.
+/// One that is gone already is not an error.
 pub(super) fn kill(pid: u32, folder: &Path) -> io::Result<()> {
-    let process = open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)?;
+    let Some(process) = held(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)? else {
+        return Ok(());
+    };
     let process = process.as_raw_handle();
     if !is_own(process, folder)? {
         return Ok(());
     }
     end_process(process)
+}
+
+/// The process `pid`, opened for `access`; `None` if it is gone.
+fn held(pid: u32, access: u32) -> io::Result<Option<OwnedHandle>> {
+    match open(pid, access) {
+        Ok(process) => Ok(Some(process)),
+        Err(error) if is_gone(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the program of `process` is one of Kyra's in `folder`: its number may have been given again since it was

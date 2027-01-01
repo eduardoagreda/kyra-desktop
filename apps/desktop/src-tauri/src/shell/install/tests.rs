@@ -538,9 +538,10 @@ fn a_folder_that_cannot_be_deleted_and_runs_nothing_is_no_install_under_way() {
     };
     let start = std::time::Instant::now();
     assert!(!under_way_with(home.path(), &runs));
-    // A look does not wait for what it cannot delete.
+    // A look does not wait for what it cannot delete, as an install does for 5 s. Another test may make it wait its
+    // turn for about half a second.
     assert!(
-        start.elapsed() < Duration::from_secs(1),
+        start.elapsed() < Duration::from_secs(3),
         "{:?}",
         start.elapsed()
     );
