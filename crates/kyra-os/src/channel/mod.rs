@@ -84,7 +84,8 @@ pub struct Listener(system::Accepting);
 
 impl Listener {
     /// Listens on `address`, for its owner alone. What a dead listener left there is taken away first: the caller
-    /// makes sure that none is alive. On Windows a dead listener leaves nothing, and a name that is taken fails.
+    /// makes sure that none is alive. On Windows a dead listener leaves nothing, and a name that is taken fails; there
+    /// the name is free once the listener and every stream it accepted are closed.
     pub fn bind(address: &Path) -> Result<Listener, BindError> {
         system::bind(address).map(Listener)
     }

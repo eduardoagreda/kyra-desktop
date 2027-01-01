@@ -43,7 +43,8 @@ impl Captured {
 
 /// Runs `command` in a process group of its own, giving it `stdin`, within `limits`; `what` names it in the errors.
 /// Whatever happens, nothing of the group is left, nor a thread or a pipe of this process. On Windows the group is a
-/// job, no console window shows, and the flags `command` is created with are replaced.
+/// job, no console window shows, and the flags `command` is created with are replaced. There a thread that reads a pipe
+/// which a program outside the job keeps open may be left behind, when it cannot be taken out of its read.
 pub fn capture(
     command: &mut Command,
     what: &str,

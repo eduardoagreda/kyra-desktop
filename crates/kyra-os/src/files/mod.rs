@@ -47,7 +47,9 @@ pub fn is_program(path: &Path, meta: &Metadata) -> bool {
 
 /// Where the entry of a tree that `git` writes as `entry` is on disk, below `root`. An error (`InvalidInput`) when the
 /// system cannot hold that name. macOS and Linux hold any; Windows refuses what is not UTF-8, what it gives another
-/// meaning (`CON` and the like, a colon, a final dot or space) and what would leave `root`.
+/// meaning (`CON` and the like, a colon, a final dot or space) and what would leave `root`. On Windows a name that could
+/// be a short one, up to 8 characters ending in `~` and digits before the extension, is refused too, although a file
+/// may really be called so.
 pub fn path_in(root: &Path, entry: &[u8]) -> io::Result<PathBuf> {
     system::path_in(root, entry)
 }

@@ -69,7 +69,8 @@ fn names_another_place(tag: u32) -> bool {
     tag & 0x2000_0000 != 0
 }
 
-/// What tells a file from every other: its volume and its number in it.
+/// What tells a file from every other: its volume and its number in it. On ReFS the number, of 64 bits here, is not
+/// guaranteed to be unique, so that one file put in the place of another could go unseen there.
 fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
     // SAFETY: all zeroes is a `BY_HANDLE_FILE_INFORMATION`.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
