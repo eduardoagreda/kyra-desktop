@@ -25,7 +25,8 @@ pub fn is_running(pid: u32) -> bool {
 }
 
 /// Runs `last` on a thread of its own when this process is asked to end, then lets it end. It ends too when `last`
-/// panics, and a second request ends it while `last` is stuck. On Windows the close of the session asks too.
+/// panics, and a second request ends it while `last` is stuck. On Windows the close of the session asks too, and so does a
+/// request to close its window.
 pub fn on_request(last: impl FnOnce() + Send + 'static) -> io::Result<()> {
     system::on_request(last)
 }
@@ -196,6 +197,50 @@ mod tests {
             std::fs::read(dir.path().join("last")).expect("said"),
             b"said"
         );
+    }
+
+    #[cfg(windows)]
+    fn window_of(child: &Ended) -> windows_sys::Win32::Foundation::HWND {
+        use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+        let class = crate::win::wide("kyra-end").expect("class");
+        let title = crate::win::wide(child.0.id().to_string()).expect("title");
+        // SAFETY: both end in NUL.
+        let window = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+        assert!(!window.is_null(), "no window");
+        window
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_close_of_its_window_asks_too() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CLOSE};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut child = listener(dir.path(), false);
+        // SAFETY: a message with no pointers.
+        unsafe { SendMessageW(window_of(&child), WM_CLOSE, 0, 0) };
+        ends(&mut child);
+        assert_eq!(
+            std::fs::read(dir.path().join("last")).expect("said"),
+            b"said"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_request_ends_one_stuck_in_its_last_words_at_the_close_of_the_session() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendNotifyMessageW, WM_ENDSESSION};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut child = listener(dir.path(), true);
+        // Without waiting for it: it does not come back.
+        // SAFETY: a message with no pointers.
+        assert_ne!(
+            unsafe { SendNotifyMessageW(window_of(&child), WM_ENDSESSION, 1, 0) },
+            0
+        );
+        appears(&dir.path().join("last"));
+        assert!(is_running(child.0.id()));
+        ask(child.0.id()).expect("ask");
+        ends(&mut child);
     }
 
     /// A program that ends by itself and does not listen.
