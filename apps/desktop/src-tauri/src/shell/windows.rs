@@ -54,11 +54,7 @@ pub fn git_bash_on(machine: &Machine) -> Option<PathBuf> {
     registered
         .map(PathBuf::from)
         .chain(installed.into_iter().flatten())
-        .chain(
-            in_path(machine, "git.exe")
-                .iter()
-                .filter_map(|git| folder_of_git(git)),
-        )
+        .chain(in_path(machine, "git.exe").filter_map(|git| folder_of_git(&git)))
         .map(|git| git.join("bin").join("bash.exe"))
         .find(|bash| (machine.exists)(bash) && !is_of_windows(machine, bash))
 }
@@ -107,14 +103,15 @@ fn prompt_command(machine: &Machine) -> String {
 
 /// PowerShell 7 where it is, which `PATH` or its usual folder says; else the one of Windows.
 fn powershell(machine: &Machine) -> ShellCommand {
-    let usual = (machine.var)("ProgramFiles").map(|programs| {
-        PathBuf::from(programs)
-            .join("PowerShell")
-            .join("7")
-            .join("pwsh.exe")
-    });
+    let usual = (machine.var)("ProgramFiles")
+        .filter(|programs| !programs.is_empty())
+        .map(|programs| {
+            PathBuf::from(programs)
+                .join("PowerShell")
+                .join("7")
+                .join("pwsh.exe")
+        });
     let seventh = in_path(machine, "pwsh.exe")
-        .into_iter()
         .chain(usual)
         .find(|pwsh| (machine.exists)(pwsh))
         .and_then(utf8);
@@ -126,14 +123,16 @@ fn powershell(machine: &Machine) -> ShellCommand {
     }
 }
 
-/// Each `file` of `PATH`, in order, from its folders that are whole paths.
-fn in_path(machine: &Machine, file: &str) -> Vec<PathBuf> {
+/// Each `file` of `PATH`, in order, from its folders that are whole paths. A folder is looked at only when the ones
+/// before it did not do.
+fn in_path<'a>(machine: &'a Machine, file: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let path = (machine.var)("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
+    let folders: Vec<_> = std::env::split_paths(&path).collect();
+    folders
+        .into_iter()
         .filter(|folder| folder.is_absolute())
-        .map(|folder| folder.join(file))
+        .map(move |folder| folder.join(file))
         .filter(|found| (machine.exists)(found))
-        .collect()
 }
 
 /// Git's folder, from `cmd\git.exe`, `bin\git.exe` or `mingw64\bin\git.exe` in it.
@@ -290,6 +289,38 @@ mod tests {
         // Nor does one reached from wherever Kyra happens to be.
         computer.vars.insert("PATH", "cmd".into());
         assert_eq!(computer.found(), None);
+    }
+
+    #[test]
+    fn path_is_not_looked_through_once_git_bash_is_found() {
+        let mut computer = Computer::new();
+        let bash = computer.file("Program Files/Git/bin/bash.exe");
+        computer.in_path(&["Far/cmd"]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let found = git_bash_on(&Machine {
+            start_file: &|| None,
+            git_installs: Vec::new(),
+            var: &|name| computer.vars.get(name).cloned(),
+            exists: &|path| {
+                asked.borrow_mut().push(path.to_path_buf());
+                path.is_file()
+            },
+        });
+        assert_eq!(found, Some(bash));
+        // A folder of `PATH` on a network that does not answer is not waited for.
+        let git = computer.path("Far/cmd/git.exe");
+        assert!(!asked.borrow().contains(&git), "{asked:?}");
+    }
+
+    #[test]
+    fn an_empty_program_files_names_no_powershell_of_the_folder_kyra_is_in() {
+        let command = powershell(&Machine {
+            start_file: &|| None,
+            git_installs: Vec::new(),
+            var: &|name| (name == "ProgramFiles").then(OsString::new),
+            exists: &|_| true,
+        });
+        assert_eq!(command.program, "powershell.exe");
     }
 
     #[test]

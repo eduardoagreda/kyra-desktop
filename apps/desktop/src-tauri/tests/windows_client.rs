@@ -658,3 +658,12 @@ fn a_lane_of_each_powershell_runs_says_its_folder_and_keeps_the_persons_prompt()
         lane.tells_where_it_goes();
     }
 }
+
+#[test]
+fn a_persons_prompt_that_says_nothing_shows_one_in_powershell() {
+    let mut command = shell::command(ShellChoice::PowerShell);
+    let script = command.args.last_mut().expect("script");
+    *script = format!("function global:prompt {{ '' }}; {script}");
+    let mut lane = ShellLane::open(command);
+    lane.screen.until_shows("PS> ");
+}
