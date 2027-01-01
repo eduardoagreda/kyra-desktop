@@ -33,7 +33,11 @@ pub fn act_once_on_held_keys<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()
         let held = Rc::new(RefCell::new(Held::default()));
         let pressed = Rc::clone(&held);
         window.connect_key_press_event(move |window, event| {
-            let may = may_act_once(event.state(), event.keyval());
+            let keys = gtk::gdk::Keymap::for_display(&window.display());
+            let on_it =
+                keys.map(|keys| keys.entries_for_keycode(u32::from(event.hardware_keycode())));
+            let on_it = on_it.into_iter().flatten().map(|(_, key)| Key::from(key));
+            let may = may_act_once(event.state(), event.keyval(), on_it);
             // What GTK itself would do next, done here so that what the menu took is known.
             let stops = pressed.borrow_mut().press(event.hardware_keycode(), || {
                 may && window.activate_key(event)
@@ -57,9 +61,13 @@ pub fn act_once_on_held_keys<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()
 }
 
 /// Whether a key pressed so may be of an item of the menu that acts once however long it is held. Each of them has
-/// Ctrl; Paste, on V, repeats as a paste does anywhere.
-fn may_act_once(held: ModifierType, key: Key) -> bool {
-    held.contains(ModifierType::CONTROL_MASK) && key != constants::v && key != constants::V
+/// Ctrl; Paste, on V, repeats as a paste does anywhere. `on_it` is what every layout has on that key: with a letter that
+/// is not Latin, GTK matches the key by its place, as the layout that has Latin letters reads it.
+fn may_act_once(held: ModifierType, key: Key, on_it: impl IntoIterator<Item = Key>) -> bool {
+    let is_v = |key: Key| key == constants::v || key == constants::V;
+    let latin = key.to_unicode().is_some_and(|letter| letter.is_ascii());
+    let paste = is_v(key) || (!latin && on_it.into_iter().any(is_v));
+    held.contains(ModifierType::CONTROL_MASK) && !paste
 }
 
 /// The keys, by their place on the keyboard, whose press the menu took and that are still down.
@@ -129,12 +137,28 @@ mod tests {
         use gtk::gdk::keys::constants;
         let ctrl = ModifierType::CONTROL_MASK;
         let both = ctrl | ModifierType::SHIFT_MASK;
-        assert!(may_act_once(ctrl, constants::t));
-        assert!(may_act_once(ctrl, constants::comma));
-        assert!(may_act_once(both, constants::W));
+        assert!(may_act_once(ctrl, constants::t, []));
+        assert!(may_act_once(ctrl, constants::comma, []));
+        assert!(may_act_once(both, constants::W, []));
         // Held, Ctrl+V goes on pasting, as any paste does.
-        assert!(!may_act_once(ctrl, constants::v));
-        assert!(!may_act_once(both, constants::V));
-        assert!(!may_act_once(ModifierType::SHIFT_MASK, constants::t));
+        assert!(!may_act_once(ctrl, constants::v, []));
+        assert!(!may_act_once(both, constants::V, []));
+        assert!(!may_act_once(ModifierType::SHIFT_MASK, constants::t, []));
+    }
+
+    #[test]
+    fn the_paste_is_told_by_its_place_with_a_layout_that_is_not_latin() {
+        use gtk::gdk::keys::constants;
+        let ctrl = ModifierType::CONTROL_MASK;
+        let v = [constants::Cyrillic_em, constants::v];
+        assert!(!may_act_once(ctrl, constants::Cyrillic_em, v));
+        let t = [constants::Cyrillic_ie, constants::t];
+        assert!(may_act_once(ctrl, constants::Cyrillic_ie, t));
+        // A Latin letter is what GTK matches, whatever another layout has on that key: Dvorak has its `k` on that of `v`.
+        assert!(may_act_once(
+            ctrl,
+            constants::k,
+            [constants::k, constants::v]
+        ));
     }
 }
