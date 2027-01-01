@@ -64,11 +64,19 @@ fn path_of(held: &File) -> io::Result<PathBuf> {
     Ok(plain(whole).into())
 }
 
-/// The path of a drive without `\\?\`, which programs that start themselves again do not all take.
+/// The path of a drive without `\\?\`, which programs that start themselves again do not all take; only where it names
+/// the same file so.
 fn plain(whole: String) -> String {
     match whole.strip_prefix(r"\\?\") {
-        // As long as Windows takes without it.
-        Some(rest) if rest.len() < 260 && rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        // As long as Windows takes without it, and left as it is by the system: without the prefix it drops a period
+        // or a space a name ends in, and gives some names to devices.
+        Some(rest)
+            if rest.len() < 260
+                && rest.as_bytes().get(1) == Some(&b':')
+                && std::path::absolute(rest).is_ok_and(|same| same.as_os_str() == rest) =>
+        {
+            rest.into()
+        }
         _ => whole,
     }
 }
@@ -287,6 +295,36 @@ mod tests {
         junction("swapped");
         let ended = run_held(held, &signer, &["-e", "process.exit(7)"]);
         fs::remove_dir(&link).expect("junction");
+        assert_eq!(ended.expect("run"), 7);
+    }
+
+    #[test]
+    fn the_prefix_goes_only_when_the_path_names_the_same_file_without_it() {
+        let plain = |path: &str| plain(path.to_owned());
+        for kept in [r"\\?\C:\a.\run.exe", r"\\?\C:\a\run.exe "] {
+            assert_eq!(plain(kept), kept);
+        }
+        assert_eq!(plain(r"\\?\C:\a\run.exe"), r"C:\a\run.exe");
+    }
+
+    #[test]
+    fn what_runs_is_the_file_held_though_its_path_without_the_prefix_is_anothers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Verbatim: so a folder's name may end in a period.
+        let whole = fs::canonicalize(dir.path()).expect("whole");
+        let path = std::env::var_os("PATH").expect("PATH");
+        let node = std::env::split_paths(&path)
+            .map(|folder| folder.join("node.exe"))
+            .find(|node| node.is_file())
+            .expect("node");
+        let other = std::env::current_exe().expect("this test");
+        for (folder, program) in [("checked.", &node), ("checked", &other)] {
+            fs::create_dir(whole.join(folder)).expect("folder");
+            fs::copy(program, whole.join(folder).join("run.exe")).expect("copy");
+        }
+        let signer = signer(&node).expect("signed");
+        let held = hold(&whole.join("checked.").join("run.exe")).expect("held");
+        let ended = run_held(held, &signer, &["-e", "process.exit(7)"]);
         assert_eq!(ended.expect("run"), 7);
     }
 
