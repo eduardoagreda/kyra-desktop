@@ -459,14 +459,23 @@ Scenario 'an uninstaller marked read only' {
     Check ((Get-Item $file).LastWriteTime -ne $old) "$file is the new one"
 }
 
+# Not with /D: NSIS passes over one of a folder it cannot reach. The folder it remembers reaches the installer's own code.
 Scenario 'a network folder that does not answer' {
-    $code = Run-Installer '/S /D=\\kyra-no-such-server.invalid\share\Kyra'
-    Check ($code -ne 0) "the install fails, not with $code"
-    # With one backslash less it would be a folder of the disk the installer runs on.
-    foreach ($drive in (Get-PSDrive -PSProvider FileSystem).Root) {
-        Check (-not (Test-Path "${drive}kyra-no-such-server.invalid")) "and nothing was made in $drive"
+    $folder = '\\kyra-no-such-server.invalid\share\Kyra'
+    $null = New-Item $remembered, $entry -Force
+    Set-Item $remembered $folder
+    Set-ItemProperty $entry UninstallString "`"$folder\uninstall.exe`""
+    try {
+        $code = Run-Installer '/S'
+        Check ($code -ne 0) "the install fails, not with $code"
+        # With one backslash less it would be a folder of the disk the installer runs on.
+        foreach ($drive in (Get-PSDrive -PSProvider FileSystem).Root) {
+            Check (-not (Test-Path "${drive}kyra-no-such-server.invalid")) "and nothing was made in $drive"
+        }
+    } finally {
+        # Written here, so there is nothing to uninstall.
+        Remove-Item $entry -Recurse -Force
     }
-    Check (-not (Test-Path $entry)) 'nor listed'
 }
 
 $next = [regex]::Match((Split-Path $Higher -Leaf), '^Kyra_(.+)_x64-setup\.exe$').Groups[1].Value
