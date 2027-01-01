@@ -11,6 +11,9 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_BASIC_PROCESS_ID_LIST,
 };
 
+// The list the system fills is of numbers 64 bits wide, read as `usize`: on a system of 32 bits it would be read wrong.
+const _: () = assert!(size_of::<usize>() == 8);
+
 /// How many times the list is asked for again with more room.
 const TRIES: usize = 8;
 

@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 use std::time::Duration;
 use windows_sys::Wdk::System::Threading::{
@@ -156,11 +156,15 @@ pub(super) fn process_name(pid: u32) -> Option<String> {
 
 /// Both sides as the system writes them, so that neither capitals nor short names tell them apart.
 pub(super) fn programs_in(folder: &Path) -> Vec<(u32, PathBuf)> {
-    let Ok(folder) = folder.canonicalize() else {
+    let given = folder;
+    let Ok(folder) = given.canonicalize() else {
         return vec![];
     };
     let program = |pid| {
         let image = image_of(open(pid, 0).ok()?.as_raw_handle())?;
+        if !may_be_on_the_disk_of(&image, [given, &folder]) {
+            return None;
+        }
         let image = image.canonicalize().ok()?;
         (image.parent() == Some(folder.as_path())).then_some((pid, image))
     };
@@ -168,6 +172,43 @@ pub(super) fn programs_in(folder: &Path) -> Vec<(u32, PathBuf)> {
         .into_iter()
         .filter_map(|(pid, _)| program(pid))
         .collect()
+}
+
+/// What a path's start says of where it is.
+#[derive(PartialEq)]
+enum Disk {
+    Letter(u8),
+    Network,
+}
+
+fn disk_of(path: &Path) -> Option<Disk> {
+    let Component::Prefix(start) = path.components().next()? else {
+        return None;
+    };
+    match start.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            Some(Disk::Letter(letter.to_ascii_lowercase()))
+        }
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => Some(Disk::Network),
+        _ => None,
+    }
+}
+
+/// Whether the file `image` may be in a folder, said as it was given and as it is canonical: a letter put over a folder
+/// or a share is canonical as another. False only for one clearly elsewhere, which is then not opened, since one on a
+/// share that no longer answers would keep the look waiting. In doubt it is true.
+fn may_be_on_the_disk_of(image: &Path, folder: [&Path; 2]) -> bool {
+    let Some(image) = disk_of(image) else {
+        return true;
+    };
+    folder
+        .into_iter()
+        .any(|said| match (&image, disk_of(said)) {
+            (Disk::Letter(one), Some(Disk::Letter(other))) => *one == other,
+            (Disk::Network, Some(Disk::Letter(_))) => false,
+            // A share may be what a letter of the program stands for, and what says no disk may be anywhere.
+            _ => true,
+        })
 }
 
 fn name_of(program: &Path) -> Option<String> {
@@ -292,25 +333,32 @@ fn read<T: Number>(process: HANDLE, address: usize, into: &mut [T]) -> Option<()
     (done != 0 && got == size).then_some(())
 }
 
+/// The private working set, unless the system left it at zero: one that may fill the longer form without knowing it.
+fn private_working_set(counters: &PROCESS_MEMORY_COUNTERS_EX2) -> Option<u64> {
+    Some(counters.PrivateWorkingSetSize as u64).filter(|&bytes| bytes > 0)
+}
+
 pub(super) fn phys_footprint(pid: u32) -> Option<u64> {
     let process = open(pid, 0).ok()?;
     // SAFETY: all zeroes is a `PROCESS_MEMORY_COUNTERS_EX2`.
     let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
-    let mut ask = |size: usize| {
+    let ask = |counters: &mut PROCESS_MEMORY_COUNTERS_EX2, size: usize| {
         // SAFETY: `counters` holds at least `size` bytes; the longer form begins as the shorter one.
         unsafe {
             K32GetProcessMemoryInfo(
                 process.as_raw_handle(),
-                (&raw mut counters).cast(),
+                (&raw mut *counters).cast(),
                 size as u32,
             ) != 0
         }
     };
-    if ask(size_of::<PROCESS_MEMORY_COUNTERS_EX2>()) {
-        return Some(counters.PrivateWorkingSetSize as u64);
+    if ask(&mut counters, size_of::<PROCESS_MEMORY_COUNTERS_EX2>()) {
+        if let Some(bytes) = private_working_set(&counters) {
+            return Some(bytes);
+        }
     }
-    // A Windows 11 without its updates of 2023 knows only the shorter form.
-    if ask(size_of::<PROCESS_MEMORY_COUNTERS_EX>()) {
+    // A Windows 11 without its updates of 2023 does not say the private working set.
+    if ask(&mut counters, size_of::<PROCESS_MEMORY_COUNTERS_EX>()) {
         return Some(counters.PrivateUsage as u64);
     }
     None
@@ -376,6 +424,35 @@ mod tests {
         assert_eq!(of(folder.path()), Vec::<u32>::new());
         assert_eq!(of(&empty), Vec::<u32>::new());
         assert_eq!(of(&folder.path().join("none")), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn only_a_program_clearly_on_another_disk_is_left_unopened() {
+        let may = |image: &str, given: &str, canonical: &str| {
+            may_be_on_the_disk_of(Path::new(image), [Path::new(given), Path::new(canonical)])
+        };
+        let local = (r"c:\k", r"\\?\C:\k");
+        assert!(may(r"C:\k\a.exe", local.0, local.1));
+        assert!(may(r"\\?\C:\k\a.exe", local.0, local.1));
+        assert!(!may(r"D:\k\a.exe", local.0, local.1));
+        assert!(!may(r"\\server\share\a.exe", local.0, local.1));
+        // A letter put over a folder, and one over a share.
+        assert!(may(r"C:\k\a.exe", r"X:\k", r"\\?\C:\k"));
+        let mapped = (r"Z:\k", r"\\?\UNC\server\share\k");
+        assert!(may(r"Z:\k\a.exe", mapped.0, mapped.1));
+        assert!(may(r"\\server\share\k\a.exe", mapped.0, mapped.1));
+        let shared = (r"\\server\share\k", r"\\?\UNC\server\share\k");
+        assert!(may(r"Z:\k\a.exe", shared.0, shared.1));
+        assert!(may(r"\\?\Volume{0}\a.exe", local.0, local.1));
+    }
+
+    #[test]
+    fn a_private_working_set_of_zero_is_not_taken() {
+        // SAFETY: all zeroes is a `PROCESS_MEMORY_COUNTERS_EX2`.
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
+        assert_eq!(private_working_set(&counters), None);
+        counters.PrivateWorkingSetSize = 7;
+        assert_eq!(private_working_set(&counters), Some(7));
     }
 
     #[test]
