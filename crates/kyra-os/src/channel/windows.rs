@@ -227,17 +227,26 @@ fn is_hung_up(error: &io::Error) -> bool {
     })
 }
 
+/// A unit of UTF-16 in lower case, where that is one unit too; a half of a surrogate pair is left. It is close to what
+/// Windows does with the capitals of a name, and is not the table it does it by.
+fn lower(unit: u16) -> u16 {
+    let Some(written) = char::from_u32(unit.into()) else {
+        return unit;
+    };
+    let mut lower = written.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(one), None) => u16::try_from(u32::from(one)).unwrap_or(unit),
+        _ => unit,
+    }
+}
+
 /// The pipe for `address`, one for each account and address. The same file written another way, with other slashes or
 /// other capitals, is the same address.
 fn pipe_name(account: &str, address: &Path) -> io::Result<String> {
     let path: Vec<u8> = std::path::absolute(address)?
         .as_os_str()
         .encode_wide()
-        .flat_map(|unit| {
-            u8::try_from(unit)
-                .map_or(unit, |byte| u16::from(byte.to_ascii_lowercase()))
-                .to_le_bytes()
-        })
+        .flat_map(|unit| lower(unit).to_le_bytes())
         .collect();
     // FNV-1a. Every build of Kyra has to arrive at the same name, which the standard hasher does not promise.
     let hash = account
@@ -430,6 +439,17 @@ mod tests {
         assert_eq!(one, name("S-1-5-1", "c:/users/ana/kyra/sessiond.sock"));
         assert_ne!(one, name("S-1-5-2", r"C:\Users\Ana\Kyra\sessiond.sock"));
         assert_ne!(one, name("S-1-5-1", r"C:\Users\Ana\Other\sessiond.sock"));
+    }
+
+    #[test]
+    fn capitals_beyond_ascii_are_the_same_address_and_a_plain_one_keeps_its_name() {
+        let name = |address| pipe_name("S-1-5-1", Path::new(address)).expect("name");
+        assert_eq!(name(r"C:\Users\José\s"), name(r"C:\USERS\JOSÉ\S"));
+        // The app and the service may be of different builds: this may not change.
+        assert_eq!(
+            name(r"C:\Users\Ana\Kyra\sessiond.sock"),
+            r"\\.\pipe\kyra-8caa6b69b33b0058"
+        );
     }
 
     #[test]

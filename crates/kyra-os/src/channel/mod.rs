@@ -429,7 +429,13 @@ mod tests {
                 .spawn()
                 .expect("spawn"),
         );
-        let stream = listener.accept().expect("accept");
+        // On a thread of its own: a program that never connects fails the test instead of holding it.
+        let (done, accepted) = mpsc::channel();
+        thread::spawn(move || done.send(listener.accept()));
+        let stream = accepted
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("nobody connected: {:?}", other.0.try_wait()))
+            .expect("accept");
         assert_eq!(stream.peer_pid(), Some(other.0.id()));
         stream.close().expect("close");
         assert!(other.0.wait().expect("wait").success());
