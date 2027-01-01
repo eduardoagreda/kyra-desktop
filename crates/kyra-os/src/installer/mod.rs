@@ -74,7 +74,7 @@ impl System for Computer {
     }
 
     fn ask(&self, pid: u32, program: Program) -> io::Result<()> {
-        system::ask(pid, program)
+        system::ask(pid, program, &self.0)
     }
 
     fn kill(&self, pid: u32) -> io::Result<()> {
@@ -107,25 +107,34 @@ fn end(system: &dyn System) -> Result<(), Program> {
             let all = system.running().into_iter();
             all.filter(|&(_, one)| one == program).map(|(pid, _)| pid)
         };
-        // By the clock and not by the number of looks: a look reads every process, which may take long.
-        let gone = |within: Duration| {
+        // By the clock and not by the number of looks: a look reads every process, which may take long. What a look
+        // still finds after a wait is given to `again`.
+        let gone = |within: Duration, again: &mut dyn FnMut(&[u32])| {
             let until = system.passed() + within;
             loop {
-                if running().next().is_none() {
+                let left: Vec<u32> = running().collect();
+                if left.is_empty() {
                     return true;
                 }
                 if system.passed() >= until {
                     return false;
                 }
                 system.wait(POLL);
+                again(&left);
             }
         };
+        // Those the request did not reach, such as an app with no window yet: asked again while there is time.
+        let mut unasked = Vec::new();
         for pid in running() {
             if let Err(error) = system.ask(pid, program) {
                 eprintln!("kyra: {program:?} {pid} could not be asked to end: {error}");
+                unasked.push(pid);
             }
         }
-        if gone(ASKED) {
+        let asked_again = &mut |left: &[u32]| {
+            unasked.retain(|&pid| left.contains(&pid) && system.ask(pid, program).is_err());
+        };
+        if gone(ASKED, asked_again) {
             continue;
         }
         for pid in running() {
@@ -133,7 +142,7 @@ fn end(system: &dyn System) -> Result<(), Program> {
                 eprintln!("kyra: {program:?} {pid} could not be ended: {error}");
             }
         }
-        if !gone(KILLED) {
+        if !gone(KILLED, &mut |_| {}) {
             return Err(program);
         }
     }

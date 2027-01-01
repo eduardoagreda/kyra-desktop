@@ -2,19 +2,25 @@
 
 use super::Program;
 use crate::ending;
-use crate::processes::windows::{end_process, image_of, open};
+use crate::processes::windows::{end_process, image_of, open, running};
 use crate::win;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM};
 use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible,
     PostMessageW, GWL_EXSTYLE, GW_OWNER, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
-pub(super) fn ask(pid: u32, program: Program) -> io::Result<()> {
+/// Asks `pid` to end, if its program is still one of Kyra's in `folder`.
+pub(super) fn ask(pid: u32, program: Program, folder: &Path) -> io::Result<()> {
+    // Held through the request, so that its number is given to no other meanwhile.
+    let process = open(pid, PROCESS_SYNCHRONIZE)?;
+    if !is_own(process.as_raw_handle(), folder)? {
+        return Ok(());
+    }
     match program {
         Program::App => close_windows(pid),
         Program::Service => ending::ask(pid),
@@ -25,15 +31,23 @@ pub(super) fn ask(pid: u32, program: Program) -> io::Result<()> {
 pub(super) fn kill(pid: u32, folder: &Path) -> io::Result<()> {
     let process = open(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)?;
     let process = process.as_raw_handle();
-    let folder = folder.canonicalize()?;
-    let image = image_of(process).and_then(|image| image.canonicalize().ok());
-    let own = image.as_deref().is_some_and(|image| {
-        image.parent() == Some(folder.as_path()) && Program::of(image).is_some()
-    });
-    if !own {
+    if !is_own(process, folder)? {
         return Ok(());
     }
     end_process(process)
+}
+
+/// Whether the program of `process` is one of Kyra's in `folder`: its number may have been given again since it was
+/// listed. That of one that runs and cannot be read is an error, not somebody else's.
+fn is_own(process: HANDLE, folder: &Path) -> io::Result<bool> {
+    let folder = folder.canonicalize()?;
+    match image_of(process).and_then(|image| image.canonicalize().ok()) {
+        Some(image) => {
+            Ok(image.parent() == Some(folder.as_path()) && Program::of(&image).is_some())
+        }
+        None if running(process) => Err(io::Error::other("its program cannot be read")),
+        None => Ok(false),
+    }
 }
 
 /// What [`close_one`] looks for, and how many it has asked.

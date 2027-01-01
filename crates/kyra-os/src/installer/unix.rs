@@ -4,7 +4,7 @@ use super::Program;
 use std::io;
 use std::path::Path;
 
-pub(super) fn ask(_: u32, _: Program) -> io::Result<()> {
+pub(super) fn ask(_: u32, _: Program, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

@@ -8,6 +8,10 @@ struct Fake {
     done: RefCell<Vec<String>>,
     /// How long one look at the running programs takes.
     look: Duration,
+    /// How many requests fail before one arrives.
+    refusals: Cell<u32>,
+    /// A program that starts when the service ends.
+    starts: Cell<Option<(u32, Program, Ends)>>,
     /// How long has passed: what was waited and what was looked.
     spent: Cell<Duration>,
 }
@@ -35,9 +39,15 @@ impl Fake {
     }
 
     fn end_those(&self, pid: u32, by: Ends) {
-        self.running
-            .borrow_mut()
-            .retain(|&(one, _, ends)| !(one == pid && ends == by));
+        let mut running = self.running.borrow_mut();
+        let ends_now = |&(one, _, ends): &(u32, Program, Ends)| one == pid && ends == by;
+        let service = running
+            .iter()
+            .any(|one| ends_now(one) && one.1 == Program::Service);
+        running.retain(|one| !ends_now(one));
+        if service {
+            running.extend(self.starts.take());
+        }
     }
 }
 
@@ -50,6 +60,10 @@ impl System for Fake {
 
     fn ask(&self, pid: u32, _: Program) -> io::Result<()> {
         self.note(format!("ask {pid}"));
+        if let Some(left) = self.refusals.get().checked_sub(1) {
+            self.refusals.set(left);
+            return Err(io::ErrorKind::NotFound.into());
+        }
         self.end_those(pid, Ends::Asked);
         Ok(())
     }
@@ -79,6 +93,21 @@ fn the_app_is_asked_and_gone_before_the_service_is_asked() {
     ]);
     assert_eq!(end(&fake), Ok(()));
     assert_eq!(*fake.done.borrow(), ["ask 1", "ask 2"]);
+}
+
+#[test]
+fn a_request_that_failed_is_made_again_until_it_arrives() {
+    let fake = Fake::of(&[(1, Program::App, Ends::Asked)]);
+    fake.refusals.set(1);
+    assert_eq!(end(&fake), Ok(()));
+    assert_eq!(*fake.done.borrow(), ["ask 1", "wait", "ask 1"]);
+}
+
+#[test]
+fn a_program_started_meanwhile_is_said() {
+    let fake = Fake::of(&[(2, Program::Service, Ends::Asked)]);
+    fake.starts.set(Some((3, Program::App, Ends::Asked)));
+    assert_eq!(end(&fake), Err(Program::App));
 }
 
 #[test]
@@ -139,6 +168,7 @@ mod on_windows {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use std::process::{Command, Stdio};
+    use std::time::Instant;
     use windows_sys::Win32::Security::{
         AdjustTokenPrivileges, LookupPrivilegeValueW, SetKernelObjectSecurity,
         DACL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, SE_DEBUG_NAME, TOKEN_ADJUST_PRIVILEGES,
@@ -237,6 +267,74 @@ mod on_windows {
         assert!(asked(seen));
         assert!(!asked(tool), "a window of tools");
         assert!(!asked(hidden), "a window not shown");
+    }
+
+    /// Run by the next test, as a program of Kyra's: it shows a window and ends when that is asked to close.
+    #[test]
+    #[ignore = "a program that another test starts"]
+    fn shows_a_window() {
+        let folder =
+            std::path::PathBuf::from(std::env::var_os("KYRA_TEST_FOLDER").expect("folder"));
+        // SAFETY: a class of the system's and a name that ends in zero; the window lives as long as this thread.
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                win::wide("STATIC").expect("name").as_ptr(),
+                std::ptr::null(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                10,
+                10,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!window.is_null());
+        fs::write(folder.join("ready"), b"").expect("ready");
+        let mut message = MSG::default();
+        // Ends by itself if nobody asks.
+        let until = Instant::now() + Duration::from_secs(20);
+        // SAFETY: a window of this thread and a place that outlives the call.
+        while unsafe { PeekMessageW(&mut message, window, WM_CLOSE, WM_CLOSE, PM_REMOVE) } == 0
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn an_app_that_is_not_the_folders_is_not_asked() {
+        let home = tempfile::tempdir().expect("home");
+        let own = home.path().join("own");
+        fs::create_dir(&own).expect("folder");
+        // This very program, under the app's name, so that it has a window.
+        let program = own.join("kyra-desktop.exe");
+        fs::copy(std::env::current_exe().expect("this program"), &program).expect("copy");
+        let mut app = Ended(
+            Command::new(program)
+                .args(["--exact", "installer::tests::on_windows::shows_a_window"])
+                .arg("--ignored")
+                .env("KYRA_TEST_FOLDER", home.path())
+                .spawn()
+                .expect("run"),
+        );
+        let until = Instant::now() + Duration::from_secs(10);
+        while !home.path().join("ready").exists() {
+            assert!(Instant::now() < until, "no window");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        system::ask(app.0.id(), Program::App, home.path()).expect("left alone");
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(app.0.try_wait().expect("asked").is_none());
+        system::ask(app.0.id(), Program::App, &own).expect("asked");
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.0.try_wait().expect("asked").is_none() {
+            assert!(Instant::now() < until, "it goes on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
