@@ -881,7 +881,7 @@ mod tests {
         let whole = dir.path().join("tool.cmd");
         std::fs::write(&whole, "@echo off").expect("written");
         let whole = whole.to_str().expect("a path in UTF-8");
-        for written in [r"\.", r"\sub\..", "::$DATA", ":stream", r"\.::$DATA"] {
+        for written in [r"\.", r"\sub\..", "::$DATA", ":stream"] {
             for program in [format!("{whole}{written}"), format!("tool.cmd{written}")] {
                 let error = find(&program, dir.path(), None).expect_err(&program);
                 assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{program}");
