@@ -307,6 +307,39 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_that_ended_is_no_error_to_end() {
+        let process = spawn(&["cmd", "/d", "/c", "exit"]);
+        process.wait().expect("wait");
+        assert!(process.has_exited());
+        process.kill_hard().expect("left alone");
+    }
+
+    /// What was written to it, whole.
+    struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Written {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            lock(&self.0).extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_answer_of_the_service_is_written_as_keys() {
+        let written = Arc::default();
+        let writer: PtyWriter = Arc::new(Mutex::new(Box::new(Written(Arc::clone(&written)))));
+        let answer = "\x1b]7501;?\x1b\\";
+
+        AsKeys(writer).write_all(answer.as_bytes()).expect("write");
+
+        assert_eq!(*lock(&written), as_keys(answer));
+    }
+
+    #[test]
     fn what_started_the_shell_is_not_of_the_lane() {
         let process = spawn(&["cmd", "/d", "/k"]);
         let rows = process.rows(&[]);

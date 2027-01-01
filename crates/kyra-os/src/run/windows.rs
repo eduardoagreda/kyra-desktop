@@ -255,7 +255,10 @@ mod tests {
     use crate::processes::{descendants, exists, process_table};
     use std::ptr::null_mut;
     use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE,
+    };
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, PROCESS_BASIC_INFORMATION, PROCESS_DUP_HANDLE, PROCESS_VM_READ,
@@ -347,6 +350,47 @@ mod tests {
             children.iter().all(|&pid| !exists(pid)),
             "nothing stays behind"
         );
+    }
+
+    /// Run by the next test, as a program of its own: it closes what it writes to, says its number and stays.
+    #[test]
+    #[ignore = "a program that another test starts"]
+    fn closes_its_output_and_stays() {
+        let said = std::env::var_os("KYRA_TEST_SAID").expect("where");
+        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: a handle of this process, which nothing writes to after this.
+            win::check(unsafe { CloseHandle(GetStdHandle(which)) }).expect("closed");
+        }
+        std::fs::write(said, std::process::id().to_string()).expect("said");
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_program_that_closes_its_output_and_goes_on_ends_at_its_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let said = dir.path().join("pid");
+        let mut command = Command::new(std::env::current_exe().expect("this program"));
+        command
+            .args([
+                "--exact",
+                "run::windows::tests::closes_its_output_and_stays",
+            ])
+            .arg("--ignored")
+            .env("KYRA_TEST_SAID", &said);
+        let time = Duration::from_secs(5);
+        let started = Instant::now();
+        let error = capture(&mut command, "it", &[], limits(time))
+            .err()
+            .expect("too long");
+        assert_eq!(error.to_string(), "it timed out after 5000 ms");
+        assert!(started.elapsed() < 2 * PLENTY);
+        let pid = std::fs::read_to_string(said).expect("it closed them");
+        let pid: u32 = pid.parse().expect("a number");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while exists(pid) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!exists(pid), "nothing stays behind");
     }
 
     #[test]
