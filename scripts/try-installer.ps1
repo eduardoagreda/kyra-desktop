@@ -213,7 +213,8 @@ public static class Ui {
 # Presses "next" through the windows of $file until none is left, as a person does. On the page about the version that
 # is there it notes what was chosen beforehand, and chooses to uninstall first when $uninstallFirst; so it does on
 # the page over the same version, where the choice is "Uninstall Kyra". Answers what it met: how often it was said
-# that Kyra was removed, any other box, and whether the uninstaller showed its window.
+# that Kyra was removed, any other box, whether the uninstaller showed its window and the exit code. Each box is
+# closed as by its cross, which is Cancel where there is one; the page that stays after that is cancelled too.
 function Drive([string]$file, [bool]$uninstallFirst) {
     $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null; Same = $false }
     $run = Start-Process $file -PassThru
@@ -248,7 +249,10 @@ function Drive([string]$file, [bool]$uninstallFirst) {
             # The installer hides while it waits for the uninstaller, which takes a moment to show.
             if (-not $run.HasExited) { $quiet = $null; continue }
             if (-not $quiet) { $quiet = Get-Date }
-            if ((Get-Date) -gt $quiet.AddSeconds(6)) { return $met }
+            if ((Get-Date) -gt $quiet.AddSeconds(6)) {
+                $met.Code = $run.ExitCode
+                return $met
+            }
             continue
         }
         $quiet = $null
@@ -301,8 +305,11 @@ function Drive([string]$file, [bool]$uninstallFirst) {
             }
             if ($buttons.ContainsKey('Run Kyra')) { $null = [Ui]::Send($buttons['Run Kyra'], 0x00F1, 0) }
             $next = [Ui]::GetDlgItem($window, 1)
+            $cancel = [Ui]::GetDlgItem($window, 2)
             if ([Ui]::IsWindowVisible($next) -and [Ui]::IsWindowEnabled($next)) {
                 $null = [Ui]::PostMessage($window, 0x0111, [IntPtr]1, $next)
+            } elseif ($met.Boxes.Count -gt 0 -and [Ui]::IsWindowVisible($cancel) -and [Ui]::IsWindowEnabled($cancel)) {
+                $null = [Ui]::PostMessage($window, 0x0111, [IntPtr]2, $cancel)
             }
         }
     }
@@ -403,8 +410,43 @@ Scenario 'a helper that cannot run' {
     Set-ItemProperty $blocked -Name Debugger -Value "$env:RUNNER_TEMP\there-is-no-such-program.exe"
     Check ((Run-Installer '/S') -eq 0) 'a first install goes on without it'
     Check-Installed $program
-    # With Kyra's programs there, nothing can tell whether one runs.
-    Check ((Run-Installer '/S') -ne 0) 'and with Kyra there it stops'
+    # With Kyra's programs there and none running, the files themselves tell it.
+    $programs = "$program\kyra-desktop.exe", "$program\kyra-sessiond.exe"
+    $old = Get-Date '2000-01-01'
+    foreach ($file in $programs) { (Get-Item $file).LastWriteTime = $old }
+    Check ((Run-Installer '/S') -eq 0) 'and over a Kyra that does not run'
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -ne $old) "$file is the new one" }
+    $kyra = Start-Kyra $program ''
+    $lane = Open-Lane $kyra $program
+    foreach ($file in $programs) { (Get-Item $file).LastWriteTime = $old }
+    $code = Run-Installer '/S'
+    Check ($code -ne 0) "over a Kyra that runs it stops, not with $code"
+    # With `_?=` the uninstaller works where it is, so its exit code is its own.
+    $run = Start-Process "$program\uninstall.exe" -ArgumentList "/S _?=$program" -PassThru
+    $null = $run.Handle
+    Check ($run.WaitForExit(180000)) 'the uninstaller ends'
+    Check ($run.ExitCode -ne 0) "and removing it stops too, not with $($run.ExitCode)"
+    Check (-not $kyra.App.HasExited -and -not $kyra.Service.HasExited) 'Kyra still runs'
+    Check ($null -ne (Get-Process -Id $lane.Shell -ErrorAction SilentlyContinue)) 'and so does its terminal'
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
+    $kyra.App, $kyra.Service | Stop-Process -Force
+    Check ($kyra.App.WaitForExit(10000) -and $kyra.Service.WaitForExit(10000)) 'Kyra is ended'
+    Remove-Installed $program
+}
+
+Scenario 'cancelling over a Kyra that runs' {
+    Install '/S'
+    $kyra = Start-Kyra $program ''
+    $lane = Open-Lane $kyra $program
+    $programs = "$program\kyra-desktop.exe", "$program\kyra-sessiond.exe"
+    $old = Get-Date '2000-01-01'
+    foreach ($file in $programs) { (Get-Item $file).LastWriteTime = $old }
+    $met = Drive $Higher $false
+    Check ($met.Boxes.Count -eq 1 -and $met.Boxes[0] -match 'Kyra is running') "it asks once: $($met.Boxes)"
+    Check ($met.Code -eq 1) "the installer ends with 1, not $($met.Code)"
+    Check (-not $kyra.App.HasExited -and -not $kyra.Service.HasExited) 'Kyra still runs'
+    Check ($null -ne (Get-Process -Id $lane.Shell -ErrorAction SilentlyContinue)) 'and so does its terminal'
+    foreach ($file in $programs) { Check ((Get-Item $file).LastWriteTime -eq $old) "$file is the old one" }
 }
 
 Scenario 'a program that cannot be written over' {

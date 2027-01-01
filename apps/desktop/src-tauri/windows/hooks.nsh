@@ -133,6 +133,8 @@ SectionEnd
       ${EndIf}
       IntOp $1 $1 - 1
       ${If} $1 = 0
+        ; Only the list of details says which file it was; there is nothing to translate.
+        DetailPrint "${FILE}"
         !insertmacro KyraSayNotClosed
       ${EndIf}
       Sleep 500
@@ -143,7 +145,8 @@ SectionEnd
 ; A program that runs cannot be written over or deleted. The session service of this version, run from a folder of
 ; the installer's own, asks Kyra's programs of the folder to end and ends what is left after a wait
 ; (crates/kyra-os/src/installer). Its exit codes are in crates/kyra-sessiond/src/installer.rs. With neither program in
-; the folder there is nothing to end, and a helper that cannot run does not stop a first install.
+; the folder there is nothing to end. A helper that cannot run, which nsExec answers as `error`, stops nothing by
+; itself: the programs that cannot be written over still do.
 !macro KyraEnd
   ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
   ${OrIf} ${FileExists} "$INSTDIR\kyra-sessiond.exe"
@@ -165,7 +168,10 @@ SectionEnd
       kyra_go:
       nsExec::Exec /TIMEOUT=60000 '"$PLUGINSDIR\kyra-installer.exe" installer end "$INSTDIR\."'
       Pop $0
+      ; `!=` compares texts: `error` is not taken for 0, nor is it refused here, where no restart would change it.
       ${If} $0 != 0
+      ${AndIf} $0 != "error"
+        DetailPrint "installer end: $0"
         !insertmacro KyraSayNotClosed
       ${EndIf}
     ${EndIf}
