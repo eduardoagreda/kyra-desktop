@@ -218,13 +218,23 @@ public static class Ui {
 }
 '@
 
+# What is on the screen and of the uninstaller, for a failure to tell.
+function Show-Screen {
+    foreach ($window in [Ui]::Top() | Where-Object { [Ui]::IsWindowVisible($_) }) {
+        Write-Host "window: $([Ui]::Class($window)) '$([Ui]::Text($window))'"
+        [Ui]::Inside($window) | Select-Object -First 20 | ForEach-Object { Write-Host "  $([Ui]::Class($_)) '$([Ui]::Text($_))'" }
+    }
+    Get-Process | Where-Object { $_.Name -match 'Kyra|^(Un|uninstall)$' } |
+        ForEach-Object { Write-Host "process: $($_.Id) $($_.Name) '$($_.MainWindowTitle)' $($_.Path)" }
+}
+
 # Presses "next" through the windows of $file until none is left, as a person does. On the page about the version that
 # is there it notes what was chosen beforehand, and chooses to uninstall first when $uninstallFirst; so it does on
 # the page over the same version, where the choice is "Uninstall Kyra". Answers what it met: how often it was said
-# that Kyra was removed, any other box, whether the uninstaller showed its window and the exit code. Each box is
+# that Kyra was removed, what was said of a removal that left something, any other box, whether the uninstaller showed its window and the exit code. Each box is
 # closed as by its cross, which is Cancel where there is one; the page that stays after that is cancelled too.
 function Drive([string]$file, [bool]$uninstallFirst) {
-    $met = @{ Removed = 0; Boxes = @(); Uninstaller = $false; Chosen = $null; Same = $false }
+    $met = @{ Removed = 0; Left = @(); Boxes = @(); Uninstaller = $false; Chosen = $null; Same = $false }
     $run = Start-Process $file -PassThru
     $null = $run.Handle
     $until = (Get-Date).AddMinutes(3)
@@ -235,7 +245,8 @@ function Drive([string]$file, [bool]$uninstallFirst) {
         Start-Sleep -Milliseconds 1500
         $ours = @([Ui]::Top() | Where-Object {
             [Ui]::IsWindowVisible($_) -and [Ui]::Class($_) -eq '#32770' -and
-            [Ui]::Text($_) -match '^(Kyra (Setup|Uninstall)|Installer Language)'
+            # The last is the box of an installer or uninstaller of NSIS that cannot start.
+            [Ui]::Text($_) -match '^(Kyra (Setup|Uninstall)|Desinstalación de Kyra|Installer Language|NSIS Error)'
         })
         # What is on the screen, each time it changes: without it a failure says nothing.
         $now = "exited $($run.HasExited): " + (@($ours | ForEach-Object {
@@ -244,20 +255,20 @@ function Drive([string]$file, [bool]$uninstallFirst) {
         }) -join '; ')
         if ($now -ne $was) { Write-Host "screen: $now"; $was = $now }
         if ((Get-Date) -gt $until) {
-            foreach ($window in [Ui]::Top() | Where-Object { [Ui]::IsWindowVisible($_) }) {
-                Write-Host "left: $([Ui]::Class($window)) '$([Ui]::Text($window))'"
-                [Ui]::Inside($window) | Select-Object -First 20 | ForEach-Object { Write-Host "  $([Ui]::Class($_)) '$([Ui]::Text($_))'" }
-            }
-            Get-Process | Where-Object { $_.Name -match 'Kyra|^Un' } |
-                ForEach-Object { Write-Host "process: $($_.Id) $($_.Name) '$($_.MainWindowTitle)' $($_.Path)" }
+            Show-Screen
             Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
             throw "FAILED: the windows of $file end"
         }
         if ($ours.Count -eq 0) {
-            # The installer hides while it waits for the uninstaller, which takes a moment to show.
-            if (-not $run.HasExited) { $quiet = $null; continue }
+            # The installer hides while it waits for the uninstaller, which takes a moment to show. The uninstaller
+            # works from a copy of itself, which goes on once the first one ended.
+            if (-not $run.HasExited -or (Get-Process Un, uninstall -ErrorAction SilentlyContinue)) {
+                $quiet = $null
+                continue
+            }
             if (-not $quiet) { $quiet = Get-Date }
             if ((Get-Date) -gt $quiet.AddSeconds(6)) {
+                Show-Screen
                 $met.Code = $run.ExitCode
                 return $met
             }
@@ -281,13 +292,19 @@ function Drive([string]$file, [bool]$uninstallFirst) {
             foreach ($box in $boxes) {
                 $said = (@([Ui]::Inside($box) | ForEach-Object { [Ui]::Text($_) }) -join ' ')
                 Write-Host "box: $said"
-                if ($said -match 'Kyra was removed') { $met.Removed++ } else { $met.Boxes += $said }
+                if ($said -match 'Kyra (was removed, but|se quitó, pero)') {
+                    $met.Left += $said
+                } elseif ($said -match 'Kyra was removed') {
+                    $met.Removed++
+                } else {
+                    $met.Boxes += "$([Ui]::Text($box)): $said"
+                }
                 $null = [Ui]::PostMessage($box, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
             }
             continue
         }
         foreach ($window in $ours) {
-            if ([Ui]::Text($window) -match '^Kyra Uninstall') { $met.Uninstaller = $true }
+            if ([Ui]::Text($window) -match '^(Kyra Uninstall|Desinstalación de Kyra)') { $met.Uninstaller = $true }
             $buttons = @{}
             foreach ($child in [Ui]::Inside($window)) {
                 if ([Ui]::IsWindowVisible($child) -and [Ui]::Class($child) -eq 'Button') {
@@ -468,6 +485,53 @@ foreach ($what in 'kyra-sessiond.exe', 'uninstall.exe', 'the folder') {
             if ($what -eq 'the folder') { taskkill /T /F /PID $holder.Id | Out-Null } else { $holder.Dispose() }
         }
         Check (Wait-Until 20 { -not (Test-Path $program) }) 'and it goes once it is let go'
+    }
+}
+
+# Held for longer than the removal tries, in each language: the one noted here is the one the uninstaller speaks.
+foreach ($language in '1033', '1034') {
+    Scenario "a file held for longer than Kyra's removal tries, in $language" {
+        Install '/S'
+        Set-ItemProperty $remembered -Name 'Installer Language' -Value $language
+        $file = "$program\kyra-sessiond.exe"
+        $holder = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite')
+        try {
+            $met = Drive "$program\uninstall.exe" $false
+            $says = if ($language -eq '1034') { 'Kyra se quitó, pero' } else { 'Kyra was removed, but' }
+            Check ($met.Left.Count -eq 1 -and $met.Left[0] -match $says) "it says once that something stayed: $($met.Left)"
+            Check ($met.Left[0].Contains($file)) 'and which file'
+            Check (-not $met.Left[0].Contains("$program\kyra-desktop.exe")) 'and not one that went'
+            Check ($met.Removed -eq 0 -and $met.Boxes.Count -eq 0) "and nothing else: $($met.Boxes)"
+            Check (-not (Test-Path $entry)) 'Kyra is out of the list of programs'
+            $left = @(Get-ChildItem $program -Force | ForEach-Object Name)
+            Check ($left.Count -eq 1 -and $left[0] -eq 'kyra-sessiond.exe') "and only that file is there: $left"
+        } finally {
+            $holder.Dispose()
+            Remove-Item $program -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# As a script does that waits only for the entry to go before it installs again.
+foreach ($what in 'uninstall.exe', 'the folder') {
+    Scenario "Kyra installed again while its removal still tries, with $what held" {
+        Install '/S'
+        if ($what -eq 'the folder') {
+            $holder = Start-Process cmd.exe -ArgumentList '/c ping -n 60 127.0.0.1' -WorkingDirectory $program -PassThru
+            Start-Sleep -Seconds 1
+        } else {
+            $holder = [IO.File]::Open("$program\$what", 'Open', 'Read', 'ReadWrite')
+        }
+        try {
+            $null = Start-Process "$program\uninstall.exe" -ArgumentList '/S' -PassThru
+            Check (Wait-Until 60 { -not (Test-Path $entry) }) 'the entry is gone'
+            Check ($null -ne (Get-Process Un -ErrorAction SilentlyContinue)) 'and the removal still tries'
+            Install '/S'
+        } finally {
+            if ($what -eq 'the folder') { taskkill /T /F /PID $holder.Id | Out-Null } else { $holder.Dispose() }
+        }
+        Check (Wait-Until 30 { -not (Get-Process Un -ErrorAction SilentlyContinue) }) 'the removal ends'
+        Check-Installed $program
     }
 }
 
