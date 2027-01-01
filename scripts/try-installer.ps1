@@ -409,60 +409,6 @@ try {
     Get-Process kyra-desktop, kyra-sessiond -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
-# Opens the copy the uninstaller makes of itself as soon as it is there, as an antivirus may, and keeps it open for a
-# while: with $access, letting others do anything.
-Add-Type -TypeDefinition @'
-using System;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Threading;
-using Microsoft.Win32.SafeHandles;
-
-public static class Held {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern SafeFileHandle CreateFileW(string file, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
-
-    public static Thread Copy(string temp, uint access, int ms) {
-        var thread = new Thread(() => {
-            var until = DateTime.UtcNow.AddSeconds(30);
-            while (DateTime.UtcNow < until) {
-                foreach (var folder in Directory.GetDirectories(temp, "~nsu*.tmp")) {
-                    using (var held = CreateFileW(Path.Combine(folder, "Un.exe"), access, 7, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-                        if (held.IsInvalid) continue;
-                        Console.WriteLine("held: " + folder + "\\Un.exe");
-                        Thread.Sleep(ms);
-                        return;
-                    }
-                }
-            }
-        });
-        thread.IsBackground = true;
-        thread.Start();
-        return thread;
-    }
-}
-'@
-
-# TEMPORARY: whether the copy of the uninstaller, held by something else, shows what run 53081988462 saw.
-$before = (git show cb94648:scripts/try-installer.ps1) -join "`n"
-$before = [regex]::Match($before, '(?ms)^function Drive\(.*?^}').Value -replace '^function Drive', 'function Drive-Before'
-. ([scriptblock]::Create($before))
-foreach ($drive in 'Drive-Before', 'Drive') {
-    foreach ($access in @{ 'write' = 0x40000000 }, @{ 'delete' = 0x00010000 }) {
-        $how = @($access.Keys)[0]
-        Scenario "TEMPORARY held to $how, $drive" {
-            Install '/S'
-            Remove-Item "$env:TEMP\~nsu*.tmp" -Recurse -Force -ErrorAction SilentlyContinue
-            $thread = [Held]::Copy($env:TEMP, $access[$how], 20000)
-            $met = & $drive "$program\uninstall.exe" $false
-            Write-Host "TEMPORARY $how $drive`: removed=$($met.Removed) boxes=$($met.Boxes) code=$($met.Code) uninstaller=$($met.Uninstaller)"
-            Write-Host 'TEMPORARY what is there now:'
-            Show-Screen
-            $null = $thread.Join(40000)
-        }
-    }
-}
-
 # Given a folder of what Kyra keeps, or that folder written another way, the program goes to its own.
 $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($keeps).ShortPath
 $given = @{
