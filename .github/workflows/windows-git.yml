@@ -1,6 +1,5 @@
-# Installing Git on a Windows that has none, for both that call it: ci.yml, and windows.yml while Kyra for Windows is
-# made. Apart from windows-build.yml because it downloads Git from the internet: a pull request has to pass it, and the
-# release of macOS and Linux does not wait for it.
+# Installing Git on a Windows that has none: ci.yml calls it. Apart from windows-build.yml because it downloads Git from
+# the internet: a pull request has to pass it, and the release of macOS and Linux does not wait for it.
 name: Windows Git
 
 on:

@@ -18,7 +18,7 @@ fn list(socket: &Path) -> Result<Message, String> {
 }
 
 #[test]
-#[ignore = "needs a Kyra running in KYRA_HOME: see .github/workflows/windows.yml"]
+#[ignore = "needs a Kyra running in KYRA_HOME: see .github/workflows/windows-build.yml"]
 fn the_service_of_the_kyra_that_runs_answers_list() {
     // Never the person's own.
     assert!(std::env::var_os("KYRA_HOME").is_some(), "set KYRA_HOME");

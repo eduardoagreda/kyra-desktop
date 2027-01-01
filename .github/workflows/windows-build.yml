@@ -1,4 +1,4 @@
-# What CI does on Windows, for both that call it: ci.yml, and windows.yml while Kyra for Windows is made.
+# What CI does on Windows: ci.yml calls it.
 name: Windows build
 
 on:
