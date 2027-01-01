@@ -207,12 +207,16 @@ fn start(command: &Command, pseudo: &Pseudo, job: &Job) -> io::Result<(OwnedHand
             .iter()
             .any(|unset| name.eq_ignore_ascii_case(unset))
     });
+    let takes_path = command
+        .unset
+        .iter()
+        .any(|unset| unset.eq_ignore_ascii_case("PATH"));
     let path = added
         .iter()
         .rev()
         .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
         .map(|&(_, value)| value.to_os_string())
-        .or_else(|| std::env::var_os("PATH"));
+        .or_else(|| std::env::var_os("PATH").filter(|_| !takes_path));
     let environment = environment(inherited, &added)?;
     let program = find(command.program, command.cwd, path)?;
     let application = win::wide(&program)?;
@@ -275,6 +279,13 @@ fn find(program: &str, cwd: &Path, path: Option<OsString>) -> io::Result<PathBuf
     }
     if program.contains(['\\', '/']) {
         return Ok(cwd.join(program));
+    }
+    // `C:tool` is looked for in whatever folder this process has on that disk.
+    if program.contains(':') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a program is said by its name or by its path",
+        ));
     }
     // As it is if it has an ending, and as `.exe`: `python3.11` is a name, not a file.
     let mut exe = OsString::from(program);
@@ -844,6 +855,86 @@ mod tests {
         path.push(dir.path());
         path.push(";");
         assert_eq!(find("tool", here, Some(path)).expect("found"), tool);
+    }
+
+    #[test]
+    fn a_name_with_a_disk_and_no_folder_is_refused() {
+        for program in ["C:tool", "c:cmd.exe"] {
+            let path = std::env::var_os("PATH");
+            let error = find(program, Path::new("."), path).expect_err(program);
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{program}");
+        }
+    }
+
+    /// A command with the given arguments, and nothing of the caller's taken away but `unset`.
+    fn command<'a>(args: &'a [String], unset: &'a [&'a str], cwd: &'a Path) -> Command<'a> {
+        Command {
+            program: "cmd",
+            args,
+            cwd,
+            unset,
+            env: &[],
+            cols: 80,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn a_path_taken_away_is_not_looked_in() {
+        let temp = std::env::temp_dir();
+        let error = Console::spawn(&command(&[], &["path"], &temp))
+            .err()
+            .expect("found");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    #[test]
+    fn a_variable_taken_away_does_not_reach_the_program_whatever_its_capitals() {
+        let temp = std::env::temp_dir();
+        let args = ["/d", "/c", "echo", "[%NUMBER_OF_PROCESSORS%]"].map(String::from);
+        let console =
+            Console::spawn(&command(&args, &["number_of_processors"], &temp)).expect("spawn");
+        let (shown, ended) = collect(console.reader().expect("reader"));
+        ended.recv_timeout(PLENTY).expect("the output ends");
+        let all = String::from_utf8_lossy(&lock(&shown)).into_owned();
+        assert!(all.contains("[%NUMBER_OF_PROCESSORS%]"), "{all:?}");
+    }
+
+    #[test]
+    fn a_size_is_columns_and_rows_within_what_a_console_takes() {
+        let told = |cols, rows| {
+            let size = size(cols, rows);
+            (size.X, size.Y)
+        };
+        assert_eq!(told(100, 30), (100, 30));
+        assert_eq!(told(0, 40_000), (1, 32_767));
+        assert_eq!(told(40_000, 0), (32_767, 1));
+    }
+
+    #[test]
+    fn a_program_sees_the_new_size_and_a_closed_console_takes_none() {
+        let dir = tempfile::tempdir().expect("dir");
+        let said = dir.path().join("said");
+        let lane = Lane::open("cmd", &["/d", "/k"], &[]);
+        // Its prompt is up: the shell is past its start.
+        lane.shows(">");
+        lane.console.resize(100, 30).expect("resize");
+        let mut writer = lane.console.writer().expect("writer");
+        // To a file: on the screen the console may write the blanks as movements of the cursor.
+        let ask = format!("mode con >\"{}\"\r", said.display());
+        let deadline = Instant::now() + PLENTY;
+        loop {
+            writer.write_all(ask.as_bytes()).expect("typed");
+            thread::sleep(Duration::from_millis(200));
+            let told = std::fs::read_to_string(&said).unwrap_or_default();
+            let columns = told.lines().find(|line| line.contains("Columns"));
+            if columns.and_then(|line| line.split_whitespace().last()) == Some("100") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{told:?} {:?}", lane.shown());
+        }
+        lane.console.close();
+        lane.console.resize(80, 24).expect("nothing to do");
     }
 
     #[test]
